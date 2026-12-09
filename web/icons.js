@@ -1,0 +1,61 @@
+const paths = {
+  panelOpen: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm5 0v16m5-11 3 3-3 3',
+  panelClose: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm5 0v16m8-11-3 3 3 3',
+  close: 'm6 6 12 12M18 6 6 18',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  plus: 'M12 5v14M5 12h14',
+  search: 'M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
+  file: 'M7 3h7l5 5v13H5V3h2m6 0v6h6M8 13h8m-8 4h6',
+  folder: 'M3 7V5h6l2 2h10v13H3V7Z',
+  download: 'M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5',
+  upload: 'M12 16V4m-4 4 4-4 4 4M4 17v4h16v-4',
+  code: 'm8 6-6 6 6 6m8-12 6 6-6 6m-3-14-2 16',
+  comment: 'M21 11.5a7.5 7.5 0 0 1-7.5 7.5H6l-3 2v-9.5A7.5 7.5 0 0 1 10.5 4h3a7.5 7.5 0 0 1 7.5 7.5ZM8 10h8m-8 4h5',
+  clock: 'M12 7v5l3 2M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
+  trash: 'M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6',
+  link: 'm10 14 4-4m-7 1-3 3a4 4 0 0 0 6 6l3-3m-2-10 3-3a4 4 0 0 1 6 6l-3 3',
+  star: 'm12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z',
+  copy: 'M8 8h12v12H8zM4 16V4h12',
+  resize: 'M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6',
+  move: 'M12 3v18M3 12h18m-12-6 3-3 3 3m-6 12 3 3 3-3M6 9l-3 3 3 3m12-6 3 3-3 3',
+  list: 'M9 6h12M9 12h12M9 18h12M4 6h.01M4 12h.01M4 18h.01',
+  check: 'M10 6h11m-11 6h11m-11 6h11M3 6l1 1 3-3M3 12l1 1 3-3M3 18l1 1 3-3',
+  quote: 'M3 13h6v6H3v-6Zm0 0c0-4 2-6 6-7m6 7h6v6h-6v-6Zm0 0c0-4 2-6 6-7',
+  table: 'M3 4h18v16H3zM3 9h18M3 14h18M9 4v16m6-16v16',
+  diagram: 'M3 3h7v6H3zM14 15h7v6h-7zM7 9v9h7m2-11h5m-2.5-2.5v5',
+  person: 'M20 21v-1a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v1m12-12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
+  clip: 'm8 13 7-7a3 3 0 0 1 4 4L9 20a5 5 0 0 1-7-7L12 3m-5 11 8-8m-8 8a2 2 0 0 0 3 3l7-7',
+  indent: 'M3 5h18M3 19h18m-9-7h9m-18-3 4 3-4 3',
+  key: 'M15 13a5 5 0 1 0-4-8 5 5 0 0 0 .3 6.5L4 19v2h3l2-2v-2h2l2-2 2-2Z',
+  monitor: 'M3 4h18v13H3zM8 21h8m-4-4v4',
+  sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Zm0-5v2m0 14v2M3 12h2m14 0h2m-3.6-6.4L17 7m-10 10-1.4 1.4m0-12.8L7 7m10 10 1.4 1.4',
+  moon: 'M20 15.2A8.8 8.8 0 0 1 8.8 4a9 9 0 1 0 11.2 11.2Z',
+  logout: 'M10 4H4v16h6m6-14 5 6-5 6m5-6H9',
+}
+
+export function icon(name) {
+  const ns = 'http://www.w3.org/2000/svg'
+  const svg = document.createElementNS(ns, 'svg')
+  for (const [key, value] of Object.entries({
+    class: 'ui-icon', viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+    'stroke-width': name === 'more' ? 2.8 : 1.7, 'stroke-linecap': 'round',
+    'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false',
+  })) svg.setAttribute(key, value)
+  const line = document.createElementNS(ns, 'path')
+  line.setAttribute('d', paths[name] || paths.file)
+  svg.append(line)
+  return svg
+}
+
+const itemIcons = [
+  [/删除|回收站$/, 'trash'], [/宽度|全宽/, 'resize'], [/还原|恢复|历史|最近/, 'clock'], [/表格|单元格|表头|整行|整列|插入行|插入列/, 'table'],
+  [/分享到|链接|引用页面/, 'link'], [/复制/, 'copy'], [/导出|下载|打印/, 'download'], [/导入|上传/, 'upload'],
+  [/收藏/, 'star'], [/移动/, 'move'], [/列表|目录/, 'list'],
+  [/待办|完成/, 'check'], [/引用/, 'quote'], [/代码|源码|语言/, 'code'],
+  [/绘|Draw|Excalidraw|图表|Mermaid/i, 'diagram'], [/成员|账号/, 'person'], [/附件/, 'clip'],
+  [/创建|添加|新建/, 'plus'], [/评论/, 'comment'], [/设置|调整/, 'indent'],
+]
+
+export function menuIcon(label) {
+  return icon(itemIcons.find(([pattern]) => pattern.test(label))?.[1] || 'file')
+}

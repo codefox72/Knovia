@@ -1,0 +1,86 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+)
+
+type runtimeOptions struct {
+	Listen       string `json:"listen"`
+	Data         string `json:"data"`
+	BasePath     string `json:"base_path"`
+	SecureCookie bool   `json:"secure_cookie"`
+	Backup       string `json:"-"`
+}
+
+func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, error) {
+	defaults := runtimeOptions{Listen: "127.0.0.1:8080", Data: "data"}
+	cli := defaults
+	var configPath string
+	flags.StringVar(&configPath, "config", "", "path to a JSON configuration file")
+	flags.StringVar(&cli.Listen, "listen", defaults.Listen, "HTTP listen address")
+	flags.StringVar(&cli.Data, "data", defaults.Data, "data directory")
+	flags.StringVar(&cli.BasePath, "base-path", defaults.BasePath, "public URL prefix, for example /docmost")
+	flags.BoolVar(&cli.SecureCookie, "secure-cookie", defaults.SecureCookie, "require HTTPS for session cookies behind a TLS proxy")
+	flags.StringVar(&cli.Backup, "backup", defaults.Backup, "write a ZIP backup while the service is stopped")
+	if err := flags.Parse(args); err != nil {
+		return runtimeOptions{}, err
+	}
+	if configPath == "" {
+		return cli, nil
+	}
+
+	options := defaults
+	options.Data = ""
+	if err := readRuntimeConfig(configPath, &options); err != nil {
+		return runtimeOptions{}, fmt.Errorf("read config %q: %w", configPath, err)
+	}
+	if options.Data == "" {
+		options.Data = defaults.Data
+	} else if !filepath.IsAbs(options.Data) {
+		options.Data = filepath.Join(filepath.Dir(configPath), options.Data)
+	}
+	options.Backup = cli.Backup
+	flags.Visit(func(setting *flag.Flag) {
+		switch setting.Name {
+		case "listen":
+			options.Listen = cli.Listen
+		case "data":
+			options.Data = cli.Data
+		case "base-path":
+			options.BasePath = cli.BasePath
+		case "secure-cookie":
+			options.SecureCookie = cli.SecureCookie
+		}
+	})
+	return options, nil
+}
+
+func readRuntimeConfig(path string, options *runtimeOptions) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&options); err != nil {
+		return err
+	}
+	if options == nil {
+		return errors.New("expected a JSON object")
+	}
+	if err := decoder.Decode(new(json.RawMessage)); err != io.EOF {
+		if err != nil {
+			return err
+		}
+		return errors.New("expected a single JSON object")
+	}
+	return nil
+}

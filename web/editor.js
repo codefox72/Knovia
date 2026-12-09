@@ -1,0 +1,975 @@
+import { Editor, Extension, Node, getSchema } from '@tiptap/core'
+import StarterKit from '@tiptap/starter-kit'
+import Collaboration from '@tiptap/extension-collaboration'
+import { TableKit } from '@tiptap/extension-table'
+import Image from '@tiptap/extension-image'
+import Link, { isAllowedUri } from '@tiptap/extension-link'
+import TaskList from '@tiptap/extension-task-list'
+import TaskItem from '@tiptap/extension-task-item'
+import { DOMParser as PMParser, DOMSerializer } from '@tiptap/pm/model'
+import { Plugin, PluginKey } from '@tiptap/pm/state'
+import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import { absolutePositionToRelativePosition, initProseMirrorDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
+import * as Y from 'yjs'
+import { markdownSlice } from './markdown-paste.js'
+import { attachmentDownloadURL, downloadAttachment } from './attachments.js'
+import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
+import { drawio, drawingSource, excalidraw } from './diagrams.js'
+import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, notice, openFloatingPanel, popoverMenu, select } from './dom.js'
+
+const LocalImage = Image.extend({
+  addNodeView() {
+    return ({ node }) => {
+      const { src, alt, title, width, height } = node.attrs
+      const image = element('img', { src: contentURL(src), alt, title, width, height })
+      const source = attachmentDownloadURL(src)
+      if (!source) return { dom: image }
+      return { dom: element('div', { class: 'document-image', contenteditable: 'false' }, image,
+        element('a', { class: 'image-download', href: source, download: true, 'aria-label': `下载图片 ${alt || ''}`.trim() }, '下载')) }
+    }
+  },
+})
+
+const LocalLink = Link.extend({
+  addMarkView() {
+    return ({ HTMLAttributes }) => {
+      const attrs = { ...this.options.HTMLAttributes, ...HTMLAttributes }
+      const href = contentURL(attrs.href)
+      const dom = element('a', {
+        ...attrs, href: isAllowedUri(href, this.options.protocols) ? href : null,
+        rel: 'noopener noreferrer',
+      })
+      const download = attachmentDownloadURL(href)
+      if (!download) return { dom, contentDOM: dom }
+      const control = element('a', {
+        class: 'attachment-download', href: download, download: true, contenteditable: 'false',
+        'aria-label': '下载附件',
+      }, '下载')
+      return {
+        dom: element('span', { class: 'attachment-reference' }, dom, control),
+        contentDOM: dom,
+      }
+    }
+  },
+})
+
+const schemaExtensions = [
+  StarterKit.configure({ undoRedo: false, link: false, codeBlock: false }),
+  highlightedCode,
+  LocalLink.configure({ openOnClick: false }),
+  TableKit.configure({ table: { resizable: true } }),
+  LocalImage, TaskList, TaskItem.configure({ nested: true }),
+]
+
+const Block = Node.create({
+  name: 'wikiBlock',
+  group: 'block',
+  atom: true,
+  draggable: true,
+  addAttributes() {
+    return {
+      kind: { default: 'note', parseHTML: el => el.dataset.kind, rendered: false },
+      source: { default: '', parseHTML: el => el.dataset.source, rendered: false },
+    }
+  },
+  parseHTML() { return [{ tag: 'div[data-kind][data-source]' }] },
+  renderHTML({ node }) {
+    const { kind, source } = node.attrs
+    const attrs = { 'data-kind': kind, 'data-source': source, class: 'wiki-block' }
+    if (kind === 'drawio' || kind === 'excalidraw') {
+      const { preview } = drawingSource(source)
+      return preview ? ['div', attrs, ['img', { src: preview, alt: kind }]] : ['div', attrs, kind]
+    }
+    if (kind === 'sync-source') {
+      try { return ['div', attrs, JSON.parse(source).text] } catch { return ['div', attrs, '同步块'] }
+    }
+    return ['div', attrs, source]
+  },
+  addNodeView() {
+    return ({ node, editor, getPos }) => {
+      const page = editor.options.element.closest('.document')?.dataset.page
+      const dom = blockView(node.attrs.kind, node.attrs.source, page)
+      if (editor.isEditable) dom.append(button('编辑块', () => {
+        if (node.attrs.kind === 'drawio' || node.attrs.kind === 'excalidraw') {
+          return openDrawing(editor, page, node.attrs.kind, node.attrs.source, getPos)
+        }
+        return editBlock(editor, getPos(), node.attrs)
+      }))
+      return { dom, ignoreMutation: () => true }
+    }
+  },
+})
+
+const Footnote = Node.create({
+  name: 'footnote',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  addAttributes() {
+    return { text: { default: '', parseHTML: el => el.getAttribute('title'), rendered: false } }
+  },
+  parseHTML() { return [{ tag: 'sup[data-footnote]' }] },
+  renderHTML({ node }) { return ['sup', { 'data-footnote': 'true', title: node.attrs.text, class: 'footnote' }, '⁕'] },
+  addNodeView() {
+    return ({ node }) => ({
+      dom: button('⁕', () => dialog('脚注', element('p', {}, node.attrs.text)), { class: 'footnote', title: node.attrs.text }),
+    })
+  },
+})
+const Mention = Node.create({
+  name: 'mention',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  addAttributes() {
+    return {
+      id: { parseHTML: element => Number(element.dataset.mention), rendered: false },
+      label: { parseHTML: element => element.textContent.slice(1), rendered: false },
+    }
+  },
+  parseHTML() { return [{ tag: 'span[data-mention]' }] },
+  renderHTML({ node }) { return ['span', { 'data-mention': node.attrs.id, class: 'mention' }, `@${node.attrs.label}`] },
+  renderText({ node }) { return `@${node.attrs.label}` },
+})
+schemaExtensions.push(Block, Footnote, Mention)
+const schema = getSchema(schemaExtensions)
+const localOrigin = Symbol('draft')
+const remoteOrigin = Symbol('remote')
+const cursorKey = new PluginKey('remoteCursors')
+const commentKey = new PluginKey('commentRanges')
+const CursorOverlay = Extension.create({
+  name: 'remoteCursors',
+  addProseMirrorPlugins() {
+    return [cursorKey, commentKey].map(key => new Plugin({
+      key,
+      state: {
+        init: () => DecorationSet.empty,
+        apply(transaction, previous) {
+          return transaction.getMeta(key) ?? previous.map(transaction.mapping, transaction.doc)
+        },
+      },
+      props: { decorations: state => key.getState(state) },
+    }))
+  },
+})
+
+
+function decode(string) {
+  return Uint8Array.from(atob(string), char => char.charCodeAt(0))
+}
+
+function encode(bytes) {
+  let result = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    result += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  }
+  return btoa(result)
+}
+
+function initialDocument(page) {
+  const doc = new Y.Doc()
+  if (page.state) {
+    Y.applyUpdate(doc, decode(page.state), remoteOrigin)
+  } else {
+    const wrapper = document.createElement('template')
+    wrapper.innerHTML = page.html || '<p></p>'
+    const seed = new Y.Doc()
+    seed.clientID = 1
+    prosemirrorToYXmlFragment(PMParser.fromSchema(schema).parse(wrapper.content), seed.getXmlFragment('content'))
+    Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed), remoteOrigin)
+    seed.destroy()
+  }
+  return doc
+}
+
+function documentHTML(model) {
+  const inert = document.implementation.createHTMLDocument()
+  const container = inert.createElement('div')
+  DOMSerializer.fromSchema(model.type.schema).serializeFragment(model.content, { document: inert }, container)
+  return container.innerHTML
+}
+
+export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore, onPresence, onComment, onSourceComments }) {
+  let activeComment = 0
+  const editable = () => !readOnly && page.writable
+  let revision = page.revision
+  let epoch = page.epoch
+  let dirty = false
+  let titleDirty = false
+  let changes = 0
+  let running
+  let checkPermission = false
+  let sourceSave = false
+  let closed = false
+  let bumpTimer
+  let cursors = []
+  const draftKey = () => `wenku-draft${basePath}:${user.id}:${page.id}:${epoch}`
+  const doc = initialDocument(page)
+  const path = `/api/pages/${page.id}`
+
+  function keepDraft() {
+    if (!dirty || !editable()) return
+    try {
+      localStorage.setItem(draftKey(), JSON.stringify({
+        state: encode(Y.encodeStateAsUpdate(doc)), epoch, title: title.value, titleDirty,
+        text: editor.getText({ blockSeparator: '\n' }),
+      }))
+    } catch {
+      status('浏览器无法保存离线草稿')
+    }
+  }
+
+  function loadDraft() {
+    try {
+      const draft = JSON.parse(localStorage.getItem(draftKey()))
+      if (!draft || draft.epoch !== epoch || !editable()) return
+      Y.applyUpdate(doc, decode(draft.state), localOrigin)
+      if (draft.titleDirty) title.value = draft.title
+      dirty = true
+      titleDirty = draft.titleDirty
+    } catch {
+      status('离线草稿读取失败')
+    }
+  }
+  loadDraft()
+
+  function hasLocalDraft() {
+    try {
+      const draft = JSON.parse(localStorage.getItem(draftKey()))
+      return draft?.epoch === epoch && typeof draft.state === 'string'
+    } catch { return false }
+  }
+
+  const editor = new Editor({
+    element: host,
+    extensions: [
+      ...schemaExtensions, CursorOverlay,
+      Collaboration.configure({ document: doc, field: 'content' }),
+    ],
+    editable: editable(),
+    editorProps: {
+      attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': '文档正文', 'data-placeholder': '开始写作，或输入 / 插入内容…' },
+      handleDOMEvents: {
+        click(_view, event) {
+          const link = event.target instanceof Element ? event.target.closest('a[href]') : null
+          if (link?.hasAttribute('download')) return false
+          if (!link || !downloadAttachment(link.getAttribute('href'))) return false
+          event.preventDefault()
+          return true
+        },
+      },
+      clipboardTextParser(text, context, plain) {
+        return plain ? undefined : markdownSlice(text, context)
+      },
+      handlePaste(view, event) {
+        if (!editor.isEditable || !event.clipboardData) return false
+        const clipboard = event.clipboardData
+        const image = [...clipboard.files].find(file => /^image\/(png|jpeg|gif|webp|avif)$/.test(file.type))
+        if (image) {
+          event.preventDefault()
+          uploadAttachment(editor, page.id, image).catch(error => notice(error.message))
+          return true
+        }
+        const markdown = clipboard.getData('text/markdown')
+        if (!markdown) return false
+        const slice = markdownSlice(markdown, view.state.selection.$from, true)
+        if (!slice?.size) return false
+        event.preventDefault()
+        view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView().setMeta('paste', true).setMeta('uiEvent', 'paste'))
+        return true
+      },
+      handleKeyDown(view, event) {
+        const { $from, empty } = view.state.selection
+        if (!editor.isEditable || event.key !== '/' || !empty || $from.parent.type.name !== 'paragraph' || $from.parent.content.size !== 0) return false
+        event.preventDefault()
+        openInsertMenu(editor, page.id)
+        return true
+      },
+    },
+  })
+
+  function changed() {
+    if (closed || !editable()) return
+    dirty = true
+    changes++
+    keepDraft()
+    status('有待保存的修改')
+    clearTimeout(bumpTimer)
+    bumpTimer = setTimeout(sync, 400)
+  }
+
+  doc.on('update', (_update, origin) => {
+    if (origin !== remoteOrigin) changed()
+  })
+  function changeTitle() {
+    titleDirty = true
+    changed()
+  }
+  title.addEventListener('input', changeTitle)
+
+  function merge(remote) {
+    if (remote.epoch !== epoch) {
+      if (dirty) notice('页面已被替换，未提交草稿已保留，可从账户面板导出')
+      closed = true
+      onRestore(remote)
+      return false
+    }
+    if (remote.revision < revision) return true
+    if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
+    if (!titleDirty) title.value = remote.title
+    revision = remote.revision
+    page = remote
+    onPage(remote)
+    renderCursors(cursors)
+    renderComments()
+    if (dirty) keepDraft()
+    return true
+  }
+
+  async function fetchCurrent() {
+    const remote = await api(path)
+    if (!closed && merge(remote)) {
+      if (editor.isEditable !== editable()) editor.setEditable(editable())
+      title.readOnly = !editable()
+      status(editable() ? (dirty ? '有待保存的修改' : '已保存') : (dirty ? '只读 · 草稿保存在此浏览器' : '只读'))
+    }
+  }
+
+  async function attempt() {
+    if (closed) return
+    for (let attempt = 0; attempt < 5; attempt++) {
+      if (checkPermission || !dirty || !editable()) {
+        checkPermission = false
+        return fetchCurrent()
+      }
+      const mark = changes
+      const savedTitle = titleDirty ? title.value : page.title
+      try {
+        const state = Y.encodeStateAsUpdate(doc)
+        const delta = page.state ? Y.diffUpdate(state, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
+        const saved = await api(path, { method: 'PUT', body: {
+          revision, epoch, title: savedTitle,
+          html: documentHTML(editor.state.doc), body: editor.getText({ blockSeparator: '\n' }),
+          state: encode(state),
+          delta: delta && delta.length < state.length ? encode(delta) : undefined,
+        } })
+        if (closed) return
+        if (mark === changes) {
+          dirty = false
+          titleDirty = false
+          localStorage.removeItem(draftKey())
+          status('已保存')
+        }
+        if (!merge(saved) || !dirty) return
+      } catch (error) {
+        if (error.status === 404 || error.status === 401) return fetchCurrent()
+        if (error.status !== 409 || !error.value?.id) throw error
+        if (!merge(error.value)) return
+      }
+    }
+    status('等待合并')
+  }
+
+  function sync() {
+    if (!running && !closed && !sourceSave) {
+      running = attempt().catch(error => {
+        if (closed) return
+        if (error.status === 401 || error.status === 404) {
+          keepDraft()
+          page = { ...page, writable: false }
+          editor.setEditable(false)
+          title.readOnly = true
+          status('访问权限已变更')
+        } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
+      }).finally(() => { running = undefined })
+    }
+    return running
+  }
+
+  async function applyDelta(remote) {
+    if (!remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
+        remote.revision !== revision + 1 || remote.epoch !== epoch || remote.writable !== page.writable || sourceSave) return false
+    const baseState = page.state
+    const candidate = new Y.Doc()
+    let state
+    try {
+      Y.applyUpdate(candidate, decode(baseState))
+      Y.applyUpdate(candidate, decode(remote.delta))
+      state = encode(Y.encodeStateAsUpdate(candidate))
+      const bytes = new TextEncoder().encode(state)
+      const hash = await crypto.subtle.digest('SHA-256', bytes)
+      const fingerprint = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, '0')).join('')
+      if (fingerprint !== remote.stateHash) return false
+    } catch {
+      return false
+    } finally {
+      candidate.destroy()
+    }
+    if (closed) return true
+    if (running || remote.revision !== revision + 1 || baseState !== page.state) return false
+    merge({ ...page, revision: remote.revision, title: remote.title, state })
+    return true
+  }
+
+  let socket
+  let reconnect
+  let lastNotice = 0
+  function connect() {
+    if (closed) return
+    const endpoint = new URL(appPath(`${path}/collaboration`), location.href)
+    endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+    socket = new WebSocket(endpoint)
+    socket.addEventListener('open', sendPresence)
+    socket.addEventListener('message', async event => {
+      if (closed) return
+      lastNotice = Date.now()
+      const remote = JSON.parse(event.data)
+      if (remote.epoch === epoch && remote.cursors) renderCursors(remote.cursors)
+      if (remote.revision > revision || remote.epoch !== epoch || remote.writable !== page.writable) {
+        if (remote.writable !== page.writable) checkPermission = true
+        if (running) await running
+        if (closed || (remote.epoch === epoch && remote.revision <= revision && remote.writable === page.writable)) return
+        if (await applyDelta(remote)) return
+        sync()
+      }
+    })
+    socket.addEventListener('close', () => {
+      lastNotice = 0
+      if (!closed) reconnect = setTimeout(connect, 3000)
+    })
+  }
+
+  function renderCursors(entries) {
+    if (closed) return
+    cursors = entries
+    const binding = ySyncPluginKey.getState(editor.state)?.binding
+    if (!binding) return
+    const decorations = entries.flatMap(entry => {
+      try {
+        const relative = Y.decodeRelativePosition(decode(entry.Anchor))
+        const pos = relativePositionToAbsolutePosition(doc, doc.getXmlFragment('content'), relative, binding.mapping)
+        if (pos == null) return []
+        return [Decoration.widget(pos, () => element('span', { class: 'remote-cursor', contenteditable: 'false' }, element('span', {}, entry.Name)), { key: `cursor-${entry.ID}-${pos}` })]
+      } catch { return [] }
+    })
+    const current = editor.state
+    editor.view.dispatch(current.tr.setMeta(cursorKey, DecorationSet.create(current.doc, decorations)))
+    onPresence(entries.map(entry => entry.Name))
+  }
+
+  let presencePending = false
+  let cursorTimer
+  async function sendPresence() {
+    if (closed || readOnly || presencePending) return
+    const binding = ySyncPluginKey.getState(editor.state)?.binding
+    if (!binding) return
+    presencePending = true
+    try {
+      const pos = absolutePositionToRelativePosition(editor.state.selection.head, doc.getXmlFragment('content'), binding.mapping)
+      const body = { anchor: encode(Y.encodeRelativePosition(pos)), epoch }
+      if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body))
+      else renderCursors(await api(`${path}/presence`, { method: 'POST', body }))
+    } catch {
+      // A disconnected client resumes presence on its next successful heartbeat.
+    } finally {
+      presencePending = false
+    }
+  }
+  editor.on('selectionUpdate', () => {
+    if (!cursorTimer) cursorTimer = setTimeout(() => {
+      cursorTimer = undefined
+      sendPresence()
+    }, 160)
+  })
+  connect()
+  const timer = setInterval(() => {
+    if (Date.now() - lastNotice > 12000 || (dirty && editable()) || checkPermission) sync()
+  }, 1100)
+  const presence = setInterval(sendPresence, 2500)
+  function selectedRange() {
+    if (editor.isEditable) {
+      const { from, to } = editor.state.selection
+      return from < to ? { from, to } : null
+    }
+    const selection = window.getSelection()
+    if (!selection?.rangeCount || selection.isCollapsed) return null
+    const range = selection.getRangeAt(0)
+    if (!editor.view.dom.contains(range.startContainer) || !editor.view.dom.contains(range.endContainer)) return null
+    try {
+      const from = editor.view.posAtDOM(range.startContainer, range.startOffset, 1)
+      const to = editor.view.posAtDOM(range.endContainer, range.endOffset, -1)
+      return from < to ? { from, to } : null
+    } catch { return null }
+  }
+
+  function commentSelection() {
+    const range = selectedRange()
+    const mapping = ySyncPluginKey.getState(editor.state)?.binding?.mapping
+    if (!range || !mapping) return { quote: '', anchor: '' }
+    const fragment = doc.getXmlFragment('content')
+    const anchor = JSON.stringify([epoch, ...[range.from, range.to].map(pos =>
+      encode(Y.encodeRelativePosition(absolutePositionToRelativePosition(pos, fragment, mapping))))])
+    return { quote: editor.state.doc.textBetween(range.from, range.to, ' '), anchor }
+  }
+
+  function anchorRange(anchor, yDocument, mapping, size) {
+    try {
+      const [savedEpoch, left, right] = JSON.parse(anchor)
+      if (savedEpoch !== epoch || !mapping) return null
+      const fragment = yDocument.getXmlFragment('content')
+      const convert = source => relativePositionToAbsolutePosition(yDocument, fragment, Y.decodeRelativePosition(decode(source)), mapping)
+      const from = convert(left)
+      const to = convert(right)
+      return from != null && to != null && from < to && to <= size ? { from, to } : null
+    } catch { return null }
+  }
+
+  function resolveAnchor(anchor) {
+    const mapping = ySyncPluginKey.getState(editor.state)?.binding?.mapping
+    return anchorRange(anchor, doc, mapping, editor.state.doc.content.size)
+  }
+
+  function renderComments() {
+    if (closed) return
+    const threadsAt = new Map()
+    for (const comment of comments) {
+      if (comment.ReplyTo || !comment.Anchor || (comment.Resolved && comment.ID !== activeComment)) continue
+      const position = resolveAnchor(comment.Anchor)
+      if (!position) continue
+      const threads = threadsAt.get(position.to) ?? []
+      threads.push(comment)
+      threadsAt.set(position.to, threads)
+    }
+    const marks = Array.from(threadsAt, ([pos, threads]) => {
+      const selected = threads.find(comment => comment.ID === activeComment)
+      const comment = selected ?? threads[0]
+      const isActive = Boolean(selected)
+      return Decoration.widget(pos, () => {
+        const marker = iconButton('comment', '查看评论', () => onComment?.(comment.ID), {
+          class: isActive ? 'comment-marker comment-marker-active' : 'comment-marker',
+          'data-comment-id': String(comment.ID), contenteditable: 'false',
+          title: threads.length === 1 ? '查看评论' : `查看 ${threads.length} 条评论`,
+        })
+        marker.addEventListener('mousedown', event => event.preventDefault())
+        return marker
+      }, { key: `comment-${comment.ID}-${isActive}-${threads.length}`, side: -1, stopEvent: () => true })
+    })
+    editor.view.dispatch(editor.state.tr.setMeta(commentKey, DecorationSet.create(editor.state.doc, marks)))
+  }
+  setTimeout(() => {
+    if (closed) return
+    renderComments()
+    sync()
+  }, 0)
+
+  function sourceState() {
+    if (closed || editor.isDestroyed) return null
+    return {
+      revision, epoch, writable: page.writable, pending: dirty, document: editor.state.doc,
+      localDraft: page.writable && hasLocalDraft(),
+    }
+  }
+
+  async function saveSource(nextDocument, expected, isActive) {
+    if (running) await running
+    const current = sourceState()
+    if (!isActive() || !current?.writable || current.pending || current.localDraft || sourceSave ||
+        current.revision !== expected.revision || current.epoch !== expected.epoch ||
+        !current.document.eq(expected.document)) {
+      throw new Error('页面已更新或无法编辑，请重新加载源码。')
+    }
+    sourceSave = true
+    const candidate = new Y.Doc()
+    try {
+      Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc))
+      const fragment = candidate.getXmlFragment('content')
+      prosemirrorToYXmlFragment(nextDocument, fragment)
+      const latestComments = await api(`${path}/comments`)
+      const anchored = latestComments.filter(comment => {
+        try {
+          const anchor = JSON.parse(comment.Anchor)
+          return Array.isArray(anchor) && anchor[0] === expected.epoch
+        } catch { return false }
+      })
+      const preservedAnchors = {}
+      if (anchored.length) {
+        const next = initProseMirrorDoc(fragment, nextDocument.type.schema)
+        for (const comment of anchored) {
+          const before = resolveAnchor(comment.Anchor)
+          const after = anchorRange(comment.Anchor, candidate, next.mapping, next.doc.content.size)
+          if (Boolean(before) !== Boolean(after) || (before && after &&
+              current.document.textBetween(before.from, before.to, ' ') !== next.doc.textBetween(after.from, after.to, ' '))) {
+            throw new Error('这次源码修改涉及评论选区，请在正文编辑模式修改这段文字。')
+          }
+          preservedAnchors[comment.ID] = comment.Anchor
+        }
+      }
+      const state = Y.encodeStateAsUpdate(candidate)
+      const saved = await api(path, { method: 'PUT', body: {
+        revision: expected.revision, epoch: expected.epoch, title: page.title, source: true,
+        html: documentHTML(nextDocument), body: nextDocument.textBetween(0, nextDocument.content.size, '\n'),
+        state: encode(state), preservedAnchors,
+      } })
+      if (!closed) {
+        // A source replacement has its own epoch. Only its author adopts it in place.
+        comments = latestComments.map(comment => preservedAnchors[comment.ID] ?
+          { ...comment, Anchor: JSON.stringify([saved.epoch, ...JSON.parse(comment.Anchor).slice(1)]) } : comment)
+        onSourceComments?.(comments)
+        epoch = saved.epoch
+        merge(saved)
+        status(editable() ? '已保存' : '只读')
+      }
+    } catch (error) {
+      if (error.status === 409 && error.value?.id && !closed) {
+        merge(error.value)
+        throw new Error('页面已在其他会话中更新，源码草稿仍保留。')
+      }
+      throw error
+    } finally {
+      candidate.destroy()
+      sourceSave = false
+    }
+  }
+
+  return {
+    editor, sync, sourceState, saveSource,
+    selectedRange, commentSelection,
+    setComments(items) {
+      comments = items
+      renderComments()
+    },
+    selectAnchor(anchor, commentID) {
+      const position = resolveAnchor(anchor)
+      if (!position) return false
+      activeComment = commentID
+      renderComments()
+      requestAnimationFrame(() => {
+        if (editor.isDestroyed) return
+        const { node } = editor.view.domAtPos(Math.min(position.from, editor.state.doc.content.size))
+        const target = node instanceof Element ? node : node.parentElement
+        target?.scrollIntoView({ block: 'center' })
+      })
+      return true
+    },
+    close() {
+      keepDraft()
+      closed = true
+      clearTimeout(bumpTimer)
+      clearTimeout(reconnect)
+      socket?.close()
+      clearInterval(timer)
+      clearInterval(presence)
+      clearTimeout(cursorTimer)
+      title.removeEventListener('input', changeTitle)
+      editor.destroy()
+      doc.destroy()
+    },
+  }
+}
+
+function blockView(kind, source, pageID) {
+  const box = element('div', { class: `wiki-block block-${kind}`, 'data-kind': kind, 'data-source': source })
+  if (kind === 'drawio' || kind === 'excalidraw') {
+    const { preview } = drawingSource(source)
+    box.append(preview ? element('img', { src: contentURL(preview), alt: kind, loading: 'lazy' }) : element('p', {}, kind))
+    return box
+  }
+  if (kind === 'sync-source') {
+    try {
+      const value = JSON.parse(source)
+      box.append(element('p', {}, value.text))
+      if (pageID) box.append(button('复制同步引用', async () => {
+        await navigator.clipboard.writeText(`${pageID}/${value.id}`)
+        notice('同步引用已复制')
+      }))
+    } catch { box.append('同步块格式无效') }
+    return box
+  }
+  if (kind === 'sync') {
+    const target = element('p', {}, '正在读取同步块…')
+    box.append(target)
+    if (/^\d+\/[0-9a-f-]{36}$/i.test(source)) {
+      const refresh = () => api(`/api/blocks/${source}`).then(result => {
+        target.textContent = result.text
+        target.title = result.title
+      }).catch(() => { target.textContent = '源内容不可访问' })
+      refresh()
+      const poll = () => {
+        if (box.isConnected) refresh().finally(() => setTimeout(poll, 3000))
+      }
+      setTimeout(poll, 3000)
+      box.append(button('刷新', refresh))
+    } else target.textContent = '同步引用格式无效'
+    return box
+  }
+  if (kind === 'embed') {
+    let url
+    try { url = new URL(source) } catch { /* invalid source */ }
+    if (url?.protocol === 'https:' && ['www.figma.com', 'www.loom.com', 'airtable.com', 'docs.google.com', 'www.youtube-nocookie.com', 'embed.diagrams.net', 'excalidraw.com'].includes(url.hostname)) {
+      box.append(element('iframe', { src: url.href, title: '嵌入内容', loading: 'lazy', sandbox: 'allow-scripts allow-same-origin allow-popups', referrerpolicy: 'no-referrer' }))
+      return box
+    }
+  }
+  if (kind === 'mermaid') {
+    const target = element('pre', {}, source)
+    box.append(target)
+    import('mermaid').then(async ({ default: mermaid }) => {
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true })
+      const { svg } = await mermaid.render(`mermaid-${crypto.randomUUID()}`, source)
+      target.replaceWith(element('img', { alt: 'Mermaid 图表', src: `data:image/svg+xml,${encodeURIComponent(svg)}` }))
+    }).catch(() => { target.title = 'Mermaid 语法无效' })
+    return box
+  }
+  if (kind === 'math') {
+    const target = element('span', {}, source)
+    box.append(target)
+    import('katex').then(({ default: katex }) => katex.render(source, target, { throwOnError: false, displayMode: true, trust: false }))
+    return box
+  }
+  if (kind === 'fold') {
+    const [label, ...lines] = source.split('\n')
+    box.append(element('details', {}, element('summary', {}, label), element('p', {}, lines.join('\n'))))
+    return box
+  }
+  box.append(element('p', {}, source))
+  return box
+}
+
+export function renderBlocks(root) {
+  highlightCode(root)
+  for (const node of root.querySelectorAll('div[data-kind][data-source]')) node.replaceWith(blockView(node.dataset.kind, node.dataset.source))
+}
+
+export function editBlock(editor, position, initial = { kind: 'note', source: '' }) {
+  const kind = select('kind', [
+    ['note', '提示块'], ['fold', '折叠块'], ['math', '公式'], ['mermaid', 'Mermaid'],
+    ['embed', '外部嵌入'], ['sync-source', '创建同步块'], ['sync', '引用同步块'],
+  ])
+  kind.value = initial.kind
+  let original
+  if (initial.kind === 'sync-source') {
+    try { original = JSON.parse(initial.source) } catch { /* creating a replacement */ }
+  }
+  const source = element('textarea', { name: 'source', rows: 7, required: true, placeholder: '输入内容或粘贴同步引用' }, original?.text ?? initial.source)
+  const content = form(values => {
+    if (values.kind === 'sync-source') values.source = JSON.stringify({ id: original?.id ?? crypto.randomUUID(), text: values.source })
+    const node = { type: 'wikiBlock', attrs: values }
+    if (position == null) editor.chain().focus().insertContent(node).run()
+    else editor.chain().focus().insertContentAt({ from: position, to: position + 1 }, node).run()
+    modal.close()
+  }, [field('类型', kind), field('内容', source)], '保存内容块')
+  const modal = dialog('内容块', content)
+}
+
+function openDrawing(editor, page, kind, initial, position) {
+  const open = kind === 'drawio' ? drawio : excalidraw
+  return open(page, initial, source => {
+    const node = { type: 'wikiBlock', attrs: { kind, source } }
+    const at = position?.()
+    if (typeof at === 'number') editor.chain().focus().insertContentAt({ from: at, to: at + 1 }, node).run()
+    else if (!position) editor.chain().focus().insertContent(node).run()
+  })
+}
+
+function insertFootnote(editor) {
+  const modal = dialog('插入脚注', form(({ text }) => {
+    editor.chain().focus().insertContent({ type: 'footnote', attrs: { text } }).run()
+    modal.close()
+  }, [field('脚注内容', element('textarea', { name: 'text', required: true }))], '插入'))
+}
+
+async function insertMention(editor) {
+  const members = await api('/api/members')
+  const modal = dialog('提及成员', element('div', { class: 'menu' }, members.map(member => button(member.name, () => {
+    editor.chain().focus().insertContent([{ type: 'mention', attrs: { id: member.id, label: member.name } }, { type: 'text', text: ' ' }]).run()
+    modal.close()
+  }))))
+}
+
+function openInsertMenu(editor, pageID) {
+  const commands = [
+    ['正文', () => editor.chain().focus().setParagraph().run()],
+    ['一级标题', () => editor.chain().focus().toggleHeading({ level: 1 }).run()],
+    ['二级标题', () => editor.chain().focus().toggleHeading({ level: 2 }).run()],
+    ['三级标题', () => editor.chain().focus().toggleHeading({ level: 3 }).run()],
+    ['编号列表', () => editor.chain().focus().toggleOrderedList().run()],
+    ['引用', () => editor.chain().focus().toggleBlockquote().run()],
+    ['分隔线', () => editor.chain().focus().setHorizontalRule().run()],
+    ['项目列表', () => editor.chain().focus().toggleBulletList().run()],
+    ['任务列表', () => editor.chain().focus().toggleTaskList().run()],
+    ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
+    ['代码块', () => codeMenu(editor)],
+    ['内容块', () => editBlock(editor)],
+    ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
+    ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
+    ['提及成员', () => insertMention(editor)],
+    ['引用页面', () => insertPageLink(editor)],
+    ['插入 / 字符', () => editor.chain().focus().insertContent('/').run()],
+  ]
+  const query = input('command', { type: 'search', placeholder: '搜索命令', 'aria-label': '搜索插入命令' })
+  const results = element('div', { class: 'menu' })
+  const caret = editor.view.coordsAtPos(editor.state.selection.from)
+  const menu = element('div', { class: 'insert-menu', role: 'dialog', 'aria-label': '插入内容' }, query, results)
+  let active = 0
+  function update(selection = 0) {
+    const term = query.value.trim()
+    const matches = commands.filter(([label]) => label.includes(term))
+    matches.sort(([a], [b]) => Number(b === term) - Number(a === term))
+    active = Math.max(0, Math.min(selection, matches.length - 1))
+    results.replaceChildren(...matches.map(([label, command], index) => button(label, () => {
+      close()
+      editor.view.focus()
+      return command()
+    }, { class: index === active ? 'command-active' : '' })))
+    decorateMenu(results.querySelectorAll('button'))
+    if (!matches.length) results.textContent = '没有匹配的命令'
+  }
+  query.addEventListener('input', () => update())
+  query.addEventListener('keydown', event => {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      update(active + (event.key === 'ArrowDown' ? 1 : -1))
+      results.children[active]?.scrollIntoView({ block: 'nearest' })
+    } else if (event.key === 'Enter') {
+      event.preventDefault()
+      results.children[active]?.click()
+    }
+  })
+  update()
+  const close = openFloatingPanel(menu, caret, { onEscape: () => editor.commands.focus() })
+  query.focus({ preventScroll: true })
+}
+
+async function insertPageLink(editor) {
+  const results = element('div', { class: 'menu' })
+  const modal = dialog('引用页面', [form(({ q }) => load(q), [field('页面名称', input('q'))], '搜索'), results])
+  async function load(query) {
+    const pages = await api(`/api/search?${new URLSearchParams({ q: query })}`)
+    results.replaceChildren(...pages.map(page => button(page.title, () => {
+      editor.chain().focus().insertContent({ type: 'text', text: page.title, marks: [{ type: 'link', attrs: { href: `/?page=${page.id}` } }] }).run()
+      modal.close()
+    })))
+  }
+  await load('')
+}
+
+function tableMenu(editor, trigger) {
+  const groups = [
+    ['行', [
+      ['在上方插入行', 'addRowBefore'],
+      ['在下方插入行', 'addRowAfter'],
+      ['删除整行', 'deleteRow'],
+    ]],
+    ['列', [
+      ['在左侧插入列', 'addColumnBefore'],
+      ['在右侧插入列', 'addColumnAfter'],
+      ['删除整列', 'deleteColumn'],
+    ]],
+    ['单元格和表格', [
+      ['合并所选单元格', 'mergeCells'],
+      ['拆分单元格', 'splitCell'],
+      ['切换表头行', 'toggleHeaderRow'],
+      ['切换表头列', 'toggleHeaderColumn'],
+      ['删除表格', 'deleteTable'],
+    ]],
+  ]
+  const sections = groups.map(([label, commands]) => element('section', { class: 'menu', 'aria-label': label },
+    element('h3', {}, label), commands.map(([name, command]) => button(name, () => {
+      if (!editor.chain().focus()[command]().run()) notice('请重新选择要操作的单元格')
+    }, { disabled: !editor.can()[command]() }))))
+  popoverMenu(trigger, '表格操作', element('div', { class: 'table-actions' }, sections))
+}
+
+function codeMenu(editor) {
+  const language = select('language', codeLanguages)
+  language.value = editor.getAttributes('codeBlock').language || 'plaintext'
+  const panel = dialog('代码语言', form(values => {
+    const chain = editor.chain().focus()
+    if (editor.isActive('codeBlock')) chain.updateAttributes('codeBlock', { language: values.language || null }).run()
+    else chain.setCodeBlock({ language: values.language || null }).run()
+    panel.close()
+  }, [field('语言', language)], editor.isActive('codeBlock') ? '应用' : '插入代码块'))
+}
+
+function insertLink(editor) {
+  const modal = dialog('插入链接', form(values => {
+    const parsed = new URL(values.url, document.baseURI)
+    const url = parsed.origin === location.origin ? documentPath(parsed.pathname) + parsed.search + parsed.hash : values.url
+    if (!/^(https?:\/\/|mailto:|\/[^/])/i.test(url)) throw new Error('请输入有效的链接')
+    if (editor.state.selection.empty) {
+      editor.chain().focus().insertContent({ type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] }).run()
+    } else editor.chain().focus().setLink({ href: url }).run()
+    modal.close()
+  }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
+}
+
+async function uploadAttachment(editor, pageID, file) {
+  const body = new FormData()
+  body.append('file', file)
+  const result = await api(`/api/pages/${pageID}/files`, { method: 'POST', body })
+  if (editor.isDestroyed || !editor.isEditable) return
+  const chain = editor.chain().focus()
+  if (/^image\/(png|jpeg|gif|webp|avif)$/.test(result.mime)) chain.setImage({ src: result.url, alt: result.name }).run()
+  else chain.insertContent({ type: 'text', text: result.name, marks: [{ type: 'link', attrs: { href: result.url } }] }).run()
+}
+
+export function editorToolbar(controller, pageID) {
+  const { editor } = controller
+  const upload = input('file', { type: 'file', hidden: true })
+  upload.addEventListener('change', () => {
+    const file = upload.files[0]
+    if (file) uploadAttachment(editor, pageID, file).catch(error => notice(error.message)).finally(() => { upload.value = '' })
+  })
+  const insert = button('＋', () => {
+    const actions = [
+      ['列表', () => editor.chain().focus().toggleBulletList().run()],
+      ['待办', () => editor.chain().focus().toggleTaskList().run()],
+      ['引用', () => editor.chain().focus().toggleBlockquote().run()],
+      ['代码', () => codeMenu(editor)],
+      ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
+      ['链接', () => insertLink(editor)],
+      ['引用页面', () => insertPageLink(editor)],
+      ['脚注', () => insertFootnote(editor)],
+      ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
+      ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
+      ['@成员', () => insertMention(editor)],
+      ['附件', () => upload.click()],
+    ]
+    popoverMenu(insert, '插入与排版', actions.map(([label, action]) => button(label, action)), 'end')
+  }, { class: 'editor-insert', 'aria-label': '插入与排版', 'aria-haspopup': 'menu', title: '插入与排版' })
+  const tableActions = iconButton('table', '表格操作', () => tableMenu(editor, tableActions), {
+    class: 'editor-context icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true,
+  })
+  const position = () => {
+    tableActions.hidden = true
+    insert.disabled = !editor.isEditable
+    if (!editor.isEditable || !editor.isActive('table')) return
+    const { selection } = editor.state
+    const { node } = editor.view.domAtPos(selection.from)
+    const cell = selection.$anchorCell && editor.view.nodeDOM(selection.$anchorCell.pos)
+    const target = cell || (node instanceof Element ? node : node.parentElement)
+    const block = target?.closest('td, th')
+    if (!block) return
+    const rect = block.getBoundingClientRect()
+    if (rect.bottom < 42 || rect.top >= innerHeight - 42) return
+    const table = block.closest('table').getBoundingClientRect()
+    const side = table.right + 43 <= innerWidth ? table.right + 5 : table.left - 35
+    const fitsBesideTable = side >= 8
+    tableActions.style.top = fitsBesideTable ? `${Math.max(8, rect.top + 4)}px` : ''
+    tableActions.style.left = fitsBesideTable ? `${side}px` : ''
+    tableActions.classList.toggle('editor-context-docked', !fitsBesideTable)
+    tableActions.hidden = false
+  }
+  editor.on('transaction', position)
+  const observer = new ResizeObserver(position)
+  observer.observe(editor.view.dom)
+  window.addEventListener('scroll', position, true)
+  window.addEventListener('resize', position)
+  editor.on('destroy', () => {
+    observer.disconnect()
+    window.removeEventListener('scroll', position, true)
+    window.removeEventListener('resize', position)
+  })
+  requestAnimationFrame(() => { if (!editor.isDestroyed) position() })
+  return element('div', { class: 'editor-actions', role: 'toolbar', 'aria-label': '格式工具' }, insert, tableActions, upload)
+}

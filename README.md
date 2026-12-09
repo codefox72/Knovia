@@ -1,0 +1,41 @@
+# 文库
+
+面向个人和小团队的单机协作知识库。Go 提供服务和内嵌前端，SQLite 保存工作区、权限、页面关系、评论和索引。正文及版本存放在 `documents/`，每个版本提供 Markdown 正文与富文本协作状态。附件原文件集中存放在 `uploads/`。
+
+## 本地运行
+
+构建需要 Go 1.26.4 和 Node.js 22.12 或更新版本。运行产物只需要 Go 二进制和可写的数据目录。
+
+```sh
+make build
+./wiki -listen 127.0.0.1:8080 -data ./data
+```
+
+打开 [http://127.0.0.1:8080](http://127.0.0.1:8080)，首次访问创建管理员。工作区设置可以添加成员、创建用户组和管理空间权限。
+
+通过反向代理部署在 `/docmost/` 等子路径时，使用 `-base-path /docmost`，详见[反向代理配置](docs/04-deployment.md#反向代理的-url-前缀)。
+
+## Linux amd64 打包
+
+```sh
+./scripts/package-linux-amd64.sh
+```
+
+产物为 `release/team-wiki-md-linux-amd64.tar.gz`，包含内嵌前端的可执行文件、JSON 配置和 systemd unit。[部署步骤](docs/04-deployment.md#linux-amd64-发布包)
+
+## 验证
+
+```sh
+npm ci
+npx playwright install chromium
+make test
+```
+
+也可用 `WENKU_CHROME` 指向本机 Chromium 或 Chrome 可执行文件。测试会在临时目录启动服务。
+
+## 阶段文档
+
+- [设计](docs/01-design.md)
+- [实现](docs/02-implementation.md)
+- [测试](docs/03-testing.md)
+- [部署与维护](docs/04-deployment.md)

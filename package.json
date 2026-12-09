@@ -1,0 +1,47 @@
+{
+  "name": "wenku",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build": "vite build && node scripts/copy-fonts.mjs && node scripts/vendor-drawio.mjs"
+  },
+  "type": "module",
+  "dependencies": {
+    "@excalidraw/excalidraw": "0.18.1",
+    "@tiptap/core": "3.35.2",
+    "@tiptap/extension-code-block": "3.35.2",
+    "@tiptap/extension-code-block-lowlight": "3.35.2",
+    "@tiptap/extension-collaboration": "3.35.2",
+    "@tiptap/extension-image": "3.35.2",
+    "@tiptap/extension-link": "3.35.2",
+    "@tiptap/extension-table": "3.35.2",
+    "@tiptap/extension-task-item": "3.35.2",
+    "@tiptap/extension-task-list": "3.35.2",
+    "@tiptap/pm": "3.35.2",
+    "@tiptap/starter-kit": "3.35.2",
+    "@tiptap/y-tiptap": "3.3.2",
+    "dompurify": "3.5.1",
+    "highlight.js": "11.11.1",
+    "katex": "0.19.1",
+    "lowlight": "3.3.0",
+    "marked": "16.4.2",
+    "mermaid": "12.4.1",
+    "react": "18.3.1",
+    "react-dom": "18.3.1",
+    "vite": "8.4.2",
+    "yjs": "13.6.33"
+  },
+  "private": true,
+  "devDependencies": {
+    "playwright": "1.65.2"
+  },
+  "overrides": {
+    "@excalidraw/excalidraw": {
+      "nanoid": "3.3.20"
+    },
+    "@excalidraw/mermaid-to-excalidraw": {
+      "nanoid": "5.1.16",
+      "@mermaid-js/parser": "1.2.1"
+    },
+    "katex": "$katex"
+  }
+}

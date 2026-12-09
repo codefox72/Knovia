@@ -1,0 +1,99 @@
+package wiki
+
+import (
+	"archive/zip"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+)
+
+// Backup archives a stopped instance. The caller must ensure no other process
+// is modifying the data directory until the archive has been published.
+func (s *Server) Backup(destination string) error {
+	parent, err := filepath.EvalSymlinks(filepath.Dir(destination))
+	if err != nil {
+		return err
+	}
+	parent, err = filepath.Abs(parent)
+	if err != nil {
+		return err
+	}
+	for _, source := range []string{s.documents, s.uploads} {
+		root, err := filepath.EvalSymlinks(source)
+		if err != nil {
+			return err
+		}
+		root, err = filepath.Abs(root)
+		if err != nil {
+			return err
+		}
+		if parent == root || strings.HasPrefix(parent, root+string(filepath.Separator)) {
+			return fmt.Errorf("backup destination must be outside %q", source)
+		}
+	}
+	destination = filepath.Join(parent, filepath.Base(destination))
+	dir, err := os.MkdirTemp("", "wenku-backup-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	snapshot := filepath.Join(dir, "wiki.db")
+	if _, err = s.db.Exec("VACUUM INTO ?", snapshot); err != nil {
+		return err
+	}
+	output, err := os.CreateTemp(filepath.Dir(destination), ".wenku-backup-*.zip")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(output.Name())
+	defer output.Close()
+	archive := zip.NewWriter(output)
+	if err = addArchiveFile(archive, "data/wiki.db", snapshot); err != nil {
+		return err
+	}
+	for _, source := range []string{s.documents, s.uploads} {
+		err = filepath.WalkDir(source, func(filename string, entry os.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if entry.IsDir() {
+				if strings.HasPrefix(entry.Name(), ".pending-") {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !entry.Type().IsRegular() {
+				return fmt.Errorf("unexpected file in data directory: %q", filename)
+			}
+			relative, err := filepath.Rel(filepath.Dir(source), filename)
+			if err != nil {
+				return err
+			}
+			return addArchiveFile(archive, "data/"+filepath.ToSlash(relative), filename)
+		})
+		if err != nil {
+			return err
+		}
+	}
+	pages, err := s.list(s.db, "SELECT "+pageFields+" FROM pages WHERE deleted=0 ORDER BY id")
+	if err != nil {
+		return err
+	}
+	if err = s.writeReadingArchive(archive, "reading/", pages, true, true, User{Admin: true}); err != nil {
+		return err
+	}
+	if err = archive.Close(); err != nil {
+		return err
+	}
+	if err = output.Sync(); err != nil {
+		return err
+	}
+	if err = output.Close(); err != nil {
+		return err
+	}
+	if err = os.Link(output.Name(), destination); err != nil {
+		return err
+	}
+	return syncDirectory(filepath.Dir(destination))
+}

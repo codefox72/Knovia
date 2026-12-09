@@ -1,0 +1,855 @@
+package wiki
+
+import (
+	"archive/zip"
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+
+	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/strikethrough"
+	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/table"
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	"golang.org/x/net/html"
+)
+
+const maxFile = 20 << 20
+
+func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
+	p, err := s.live(s.db, u, pageID(r), true)
+	if err != nil {
+		return err
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFile+65536)
+	reader, err := r.MultipartReader()
+	if err != nil {
+		return problem{400, "请选择一个文件"}
+	}
+	part, err := reader.NextPart()
+	if err != nil || part.FileName() == "" {
+		return problem{400, "请选择一个文件"}
+	}
+	defer part.Close()
+	b, err := io.ReadAll(io.LimitReader(part, maxFile+1))
+	if err != nil || len(b) > maxFile {
+		return problem{400, "附件最大 20 MiB"}
+	}
+	id, err := token()
+	if err != nil {
+		return err
+	}
+	path := filepath.Join(s.uploads, id)
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	_, err = out.Write(b)
+	if err == nil {
+		err = out.Sync()
+	}
+	closeErr := out.Close()
+	if err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = s.live(tx, u, p.ID, true); err != nil {
+		os.Remove(path)
+		return err
+	}
+	kind := http.DetectContentType(b)
+	if _, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", id, p.ID, part.FileName(), kind); err != nil {
+		os.Remove(path)
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		os.Remove(path)
+		return err
+	}
+	write(w, 201, map[string]string{"id": id, "url": "/files/" + id, "name": part.FileName(), "mime": kind})
+	return nil
+}
+func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
+	file := attachment{id: id}
+	var page int64
+	err := s.db.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
+	if errors.Is(err, sql.ErrNoRows) {
+		var space int64
+		err = s.db.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
+		if errors.Is(err, sql.ErrNoRows) && u.Admin {
+			err = s.db.QueryRow("SELECT name,mime FROM detached_files WHERE id=?", id).Scan(&file.name, &file.mime)
+			return file, err
+		}
+		if err == nil && !can(s.db, u, space, false) {
+			err = sql.ErrNoRows
+		}
+		return file, err
+	}
+	if err != nil {
+		return file, err
+	}
+	if _, err = s.live(s.db, u, page, false); err != nil {
+		if ok, _ := visible(s.db, page); !ok {
+			return file, sql.ErrNoRows
+		}
+	}
+	return file, nil
+}
+
+func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error {
+	metadata, err := s.attachmentAccess(r.PathValue("id"), u)
+	if err != nil {
+		return err
+	}
+	id, name, kind := metadata.id, metadata.name, metadata.mime
+	file, err := os.Open(filepath.Join(s.uploads, id))
+	if os.IsNotExist(err) {
+		return sql.ErrNoRows
+	}
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return err
+	}
+	mode := "attachment"
+	if r.URL.Query().Get("download") != "1" {
+		switch kind {
+		case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
+			mode = "inline"
+		}
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	w.Header().Set("Content-Type", kind)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(mode, map[string]string{"filename": name}))
+	http.ServeContent(w, r, name, info.ModTime(), file)
+	return nil
+}
+func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) error {
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	p, err := s.live(s.db, u, pageID(r), false)
+	if err != nil {
+		return err
+	}
+	options := r.URL.Query()
+	markdown := options.Get("format") == "markdown"
+	if options.Get("zip") != "1" {
+		if err := s.loadPage(&p); err != nil {
+			return err
+		}
+		document := exportHTML(p.Title, p.HTML)
+		ext, kind := ".html", "text/html; charset=utf-8"
+		if markdown {
+			if options.Get("source") == "1" {
+				document, err = exportSourceMarkdown(p.HTML)
+			} else {
+				document, err = exportMarkdown(p.HTML)
+			}
+			if err != nil {
+				return err
+			}
+			ext, kind = ".md", "text/markdown; charset=utf-8"
+		}
+		w.Header().Set("Content-Type", kind)
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": p.Title + ext}))
+		_, err = io.WriteString(w, document)
+		return err
+	}
+	var pages []Page
+	if options.Get("children") == "0" {
+		if err := s.loadPage(&p); err != nil {
+			return err
+		}
+		pages = []Page{p}
+	} else {
+		pages, err = s.list(s.db, subtree+"SELECT "+pageFields+" FROM pages WHERE deleted=0 AND id IN (SELECT id FROM tree)", p.ID)
+		if err != nil {
+			return err
+		}
+	}
+	return s.exportArchive(w, p.Title, permittedPages(s.db, u, pages), markdown, options.Get("attachments") != "0", u)
+}
+
+func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	id := pageID(r)
+	if !canEnterSpace(s.db, u, id) {
+		return sql.ErrNoRows
+	}
+	var name string
+	if err := s.db.QueryRow("SELECT name FROM spaces WHERE id=?", id).Scan(&name); err != nil {
+		return err
+	}
+	pages, err := s.list(s.db, "SELECT "+pageFields+" FROM pages WHERE deleted=0 AND space_id=?", id)
+	if err != nil {
+		return err
+	}
+	return s.exportArchive(w, name, permittedPages(s.db, u, pages), r.URL.Query().Get("format") == "markdown", true, u)
+}
+
+func exportHTML(title, document string) string {
+	return fmt.Sprintf("<!doctype html><html><head><meta charset=utf-8><title>%s</title></head><body>%s</body></html>", escape(title), document)
+}
+
+func exportMarkdown(source string) (string, error) {
+	return markdownConverter().ConvertString(source)
+}
+
+func markdownConverter() *converter.Converter {
+	return converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin(), table.NewTablePlugin(), strikethrough.NewStrikethroughPlugin()))
+}
+
+func exportSourceMarkdown(source string) (string, error) {
+	conv := markdownConverter()
+	conv.Register.PreRenderer(func(_ converter.Context, doc *html.Node) {
+		for node := range doc.Descendants() {
+			if node.Type != html.ElementNode || node.Data != "pre" {
+				continue
+			}
+			content := node
+			if node.LastChild != nil && node.LastChild.Data == "code" {
+				content = node.LastChild
+			}
+			// The converter removes the newline it expects before the closing tag.
+			content.AppendChild(&html.Node{Type: html.TextNode, Data: "\n"})
+		}
+	}, converter.PriorityEarly)
+	conv.Register.RendererFor("p", converter.TagTypeBlock, renderSourceTask, converter.PriorityEarly)
+	return conv.ConvertString(source)
+}
+
+func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html.Node) converter.RenderStatus {
+	item := paragraph.Parent
+	if item != nil && item.Data == "div" {
+		item = item.Parent
+	}
+	if item == nil || item.Data != "li" {
+		return converter.RenderTryNext
+	}
+	for previous := paragraph.PrevSibling; previous != nil; previous = previous.PrevSibling {
+		if previous.Type == html.ElementNode {
+			return converter.RenderTryNext
+		}
+	}
+	var task, checked bool
+	for _, attr := range item.Attr {
+		task = task || (attr.Key == "data-type" && attr.Val == "taskItem")
+		checked = checked || (attr.Key == "data-checked" && attr.Val == "true")
+	}
+	if !task {
+		return converter.RenderTryNext
+	}
+	if checked {
+		w.WriteString("\n\n[x] ")
+	} else {
+		w.WriteString("\n\n[ ] ")
+	}
+	ctx.RenderChildNodes(ctx, w, paragraph)
+	w.WriteString("\n\n")
+	return converter.RenderSuccess
+}
+
+func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page, markdown, includeAttachments bool, u User) error {
+	file, err := os.CreateTemp("", "wenku-export-*.zip")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	defer file.Close()
+	archive := zip.NewWriter(file)
+	if err = s.writeReadingArchive(archive, "", pages, markdown, includeAttachments, u); err != nil {
+		return err
+	}
+	if err = archive.Close(); err != nil {
+		return err
+	}
+	if _, err = file.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
+	_, err = io.Copy(w, file)
+	return err
+}
+
+func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User) error {
+	byID := make(map[int64]Page, len(pages))
+	attachmentNames := map[string]string{}
+	var allFiles []attachment
+	for _, page := range pages {
+		byID[page.ID] = page
+		if !includeAttachments {
+			continue
+		}
+		files, err := attachments(s.db, page.ID)
+		if err != nil {
+			return err
+		}
+		for _, file := range files {
+			attachmentNames[file.id] = "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
+			allFiles = append(allFiles, file)
+		}
+	}
+	ext := ".html"
+	if markdown {
+		ext = ".md"
+	}
+	location := func(p Page) string {
+		result := fmt.Sprint(p.ID)
+		for p.Parent != 0 {
+			parent, ok := byID[p.Parent]
+			if !ok {
+				break
+			}
+			result = fmt.Sprintf("%d/%s", parent.ID, result)
+			p = parent
+		}
+		return "pages/" + result + ext
+	}
+	if root != "" && markdown {
+		index, err := archive.Create(root + "目录.md")
+		if err != nil {
+			return err
+		}
+		if _, err := io.WriteString(index, "# 文档目录\n\n"); err != nil {
+			return err
+		}
+		for _, page := range pages {
+			title := strings.Join(strings.Fields(page.Title), " ")
+			title = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(title)
+			if _, err := fmt.Fprintf(index, "- [%s](%s)\n", title, location(page)); err != nil {
+				return err
+			}
+		}
+	}
+	for _, item := range pages {
+		filename := location(item)
+		entry, err := archive.Create(root + filename)
+		if err != nil {
+			return err
+		}
+		prefix := strings.Repeat("../", strings.Count(filename, "/"))
+		rendered, err := rewriteReferences(item.HTML, func(ref string) (string, error) {
+			parsed, err := url.Parse(ref)
+			if err != nil || parsed.Host != "" || parsed.Scheme != "" || !strings.HasPrefix(parsed.Path, "/") {
+				return ref, nil
+			}
+			if id := attachmentReference(parsed); includeAttachments && id != "" {
+				name, ok := attachmentNames[id]
+				if !ok {
+					file, err := s.attachmentAccess(id, u)
+					if errors.Is(err, sql.ErrNoRows) {
+						attachmentNames[id] = ""
+						return ref, nil
+					}
+					if err != nil {
+						return "", err
+					}
+					name = "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
+					attachmentNames[id] = name
+					allFiles = append(allFiles, file)
+				}
+				if name != "" {
+					return prefix + name, nil
+				}
+			}
+			if target, ok := byID[parseID(parsed.Query().Get("page"))]; ok && strings.HasSuffix(parsed.Path, "/") {
+				return prefix + location(target) + preserveFragment(parsed), nil
+			}
+			return ref, nil
+		})
+		if err != nil {
+			return err
+		}
+		document := exportHTML(item.Title, rendered)
+		if markdown {
+			document, err = exportMarkdown(rendered)
+			if err != nil {
+				return err
+			}
+			document = "# " + strings.Join(strings.Fields(item.Title), " ") + "\n\n" + document
+		}
+		if _, err = io.WriteString(entry, document); err != nil {
+			return err
+		}
+	}
+	for _, file := range allFiles {
+		name := root + "files/" + file.id + "/" + safeFilename(file.name)
+		if err := addArchiveFile(archive, name, filepath.Join(s.uploads, file.id)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func preserveFragment(u *url.URL) string {
+	if u.Fragment == "" {
+		return ""
+	}
+	return "#" + u.EscapedFragment()
+}
+
+func addArchiveFile(archive *zip.Writer, name, source string) error {
+	in, err := os.Open(source)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	entry, err := archive.Create(name)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(entry, in)
+	return err
+}
+
+func safeFilename(value string) string {
+	name := path.Base(strings.ReplaceAll(value, `\`, "/"))
+	if name == "" || name == "." || name == ".." || name == "/" {
+		return "attachment"
+	}
+	return name
+}
+
+func escape(value string) string { return html.EscapeString(value) }
+func plain(source string) string {
+	t := html.NewTokenizer(strings.NewReader(source))
+	var out strings.Builder
+	for {
+		switch t.Next() {
+		case html.ErrorToken:
+			return strings.TrimSpace(out.String())
+		case html.TextToken:
+			out.Write(t.Text())
+			out.WriteByte(' ')
+		}
+	}
+}
+
+type importEntry struct{ path, title, html string }
+
+func importDoc(filename string, b []byte) (importEntry, bool, error) {
+	ext := strings.ToLower(path.Ext(filename))
+	title := strings.TrimSuffix(path.Base(filename), ext)
+	switch ext {
+	case ".md", ".markdown":
+		var out bytes.Buffer
+		if err := goldmark.New(goldmark.WithExtensions(extension.GFM)).Convert(b, &out); err != nil {
+			return importEntry{}, false, err
+		}
+		return importEntry{filename, title, out.String()}, true, nil
+	case ".html", ".htm":
+		tokenizer := html.NewTokenizer(bytes.NewReader(b))
+		for tokenizer.Next() != html.ErrorToken {
+			t := tokenizer.Token()
+			if t.Type == html.StartTagToken && t.Data == "title" && tokenizer.Next() == html.TextToken {
+				if name := strings.TrimSpace(tokenizer.Token().Data); name != "" {
+					title = name
+				}
+				break
+			}
+		}
+		return importEntry{filename, title, string(b)}, true, nil
+	}
+	return importEntry{}, false, nil
+}
+
+func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) error {
+	space := parseID(r.URL.Query().Get("space"))
+	if !can(s.db, u, space, true) {
+		return sql.ErrNoRows
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxFile+65536)
+	multipart, err := r.MultipartReader()
+	if err != nil {
+		return problem{400, "请选择导入文件"}
+	}
+	entries := []importEntry{}
+	assets := map[string][]byte{}
+	total := 0
+	add := func(name string, data []byte) error {
+		total += len(data)
+		if total > 64<<20 {
+			return problem{400, "解压后的导入内容超过 64 MiB"}
+		}
+		entry, isDoc, err := importDoc(name, data)
+		if err != nil {
+			return err
+		}
+		if isDoc {
+			entries = append(entries, entry)
+		} else {
+			assets[name] = data
+		}
+		return nil
+	}
+	for {
+		part, err := multipart.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return problem{400, "无法读取导入文件"}
+		}
+		b, err := io.ReadAll(io.LimitReader(part, maxFile+1))
+		part.Close()
+		if err != nil || len(b) > maxFile {
+			return problem{400, "导入文件过大"}
+		}
+		name := part.FileName()
+		if !strings.EqualFold(path.Ext(name), ".zip") {
+			if err = add(name, b); err != nil {
+				return err
+			}
+			continue
+		}
+		archive, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
+		if err != nil || len(archive.File) > 1000 {
+			return problem{400, "ZIP 无效或文件过多"}
+		}
+		for _, item := range archive.File {
+			if item.FileInfo().IsDir() {
+				continue
+			}
+			if item.UncompressedSize64 > maxFile {
+				return problem{400, "ZIP 内文件过大"}
+			}
+			stream, err := item.Open()
+			if err != nil {
+				return err
+			}
+			content, err := io.ReadAll(io.LimitReader(stream, maxFile+1))
+			stream.Close()
+			if err != nil {
+				return err
+			}
+			if len(content) > maxFile {
+				return problem{400, "ZIP 内文件过大"}
+			}
+			if err = add(path.Clean(item.Name), content); err != nil {
+				return err
+			}
+		}
+	}
+	if len(entries) == 0 {
+		return problem{400, "没有可导入的 Markdown 或 HTML 文档"}
+	}
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !can(tx, u, space, true) {
+		return sql.ErrNoRows
+	}
+	byPath := map[string]int64{}
+	byStem := map[string]int64{}
+	for _, entry := range entries {
+		if byPath[entry.path] != 0 {
+			return problem{400, "导入包有同名页面"}
+		}
+		id, err := nextPageID(tx)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO pages(id,space_id,title,sort) VALUES(?,?,?,unixepoch())", id, space, entry.title); err != nil {
+			return err
+		}
+		byPath[entry.path] = id
+		byStem[strings.TrimSuffix(entry.path, path.Ext(entry.path))] = id
+	}
+	files := []string{}
+	committed := false
+	defer func() {
+		if !committed {
+			for _, id := range files {
+				_ = os.Remove(filepath.Join(s.uploads, id))
+			}
+		}
+	}()
+	for _, entry := range entries {
+		id := byPath[entry.path]
+		parent := byStem[path.Dir(entry.path)]
+		localFiles := map[string]string{}
+		rendered, err := rewriteReferences(entry.html, func(raw string) (string, error) {
+			u, err := url.Parse(raw)
+			if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") {
+				return raw, nil
+			}
+			key := path.Join(path.Dir(entry.path), u.Path)
+			if target := byPath[key]; target != 0 {
+				return fmt.Sprintf("/?page=%d", target), nil
+			}
+			b, ok := assets[key]
+			if !ok {
+				return raw, nil
+			}
+			if fileID := localFiles[key]; fileID != "" {
+				return "/files/" + fileID, nil
+			}
+			fileID, err := token()
+			if err != nil {
+				return "", err
+			}
+			if err = os.WriteFile(filepath.Join(s.uploads, fileID), b, 0600); err != nil {
+				return "", err
+			}
+			files = append(files, fileID)
+			if _, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", fileID, id, safeFilename(key), http.DetectContentType(b)); err != nil {
+				return "", err
+			}
+			localFiles[key] = fileID
+			return "/files/" + fileID, nil
+		})
+		if err != nil {
+			return err
+		}
+		rendered = s.clean.Sanitize(rendered)
+		if _, err = tx.Exec("UPDATE pages SET parent_id=nullif(?,0),body=? WHERE id=?", parent, plain(rendered), id); err != nil {
+			return err
+		}
+		if err = s.storePage(tx, id, entry.title, rendered, plain(rendered), ""); err != nil {
+			return err
+		}
+		if err = updateLinks(tx, id, rendered); err != nil {
+			return err
+		}
+		if err = s.recordHistoryEdit(tx, Page{ID: id}, u.ID); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	write(w, 201, map[string]int{"count": len(entries)})
+	return nil
+}
+
+func rewriteReferences(source string, replace func(string) (string, error)) (string, error) {
+	t := html.NewTokenizer(strings.NewReader(source))
+	var out strings.Builder
+	inHead := false
+	for {
+		switch t.Next() {
+		case html.ErrorToken:
+			if t.Err() == io.EOF {
+				return out.String(), nil
+			}
+			return "", t.Err()
+		case html.StartTagToken, html.SelfClosingTagToken, html.EndTagToken:
+			tag := t.Token()
+			if tag.Data == "head" {
+				inHead = tag.Type != html.EndTagToken
+				continue
+			}
+			if inHead {
+				continue
+			}
+			for i, attr := range tag.Attr {
+				if attr.Key == "src" || attr.Key == "href" {
+					value, err := replace(attr.Val)
+					if err != nil {
+						return "", err
+					}
+					tag.Attr[i].Val = value
+				}
+				if attr.Key == "data-source" && strings.HasPrefix(attr.Val, "{") {
+					var drawing map[string]string
+					if json.Unmarshal([]byte(attr.Val), &drawing) == nil && drawing["preview"] != "" && drawing["file"] != "" {
+						for _, key := range []string{"file", "preview"} {
+							value, err := replace(drawing[key])
+							if err != nil {
+								return "", err
+							}
+							drawing[key] = value
+						}
+						source, err := json.Marshal(drawing)
+						if err != nil {
+							return "", err
+						}
+						tag.Attr[i].Val = string(source)
+					}
+				}
+			}
+			out.WriteString(tag.String())
+		default:
+			if !inHead {
+				out.Write(t.Raw())
+			}
+		}
+	}
+}
+
+type attachment struct{ id, name, mime string }
+
+func attachments(q reader, id int64) ([]attachment, error) {
+	rows, err := q.Query("SELECT id,name,mime FROM files WHERE page_id=?", id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []attachment{}
+	for rows.Next() {
+		var file attachment
+		if err = rows.Scan(&file.id, &file.name, &file.mime); err != nil {
+			return nil, err
+		}
+		items = append(items, file)
+	}
+	return items, rows.Err()
+}
+
+func (s *Server) copyPage(w http.ResponseWriter, r *http.Request, u User) error {
+	var dest struct{ Space, Parent int64 }
+	if err := read(w, r, &dest); err != nil {
+		return err
+	}
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	root, err := s.live(tx, u, pageID(r), false)
+	if err != nil {
+		return err
+	}
+	if err := checkSubtreeRights(tx, u, root.ID, false); err != nil {
+		return err
+	}
+	restricted, err := subtreeRestricted(tx, root.ID)
+	if err != nil {
+		return err
+	}
+	if root.Restricted || restricted {
+		return problem{409, "受限页面或包含受限页面的目录不能复制"}
+	}
+	if dest.Parent == 0 && !can(tx, u, dest.Space, true) {
+		return sql.ErrNoRows
+	}
+	if dest.Parent != 0 {
+		p, err := s.live(tx, u, dest.Parent, true)
+		if err != nil {
+			return err
+		}
+		if p.Space != dest.Space {
+			return problem{400, "无效的目标空间"}
+		}
+	}
+	pages, err := s.list(tx, subtree+"SELECT "+pageFields+" FROM pages JOIN tree USING(id) WHERE deleted=0", root.ID)
+	if err != nil {
+		return err
+	}
+	children := map[int64][]Page{}
+	for _, page := range pages {
+		if page.ID != root.ID {
+			children[page.Parent] = append(children[page.Parent], page)
+		}
+	}
+	created := []string{}
+	committed := false
+	defer func() {
+		if !committed {
+			for _, id := range created {
+				_ = os.Remove(filepath.Join(s.uploads, id))
+			}
+		}
+	}()
+	copied := map[int64]int64{}
+	documents := map[int64]Page{}
+	var duplicate func(Page, int64) (int64, error)
+	duplicate = func(page Page, parent int64) (int64, error) {
+		title := page.Title
+		if page.ID == root.ID {
+			title += "（副本）"
+		}
+		id, err := nextPageID(tx)
+		if err != nil {
+			return 0, err
+		}
+		if _, err = tx.Exec("INSERT INTO pages(id,space_id,parent_id,title,tags,body,sort) VALUES(?,?,nullif(?,0),?,?,?,?)", id, dest.Space, parent, title, page.Tags, page.Body, page.Sort); err != nil {
+			return 0, err
+		}
+		copied[page.ID] = id
+		files, err := attachments(tx, page.ID)
+		if err != nil {
+			return 0, err
+		}
+		for _, file := range files {
+			to, err := token()
+			if err != nil {
+				return 0, err
+			}
+			if err = os.Link(filepath.Join(s.uploads, file.id), filepath.Join(s.uploads, to)); err != nil {
+				return 0, err
+			}
+			created = append(created, to)
+			if _, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", to, id, file.name, file.mime); err != nil {
+				return 0, err
+			}
+			page.HTML = strings.ReplaceAll(page.HTML, "/files/"+file.id, "/files/"+to)
+		}
+		page.Title = title
+		documents[id] = page
+		for _, child := range children[page.ID] {
+			if _, err = duplicate(child, id); err != nil {
+				return 0, err
+			}
+		}
+		return id, nil
+	}
+	id, err := duplicate(root, dest.Parent)
+	if err != nil {
+		return err
+	}
+	for pageID, page := range documents {
+		document := pageLink.ReplaceAllStringFunc(page.HTML, func(link string) string {
+			old := parseID(pageLink.FindStringSubmatch(link)[1])
+			if new := copied[old]; new != 0 {
+				return fmt.Sprintf(`href="/?page=%d"`, new)
+			}
+			return link
+		})
+		if err = s.storePage(tx, pageID, page.Title, document, page.Body, ""); err != nil {
+			return err
+		}
+		if err = updateLinks(tx, pageID, document); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	write(w, 201, map[string]int64{"id": id})
+	return nil
+}

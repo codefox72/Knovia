@@ -1,0 +1,19 @@
+[Unit]
+Description=Team Wiki Markdown document service
+After=network.target
+
+[Service]
+Type=simple
+User=team-wiki-md
+StateDirectory=team-wiki-md
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/team-wiki-md
+ExecStart=/usr/local/bin/team-wiki-md -config /etc/team-wiki-md.json
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

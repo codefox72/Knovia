@@ -1,0 +1,170 @@
+import { api, button, dialog, element as e, iconButton, input, select } from './dom.js'
+import { icon } from './icons.js'
+import './search.css'
+
+function highlight(text, pattern) {
+  if (!pattern) return text
+  return text.split(pattern).map((part, index) => index % 2 ? e('mark', {}, part) : part)
+}
+
+function excerpt(body, pattern) {
+  const text = (body || '').replace(/\s+/gu, ' ').trim()
+  const index = pattern ? text.search(pattern) : -1
+  const start = index > 32 ? Math.max(0, Array.from(text.slice(0, index)).length - 32) : 0
+  const characters = Array.from(text)
+  const end = start + 125
+  return `${start ? '…' : ''}${characters.slice(start, end).join('')}${end < characters.length ? '…' : ''}`
+}
+
+function resultPath(hit, pages, spaces) {
+  const labels = []
+  const seen = new Set([hit.id])
+  for (let id = hit.parent; id && !seen.has(id);) {
+    const parent = pages.get(id)
+    if (!parent || parent.space !== hit.space) break
+    seen.add(id)
+    labels.push(parent.title)
+    id = parent.parent
+  }
+  const space = spaces.get(hit.space)
+  if (space) labels.push(space)
+  return labels.reverse().join(' › ')
+}
+
+const filter = (label, control) => e('label', { class: 'document-search-filter' }, e('span', {}, label), control)
+
+export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage }) {
+  const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
+  const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
+  const term = input('q', {
+    type: 'search', value: query, 'aria-label': '搜索词', placeholder: '搜索标题或正文',
+    autocomplete: 'off', spellcheck: 'false', autofocus: true,
+  })
+  const clear = iconButton('close', '清空搜索词', () => {
+    term.value = ''
+    term.focus()
+    update(0)
+  }, { class: 'icon-button document-search-clear', hidden: !query })
+  const scope = select('space', [[0, '全部空间'], ...spaceNames])
+  scope.value = String(spaceNames.has(activeSpace) ? activeSpace : 0)
+  const tag = input('tag', { placeholder: '任意标签', autocomplete: 'off' })
+  const tools = e('div', { class: 'document-search-tools' },
+    e('div', { class: 'document-search-input' }, icon('search'), term, clear),
+    e('div', { class: 'document-search-filters' }, filter('空间', scope), filter('标签', tag)))
+  const description = e('span')
+  const status = e('span', { role: 'status' })
+  const statusBar = e('div', { class: 'document-search-summary' }, description, status)
+  const message = e('div', { class: 'document-search-message' })
+  const results = e('ul', { class: 'document-search-results', 'aria-label': '文档结果', role: 'list', hidden: true })
+  const viewport = e('div', { class: 'document-search-viewport' }, message, results)
+  const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
+    e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), '切换结果'),
+    e('span', {}, e('kbd', {}, 'Enter'), '打开文档'), e('span', {}, e('kbd', {}, 'Esc'), '关闭'))
+  const modal = dialog('搜索文档', [tools, statusBar, viewport, keyboard])
+  modal.classList.add('document-search-dialog')
+  let rows = []
+  let pending
+  let timer
+
+  function update(delay = 160) {
+    clearTimeout(timer)
+    pending?.abort()
+    if (results.contains(document.activeElement)) term.focus()
+    results.replaceChildren()
+    results.hidden = true
+    rows = []
+    clear.hidden = !term.value
+    viewport.scrollTop = 0
+    description.textContent = term.value.trim() || tag.value.trim() ? '搜索结果' : '最近更新'
+    status.textContent = '正在搜索…'
+    message.hidden = false
+    message.textContent = ''
+    if (delay) timer = setTimeout(find, delay)
+    else void find()
+  }
+
+  async function find() {
+    if (!modal.open) return
+    const request = new AbortController()
+    pending = request
+    const active = () => modal.open && pending === request && !request.signal.aborted
+    const values = new URLSearchParams({ q: term.value.trim(), space: scope.value, tag: tag.value.trim() })
+    let hits
+    try {
+      hits = await api(`/api/search?${values}`, { signal: request.signal })
+    } catch (error) {
+      if (!active()) return
+      status.textContent = '搜索失败'
+      message.replaceChildren(e('p', {}, error.message), button('重试', () => update(0)))
+      return
+    }
+    if (!active()) return
+
+    const keyword = values.get('q').replace(/\s+/gu, ' ')
+    const pattern = keyword ? new RegExp(`(${keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'iu') : null
+    const currentPages = new Map(knownPages)
+    for (const hit of hits) currentPages.set(hit.id, hit)
+    rows = hits.map(hit => {
+      const path = resultPath(hit, currentPages, spaceNames)
+      const pathID = path ? `document-search-path-${hit.id}` : null
+      const preview = excerpt(hit.body, pattern)
+      return button([
+        e('span', { class: 'document-search-page-icon' }, icon('file')),
+        e('span', { class: 'document-search-copy' },
+          e('strong', { class: 'document-search-title', title: hit.title }, highlight(hit.title, pattern)),
+          path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
+          preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
+        e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, '›'),
+      ], () => {
+        modal.close()
+        return openPage(hit.id)
+      }, { class: 'document-search-result', 'aria-label': hit.title, 'aria-describedby': pathID })
+    })
+    results.replaceChildren(...rows.map(row => e('li', {}, row)))
+    status.textContent = hits.length === 100 ? '显示前 100 项' : `${hits.length} 项`
+    results.hidden = !hits.length
+    message.hidden = Boolean(hits.length)
+    message.textContent = hits.length ? '' : '没有找到文档'
+  }
+
+  for (const control of [term, tag]) {
+    control.addEventListener('input', event => { if (!event.isComposing) update() })
+    control.addEventListener('compositionend', () => update())
+  }
+  scope.addEventListener('change', () => update(0))
+  tag.addEventListener('keydown', event => {
+    if (event.isComposing || event.key !== 'Enter') return
+    event.preventDefault()
+    update(0)
+  })
+  term.addEventListener('keydown', event => {
+    if (event.isComposing) return
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      if (rows.length) rows[0].click()
+      else update(0)
+    } else if (rows.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+      event.preventDefault()
+      rows[event.key === 'ArrowDown' ? 0 : rows.length - 1].focus()
+    }
+  })
+  results.addEventListener('keydown', event => {
+    const index = rows.indexOf(event.target)
+    if (index < 0 || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
+    event.preventDefault()
+    if (event.key === 'ArrowUp') (rows[index - 1] || term).focus()
+    else rows[index + 1]?.focus()
+  })
+  modal.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing) {
+      event.preventDefault()
+      modal.close()
+    }
+  })
+  modal.addEventListener('close', () => {
+    clearTimeout(timer)
+    pending?.abort()
+  })
+  update(0)
+  return modal
+}

@@ -10,11 +10,11 @@
 
 ```sh
 npm run build
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 ./scripts/build-wiki.sh -o release/team-wiki-md-page-permissions
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o release/docmost-import ./cmd/docmost-import
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 ./scripts/build-knovia.sh -o release/knovia-migration-preview
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o release/knovia-import-docmost ./cmd/knovia-import-docmost
 ```
 
-将两个二进制和 `scripts/export-docmost.sql` 复制到服务器上此前创建的私有备份目录。下列命令假定当前目录就是该目录，已有 `docmost.pgdump`、`storage.tar`、`docmost.tar` 和可选的目标备份 `team-wiki-md-before.tar`。如备份已生成校验文件，先运行 `sha256sum -c SHA256SUMS`。
+将两个二进制和 `scripts/export-docmost.sql` 复制到服务器上此前创建的私有备份目录。下列命令假定当前目录就是该目录，已有 `docmost.pgdump`、`storage.tar`、`docmost.tar` 和可选的目标备份 `knovia-before.tar`。示例中的目标备份将应用数据保存在归档的 `data/` 目录。若归档使用其他目录，`-base` 应指向实际包含数据库的目录。如备份已生成校验文件，先运行 `sha256sum -c SHA256SUMS`。
 
 ## 从备份转换
 
@@ -42,17 +42,17 @@ umask 077
 mkdir storage-copy docmost-copy target-copy
 tar -xf storage.tar -C storage-copy
 tar -xf docmost.tar -C docmost-copy
-tar -xf team-wiki-md-before.tar -C target-copy
+tar -xf knovia-before.tar -C target-copy
 
-./docmost-import -source source.jsonl \
+./knovia-import-docmost -source source.jsonl \
   -storage storage-copy -storage docmost-copy \
-  -base target-copy/team-wiki -output staged
+  -base target-copy/data -output staged
 ```
 
 没有目标备份且要生成全新实例时，省略目标备份解包和 `-base`。原备份和现有实例不会被写入。输出目录必须尚不存在。已有目标页面的备份暂不支持合并。若页面中使用源站绝对链接，可传入 `-source-host`，值使用页面 URL 中的主机名和可选端口。
 
 ## 验证与切换
 
-先运行 `./team-wiki-md-page-permissions -data "$PWD/staged" -listen 127.0.0.1:18080`，用 SSH 转发在本地访问。核对转换报告、账号原密码登录、普通用户对受限页面和附件的访问，以及页面、评论和历史数量。MFA 已启用或源备份含多个工作区时工具会停止，须先确定等价配置。已有公开链接在暂存库中关闭。报告列出原有页面锁、跳过的非页面附件和需要人工复核的富文本节点。页面、空间及附件显示效果应通过实际备份抽查。
+先运行 `./knovia-migration-preview -data "$PWD/staged" -listen 127.0.0.1:18080`，用 SSH 转发在本地访问。核对转换报告、账号原密码登录、普通用户对受限页面和附件的访问，以及页面、评论和历史数量。MFA 已启用或源备份含多个工作区时工具会停止，须先确定等价配置。已有公开链接在暂存库中关闭。报告列出原有页面锁、跳过的非页面附件和需要人工复核的富文本节点。页面、空间及附件显示效果应通过实际备份抽查。
 
 验收后停止目标进程，保留原数据目录及旧二进制作为回滚副本。把暂存目录放到目标配置的 `data` 路径，并确保目录由目标服务用户拥有，然后用支持页面权限的新二进制启动。回滚时用旧二进制和原数据目录成对恢复，避免旧服务忽略新权限。

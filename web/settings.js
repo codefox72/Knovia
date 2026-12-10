@@ -31,7 +31,7 @@ export function settingsShell(groups, active, visit, back) {
       e('h2', {}, group), entries.map(([key, label, glyph]) => button([icon(glyph), label],
         () => visit(key), { 'aria-current': key === active ? 'page' : null })))))
   const sidebar = e('aside', { class: 'settings-sidebar' },
-    button([icon('back'), '返回文库'], back, { class: 'settings-return has-icon' }),
+    button([icon('back'), '返回 Knovia'], back, { class: 'settings-return has-icon' }),
     e('p', { class: 'settings-name' }, '设置'), nav)
   const main = e('main', { class: 'settings-main', 'aria-label': '设置' })
   const currentGroup = groups.find(([, entries]) => entries.some(([key]) => key === active))

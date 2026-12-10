@@ -1,6 +1,0 @@
-{
-  "listen": "127.0.0.1:8080",
-  "data": "/var/lib/team-wiki-md",
-  "base_path": "",
-  "secure_cookie": false
-}

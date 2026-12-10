@@ -13,11 +13,11 @@ import (
 
 func TestVersionFlagPrintsBuildDate(t *testing.T) {
 	dir := t.TempDir()
-	binary := filepath.Join(dir, "wiki")
+	binary := filepath.Join(dir, "knovia")
 	const version = "25.02.03"
 	build := exec.Command("go", "build", "-ldflags=-X main.buildVersion="+version, "-o", binary, ".")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build wiki: %v\n%s", err, out)
+		t.Fatalf("build Knovia: %v\n%s", err, out)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -25,16 +25,16 @@ func TestVersionFlagPrintsBuildDate(t *testing.T) {
 	data := filepath.Join(dir, "data")
 	command := exec.CommandContext(ctx, binary, "-v", "-config", filepath.Join(dir, "missing.json"), "-data", data)
 	if out, err := command.CombinedOutput(); err != nil || string(out) != version+"\n" {
-		t.Fatalf("wiki -v = %q (%v), want %q", out, err, version+"\n")
+		t.Fatalf("knovia -v = %q (%v), want %q", out, err, version+"\n")
 	}
 	if _, err := os.Stat(data); !os.IsNotExist(err) {
-		t.Fatalf("wiki -v must leave the data directory unopened, stat error: %v", err)
+		t.Fatalf("knovia -v must leave the data directory unopened, stat error: %v", err)
 	}
 }
 
 func TestParseRuntimeOptionsLoadsConfig(t *testing.T) {
 	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true}`)
-	got, err := parseRuntimeOptions(flag.NewFlagSet("wenku", flag.ContinueOnError), []string{"-config", path, "-backup", "backup.zip"})
+	got, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), []string{"-config", path, "-backup", "backup.zip"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +47,7 @@ func TestParseRuntimeOptionsLoadsConfig(t *testing.T) {
 func TestParseRuntimeOptionsExplicitFlagsOverrideConfig(t *testing.T) {
 	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true}`)
 	args := []string{"-listen", "127.0.0.1:8080", "-data", "cli-data", "-base-path=", "-config", path, "-secure-cookie=false"}
-	got, err := parseRuntimeOptions(flag.NewFlagSet("wenku", flag.ContinueOnError), args)
+	got, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestParseRuntimeOptionsExplicitFlagsOverrideConfig(t *testing.T) {
 
 func TestParseRuntimeOptionsKeepsDefaultsForOmittedSettings(t *testing.T) {
 	path := writeRuntimeConfig(t, `{"base_path":"/docs"}`)
-	got, err := parseRuntimeOptions(flag.NewFlagSet("wenku", flag.ContinueOnError), []string{"-config", path})
+	got, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), []string{"-config", path})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestParseRuntimeOptionsKeepsDefaultsForOmittedSettings(t *testing.T) {
 
 func TestParseRuntimeOptionsKeepsLegacyFlags(t *testing.T) {
 	args := []string{"-listen", "localhost:8000", "-data", "pages", "-base-path", "/docs", "-secure-cookie", "-backup", "backup.zip"}
-	got, err := parseRuntimeOptions(flag.NewFlagSet("wenku", flag.ContinueOnError), args)
+	got, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), args)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestParseRuntimeOptionsRejectsInvalidConfig(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			path := writeRuntimeConfig(t, test.content)
-			_, err := parseRuntimeOptions(flag.NewFlagSet("wenku", flag.ContinueOnError), []string{"-config", path})
+			_, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), []string{"-config", path})
 			if err == nil || !strings.Contains(err.Error(), path) {
 				t.Fatalf("expected an error naming the config file, got %v", err)
 			}
@@ -102,7 +102,7 @@ func TestParseRuntimeOptionsRejectsInvalidConfig(t *testing.T) {
 
 func writeRuntimeConfig(t *testing.T, content string) string {
 	t.Helper()
-	path := filepath.Join(t.TempDir(), "wenku.json")
+	path := filepath.Join(t.TempDir(), "knovia.json")
 	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
 		t.Fatal(err)
 	}

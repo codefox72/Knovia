@@ -1,0 +1,350 @@
+package knovia
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"time"
+)
+
+const historyIdleMinutes = 5
+
+type historyConfig struct {
+	IntervalMinutes int `json:"intervalMinutes"`
+	IdleMinutes     int `json:"idleMinutes"`
+}
+
+func (s *Server) historySettings(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	settings := historyConfig{IdleMinutes: historyIdleMinutes}
+	if err := s.db.QueryRowContext(r.Context(), "SELECT interval_minutes FROM history_settings WHERE singleton=1").Scan(&settings.IntervalMinutes); err != nil {
+		return err
+	}
+	write(w, 200, settings)
+	return nil
+}
+
+func (s *Server) updateHistorySettings(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	var settings historyConfig
+	if err := read(w, r, &settings); err != nil {
+		return err
+	}
+	if settings.IntervalMinutes < 1 || settings.IntervalMinutes > 1440 {
+		return problem{400, "快照间隔须为 1 至 1440 分钟"}
+	}
+	if _, err := s.db.ExecContext(r.Context(), "UPDATE history_settings SET interval_minutes=? WHERE singleton=1", settings.IntervalMinutes); err != nil {
+		return err
+	}
+	s.wakeHistory()
+	settings.IdleMinutes = historyIdleMinutes
+	write(w, 200, settings)
+	return nil
+}
+
+type snapshotDocument struct {
+	title, version string
+}
+
+func newestSnapshot(q reader, page int64) (snapshotDocument, error) {
+	var snapshot snapshotDocument
+	err := q.QueryRow(`SELECT h.title,d.version FROM history h JOIN history_documents d ON d.history_id=h.id
+		WHERE h.page_id=? ORDER BY h.id DESC LIMIT 1`, page).Scan(&snapshot.title, &snapshot.version)
+	return snapshot, err
+}
+
+func (s *Server) sameSnapshot(p Page, snapshot snapshotDocument) (bool, error) {
+	if p.Title != snapshot.title {
+		return false, nil
+	}
+	if p.document == snapshot.version {
+		return true, nil
+	}
+	if err := s.loadPage(&p); err != nil {
+		return false, err
+	}
+	content, err := s.loadDocument(p.ID, snapshot.version)
+	if err != nil {
+		return false, err
+	}
+	return p.HTML == content.HTML && (p.HTML != "" || p.Body == content.Body), nil
+}
+
+// Keep the edits and the document pointer in the same transaction so a restart
+// can finish a pending snapshot with the same set of contributors.
+func (s *Server) recordHistoryEdit(tx *sql.Tx, previous Page, author int64) error {
+	var pending bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM history_pending WHERE page_id=?)", previous.ID).Scan(&pending); err != nil {
+		return err
+	}
+	firstVersion := false
+	if pending {
+		if _, err := tx.Exec("UPDATE history_pending SET author_id=?,last_edit=unixepoch() WHERE page_id=?", author, previous.ID); err != nil {
+			return err
+		}
+	} else {
+		latest, err := newestSnapshot(tx, previous.ID)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		firstVersion = errors.Is(err, sql.ErrNoRows)
+		complete := previous.Revision == 0
+		if !firstVersion {
+			complete, err = s.sameSnapshot(previous, latest)
+			if err != nil {
+				return err
+			}
+		}
+		if _, err = tx.Exec(`INSERT INTO history_pending(page_id,author_id,first_edit,last_edit,complete)
+			VALUES(?,?,unixepoch(),unixepoch(),?)`, previous.ID, author, complete); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("INSERT OR IGNORE INTO history_pending_editors VALUES(?,?)", previous.ID, author); err != nil {
+		return err
+	}
+	if firstVersion {
+		return captureHistory(tx, previous.ID, author)
+	}
+	return nil
+}
+
+func captureHistory(tx *sql.Tx, page, author int64) error {
+	res, err := tx.Exec(`INSERT INTO history(page_id,author_id,title,html,body,state,revision)
+		SELECT id,coalesce((SELECT author_id FROM history_pending WHERE page_id=pages.id),?),title,'','','',revision
+		FROM pages WHERE id=? AND NOT EXISTS(SELECT 1 FROM history WHERE page_id=pages.id AND revision=pages.revision)`, author, page)
+	if err != nil {
+		return err
+	}
+	count, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if count != 0 {
+		historyID, err := res.LastInsertId()
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO history_attribution SELECT ?,complete FROM history_pending WHERE page_id=?", historyID, page); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO history_editors SELECT ?,user_id FROM history_pending_editors WHERE page_id=?", historyID, page); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", page)
+	return err
+}
+
+const historyDeadline = `SELECT p.page_id,p.author_id,
+	min(p.last_edit+rules.idle_seconds, coalesce((SELECT created FROM history
+	 WHERE page_id=p.page_id AND created>p.first_edit-rules.idle_seconds ORDER BY id DESC LIMIT 1),p.first_edit)
+	 + settings.interval_minutes*60) AS due
+	FROM history_pending p CROSS JOIN history_settings settings CROSS JOIN (SELECT ? AS idle_seconds) rules`
+
+func (s *Server) wakeHistory() {
+	select {
+	case s.historyWake <- struct{}{}:
+	default:
+	}
+}
+
+func (s *Server) runHistory(ctx context.Context) {
+	defer close(s.historyDone)
+	for ctx.Err() == nil {
+		var due sql.NullInt64
+		err := s.db.QueryRowContext(ctx, "SELECT min(due) FROM ("+historyDeadline+")", historyIdleMinutes*60).Scan(&due)
+		if err == nil && due.Valid && due.Int64 <= time.Now().Unix() {
+			err = s.flushHistory(ctx, time.Now().Unix())
+			if err == nil {
+				continue
+			}
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		var timer *time.Timer
+		var deadline <-chan time.Time
+		if err != nil {
+			log.Printf("save pending page history: %v", err)
+			timer = time.NewTimer(10 * time.Second)
+		} else if due.Valid {
+			timer = time.NewTimer(time.Until(time.Unix(due.Int64, 0)))
+		}
+		if timer != nil {
+			deadline = timer.C
+		}
+		select {
+		case <-ctx.Done():
+		case <-s.historyWake:
+		case <-deadline:
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+	}
+}
+
+func (s *Server) flushHistory(ctx context.Context, now int64) error {
+	rows, err := s.db.QueryContext(ctx, "SELECT page_id FROM ("+historyDeadline+") WHERE due<=?", historyIdleMinutes*60, now)
+	if err != nil {
+		return err
+	}
+	var pages []int64
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		pages = append(pages, id)
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, page := range pages {
+		err = errors.Join(err, s.flushPageHistory(ctx, now, page))
+	}
+	return err
+}
+
+func (s *Server) flushPageHistory(ctx context.Context, now, id int64) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var author int64
+	err = tx.QueryRowContext(ctx, "SELECT author_id FROM ("+historyDeadline+") WHERE due<=? AND page_id=?", historyIdleMinutes*60, now, id).Scan(&author)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	p, err := scanPage(tx.QueryRow("SELECT "+pageFields+" FROM pages WHERE id=?", id))
+	if err != nil {
+		return err
+	}
+	snapshot, err := newestSnapshot(tx, id)
+	if err != nil {
+		return err
+	}
+	same, err := s.sameSnapshot(p, snapshot)
+	if err != nil {
+		return err
+	}
+	if same {
+		_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", id)
+	} else {
+		err = captureHistory(tx, id, author)
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+type historyEditor struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type Version struct {
+	ID, Revision, Created     int64
+	Author, Title, HTML, Body string
+	Editors                   []historyEditor
+	EditorsComplete           bool
+}
+
+func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	p, err := s.access(tx, u, pageID(r), false)
+	if err != nil {
+		return err
+	}
+	versions, err := s.historyVersions(tx, p.ID)
+	if err != nil {
+		return err
+	}
+	if r.URL.Query().Get("compare") != "1" {
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		write(w, 200, versions)
+		return nil
+	}
+	var editors []historyEditor
+	var complete bool
+	var data string
+	err = tx.QueryRow(`SELECT h.complete,(SELECT json_group_array(json_object('id',u.id,'name',u.name) ORDER BY u.id)
+		FROM history_pending_editors e JOIN users u ON u.id=e.user_id WHERE e.page_id=h.page_id)
+		FROM history_pending h WHERE h.page_id=?`, p.ID).Scan(&complete, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		editors = []historyEditor{}
+		snapshot, err := newestSnapshot(tx, p.ID)
+		if errors.Is(err, sql.ErrNoRows) {
+			complete = p.Revision == 0
+		} else if err != nil {
+			return err
+		} else if complete, err = s.sameSnapshot(p, snapshot); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if err = json.Unmarshal([]byte(data), &editors); err != nil {
+		return err
+	}
+	if err = s.loadPage(&p); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{
+		"versions": versions, "current": p, "currentEditors": editors, "currentEditorsComplete": complete,
+	})
+	return nil
+}
+
+func (s *Server) historyVersions(tx *sql.Tx, page int64) ([]Version, error) {
+	rows, err := tx.Query(`SELECT h.id,h.revision,h.created,u.name,h.title,d.version,coalesce(a.complete,0),
+		(SELECT json_group_array(json_object('id',m.id,'name',m.name) ORDER BY m.id)
+		 FROM history_editors e JOIN users m ON m.id=e.user_id WHERE e.history_id=h.id)
+		FROM history h JOIN users u ON u.id=h.author_id JOIN history_documents d ON d.history_id=h.id
+		LEFT JOIN history_attribution a ON a.history_id=h.id WHERE h.page_id=? ORDER BY h.id DESC LIMIT 100`, page)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	versions := []Version{}
+	for rows.Next() {
+		var v Version
+		var version, editors string
+		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.Title, &version, &v.EditorsComplete, &editors); err != nil {
+			return nil, err
+		}
+		if err = json.Unmarshal([]byte(editors), &v.Editors); err != nil {
+			return nil, err
+		}
+		content, err := s.loadDocument(page, version)
+		if err != nil {
+			return nil, err
+		}
+		v.HTML, v.Body = content.HTML, content.Body
+		versions = append(versions, v)
+	}
+	return versions, rows.Err()
+}

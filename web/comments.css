@@ -31,28 +31,6 @@
 .prose .comment-marker:hover, .prose .comment-marker-active { background: var(--accent); border-color: var(--tone); }
 .comment-thread-focused:focus { outline: none; }
 
-.comment-panel {
-  width: min(414px, 100vw);
-  background: var(--paper);
-}
-
-body:has(.comment-panel[open]) > .toast {
-  z-index: 6;
-}
-
-.comment-panel > header {
-  min-height: 60px;
-  padding: 12px 20px;
-  background: var(--layer);
-}
-
-.comment-panel > header > button {
-  font-size: 21px;
-  line-height: 1;
-  padding: 5px 8px;
-  color: var(--muted);
-}
-
 .comment-panel > .dialog-content {
   display: flex;
   padding: 0;
@@ -218,27 +196,7 @@ body:has(.comment-panel[open]) > .toast {
   font-size: 13px;
 }
 
-@media (max-width: 650px) {
-  .side-panel.comment-panel {
-    inset: auto 0 0;
-    width: 100%;
-    height: min(76dvh, 650px);
-    max-height: 76dvh;
-    border-radius: 12px 12px 0 0;
-  }
-
-  .comment-panel > header {
-    min-height: 48px;
-  }
-}
-
 @media (max-height: 460px) {
-  .side-panel.comment-panel {
-    inset-block-start: 0;
-    height: 100dvh;
-    max-height: 100dvh;
-  }
-
   .comment-panel > header {
     min-height: 42px;
     padding-block: 5px;

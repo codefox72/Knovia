@@ -35,7 +35,7 @@ export async function drawio(page, value, save) {
     if (event.origin !== origin || event.source !== frame.contentWindow) return
     let data
     try { data = JSON.parse(event.data) } catch { return }
-    if (data.event === 'init') send({ action: 'load', xml, title: '文库图表', autosave: 0 })
+    if (data.event === 'init') send({ action: 'load', xml, title: 'Knovia 图表', autosave: 0 })
     if (data.event === 'exit' && !pending) modal.close()
     if (data.event === 'save' && !pending) {
       pending = true

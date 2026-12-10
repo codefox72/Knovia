@@ -12,17 +12,22 @@ import { mountSource } from './source.js'
 import { showAdminSettings } from './admin-settings.js'
 import { settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
+import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
+import { isLocalDraftKey, migrateBrowserStorage } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
 
 const app = $('#app')
-const state = { user: null, canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
+migrateBrowserStorage(localStorage)
+const state = { user: null, canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
 const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
-let preferences = { theme: localStorage.getItem('wenku-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
-const brand = () => e('div', { class: 'brand' }, e('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '文'), e('strong', {}, '文库'))
+let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
+const brand = () => e('div', { class: 'brand' },
+  e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
+  e('strong', {}, 'Knovia'))
 const time = unix => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
 const pageAPI = (page, operation = '') => `/api/pages/${page.id}${operation}`
@@ -50,7 +55,7 @@ async function boot() {
     app.replaceChildren(e('main', { class: 'public-document' }, brand(), e('h1', {}, page.title), body,
       children.length ? e('section', { class: 'public-children' }, e('h2', {}, '子页面'),
         children.map(child => e('a', { href: appPath(`/share/${child.shareId}`) }, child.title))) : null))
-    document.title = `${page.title} · 文库`
+    document.title = `${page.title} · Knovia`
     return
   }
   const session = await api('/api/session')
@@ -75,9 +80,12 @@ async function boot() {
   state.trash = route.get('trash') === '1'
   await loadWorkspace(Number(route.get('page')), Number(route.get('space')))
   watchNotifications()
-  window.addEventListener('popstate', () => run(() => {
+  window.addEventListener('popstate', () => run(async () => {
+    const navigation = ++state.navigation
     const url = new URL(location.href)
-    if (!leaveSource()) {
+    const canLeave = await leaveSource()
+    if (navigation !== state.navigation) return
+    if (!canLeave) {
       history.pushState(null, '', workspaceURL(state.page?.id, state.space, state.trash))
       return
     }
@@ -118,7 +126,7 @@ function auth({ ready, signupEnabled }, links) {
       confirmPasswordMatch(password, confirmPassword)
       await put('/api/signup/verify', { ...verification, code, name, password })
       history.replaceState(null, '', appPath('/'))
-      show('注册完成', e('p', {}, '邮箱已验证，可以登录文库。'), loginLink)
+      show('注册完成', e('p', {}, '邮箱已验证，可以登录 Knovia。'), loginLink)
     }, [verification.email ? e('p', {}, '如果 ', e('strong', {}, verification.email), ' 可以注册，你将收到验证邮件。验证码十分钟内有效。') : null,
       codeField, name, ...newPasswordFields()], '创建账号'),
     signupEnabled ? e('a', { href: signupURL }, '重新申请验证邮件') : loginLink)
@@ -148,12 +156,12 @@ function auth({ ready, signupEnabled }, links) {
   } else if (token && ready) {
     registrationForm('完成注册', { token })
   } else if (signup) {
-    show('注册文库', form(async ({ email }) => {
+    show('注册 Knovia', form(async ({ email }) => {
       await put('/api/signup', { email })
       registrationForm('请查收邮件', { email })
     }, [email], '发送验证邮件'), loginLink)
   } else {
-    show(ready ? '登录文库' : '创建工作区', form(async values => {
+    show(ready ? '登录 Knovia' : '创建工作区', form(async values => {
       await put(ready ? '/api/login' : '/api/setup', values)
       location.reload()
     }, ready ? [email, password] : [name, email, password], ready ? '登录' : '创建管理员账号'),
@@ -182,16 +190,19 @@ function confirmPasswordMatch(password, confirmation) {
   if (password !== confirmation) throw new Error('两次输入的密码不一致')
 }
 
-function leaveSource() {
-  if (!state.source) return true
-  if (!state.source.confirmLeave()) return false
-  state.source.destroy()
-  state.source = null
-  return true
+async function leaveSource() {
+  const source = state.source
+  if (!source) return true
+  if (!(await source.prepareLeave())) return false
+  if (state.source === source) {
+    source.destroy()
+    state.source = null
+  }
+  return !state.source
 }
 
 async function flushEditor() {
-  if (!leaveSource()) return false
+  if (!(await leaveSource())) return false
   const controller = state.controller
   if (controller) {
     await controller.sync()
@@ -202,8 +213,8 @@ async function flushEditor() {
 }
 
 async function loadWorkspace(id = 0, requestedSpace = 0) {
-  if (!leaveSource()) return
   const route = ++state.route
+  if (!(await leaveSource()) || route !== state.route) return
   await state.controller?.sync()
   if (route !== state.route) return
   const spaces = await api('/api/spaces')
@@ -228,8 +239,9 @@ function workspaceURL(id, space, trash) {
   return appPath(params.size ? `/?${params}` : '/')
 }
 
-function visit(id, space = 0, trash = false) {
-  if (!leaveSource()) return
+async function visit(id, space = 0, trash = false) {
+  const navigation = ++state.navigation
+  if (!(await leaveSource()) || navigation !== state.navigation) return
   state.readOnly = !preferences.editMode
   state.trash = trash
   history.pushState(null, '', workspaceURL(id, space, trash))
@@ -249,7 +261,7 @@ function pageTree() {
   const rows = new Map()
   const pagesByID = new Map(state.pages.map(page => [page.id, page]))
   const writable = !state.trash && state.spaces.find(item => item.id === state.space)?.writable
-  const dragType = 'application/x-wenku-page'
+  const dragType = 'application/x-knovia-page'
   let moving
   let indicator
   for (const page of state.pages) {
@@ -376,7 +388,7 @@ function renderWorkspace() {
   }) : null
   const search = button([icon('search'), e('span', {}, '搜索文档'), e('kbd', { 'aria-hidden': 'true' }, shortcut)],
     () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
-  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': '文库菜单' }, search, overview,
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': 'Knovia 菜单' }, search, overview,
     button([icon('settings'), '设置'], () => showSettings('profile'), { class: 'sidebar-item has-icon' }))
   const spaceMenu = space ? iconButton('more', '空间菜单', () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
@@ -446,7 +458,7 @@ function exportSpaceMenu(space) {
 }
 
 function renderOverview(host, space) {
-  document.title = space?.name ? `${space.name} · 文库` : '文库'
+  document.title = space?.name ? `${space.name} · Knovia` : 'Knovia'
   const byRecent = [...state.pages].sort((a, b) => b.updated - a.updated || b.id - a.id)
   const updated = page => e('time', { datetime: new Date(page.updated * 1000).toISOString() }, time(page.updated))
   const pageList = (heading, pages, fallback) => e('section', { class: 'overview-list', 'aria-label': heading },
@@ -508,7 +520,7 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
   const confirm = button('确认删除空间', async () => {
     if (confirm.disabled) return
     const currentSpace = state.space === space.id
-    if (currentSpace && state.source && !state.source.confirmLeave()) return
+    if (currentSpace && state.source && !(await state.source.prepareLeave())) return
     confirm.disabled = true
     error.textContent = ''
     try {
@@ -669,7 +681,7 @@ function renderPreferences(host) {
     preferences = await put('/api/account/preferences', {
       theme: values.theme, fullWidth: values.width === 'full', editMode: values.mode === 'edit', toolbar: !!values.toolbar,
     }, 'PUT')
-    localStorage.setItem('wenku-theme', preferences.theme)
+    localStorage.setItem('knovia-theme', preferences.theme)
     setTheme()
     status.textContent = '偏好设置已保存'
   }, [field('外观主题', theme), field('默认页面宽度', width), field('默认打开模式', mode),
@@ -701,12 +713,12 @@ function exportDrafts() {
   const drafts = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (key?.startsWith(`wenku-draft${basePath}:${state.user.id}:`)) {
+    if (isLocalDraftKey(key, basePath, state.user.id)) {
       try { drafts.push({ page: Number(key.split(':')[2]), ...JSON.parse(localStorage.getItem(key)) }) } catch { /* skip a malformed local entry */ }
     }
   }
   if (!drafts.length) { notice('此浏览器没有未提交的草稿'); return }
-  downloadFile('文库本地草稿.json', JSON.stringify(drafts, null, 2), 'application/json;charset=utf-8')
+  downloadFile('knovia-local-drafts.json', JSON.stringify(drafts, null, 2), 'application/json;charset=utf-8')
 }
 
 function setTheme() {
@@ -714,18 +726,36 @@ function setTheme() {
 }
 
 function renderPage(host, page, space) {
-  document.title = `${page.title} · 文库`
+  document.title = `${page.title} · Knovia`
   const writable = page.writable && !page.deleted && !state.readOnly
   const status = e('span', { class: 'save-status', role: 'status' }, writable ? '已保存' : '只读')
   const presence = e('span', { class: 'presence' })
   const title = input('title', { class: 'page-title', value: page.title, 'aria-label': '页面标题', readonly: !writable })
   const mode = page.writable && !page.deleted ? button(state.readOnly ? '阅读' : '编辑', async () => {
-    if (!leaveSource()) return
+    const navigation = ++state.navigation
+    if (!(await leaveSource()) || navigation !== state.navigation) return
     state.readOnly = !state.readOnly
     await loadWorkspace(page.id)
   }, { class: 'mode-switch', role: 'switch', 'aria-label': '编辑模式', 'aria-checked': String(!state.readOnly) }) : null
-  const more = iconButton('more', '更多', () => pageMenu(page, more), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
   const outline = page.deleted ? null : button([icon('list'), '目录'], showOutline, { class: 'has-icon' })
+  const info = page.deleted ? null : iconButton('info', '页面详情', toggleDetails, {
+    class: 'icon-button page-details-trigger', 'aria-expanded': 'false', 'aria-controls': 'page-details',
+  })
+  const author = page.creator ? e('span', { class: 'page-byline-author' }, '作者',
+    pagePerson({ name: page.creator, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
+  const byline = info ? e('div', { class: 'page-byline' }, author, info) : null
+  let detailsPanel
+  function toggleDetails() {
+    if (detailsPanel?.panel.open) {
+      detailsPanel.panel.close()
+      return
+    }
+    detailsPanel = showPageDetails({
+      host, page: state.page?.id === page.id ? state.page : page, trigger: info,
+      editor: state.controller?.editor, openPage: visit, openTag: tag => showSearch('', tag), pageURL,
+    })
+  }
   const header = e('header', { class: 'topbar' },
     e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' }, button([icon('folder'), space?.name || '空间'],
       () => visit(0, page.space), { class: 'has-icon' }),
@@ -736,8 +766,8 @@ function renderPage(host, page, space) {
       outline,
       !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => share(page), { class: 'has-icon share-action' }) : null,
       more))
-  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, title)
-  host.append(header, doc)
+  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, title, byline)
+  host.append(e('div', { class: 'workspace-page' }, header, doc))
   if (!page.deleted) {
     const editorHost = e('div', { class: 'editor-host' })
     const controller = mountEditor({
@@ -749,14 +779,16 @@ function renderPage(host, page, space) {
       status: text => { status.textContent = text },
       onPage: remote => {
         if (state.page?.id === remote.id) {
+          const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable
           state.page = remote
           state.source?.refresh()
+          if (changed && detailsPanel?.panel.open) void detailsPanel.refresh()
         }
         const link = $('.tree-row .active')
         if (link && link.textContent !== remote.title) {
           link.textContent = remote.title
           link.title = remote.title
-          document.title = `${remote.title} · 文库`
+          document.title = `${remote.title} · Knovia`
         }
       },
       onRestore: remote => {
@@ -838,7 +870,7 @@ function selectionToolbar(controller, page) {
   return toolbar
 }
 
-const widthKey = page => `wenku-full-width${basePath}:${state.user.id}:${page.id}`
+const widthKey = page => `knovia-full-width${basePath}:${state.user.id}:${page.id}`
 
 function widePage(page) {
   if (!page || page.deleted) return false
@@ -846,7 +878,7 @@ function widePage(page) {
   return preference === null ? preferences.fullWidth : preference === '1'
 }
 
-function pageMenu(page, trigger) {
+function pageMenu(page, trigger, toggleDetails) {
   const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
   const metadata = pageMenuMetadata(page)
@@ -872,7 +904,7 @@ function pageMenu(page, trigger) {
         $('.document')?.classList.toggle('document-wide', !wide)
       }) : null,
       button('版本历史', () => { return showHistory(page) }),
-      !page.deleted ? button('页面详情', () => details(page)) : null,
+      !page.deleted ? button('页面详情', toggleDetails) : null,
     ]),
     menuGroup('页面管理', [
       page.managePermissions && !page.deleted ? button('页面权限', () => editPagePermissions(page)) : null,
@@ -904,7 +936,7 @@ function pageMenu(page, trigger) {
 
 function pageMenuMetadata(page) {
   const body = state.controller?.editor.getText({ blockSeparator: '\n' }) ?? page.body ?? ''
-  const count = body.replace(/\p{Script=Han}/gu, ' $& ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0
+  const count = pageWordCount(body)
   const created = page.created ? e('time', { datetime: new Date(page.created * 1000).toISOString() }, time(page.created)) : '未记录'
   return e('dl', { class: 'page-menu-meta', id: 'page-menu-meta' },
     e('div', {}, e('dt', {}, '字数'), e('dd', {}, count.toLocaleString('zh-CN'))),
@@ -1061,25 +1093,16 @@ function movePage(page) {
   }, [field('目标空间', picker), field('上级页面', parent)], '移动'))
 }
 
-async function details(page) {
-  const current = state.page?.id === page.id ? state.page : page
-  const backlinks = await api(pageAPI(page, '/backlinks'))
-  const content = current.writable ? form(async ({ tags }) => {
-    await patch(current, { tags })
-    modal.close()
-    await loadWorkspace(current.id)
-  }, [field('标签（用逗号分隔）', input('tags', { value: current.tags }))], '保存标签') : e('p', {}, current.tags || '暂无标签')
-  const modal = dialog('页面详情', [content, e('h3', {}, '反向链接'),
-    backlinks.length ? backlinks.map(item => button(item.title, () => { modal.close(); return visit(item.id) })) : e('p', {}, '暂无反向链接')])
-}
-
 function showOutline() {
   const headings = [...document.querySelectorAll('.document .prose :is(h1,h2,h3,h4,h5,h6)')]
-  const panel = dialog('页面目录', headings.length ? e('div', { class: 'menu' }, headings.map(heading =>
-    button(heading.textContent, () => {
-      if (matchMedia('(max-width: 500px)').matches) panel.close()
+    .filter(heading => heading.textContent.trim())
+    .map(heading => ({ heading, level: Number(heading.tagName[1]) }))
+  const firstLevel = Math.min(...headings.map(({ level }) => level))
+  const panel = dialog('页面目录', headings.length ? e('ul', { class: 'page-outline' }, headings.map(({ heading, level }) =>
+    e('li', { style: `--outline-depth: ${level - firstLevel}` }, button(heading.textContent, () => {
+      if (getComputedStyle(panel).position === 'fixed') panel.close()
       heading.scrollIntoView({ block: 'center' })
-    }))) : e('p', {}, '此页暂无标题'), $('.workspace-main'))
+    })))) : e('p', {}, '此页暂无标题'), $('.workspace-main'))
 }
 
 async function downloadPage(page, query) {
@@ -1129,8 +1152,8 @@ function importDialog(spaceID) {
   }, [field('Markdown、HTML 或 ZIP', input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], '导入'))
 }
 
-function showSearch(query) {
-  return showDocumentSearch({ query, activeSpace: state.space, spaces: state.spaces, pages: state.pages, openPage: visit })
+function showSearch(query, initialTag = '') {
+  return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages, openPage: visit })
 }
 
 async function showHistory(page) {
@@ -1190,16 +1213,17 @@ function updateWorkspaceSpace({ id, name, open }) {
     const breadcrumb = $('.breadcrumbs > button')
     if (breadcrumb) breadcrumb.textContent = name
   } else {
-    document.title = `${name} · 文库`
+    document.title = `${name} · Knovia`
     const heading = $('.space-heading > h1')
     if (heading && !state.trash) heading.textContent = name
   }
 }
 
 async function showSettings(section, deletionRequest = 0) {
+  const navigation = ++state.navigation
   const url = new URL(location.href)
   if (!url.searchParams.has('settings')) {
-    if (!(await flushEditor())) return
+    if (!(await flushEditor()) || navigation !== state.navigation) return
     ++state.route
   }
   url.searchParams.set('settings', section)
@@ -1212,6 +1236,7 @@ async function showSettings(section, deletionRequest = 0) {
 }
 
 function returnToWorkspace() {
+  ++state.navigation
   const url = new URL(location.href)
   url.searchParams.delete('settings')
   url.searchParams.delete('deletionRequest')
@@ -1231,7 +1256,7 @@ function renderSettings(key, focus = false) {
   const options = groups.flatMap(([, entries]) => entries)
   const [section, label] = options.find(([entry]) => entry === key) || options[0]
   const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace)
-  document.title = `${label} · 设置 · 文库`
+  document.title = `${label} · 设置 · Knovia`
   app.replaceChildren(node)
   if (focus) node.querySelector('[aria-current="page"]').focus({ preventScroll: true })
   if (section === 'profile') renderProfile(view)
@@ -1250,5 +1275,5 @@ window.addEventListener('hashchange', () => {
 })
 setTheme()
 boot().catch(error => {
-  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, '无法打开文库'), e('p', {}, error.message), e('a', { href: appPath('/') }, '返回首页')))
+  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, '无法打开 Knovia'), e('p', {}, error.message), e('a', { href: appPath('/') }, '返回首页')))
 })

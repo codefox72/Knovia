@@ -36,11 +36,11 @@ function resultPath(hit, pages, spaces) {
 
 const filter = (label, control) => e('label', { class: 'document-search-filter' }, e('span', {}, label), control)
 
-export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage }) {
+export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces, pages, openPage }) {
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
-    type: 'search', value: query, 'aria-label': '搜索词', placeholder: '搜索标题或正文',
+    type: 'search', value: query, 'aria-label': '搜索词', placeholder: initialTag ? '搜索标题' : '搜索标题或正文',
     autocomplete: 'off', spellcheck: 'false', autofocus: true,
   })
   const clear = iconButton('close', '清空搜索词', () => {
@@ -50,7 +50,7 @@ export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage
   }, { class: 'icon-button document-search-clear', hidden: !query })
   const scope = select('space', [[0, '全部空间'], ...spaceNames])
   scope.value = String(spaceNames.has(activeSpace) ? activeSpace : 0)
-  const tag = input('tag', { placeholder: '任意标签', autocomplete: 'off' })
+  const tag = input('tag', { value: initialTag, placeholder: '任意标签', autocomplete: 'off' })
   const searchBox = e('div', { class: 'document-search-input' }, icon('search'), term, clear)
   const filters = e('div', { class: 'document-search-filters' }, filter('空间', scope), filter('标签', tag))
   const description = e('h3')
@@ -93,6 +93,10 @@ export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage
     pending = request
     const active = () => modal.open && pending === request && !request.signal.aborted
     const values = new URLSearchParams({ q: term.value.trim(), space: scope.value, tag: tag.value.trim() })
+    if (initialTag) {
+      values.set('exactTag', '1')
+      values.set('titleOnly', '1')
+    }
     let hits
     try {
       hits = await api(`/api/search?${values}`, { signal: request.signal })

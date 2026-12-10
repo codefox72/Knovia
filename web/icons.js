@@ -4,6 +4,8 @@ const paths = {
   back: 'M20 12H4m7-7-7 7 7 7',
   forward: 'M4 12h16m-7-7 7 7-7 7',
   chevron: 'm4 8 8 8 8-8',
+  chevronRight: 'm9 5 7 7-7 7',
+  info: 'M12 11v5m0-8h.01M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z',
   tick: 'm5 12 4 4L19 6',
   close: 'm6 6 12 12M18 6 6 18',
   more: 'M5 12h.01M12 12h.01M19 12h.01',

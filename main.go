@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"local/wiki/internal/wiki"
+	"local/knovia/internal/knovia"
 )
 
 //go:embed all:dist
@@ -43,7 +43,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	handler, err := wiki.OpenWithOptions(filepath.Join(dir, "wiki.db"), assets, wiki.Options{BasePath: options.BasePath, SecureCookie: options.SecureCookie})
+	handler, err := knovia.OpenDataDirectory(dir, assets, knovia.Options{BasePath: options.BasePath, SecureCookie: options.SecureCookie})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -58,7 +58,7 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	failed := make(chan error, 1)
-	go func() { log.Printf("Wiki listening at http://%s", options.Listen); failed <- server.ListenAndServe() }()
+	go func() { log.Printf("Knovia listening at http://%s", options.Listen); failed <- server.ListenAndServe() }()
 	select {
 	case err = <-failed:
 		if !errors.Is(err, http.ErrServerClosed) {

@@ -11,9 +11,9 @@ import { chromium } from 'playwright'
 import { memberInviter, readAccountLink } from './smtp-inbox.js'
 
 test('admins can find and manage a member across workspace settings', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wenku-admin-settings-'))
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-admin-settings-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const binary = join(dir, 'wenku')
+  const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const listener = createServer()
   await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
@@ -30,7 +30,7 @@ test('admins can find and manage a member across workspace settings', { timeout:
     await delay(100)
   }
 
-  const browser = await chromium.launch({ executablePath: process.env.WENKU_CHROME || undefined })
+  const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const page = await browser.newPage({ baseURL: base, viewport: { width: 390, height: 740 } })
   page.setDefaultTimeout(5000)

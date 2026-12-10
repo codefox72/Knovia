@@ -93,8 +93,9 @@ export function form(action, fields, submit) {
 
 export function dialog(title, content, sideHost) {
   const headingID = `dialog-title-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const heading = element('h2', { id: headingID, tabindex: sideHost ? -1 : null, autofocus: Boolean(sideHost) }, title)
   const node = element('dialog', { 'aria-labelledby': headingID, class: sideHost ? 'side-panel' : null },
-    element('header', {}, element('h2', { id: headingID }, title), iconButton('close', '关闭', () => node.close())),
+    element('header', {}, heading, iconButton('close', '关闭', () => node.close())),
     element('div', { class: 'dialog-content', tabindex: sideHost ? 0 : null }, content))
   node.addEventListener('close', () => node.remove())
   decorateMenu(node.querySelectorAll('.menu > :is(button,a)'))
@@ -140,13 +141,14 @@ export function closeFloatingPanel() {
   floatingPanel?.close()
 }
 
-export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onEscape, onClose } = {}) {
+export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onEscape, onClose, trackSize = false } = {}) {
   closeFloatingPanel()
   const listeners = new AbortController()
   const options = { capture: true, signal: listeners.signal }
   const close = (restoreFocus = false) => {
     if (listeners.signal.aborted) return
     listeners.abort()
+    observer?.disconnect()
     panel.remove()
     trigger?.setAttribute('aria-expanded', 'false')
     floatingPanel = undefined
@@ -157,18 +159,24 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   const host = trigger?.closest('dialog[open]:not(.side-panel)') || document.body
   host.append(panel)
   trigger?.setAttribute('aria-expanded', 'true')
-  const { width, height } = panel.getBoundingClientRect()
-  const left = align === 'end' ? anchor.right - width : anchor.left
-  const below = anchor.bottom + 6
-  const top = below + height <= innerHeight - 8 ? below : anchor.top - height - 6
-  panel.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`
-  panel.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`
+  function position(rect) {
+    const { width, height } = panel.getBoundingClientRect()
+    const left = align === 'end' ? rect.right - width : rect.left
+    const below = rect.bottom + 6
+    const top = below + height <= innerHeight - 8 ? below : rect.top - height - 6
+    panel.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`
+    panel.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`
+  }
+  const observer = trackSize ? new ResizeObserver(() => position(trigger.getBoundingClientRect())) : null
+  observer?.observe(panel)
+  if (observer && trigger.parentElement) observer.observe(trigger.parentElement)
+  position(anchor)
 
   document.addEventListener('pointerdown', event => {
     if (!panel.contains(event.target) && !trigger?.contains(event.target)) close()
   }, options)
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape') return
+    if (event.key !== 'Escape' || event.isComposing) return
     event.preventDefault()
     event.stopPropagation()
     close(true)

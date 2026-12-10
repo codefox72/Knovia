@@ -46,7 +46,7 @@ export function readAccountLink(relay, purpose) {
 export async function memberInviter(t, request, baseURL) {
   const relay = await smtpInbox(t)
   const config = await request.put('/api/admin/smtp', { data: {
-    host: '127.0.0.1', port: relay.port, security: 'none', from: 'wiki@example.test', baseURL,
+    host: '127.0.0.1', port: relay.port, security: 'none', from: 'knovia@example.test', baseURL,
   } })
   assert.equal(config.status(), 200, await config.text())
   return { relay, async add({ name, email, password }) {

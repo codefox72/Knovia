@@ -11,9 +11,9 @@ import { chromium, webkit } from 'playwright'
 import { memberInviter } from './smtp-inbox.js'
 
 async function openWorkspace(t) {
-  const dir = await mkdtemp(join(tmpdir(), 'wenku-space-settings-'))
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-space-settings-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
-  const binary = join(dir, 'wenku')
+  const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const listener = createServer()
   await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
@@ -30,9 +30,9 @@ async function openWorkspace(t) {
     await delay(100)
   }
 
-  const browser = process.env.WENKU_BROWSER === 'webkit'
+  const browser = process.env.KNOVIA_BROWSER === 'webkit'
     ? await webkit.launch()
-    : await chromium.launch({ executablePath: process.env.WENKU_CHROME || undefined })
+    : await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const workspace = await browser.newPage({ baseURL })
   const manager = await browser.newPage({ baseURL })
@@ -125,7 +125,7 @@ test('a workspace admin delegates one space and its manager edits the space defa
   assert.equal(saved.spaces.find(space => space.id === managed.id).defaultRole, 'view')
   assert.equal(await scoped.getByRole('button', { name: '添加授权' }).count(), 0)
   assert.equal(saved.spaces.find(space => space.id === managed.id).name, '项目知识库')
-  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
+  await scoped.getByRole('button', { name: '返回 Knovia', exact: true }).click()
   await manager.getByRole('heading', { name: '项目知识库', exact: true }).waitFor()
   const switcher = sidebar.getByRole('combobox', { name: '选择空间' })
   assert.equal(await switcher.textContent(), '项目知识库')
@@ -134,7 +134,7 @@ test('a workspace admin delegates one space and its manager edits the space defa
   await openScope.click()
   await scoped.getByRole('heading', { name: '个人资料', exact: true }).waitFor()
   assert.equal(await scoped.getByRole('button', { name: '空间', exact: true }).count(), 0)
-  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
+  await scoped.getByRole('button', { name: '返回 Knovia', exact: true }).click()
 
   await sidebar.getByRole('button', { name: '新建空间', exact: true }).click()
   const creation = manager.getByRole('dialog', { name: '新建空间' })
@@ -149,7 +149,7 @@ test('a workspace admin delegates one space and its manager edits the space defa
   await openScope.click()
   await scoped.getByRole('button', { name: '空间', exact: true }).click()
   await scoped.getByRole('heading', { name: '空间', exact: true }).waitFor()
-  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
+  await scoped.getByRole('button', { name: '返回 Knovia', exact: true }).click()
   const spaces = (await (await request.get('/api/admin')).json()).spaces
   assert.equal(spaces.find(space => space.name === '成员创建的空间').admin_id, delegate.id)
 
@@ -177,7 +177,7 @@ test('a workspace admin delegates one space and its manager edits the space defa
   await openScope.click()
   await scoped.getByRole('heading', { name: '个人资料', exact: true }).waitFor()
   assert.equal(await scoped.getByRole('button', { name: '空间', exact: true }).count(), 0)
-  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
+  await scoped.getByRole('button', { name: '返回 Knovia', exact: true }).click()
   await assignment.getByRole('button', { name: '移除空间管理员' }).click()
   await assignment.getByText('未设置', { exact: true }).waitFor()
   const after = await (await request.get('/api/admin')).json()
@@ -234,7 +234,7 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
   await workspace.reload()
   await confirmation.getByText('许岚', { exact: false }).waitFor()
   await confirmation.getByRole('button', { name: '返回', exact: true }).click()
-  await settings.getByRole('button', { name: '返回文库', exact: true }).click()
+  await settings.getByRole('button', { name: '返回 Knovia', exact: true }).click()
   await bell.click()
   const readAlert = workspace.getByRole('dialog', { name: '通知', exact: true })
     .getByRole('button', { name: '许岚 申请删除空间「项目归档」', exact: true })

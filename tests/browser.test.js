@@ -12,9 +12,9 @@ import { chromium, webkit } from 'playwright'
 import { memberInviter, readAccountLink, smtpInbox } from './smtp-inbox.js'
 
 function launchBrowser() {
-  return process.env.WENKU_BROWSER === 'webkit'
+  return process.env.KNOVIA_BROWSER === 'webkit'
     ? webkit.launch()
-    : chromium.launch({ executablePath: process.env.WENKU_CHROME || undefined })
+    : chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
 }
 
 async function until(check, message) {
@@ -36,9 +36,9 @@ async function port() {
 }
 
 test('two browsers merge offline edits across a process restart', { timeout: 100000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wenku-browser-'))
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-browser-'))
   t.after(() => rm(dir, { force: true, recursive: true }))
-  const binary = join(dir, 'wenku')
+  const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const listen = `127.0.0.1:${await port()}`
   const base = `http://${listen}`
@@ -268,10 +268,10 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   const canvas = drawing.locator('canvas.interactive')
   await canvas.waitFor({ timeout: 12000 })
   const fonts = await a.evaluate(async () => (await Promise.all([
-    document.fonts.load('16px Excalifont', 'Wiki'),
-    document.fonts.load('16px Xiaolai', '文库'),
+    document.fonts.load('16px Excalifont', 'Knovia'),
+    document.fonts.load('16px Xiaolai', '知识之路'),
   ])).map(faces => faces.length))
-  assert.ok(fonts.every(count => count > 0), 'Excalidraw fonts loaded from the wiki')
+  assert.ok(fonts.every(count => count > 0), 'Excalidraw fonts loaded from Knovia')
   await drawing.getByTestId('toolbar-rectangle').locator('..').click()
   const bounds = await canvas.boundingBox()
   assert.ok(bounds)
@@ -283,7 +283,7 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   try {
     await a.locator('.tiptap img[alt="excalidraw"]').waitFor({ timeout: 12000 })
   } catch (error) {
-    if (process.env.WENKU_SCREENSHOT) await a.screenshot({ path: process.env.WENKU_SCREENSHOT })
+    if (process.env.KNOVIA_SCREENSHOT) await a.screenshot({ path: process.env.KNOVIA_SCREENSHOT })
     throw new Error(`图表未保存：${await a.locator('.toast').textContent({ timeout: 500 }).catch(() => '')}; ${errors.join('; ')}`, { cause: error })
   }
   await editorA.locator('p').last().click()
@@ -305,7 +305,7 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await b.keyboard.press('End')
   await b.keyboard.insertText('保留到本地的草稿')
   const hasOfflineDraft = () => b.evaluate(() => Object.keys(localStorage).some(key =>
-    key.startsWith('wenku-draft') && (localStorage.getItem(key) || '').includes('保留到本地的草稿')))
+    key.startsWith('knovia-draft') && (localStorage.getItem(key) || '').includes('保留到本地的草稿')))
   await until(hasOfflineDraft, 'the collaborator did not save an offline draft')
   assert.equal((await one.request.post('/api/admin', { data: {
     action: 'space', space: 1, name: '常规', defaultRole: 'view',
@@ -320,13 +320,13 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await editorB.getByText('查看权限下接收更新', { exact: false }).waitFor({ timeout: 10000 })
   assert.ok(!(await (await one.request.get(path)).json()).body.includes('保留到本地的草稿'))
   assert.ok(await hasOfflineDraft())
-  if (process.env.WENKU_SCREENSHOT) await a.screenshot({ path: process.env.WENKU_SCREENSHOT })
+  if (process.env.KNOVIA_SCREENSHOT) await a.screenshot({ path: process.env.KNOVIA_SCREENSHOT })
   assert.deepEqual(errors, [])
 })
 
 test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wenku-prefix-'))
-  const binary = join(dir, 'wenku')
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-prefix-'))
+  const binary = join(dir, 'knovia')
   const prefix = '/docmost'
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const upstreamPort = await port()
@@ -378,6 +378,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.equal(manifestResponse.status(), 200)
     assert.match(manifestResponse.headers()['content-type'], /^application\/manifest\+json/)
     const manifest = await manifestResponse.json()
+    assert.equal(manifest.short_name, 'Knovia')
     assert.equal(manifest.display, 'standalone')
     for (const key of ['id', 'start_url', 'scope']) {
       assert.equal(new URL(manifest[key], manifestURL).href, base + scoped('/'))
@@ -468,7 +469,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('language-python'), 'changed code language did not save')
     await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('<h1>粘贴标题</h1>'), 'Markdown paste did not persist')
 
-    const cookie = (await owner.cookies()).find(cookie => cookie.name === 'wiki_session')
+    const cookie = (await owner.cookies()).find(cookie => cookie.name === 'knovia_session')
     assert.equal(cookie.path, scoped('/'))
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUNsAAAAASUVORK5CYII=', 'base64')
     const upload = page.locator('input[type=file]')
@@ -591,7 +592,6 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.match(markdown, /- \[x\] 已有任务/)
     assert.equal(await sourceInput.isEditable(), true)
     await sourceInput.fill(markdown.replace('原始段落', '## 源码标题\n\n改写后的段落'))
-    await page.getByRole('button', { name: '保存源码', exact: true }).click()
     await until(async () => {
       const saved = await (await owner.request.get(sourcePath)).json()
       return saved.body?.includes('改写后的段落') && saved.epoch === 1
@@ -619,7 +619,6 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await sourceToggle.click()
     await sourceInput.waitFor()
     await sourceInput.fill((await sourceInput.innerText()).trimEnd() + '\n\n源码新增段落')
-    await page.getByRole('button', { name: '保存源码', exact: true }).click()
     await page.getByText('源码已保存', { exact: true }).waitFor()
     await sourceToggle.click()
     assert.equal(await rendered.locator('.comment-marker').count(), 1)
@@ -629,7 +628,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     const { state: savedState, epoch } = await (await owner.request.get(sourcePath)).json()
     const { user } = await (await owner.request.get(scoped('/api/session'))).json()
     await page.evaluate(({ key, draft }) => localStorage.setItem(key, JSON.stringify(draft)), {
-      key: `wenku-draft${prefix}:${user.id}:${sourcePage.id}:${epoch}`,
+      key: `knovia-draft${prefix}:${user.id}:${sourcePage.id}:${epoch}`,
       draft: { state: savedState, epoch, title: '离线标题草稿', titleDirty: true },
     })
     await sourceToggle.click()
@@ -723,7 +722,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await settings.getByLabel('SMTP 主机').fill('127.0.0.1')
     await settings.getByLabel('端口').fill(String(relay.port))
     await chooseOption(settings.getByRole('combobox', { name: '连接加密', exact: true }), 'none')
-    await settings.getByLabel('发件人地址').fill('wiki@example.test')
+    await settings.getByLabel('发件人地址').fill('knovia@example.test')
     await settings.getByLabel('公开站点地址').fill(base)
     await settings.getByRole('button', { name: '保存邮件设置' }).click()
     await settings.getByText('邮件设置已保存').waitFor()
@@ -778,7 +777,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await preferences.getByRole('button', { name: '保存偏好' }).click()
     await preferences.getByText('偏好设置已保存').waitFor()
     assert.equal(await guest.locator('html').getAttribute('data-theme'), 'dark')
-    await account.getByRole('button', { name: '返回文库', exact: true }).click()
+    await account.getByRole('button', { name: '返回 Knovia', exact: true }).click()
     await guest.getByRole('button', { name: '新的注册人姓名', exact: true }).click()
     await profile.getByRole('button', { name: '退出登录', exact: true }).click()
     await guest.getByRole('link', { name: '忘记密码' }).click()
@@ -803,8 +802,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
 })
 
 test('page tree previews sibling and child drops and clears cancelled targets', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'wenku-tree-drop-'))
-  const binary = join(dir, 'wenku')
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-tree-drop-'))
+  const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const listen = `127.0.0.1:${await port()}`
   const baseURL = `http://${listen}`

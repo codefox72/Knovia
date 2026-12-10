@@ -63,7 +63,7 @@ const schemaExtensions = [
 ]
 
 const Block = Node.create({
-  name: 'wikiBlock',
+  name: 'wikiBlock', // Existing collaboration snapshots store this node type.
   group: 'block',
   atom: true,
   draggable: true,
@@ -76,7 +76,7 @@ const Block = Node.create({
   parseHTML() { return [{ tag: 'div[data-kind][data-source]' }] },
   renderHTML({ node }) {
     const { kind, source } = node.attrs
-    const attrs = { 'data-kind': kind, 'data-source': source, class: 'wiki-block' }
+    const attrs = { 'data-kind': kind, 'data-source': source, class: 'document-block' }
     if (kind === 'drawio' || kind === 'excalidraw') {
       const { preview } = drawingSource(source)
       return preview ? ['div', attrs, ['img', { src: preview, alt: kind }]] : ['div', attrs, kind]
@@ -204,7 +204,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let closed = false
   let bumpTimer
   let cursors = []
-  const draftKey = () => `wenku-draft${basePath}:${user.id}:${page.id}:${epoch}`
+  const draftKey = () => `knovia-draft${basePath}:${user.id}:${page.id}:${epoch}`
   const doc = initialDocument(page)
   const path = `/api/pages/${page.id}`
 
@@ -669,7 +669,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 }
 
 function blockView(kind, source, pageID) {
-  const box = element('div', { class: `wiki-block block-${kind}`, 'data-kind': kind, 'data-source': source })
+  const box = element('div', { class: `document-block block-${kind}`, 'data-kind': kind, 'data-source': source })
   if (kind === 'drawio' || kind === 'excalidraw') {
     const { preview } = drawingSource(source)
     box.append(preview ? element('img', { src: contentURL(preview), alt: kind, loading: 'lazy' }) : element('p', {}, kind))

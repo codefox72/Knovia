@@ -1,4 +1,4 @@
-module local/wiki
+module local/knovia
 
 go 1.26.4
 

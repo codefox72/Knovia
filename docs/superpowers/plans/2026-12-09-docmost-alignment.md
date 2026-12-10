@@ -15,7 +15,7 @@
 - 沿用 Go + SQLite、单进程部署和现有子路径配置。
 - Markdown 和附件在服务停机时可直接阅读。外部编辑器只用于阅读。
 - 完整备份恢复页面、附件、权限、评论、历史、分享和协作状态。
-- 以 GitHub 上的 [Docmost 社区版](https://github.com/docmost/docmost) 为参照。在实施开始时固定发布标签与提交，记录实际操作路径。界面沿用文库可识别的视觉样式。
+- 以 GitHub 上的 [Docmost 社区版](https://github.com/docmost/docmost) 为参照。在实施开始时固定发布标签与提交，记录实际操作路径。界面沿用 Knovia 可识别的视觉样式。
 - 迁移先在测试数据和现有数据副本上验证，正式数据切换前保留可恢复备份。
 
 ## 1. 建立对照基线
@@ -28,9 +28,9 @@
 
 ## 2. 建立文档文件存储与迁移
 
-**文件**　新增 `internal/wiki/document_store.go`，修改 `internal/wiki/schema.sql`、`server.go`、`pages.go`、`files.go`，在 `internal/wiki/server_test.go` 验证。
+**文件**　新增 `internal/knovia/document_store.go`，修改 `internal/knovia/schema.sql`、`server.go`、`pages.go`、`files.go`，在 `internal/knovia/server_test.go` 验证。
 
-- [ ] 写回归用例，覆盖旧库页面和历史读取、迁移中断后重试、同修订并发保存、文件落盘失败和恢复后迟到的旧客户端。先运行 `go test ./internal/wiki` 确认新增断言能发现缺失行为。
+- [ ] 写回归用例，覆盖旧库页面和历史读取、迁移中断后重试、同修订并发保存、文件落盘失败和恢复后迟到的旧客户端。先运行 `go test ./internal/knovia` 确认新增断言能发现缺失行为。
 - [x] 用稳定页面 ID 和每次提交唯一的版本目录存储 `page.md` 与 `state.json`。状态文件保留富文本、Yjs 状态和格式版本。先写入同一文件系统的暂存目录，刷盘并原子发布版本目录。路径基于服务生成的 ID，标题只进入文档内容。
 - [x] SQLite 增加当前版本和历史版本的文件引用。文件发布后，以短事务重新检查修订号及编辑世代，切换版本指针并更新搜索、反向链接、提及和历史索引。竞争失败时沿用冲突响应。孤立版本仅在确认无引用后清理。
 - [x] 接通创建、保存、恢复、复制、导入、只读页面、公开分享、同步块和导出入口。保持现有 API 返回字段及权限检查。正文读失败时明确报错，避免把损坏版本当空白页保存。
@@ -39,7 +39,7 @@
 
 ## 3. 完成离线阅读与整站备份
 
-**文件**　`internal/wiki/files.go`、`internal/wiki/document_store.go`、`internal/wiki/server_test.go`、`docs/04-deployment.md`。
+**文件**　`internal/knovia/files.go`、`internal/knovia/document_store.go`、`internal/knovia/server_test.go`、`docs/04-deployment.md`。
 
 - [ ] 将 Markdown 内的本地附件链接解析为稳定的相对路径。附件继续集中存放，以 ID 区分同名文件。验证带空格和中文的文件名、挂在子路径下的旧链接、跨页附件引用和缺失附件提示。
 - [ ] 复用现有 ZIP 导出逻辑导出可浏览的页面树，改写同包页面链接与附件链接，保留目录层级。远端链接保持原地址。检查历史快照引用的附件在版本存续期间可读。
@@ -57,7 +57,7 @@
 
 ## 5. 对齐实时协作体验
 
-**文件**　`web/editor.js`、`internal/wiki/server.go`、新增 `internal/wiki/collaboration.go`、`tests/browser.test.js`、`internal/wiki/server_test.go`。
+**文件**　`web/editor.js`、`internal/knovia/server.go`、新增 `internal/knovia/collaboration.go`、`tests/browser.test.js`、`internal/knovia/server_test.go`。
 
 - [ ] 用两个浏览器复现同页不同位置编辑、同段交错输入、慢连接、断线重连和恢复旧版后的迟到保存。
 - [ ] 加入按页面授权的 WebSocket 同步通道，传输 Yjs 增量与在线状态。连接和重连时校验权限、页面修订和编辑世代。在成员权限变更后重新验证访问。

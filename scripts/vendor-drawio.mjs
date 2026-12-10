@@ -22,13 +22,13 @@ async function verified(path) {
 }
 
 async function releaseArchive() {
-  if (process.env.WENKU_DRAWIO_WAR) {
-    const archive = process.env.WENKU_DRAWIO_WAR
+  if (process.env.KNOVIA_DRAWIO_WAR) {
+    const archive = process.env.KNOVIA_DRAWIO_WAR
     if (!await verified(archive)) throw new Error(`Draw.io ${version} checksum mismatch: ${archive}`)
     return archive
   }
 
-  const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'wenku')
+  const cache = join(process.env.XDG_CACHE_HOME || join(homedir(), '.cache'), 'knovia')
   const archive = join(cache, `drawio-${version}.war`)
   if (await verified(archive)) return archive
 
@@ -62,7 +62,7 @@ try {
   ], { stdio: 'inherit' })
   await copyFile(new URL('./drawio-LICENSE', import.meta.url), join(temporary, 'LICENSE'))
   await appendFile(join(temporary, 'js', 'PreConfig.js'), `
-// 文库 configuration for the bundled editor.
+// Knovia configuration for the bundled editor.
 window.DRAWIO_BASE_URL = new URL('.', window.location.href).href.slice(0, -1);
 window.DRAWIO_LIGHTBOX_URL = window.DRAWIO_BASE_URL;
 window.DRAWIO_VIEWER_URL = window.DRAWIO_BASE_URL + '/js/viewer-static.min.js';

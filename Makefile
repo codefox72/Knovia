@@ -5,7 +5,7 @@ frontend:
 	npm run build
 
 build: frontend
-	./scripts/build-wiki.sh -o wiki
+	./scripts/build-knovia.sh -o knovia
 
 test: frontend
 	go test -race ./...

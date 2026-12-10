@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright'
 
 test('a populated comments panel keeps the composer and displays no placeholder text', async t => {
-  const browser = await chromium.launch({ executablePath: process.env.WENKU_CHROME || undefined })
+  const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const page = await browser.newPage({ viewport: { width: 1200, height: 800 } })
   const thread = {
@@ -40,6 +40,7 @@ test('a populated comments panel keeps the composer and displays no placeholder 
   }, [thread, peer])
 
   const panel = page.getByRole('dialog', { name: '评论' })
+  assert.ok(await panel.getByRole('heading', { name: '评论' }).evaluate(node => node === document.activeElement))
   assert.doesNotMatch(await panel.innerText(), /\bnull\b/)
   assert.match(await panel.innerText(), /已有讨论/)
   assert.match(await panel.innerText(), /阅读选区/)

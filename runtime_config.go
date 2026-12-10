@@ -26,7 +26,7 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	flags.StringVar(&configPath, "config", "", "path to a JSON configuration file")
 	flags.StringVar(&cli.Listen, "listen", defaults.Listen, "HTTP listen address")
 	flags.StringVar(&cli.Data, "data", defaults.Data, "data directory")
-	flags.StringVar(&cli.BasePath, "base-path", defaults.BasePath, "public URL prefix, for example /docmost")
+	flags.StringVar(&cli.BasePath, "base-path", defaults.BasePath, "public URL prefix, for example /knovia")
 	flags.BoolVar(&cli.SecureCookie, "secure-cookie", defaults.SecureCookie, "require HTTPS for session cookies behind a TLS proxy")
 	flags.StringVar(&cli.Backup, "backup", defaults.Backup, "write a ZIP backup while the service is stopped")
 	flags.BoolVar(&cli.ShowVersion, "v", false, "print the build version and exit")

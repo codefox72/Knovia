@@ -8,7 +8,7 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 
 async function historyTab(t) {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'wenku-history-vite-'))
+  const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-history-vite-'))
   let server
   t.after(async () => {
     await server?.close()
@@ -17,7 +17,7 @@ async function historyTab(t) {
   server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   await server.listen()
   const url = `http://127.0.0.1:${server.httpServer.address().port}/history-test`
-  const browser = await chromium.launch({ executablePath: process.env.WENKU_CHROME || undefined })
+  const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const tab = await browser.newPage({ viewport: { width: 1280, height: 800 } })
   await tab.route(url, route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><html lang="zh-CN"></html>' }))

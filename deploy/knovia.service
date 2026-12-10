@@ -1,0 +1,19 @@
+[Unit]
+Description=Knovia document service
+After=network.target
+
+[Service]
+Type=simple
+User=knovia
+StateDirectory=knovia
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/knovia
+ExecStart=/usr/local/bin/knovia -config /etc/knovia.json
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

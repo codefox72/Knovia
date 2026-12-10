@@ -20,12 +20,12 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
 output=${1:-"$root/release"}
 mkdir -p -- "$output"
 output=$(cd -- "$output" && pwd -P)
-work=$(mktemp -d "$output/.team-wiki-md-build.XXXXXX")
+work=$(mktemp -d "$output/.knovia-build.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-name=team-wiki-md-linux-amd64
+name=knovia-linux-amd64
 source_dir="$work/source"
 bundle="$work/bundle"
 mkdir -p -- "$source_dir" "$bundle/bin" "$bundle/etc" "$bundle/service"
@@ -42,8 +42,8 @@ cp -R -- "$root/internal" "$root/web" "$root/scripts" "$root/public" "$source_di
   go mod download
 )
 
-install -m 0644 -- "$root/deploy/team-wiki-md.json" "$bundle/etc/"
-install -m 0644 -- "$root/deploy/team-wiki-md.service" "$bundle/service/"
+install -m 0644 -- "$root/deploy/knovia.json" "$bundle/etc/"
+install -m 0644 -- "$root/deploy/knovia.service" "$bundle/service/"
 
 # Embed the license notices supplied with the installed dependencies.
 licenses="$source_dir/dist/assets/licenses"
@@ -77,8 +77,8 @@ done
 
 (
   cd -- "$source_dir"
-  GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 WIKI_BUILD_LDFLAGS="-s -w" \
-    ./scripts/build-wiki.sh -buildvcs=false -o "$bundle/bin/team-wiki-md"
+  GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 KNOVIA_BUILD_LDFLAGS="-s -w" \
+    ./scripts/build-knovia.sh -buildvcs=false -o "$bundle/bin/knovia"
 )
 
 COPYFILE_DISABLE=1 tar -C "$bundle" -czf "$work/$name.tar.gz" bin etc service

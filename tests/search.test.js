@@ -7,7 +7,7 @@ import { chromium } from 'playwright'
 import { createServer } from 'vite'
 
 test('document search shows paths and matches and opens the keyboard-selected result', async t => {
-  const cacheDir = await mkdtemp(join(tmpdir(), 'wenku-search-vite-'))
+  const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-search-vite-'))
   const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   t.after(async () => {
     await server.close()
@@ -15,7 +15,7 @@ test('document search shows paths and matches and opens the keyboard-selected re
   })
   await server.listen()
   const base = `http://127.0.0.1:${server.httpServer.address().port}`
-  const browser = await chromium.launch({ executablePath: process.env.WENKU_CHROME || undefined })
+  const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const page = await browser.newPage({ baseURL: base, viewport: { width: 390, height: 740 } })
   page.setDefaultTimeout(5000)
@@ -52,7 +52,7 @@ test('document search shows paths and matches and opens the keyboard-selected re
   await page.goto('/')
   await page.getByRole('heading', { name: '工程文档', exact: true }).waitFor()
   await page.getByRole('button', { name: '导航', exact: true }).click()
-  const menu = page.getByRole('navigation', { name: '文库菜单', exact: true })
+  const menu = page.getByRole('navigation', { name: 'Knovia 菜单', exact: true })
   await menu.getByRole('button', { name: '搜索文档', exact: true }).click()
   const search = page.getByRole('dialog', { name: '搜索文档' })
   const term = search.getByRole('searchbox', { name: '搜索词' })

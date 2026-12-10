@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
@@ -571,6 +572,7 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	byPath := map[string]int64{}
 	byStem := map[string]int64{}
+	createdAt := time.Now().Unix()
 	for _, entry := range entries {
 		if byPath[entry.path] != 0 {
 			return problem{400, "导入包有同名页面"}
@@ -580,6 +582,9 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 			return err
 		}
 		if _, err = tx.Exec("INSERT INTO pages(id,space_id,title,sort) VALUES(?,?,?,unixepoch())", id, space, entry.title); err != nil {
+			return err
+		}
+		if err = recordPageCreation(tx, id, u.ID, createdAt); err != nil {
 			return err
 		}
 		byPath[entry.path] = id
@@ -786,6 +791,7 @@ func (s *Server) copyPage(w http.ResponseWriter, r *http.Request, u User) error 
 	}()
 	copied := map[int64]int64{}
 	documents := map[int64]Page{}
+	createdAt := time.Now().Unix()
 	var duplicate func(Page, int64) (int64, error)
 	duplicate = func(page Page, parent int64) (int64, error) {
 		title := page.Title
@@ -797,6 +803,9 @@ func (s *Server) copyPage(w http.ResponseWriter, r *http.Request, u User) error 
 			return 0, err
 		}
 		if _, err = tx.Exec("INSERT INTO pages(id,space_id,parent_id,title,tags,body,sort) VALUES(?,?,nullif(?,0),?,?,?,?)", id, dest.Space, parent, title, page.Tags, page.Body, page.Sort); err != nil {
+			return 0, err
+		}
+		if err = recordPageCreation(tx, id, u.ID, createdAt); err != nil {
 			return 0, err
 		}
 		copied[page.ID] = id

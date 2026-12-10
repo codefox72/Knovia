@@ -80,27 +80,28 @@ func (s *Server) readBlock(w http.ResponseWriter, r *http.Request, u User) error
 	return sql.ErrNoRows
 }
 
-func saveMentions(tx *sql.Tx, p Page, actor int64, source string) error {
+func saveMentions(tx *sql.Tx, p Page, actor int64, source string) ([]int64, error) {
+	var recipients []int64
 	previous := map[int64]bool{}
 	rows, err := tx.Query("SELECT user_id FROM mentions WHERE page_id=?", p.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for rows.Next() {
 		var id int64
 		if err = rows.Scan(&id); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
 		previous[id] = true
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err = tx.Exec("DELETE FROM mentions WHERE page_id=?", p.ID); err != nil {
-		return err
+		return nil, err
 	}
 	found := map[int64]bool{}
 	tokenizer := html.NewTokenizer(strings.NewReader(source))
@@ -124,60 +125,20 @@ func saveMentions(tx *sql.Tx, p Page, actor int64, source string) error {
 				continue
 			}
 			if err != nil {
-				return err
+				return nil, err
 			}
 			if _, err = tx.Exec("INSERT INTO mentions VALUES(?,?)", p.ID, id); err != nil {
-				return err
+				return nil, err
 			}
 			if allowed, _ := pageRights(tx, target, p.ID, p.Space); id != actor && !previous[id] && allowed {
 				if _, err = tx.Exec("INSERT INTO notifications(user_id,page_id,actor_id) VALUES(?,?,?)", id, p.ID, actor); err != nil {
-					return err
+					return nil, err
 				}
+				recipients = append(recipients, id)
 			}
 		}
 	}
-	return nil
-}
-
-func (s *Server) notifications(w http.ResponseWriter, r *http.Request, u User) error {
-	if r.Method == "POST" {
-		if _, err := s.db.Exec("UPDATE notifications SET seen=1 WHERE user_id=?", u.ID); err != nil {
-			return err
-		}
-	}
-	rows, err := s.db.Query(`SELECT n.id,p.id,p.space_id,p.title,a.name,n.seen,n.created
- FROM notifications n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
- WHERE n.user_id=? AND p.deleted=0 ORDER BY n.id DESC LIMIT 100`, u.ID)
-	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	type alert struct {
-		ID, Page, Space, Created int64
-		Title, Actor             string
-		Seen                     bool
-	}
-	alerts := []alert{}
-	for rows.Next() {
-		var n alert
-		if err = rows.Scan(&n.ID, &n.Page, &n.Space, &n.Title, &n.Actor, &n.Seen, &n.Created); err != nil {
-			return err
-		}
-		alerts = append(alerts, n)
-	}
-	err = rows.Err()
-	rows.Close()
-	if err != nil {
-		return err
-	}
-	visible := []alert{}
-	for _, n := range alerts {
-		if allowed, _ := pageRights(s.db, u, n.Page, n.Space); allowed {
-			visible = append(visible, n)
-		}
-	}
-	write(w, 200, visible)
-	return nil
+	return recipients, nil
 }
 
 func (s *Server) favorites(w http.ResponseWriter, r *http.Request, u User) error {

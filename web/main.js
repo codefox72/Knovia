@@ -1,6 +1,7 @@
 import './style.css'
 import 'katex/dist/katex.min.css'
-import { $, api, appPath, basePath, button, closeFloatingPanel, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu, run, select } from './dom.js'
+import { $, api, appPath, basePath, button, closeFloatingPanel, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run } from './dom.js'
+import { select } from './select.js'
 import { editorToolbar, mountEditor, renderBlocks } from './editor.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL } from './attachments.js'
@@ -9,11 +10,18 @@ import './comments.css'
 import { icon } from './icons.js'
 import { mountSource } from './source.js'
 import { showAdminSettings } from './admin-settings.js'
+import { settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
+import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
+import './workspace.css'
 
 const app = $('#app')
-const state = { user: null, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
+const state = { user: null, canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
+const mailLinkKeys = ['register', 'invite', 'reset']
+let profile = { jobTitle: '', bio: '', hasAvatar: false }
+let avatarRevision = 0
+let preferences = { theme: localStorage.getItem('wenku-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
 const brand = () => e('div', { class: 'brand' }, e('span', { class: 'brand-mark', 'aria-hidden': 'true' }, '文'), e('strong', {}, '文库'))
 const time = unix => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
@@ -46,35 +54,52 @@ async function boot() {
     return
   }
   const session = await api('/api/session')
-  const registrationToken = new URLSearchParams(location.hash.slice(1)).get('register')
-  if (!session.user.id || (session.ready && registrationToken)) {
-    auth(session, registrationToken)
+  const links = new URLSearchParams(location.hash.slice(1))
+  if (!session.user.id || (session.ready && mailLinkKeys.some(key => links.get(key)))) {
+    auth(session, links)
     return
   }
   state.user = session.user
+  state.canCreateSpace = session.canCreateSpace ?? true
+  const [savedPreferences, details] = await Promise.all([
+    api('/api/account/preferences').catch(() => null),
+    api('/api/account/details').catch(() => null),
+  ])
+  if (details) profile = details
+  if (savedPreferences) {
+    preferences = savedPreferences
+    setTheme()
+  }
+  state.readOnly = !preferences.editMode
   const route = new URLSearchParams(location.search)
+  state.trash = route.get('trash') === '1'
   await loadWorkspace(Number(route.get('page')), Number(route.get('space')))
+  watchNotifications()
   window.addEventListener('popstate', () => run(() => {
     const url = new URL(location.href)
     if (!leaveSource()) {
-      const selected = state.page ? pageURL(state.page.id) : appPath(state.space ? `/?space=${state.space}` : '/')
-      history.pushState(null, '', selected)
+      history.pushState(null, '', workspaceURL(state.page?.id, state.space, state.trash))
       return
     }
-    state.readOnly = true
+    state.readOnly = !preferences.editMode
+    state.trash = url.searchParams.get('trash') === '1'
     return loadWorkspace(Number(url.searchParams.get('page')), Number(url.searchParams.get('space')))
   }))
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !$('dialog[open], .insert-menu, .action-popover')) {
       $('.workspace.mobile-nav-open .mobile-nav-toggle')?.click()
     }
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || $('dialog[open]:not(.side-panel), .insert-menu, .action-popover')) return
+    if ($('.settings-layout') || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || $('dialog[open]:not(.side-panel), .insert-menu, .action-popover')) return
     event.preventDefault()
     run(() => showSearch(''))
   })
 }
 
-function auth({ ready, signupEnabled }, token) {
+function auth({ ready, signupEnabled }, links) {
+  const token = links.get('register')
+  const invite = links.get('invite')
+  const reset = links.get('reset')
+  const forgot = ready && new URLSearchParams(location.search).get('forgot') === '1'
   const loginLink = e('a', { href: appPath('/') }, '返回登录')
   const signupURL = appPath('/?register=1')
   const signup = signupEnabled && new URLSearchParams(location.search).get('register') === '1'
@@ -98,7 +123,29 @@ function auth({ ready, signupEnabled }, token) {
       codeField, name, ...newPasswordFields()], '创建账号'),
     signupEnabled ? e('a', { href: signupURL }, '重新申请验证邮件') : loginLink)
   }
-  if (token && ready) {
+  function complete(title, message) {
+    history.replaceState(null, '', appPath('/'))
+    show(title, e('p', {}, message), loginLink)
+  }
+
+  if (ready && invite) {
+    show('接受邀请', form(async ({ name, password, confirmPassword }) => {
+      confirmPasswordMatch(password, confirmPassword)
+      await put('/api/account/invitation', { token: invite, name, password })
+      complete('已加入工作区', '账号已创建，请使用受邀邮箱登录。')
+    }, [name, ...newPasswordFields()], '加入工作区'), loginLink)
+  } else if (ready && reset) {
+    show('设置新密码', form(async ({ password, confirmPassword }) => {
+      confirmPasswordMatch(password, confirmPassword)
+      await put('/api/account/reset', { token: reset, password })
+      complete('密码已重置', '请使用新密码登录。')
+    }, newPasswordFields(), '保存新密码'), loginLink)
+  } else if (forgot) {
+    show('忘记密码', form(async ({ email }) => {
+      await put('/api/account/reset/request', { email })
+      complete('请查收邮件', '如果该邮箱可以重置密码，你将收到一封含重置链接的邮件。')
+    }, [email], '发送重置邮件'), loginLink)
+  } else if (token && ready) {
     registrationForm('完成注册', { token })
   } else if (signup) {
     show('注册文库', form(async ({ email }) => {
@@ -110,7 +157,9 @@ function auth({ ready, signupEnabled }, token) {
       await put(ready ? '/api/login' : '/api/setup', values)
       location.reload()
     }, ready ? [email, password] : [name, email, password], ready ? '登录' : '创建管理员账号'),
-    signupEnabled ? e('a', { href: signupURL }, '注册账号') : null)
+    ready ? e('span', { class: 'auth-links' },
+      e('a', { href: appPath('/?forgot=1') }, '忘记密码'),
+      signupEnabled ? e('a', { href: signupURL }, '注册账号') : null) : null)
   }
   app.replaceChildren(e('main', { class: 'auth-layout' },
     e('section', { class: 'auth-intro' }, brand(),
@@ -171,11 +220,19 @@ async function loadWorkspace(id = 0, requestedSpace = 0) {
   renderWorkspace()
 }
 
-function visit(id, space = 0, keepTrash = false) {
+function workspaceURL(id, space, trash) {
+  const params = new URLSearchParams()
+  if (id) params.set('page', id)
+  else if (space) params.set('space', space)
+  if (trash) params.set('trash', '1')
+  return appPath(params.size ? `/?${params}` : '/')
+}
+
+function visit(id, space = 0, trash = false) {
   if (!leaveSource()) return
-  state.readOnly = true
-  if (id && !keepTrash) state.trash = false
-  history.pushState(null, '', id ? pageURL(id) : appPath(space ? `/?space=${space}` : '/'))
+  state.readOnly = !preferences.editMode
+  state.trash = trash
+  history.pushState(null, '', workspaceURL(id, space, trash))
   return loadWorkspace(id, space)
 }
 
@@ -190,86 +247,152 @@ function ancestors(page, pages = state.pages) {
 
 function pageTree() {
   const rows = new Map()
-  const ids = new Set(state.pages.map(page => page.id))
+  const pagesByID = new Map(state.pages.map(page => [page.id, page]))
+  const writable = !state.trash && state.spaces.find(item => item.id === state.space)?.writable
+  const dragType = 'application/x-wenku-page'
+  let moving
+  let indicator
   for (const page of state.pages) {
-    const parent = ids.has(page.parent) ? page.parent : 0
+    const parent = pagesByID.has(page.parent) ? page.parent : 0
     if (!rows.has(parent)) rows.set(parent, [])
     rows.get(parent).push(page)
   }
+
+  function clearIndicator() {
+    if (!indicator) return
+    indicator.removeAttribute('data-drop-placement')
+    indicator.style.removeProperty('--tree-drop-indent')
+    indicator = undefined
+  }
+
+  function showIndicator(row, placement, indent) {
+    if (indicator !== row) clearIndicator()
+    row.dataset.dropPlacement = placement
+    row.style.setProperty('--tree-drop-indent', `${indent + 29}px`)
+    indicator = row
+  }
+
+  function resetDrag() {
+    moving = undefined
+    clearIndicator()
+  }
+
+  function dropTarget(event, row, page) {
+    if (!moving || !event.dataTransfer.types.includes(dragType) || moving.id === page.id) return null
+    const bounds = row.getBoundingClientRect()
+    const relative = (event.clientY - bounds.top) / bounds.height
+    const placement = relative < 0.25 ? 'before' : relative > 0.75 ? 'after' : 'inside'
+    const parent = placement === 'inside' ? page.id : page.parent
+    if (parent && !pagesByID.get(parent)?.writable) return null
+    for (let ancestor = pagesByID.get(parent); ancestor; ancestor = pagesByID.get(ancestor.parent)) {
+      if (ancestor.id === moving.id) return null
+    }
+    return { placement, parent }
+  }
+
   function branch(parent, level = 0) {
     return (rows.get(parent) || []).map(page => {
-      const link = button(page.title, () => visit(page.id, 0, state.trash), { class: page.id === state.page?.id ? 'active tree-link' : 'tree-link', title: page.title })
+      const current = page.id === state.page?.id
+      const link = button(page.title, () => visit(page.id, 0, state.trash), { class: current ? 'active tree-link' : 'tree-link', title: page.title })
+      if (current) link.setAttribute('aria-current', 'page')
       const folder = rows.has(page.id)
-      const toggle = folder ? button(expandedPages.has(page.id) ? '▾' : '▸', () => {
+      const toggle = folder ? button(icon('chevron'), () => {
         if (expandedPages.has(page.id)) expandedPages.delete(page.id)
         else expandedPages.add(page.id)
         const expanded = expandedPages.has(page.id)
-        toggle.textContent = expanded ? '▾' : '▸'
         toggle.setAttribute('aria-expanded', String(expanded))
         children.hidden = !expanded
       }, { class: 'tree-toggle', 'aria-label': `${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
-        : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, '▤')
-      const writable = !state.trash && state.spaces.find(item => item.id === state.space)?.writable
+        : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
       const add = writable ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': `在${page.title}下新建子页面` }) : null
       const actions = !state.trash ? iconButton('more', `${page.title}的页面操作`, () => {
         popoverMenu(actions, '侧栏页面操作', [button('导出页面', () => exportMenu(page, true))])
       }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
-      const row = e('div', { class: 'tree-row', draggable: String(Boolean(writable)), style: `padding-left:${Math.min(level, 10) * 14}px` }, toggle, link, actions, add)
+      const indent = Math.min(level, 10) * 14
+      const row = e('div', { class: 'tree-row', draggable: String(Boolean(writable && page.writable)), style: `padding-left:${indent}px` }, toggle, link, actions, add)
       const children = folder ? e('div', { hidden: !expandedPages.has(page.id) }, branch(page.id, level + 1)) : null
-      row.addEventListener('dragstart', event => event.dataTransfer.setData('application/x-wenku-page', String(page.id)))
+      row.addEventListener('dragstart', event => {
+        if (!row.draggable) {
+          event.preventDefault()
+          return
+        }
+        moving = page
+        event.dataTransfer.effectAllowed = 'move'
+        event.dataTransfer.setData(dragType, String(page.id))
+      })
+      row.addEventListener('dragend', resetDrag)
       row.addEventListener('dragover', event => {
-        if (event.dataTransfer.types.includes('application/x-wenku-page')) event.preventDefault()
+        const target = dropTarget(event, row, page)
+        if (!target) {
+          clearIndicator()
+          return
+        }
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const lastChild = target.placement === 'after' && children && !children.hidden
+          ? [...children.querySelectorAll('.tree-row')].findLast(child => !child.closest('[hidden]')) : null
+        showIndicator(lastChild || row, target.placement, indent)
       })
       row.addEventListener('drop', event => {
+        const target = dropTarget(event, row, page)
+        const source = moving
+        resetDrag()
+        if (!target) return
         event.preventDefault()
-        const moving = state.pages.find(item => item.id === Number(event.dataTransfer.getData('application/x-wenku-page')))
-        if (!moving || moving.id === page.id) return
-        const bounds = row.getBoundingClientRect()
-        const relative = (event.clientY - bounds.top) / bounds.height
-        const values = relative < 0.25 ? { parent: page.parent, before: page.id }
-          : relative > 0.75 ? { parent: page.parent, after: page.id }
-            : { parent: page.id, sort: Date.now() }
+        if (event.dataTransfer.getData(dragType) !== String(source.id)) return
+        const { placement, parent } = target
+        const values = placement === 'inside' ? { parent, sort: Date.now() } : { parent, [placement]: page.id }
         run(async () => {
-          await patch(moving, values)
-          if (values.parent) expandedPages.add(values.parent)
+          await patch(source, values)
+          if (parent) expandedPages.add(parent)
           await loadWorkspace(state.page?.id)
         })
       })
       return [row, children]
     })
   }
-  return e('nav', { class: 'page-tree', tabindex: 0, 'aria-label': state.trash ? '回收站' : '页面树' }, branch(0))
+  const tree = e('nav', { class: 'page-tree', tabindex: 0, 'aria-label': state.trash ? '回收站' : '页面树' }, branch(0))
+  tree.addEventListener('dragover', event => {
+    if (!event.target.closest('.tree-row')) clearIndicator()
+  })
+  tree.addEventListener('dragleave', event => {
+    if (!tree.contains(event.relatedTarget)) clearIndicator()
+  })
+  return tree
 }
 
 function renderWorkspace() {
   closeFloatingPanel()
+  const settings = new URLSearchParams(location.search).get('settings')
+  if (settings) return renderSettings(settings)
   const space = state.spaces.find(item => item.id === state.space)
-  const spacePicker = select('space', state.spaces.map(item => [item.id, item.name]))
-  spacePicker.setAttribute('aria-label', '选择空间')
+  const spacePicker = select('space', state.spaces.map(item => [item.id, item.name]), { 'aria-label': '选择空间' })
   spacePicker.value = String(state.space)
   spacePicker.addEventListener('change', () => run(() => visit(0, Number(spacePicker.value))))
-  const search = input('search', { type: 'search', placeholder: '搜索文档', 'aria-label': '搜索文档' })
+  const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand())
+  const overview = space ? button([icon('home'), '空间概览'], () => visit(0, space.id), {
+    class: 'sidebar-item has-icon', 'aria-current': !state.page && !state.trash ? 'page' : null,
+  }) : null
+  const search = button([icon('search'), e('span', {}, '搜索文档'), e('kbd', { 'aria-hidden': 'true' }, shortcut)],
+    () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': '文库菜单' }, search, overview,
+    button([icon('settings'), '设置'], () => showSettings('profile'), { class: 'sidebar-item has-icon' }))
+  const spaceMenu = space ? iconButton('more', '空间菜单', () => showSpaceMenu(space, spaceMenu),
+    { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },
-    e('div', { class: 'sidebar-top' }, sidebarBrand, form(({ search }) => showSearch(search), [search], '搜索')),
-    e('div', { class: 'space-picker' }, spacePicker, button('+', createSpace, { 'aria-label': '新建空间' })),
-    space && !state.trash ? button('空间概览', () => visit(0, space.id), { class: 'space-overview' }) : null,
-    e('div', { class: 'sidebar-label' }, state.trash ? '回收站' : '页面',
-      space?.writable && !state.trash ? button('+', () => createPage(), { 'aria-label': '新建页面' }) : null),
+    e('div', { class: 'sidebar-top' }, sidebarBrand, mainNav),
+    e('div', { class: 'space-picker' }, e('span', { class: 'space-picker-icon' }, icon('folder')),
+      spacePicker, spaceMenu, state.canCreateSpace ? iconButton('plus', '新建空间', createSpace) : null),
+    e('div', { class: 'sidebar-label' }, state.trash ? '回收站' : '文档',
+      space?.writable && !state.trash ? iconButton('plus', '新建页面', () => createPage()) : null),
     pageTree(),
     e('footer', { class: 'sidebar-footer' },
-      space?.writable && !state.trash ? button('导入文件', importDialog) : null,
-      space && !state.trash ? button('导出空间', () => {
-        dialog('导出空间', e('div', { class: 'menu' },
-          e('a', { href: appPath(`/api/spaces/${space.id}/export`) }, 'HTML ZIP'),
-          e('a', { href: appPath(`/api/spaces/${space.id}/export?format=markdown`) }, 'Markdown ZIP')))
-      }) : null,
-      button(state.trash ? '返回页面' : '回收站', async () => { state.trash = !state.trash; await visit(0) }),
-      button('通知', showNotifications),
-      state.user.admin ? button('工作区设置', showAdmin)
-        : space?.manageable ? button('空间设置', () => showAdmin(true)) : null,
-      button(state.user.name, account, { class: 'account', title: '账户与外观' })))
-  const body = e('main', { class: 'workspace-main' })
+      notificationButton(alert => alert.Kind === 'spaceDeletion' ? showSettings('spaces', alert.Request) : visit(alert.Page)),
+      button([avatar('sidebar-avatar'),
+        e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
+      () => showSettings('profile'), { class: 'account', title: '个人资料' })))
+  const body = e('main', { class: preferences.toolbar ? 'workspace-main fixed-editor-toolbar' : 'workspace-main' })
   const toggle = iconButton('panelOpen', '导航', () => toggleSidebar(!workspace.classList.contains('mobile-nav-open')),
     { class: 'mobile-nav-toggle icon-button', 'aria-expanded': 'false', 'aria-controls': side.id })
   const desktopToggle = iconButton(state.sidebarCollapsed ? 'panelOpen' : 'panelClose', state.sidebarCollapsed ? '展开导航' : '收起导航', () => {
@@ -294,13 +417,32 @@ function renderWorkspace() {
   function toggleSidebar(open) {
     workspace.classList.toggle('mobile-nav-open', open)
     toggle.setAttribute('aria-expanded', String(open))
-    if (open) spacePicker.focus()
+    if (open) (space ? spacePicker : search).focus()
     else toggle.focus()
   }
   body.append(navigationControls)
   app.replaceChildren(workspace)
-  if (state.page) renderPage(body, state.page, space)
-  else renderOverview(body, space)
+  void refreshNotifications()
+  if (state.page) {
+    renderPage(body, state.page, space)
+    $('.breadcrumbs', body).prepend(navigationControls)
+  } else renderOverview(body, space)
+}
+
+function showSpaceMenu(space, trigger) {
+  popoverMenu(trigger, '空间菜单', [
+    space.manageable && !state.trash ? button([icon('settings'), '空间设置'], () => showSettings('spaces')) : null,
+    space.writable && !state.trash ? button('导入文件', () => importDialog(space.id)) : null,
+    !state.trash ? button('导出空间', () => exportSpaceMenu(space)) : null,
+    state.trash ? button([icon('home'), '返回页面'], () => visit(0, space.id))
+      : button('回收站', () => visit(0, space.id, true)),
+  ], 'end')?.classList.add('space-actions-menu')
+}
+
+function exportSpaceMenu(space) {
+  dialog('导出空间', e('div', { class: 'menu' },
+    e('a', { href: appPath(`/api/spaces/${space.id}/export`) }, 'HTML ZIP'),
+    e('a', { href: appPath(`/api/spaces/${space.id}/export?format=markdown`) }, 'Markdown ZIP')))
 }
 
 function renderOverview(host, space) {
@@ -308,7 +450,7 @@ function renderOverview(host, space) {
   const byRecent = [...state.pages].sort((a, b) => b.updated - a.updated || b.id - a.id)
   const updated = page => e('time', { datetime: new Date(page.updated * 1000).toISOString() }, time(page.updated))
   const pageList = (heading, pages, fallback) => e('section', { class: 'overview-list', 'aria-label': heading },
-    e('h2', {}, heading), pages.length ? e('ul', {}, pages.map(page => e('li', {},
+    e('h2', {}, icon(heading === '收藏' ? 'star' : 'clock'), heading), pages.length ? e('ul', {}, pages.map(page => e('li', {},
       button([icon('file'), e('span', {}, page.title)], () => visit(page.id)),
       updated(page)))) : e('p', {}, fallback))
   const trashList = () => e('section', { class: 'overview-list trash-list', 'aria-label': '已删除页面' },
@@ -323,7 +465,7 @@ function renderOverview(host, space) {
   { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const create = !state.trash && (space?.writable
     ? button([icon('plus'), '新建页面'], () => createPage(), { class: 'primary has-icon' })
-    : !space ? button([icon('plus'), '新建空间'], createSpace, { class: 'primary has-icon' }) : null)
+    : !space && state.canCreateSpace ? button([icon('plus'), '新建空间'], createSpace, { class: 'primary has-icon' }) : null)
   host.append(e('section', { class: 'space-dashboard' },
     e('header', { class: 'space-dashboard-header' }, e('div', { class: 'space-heading' },
       e('span', { class: 'space-symbol' }, icon(state.trash ? 'trash' : 'folder')),
@@ -346,7 +488,7 @@ function confirmTrashDeletion(space, page) {
     try {
       await put(path, undefined, 'DELETE')
       modal.close()
-      await visit(0, space.id)
+      await visit(0, space.id, true)
       notice(page ? '页面已永久删除' : '回收站已清空')
     } finally {
       confirm.disabled = false
@@ -358,7 +500,7 @@ function confirmTrashDeletion(space, page) {
   return modal
 }
 
-function confirmSpaceDeletion(space, { request, onDeleted, onRefresh } = {}) {
+function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel = dialog } = {}) {
   const path = `/api/spaces/${space.id}`
   const details = e('div')
   const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
@@ -381,20 +523,38 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh } = {}) {
     }
 
     modal.close()
-    onDeleted?.()
+    await onDeleted?.()
     if (currentSpace) {
       state.source?.destroy()
       state.source = null
       state.trash = false
-      await visit(0)
+      const url = new URL(location.href)
+      if (url.searchParams.has('settings')) {
+        url.searchParams.delete('page')
+        url.searchParams.delete('space')
+        url.searchParams.delete('trash')
+        history.replaceState(null, '', url)
+        await loadWorkspace()
+      } else {
+        await visit(0)
+      }
     } else {
       state.spaces = await api('/api/spaces')
-      $(`#workspace-sidebar select[name="space"] option[value="${space.id}"]`)?.remove()
+      syncSidebarSpaces()
     }
     notice('空间已删除')
   }, { class: 'danger', disabled: true })
-  const modal = dialog('永久删除空间', e('div', { class: 'destructive-dialog' }, details, error,
+  const modal = openPanel('永久删除空间', e('div', { class: 'destructive-dialog' }, details, error,
     e('div', { class: 'actions end-actions' }, button('取消', () => modal.close()), refresh, confirm)))
+  if (request) {
+    const requestID = String(request.id)
+    modal.addEventListener('close', () => {
+      const url = new URL(location.href)
+      if (url.searchParams.get('deletionRequest') !== requestID) return
+      url.searchParams.delete('deletionRequest')
+      history.replaceState(null, '', url)
+    })
+  }
 
   function render() {
     details.replaceChildren(e('p', {}, '将永久删除空间「', e('strong', {}, space.name), '」中的页面、回收站和历史。'))
@@ -433,7 +593,7 @@ function createSpace() {
     const space = await put('/api/spaces', { name: values.name, defaultRole: values.defaultRole })
     modal.close()
     await visit(0, space.id)
-  }, [field('空间名称', input('name', { required: true })), field('空间默认权限', select('defaultRole', [['edit', '可编辑'], ['view', '可查看'], ['none', '不可查看']]))], '创建空间'))
+  }, [field('空间名称', input('name', { required: true })), field('页面默认权限', select('defaultRole', [['none', '不可查看'], ['view', '可查看'], ['edit', '可编辑']]))], '创建空间'))
 }
 
 async function createPage(parent = 0) {
@@ -442,63 +602,86 @@ async function createPage(parent = 0) {
   $('.page-title')?.select()
 }
 
-function account() {
-  const modes = [['system', '跟随系统', 'monitor'], ['light', '浅色', 'sun'], ['dark', '深色', 'moon']]
-  const themes = e('div', { class: 'account-themes', role: 'group', 'aria-label': '外观主题' })
-  for (const [mode, label, glyph] of modes) {
-    themes.append(button([icon(glyph), label], () => {
-      localStorage.setItem('wenku-theme', mode)
-      setTheme()
-      for (const option of themes.children) {
-        option.setAttribute('aria-pressed', String(option.dataset.theme === mode))
-      }
-    }, { 'data-theme': mode, 'aria-pressed': String(document.documentElement.dataset.theme === mode) }))
-  }
-  const setting = (glyph, label, action, className = '') =>
-    button([icon(glyph), label], action, { class: `account-setting ${className}`.trim() })
-  const name = e('strong', {}, state.user.name)
-  const avatar = e('span', { class: 'account-avatar', 'aria-hidden': 'true' }, Array.from(state.user.name)[0] || icon('person'))
-  const modal = dialog('账户与外观', e('div', { class: 'account-layout' },
-    e('div', { class: 'account-profile' }, avatar, e('div', {}, name, e('span', {}, state.user.email))),
-    e('section', { class: 'account-section' }, e('h3', {}, '外观'), themes),
-    e('section', { class: 'account-section account-operations', 'aria-label': '账号操作' },
-      setting('person', '修改姓名', () => editAccountName(() => {
-        name.textContent = state.user.name
-        avatar.textContent = Array.from(state.user.name)[0]
-        const accountButton = $('.account')
-        if (accountButton) accountButton.textContent = state.user.name
-      })),
-      setting('key', '修改密码', changePassword),
-      setting('download', '导出本地草稿', exportDrafts),
-      setting('logout', '退出登录', async () => {
-        if (!(await flushEditor())) return
-        await put('/api/logout')
-        location.assign(appPath('/'))
-      }, 'account-signout'))))
-  modal.classList.add('account-dialog')
+function avatarContent() {
+  return profile.hasAvatar
+    ? e('img', { src: appPath('/api/account/avatar?v=' + avatarRevision), alt: '' })
+    : Array.from(state.user.name)[0] || '文'
 }
 
-function editAccountName(refresh) {
-  const error = e('p', { class: 'account-form-error', role: 'alert', hidden: true })
-  const modal = dialog('修改姓名', form(async ({ name }) => {
-    error.hidden = true
-    try {
+function avatar(className) {
+  return e('span', { class: className, 'aria-hidden': 'true' }, avatarContent())
+}
+
+function refreshAvatars() {
+  for (const node of document.querySelectorAll('.account-avatar, .sidebar-avatar')) node.replaceChildren(avatarContent())
+}
+
+function renderProfile(host) {
+  const name = accountNameField(state.user.name)
+  const picture = avatar('account-avatar')
+  const pictureInput = input('photo', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': '选择头像图片', required: true })
+  async function saveAvatar(file) {
+    profile = await put('/api/account/avatar', file, file ? 'PUT' : 'DELETE')
+    avatarRevision++
+    refreshAvatars()
+    remove.hidden = !profile.hasAvatar
+    notice(file ? '头像已更新' : '头像已移除')
+  }
+  const remove = button('移除头像', () => saveAvatar(), { hidden: !profile.hasAvatar })
+  const identity = form(async ({ name, jobTitle, bio }) => {
+    if (name.trim() !== state.user.name) {
       const { user } = await put('/api/account/profile', { name })
       state.user = user
-    } catch (failure) {
-      error.textContent = failure.message
-      error.hidden = false
-      return
+      refreshAvatars()
     }
-    refresh()
-    modal.close()
-    notice('姓名已修改')
-  }, [accountNameField(state.user.name), error], '保存姓名'))
+    profile = await put('/api/account/details', { jobTitle, bio }, 'PUT')
+    notice('个人资料已保存')
+  }, [name, field('登录邮箱', input('email', { type: 'email', readonly: true, value: state.user.email })),
+    field('职位', input('jobTitle', { value: profile.jobTitle, maxlength: 100 })),
+    field('简介', e('textarea', { name: 'bio', rows: 3, maxlength: 500 }, profile.bio))], '保存资料')
+  const password = button([icon('key'), '修改密码'], () => changePassword(host), { class: 'has-icon' })
+  host.append(e('section', { class: 'settings-panel', 'aria-label': '个人资料' }, e('h1', {}, '个人资料'),
+    e('section', { class: 'settings-card', 'aria-label': '头像' }, e('h2', {}, '头像'),
+      e('div', { class: 'profile-photo' }, picture, form(async (_values, data) => {
+        await saveAvatar(data.get('photo'))
+        pictureInput.value = ''
+      }, [pictureInput], '上传头像'), remove)),
+    e('section', { class: 'settings-card' }, e('h2', {}, '账号信息'), identity),
+    e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, '账号操作'),
+      e('div', { class: 'actions' }, password, button([icon('download'), '导出本地草稿'], exportDrafts, { class: 'has-icon' }),
+        button([icon('logout'), '退出登录'], async () => {
+          await put('/api/logout')
+          location.assign(appPath('/'))
+        }, { class: 'has-icon' })))))
 }
 
-function changePassword() {
+function renderPreferences(host) {
+  const theme = select('theme', [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])
+  const width = select('width', [['full', '全宽'], ['center', '居中']])
+  const mode = select('mode', [['read', '阅读'], ['edit', '编辑']])
+  const toolbar = input('toolbar', { type: 'checkbox', checked: preferences.toolbar })
+  theme.value = preferences.theme
+  width.value = preferences.fullWidth ? 'full' : 'center'
+  mode.value = preferences.editMode ? 'edit' : 'read'
+  const status = e('p', { class: 'workspace-settings-saved', role: 'status' })
+  const settings = form(async values => {
+    status.textContent = ''
+    preferences = await put('/api/account/preferences', {
+      theme: values.theme, fullWidth: values.width === 'full', editMode: values.mode === 'edit', toolbar: !!values.toolbar,
+    }, 'PUT')
+    localStorage.setItem('wenku-theme', preferences.theme)
+    setTheme()
+    status.textContent = '偏好设置已保存'
+  }, [field('外观主题', theme), field('默认页面宽度', width), field('默认打开模式', mode),
+    e('label', { class: 'check-line' }, toolbar, '编辑时固定工具栏'), status], '保存偏好')
+  host.append(e('section', { class: 'settings-panel', 'aria-label': '偏好设置' }, e('h1', {}, '偏好设置'),
+    e('section', { class: 'settings-card' }, e('h2', {}, '外观与编辑'), settings),
+    renderNotificationPreferences(state.user.admin)))
+}
+
+function changePassword(host) {
   const error = e('p', { class: 'account-form-error', role: 'alert', hidden: true })
-  const modal = dialog('修改密码', form(async ({ currentPassword, password, confirmPassword }) => {
+  const panel = settingsPanel(host, '修改密码', e('section', { class: 'settings-card' }, form(async ({ currentPassword, password, confirmPassword }) => {
     error.hidden = true
     try {
       confirmPasswordMatch(password, confirmPassword)
@@ -508,11 +691,10 @@ function changePassword() {
       error.hidden = false
       return
     }
-    modal.close()
+    panel.close()
     notice('密码已修改')
-  }, [field('当前密码', input('currentPassword', { type: 'password', required: true, autocomplete: 'current-password' })),
-    ...newPasswordFields(), error], '保存新密码'))
-  return modal
+  }, [field('当前密码', input('currentPassword', { type: 'password', required: true, autocomplete: 'current-password', autofocus: true })),
+    ...newPasswordFields(), error], '保存新密码')))
 }
 
 function exportDrafts() {
@@ -528,7 +710,7 @@ function exportDrafts() {
 }
 
 function setTheme() {
-  document.documentElement.dataset.theme = localStorage.getItem('wenku-theme') || 'system'
+  document.documentElement.dataset.theme = preferences.theme
 }
 
 function renderPage(host, page, space) {
@@ -543,15 +725,16 @@ function renderPage(host, page, space) {
     await loadWorkspace(page.id)
   }, { class: 'mode-switch', role: 'switch', 'aria-label': '编辑模式', 'aria-checked': String(!state.readOnly) }) : null
   const more = iconButton('more', '更多', () => pageMenu(page, more), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
-  const outline = page.deleted ? null : button('目录', showOutline)
+  const outline = page.deleted ? null : button([icon('list'), '目录'], showOutline, { class: 'has-icon' })
   const header = e('header', { class: 'topbar' },
-    e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' }, button(space?.name || '空间', () => visit(0, page.space)),
-      ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id))])),
+    e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' }, button([icon('folder'), space?.name || '空间'],
+      () => visit(0, page.space), { class: 'has-icon' }),
+    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id))])),
     e('div', { class: 'page-actions' }, presence, status,
       mode,
-      !page.deleted ? button('评论', () => showComments(page)) : null,
+      !page.deleted ? button([icon('comment'), '评论'], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
-      !page.deleted && !page.restricted ? button('分享', () => share(page)) : null,
+      !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => share(page), { class: 'has-icon share-action' }) : null,
       more))
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, title)
   host.append(header, doc)
@@ -660,51 +843,73 @@ const widthKey = page => `wenku-full-width${basePath}:${state.user.id}:${page.id
 function widePage(page) {
   if (!page || page.deleted) return false
   const preference = localStorage.getItem(widthKey(page))
-  return preference !== '0'
+  return preference === null ? preferences.fullWidth : preference === '1'
 }
 
 function pageMenu(page, trigger) {
   const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
-  popoverMenu(trigger, '页面操作', [
-    !page.deleted ? button('复制链接', async () => {
-      const link = new URL(pageURL(page.id), location.origin).href
-      try {
-        await navigator.clipboard.writeText(link)
-        notice('链接已复制')
-      } catch {
-        const field = input('link', { value: link, readonly: true, 'aria-label': '页面链接' })
-        dialog('页面链接', field)
-        field.select()
-      }
-    }) : null,
-    !page.deleted ? button(favorite ? '取消收藏' : '收藏页面', async () => {
-      await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
-      state.favorites = await api(`/api/favorites?space=${page.space}`)
-    }) : null,
-    !page.deleted ? button(wide ? '恢复标准宽度' : '全宽显示', () => {
-      localStorage.setItem(widthKey(page), wide ? '0' : '1')
-      $('.document')?.classList.toggle('document-wide', !wide)
-    }) : null,
-    button('版本历史', () => { return showHistory(page) }),
-    page.managePermissions && !page.deleted ? button('页面权限', () => editPagePermissions(page)) : null,
-    !page.deleted ? button('页面详情', () => { return details(page) }) : null,
-    page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,
-    page.writable && !page.deleted && !page.restricted ? button('移动页面', () => { return movePage(page) }) : null,
-    page.writable && !page.deleted && !page.restricted ? button('复制页面', async () => {
-      await state.controller?.sync()
-      const copy = await put(pageAPI(page, '/copy'), { space: page.space, parent: page.parent })
-      await visit(copy.id)
-    }) : null,
-    !page.deleted ? button('导出', () => exportMenu(page)) : null,
-    !page.deleted ? button('复制为 Markdown', () => copyPageMarkdown(page)) : null,
-    !page.deleted ? button('打印为 PDF', () => window.print()) : null,
-    page.writable && page.deleted ? button('永久删除', () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page)) : null,
-    page.writable && !page.deleted ? button('移入回收站', async () => {
-      if (!(await flushEditor())) return
-      await patch(page, { deleted: true })
-      await visit(0)
-    }) : null], 'end')
+  const metadata = pageMenuMetadata(page)
+  const menu = popoverMenu(trigger, '页面操作', [
+    menuGroup('查看与收藏', [
+      !page.deleted ? button('复制链接', async () => {
+        const link = new URL(pageURL(page.id), location.origin).href
+        try {
+          await navigator.clipboard.writeText(link)
+          notice('链接已复制')
+        } catch {
+          const field = input('link', { value: link, readonly: true, 'aria-label': '页面链接' })
+          dialog('页面链接', field)
+          field.select()
+        }
+      }) : null,
+      !page.deleted ? button(favorite ? '取消收藏' : '收藏页面', async () => {
+        await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
+        state.favorites = await api(`/api/favorites?space=${page.space}`)
+      }) : null,
+      !page.deleted ? button(wide ? '恢复标准宽度' : '全宽显示', () => {
+        localStorage.setItem(widthKey(page), wide ? '0' : '1')
+        $('.document')?.classList.toggle('document-wide', !wide)
+      }) : null,
+      button('版本历史', () => { return showHistory(page) }),
+      !page.deleted ? button('页面详情', () => details(page)) : null,
+    ]),
+    menuGroup('页面管理', [
+      page.managePermissions && !page.deleted ? button('页面权限', () => editPagePermissions(page)) : null,
+      page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,
+      page.writable && !page.deleted && !page.restricted ? button('移动页面', () => { return movePage(page) }) : null,
+      page.writable && !page.deleted && !page.restricted ? button('复制页面', async () => {
+        await state.controller?.sync()
+        const copy = await put(pageAPI(page, '/copy'), { space: page.space, parent: page.parent })
+        await visit(copy.id)
+      }) : null,
+    ]),
+    menuGroup('导出与打印', [
+      !page.deleted ? button('导出', () => exportMenu(page)) : null,
+      !page.deleted ? button('复制为 Markdown', () => copyPageMarkdown(page)) : null,
+      !page.deleted ? button('打印为 PDF', () => window.print()) : null,
+    ]),
+    menuGroup('删除', [
+      page.writable && page.deleted ? button('永久删除', () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' }) : null,
+      page.writable && !page.deleted ? button('移入回收站', async () => {
+        if (!(await flushEditor())) return
+        await patch(page, { deleted: true })
+        await visit(0)
+      }, { class: 'page-menu-destructive' }) : null,
+    ]),
+    metadata,
+  ], 'end', 'grouped-menu page-menu')
+  menu?.setAttribute('aria-describedby', metadata.id)
+}
+
+function pageMenuMetadata(page) {
+  const body = state.controller?.editor.getText({ blockSeparator: '\n' }) ?? page.body ?? ''
+  const count = body.replace(/\p{Script=Han}/gu, ' $& ').match(/[\p{L}\p{N}]+/gu)?.length ?? 0
+  const created = page.created ? e('time', { datetime: new Date(page.created * 1000).toISOString() }, time(page.created)) : '未记录'
+  return e('dl', { class: 'page-menu-meta', id: 'page-menu-meta' },
+    e('div', {}, e('dt', {}, '字数'), e('dd', {}, count.toLocaleString('zh-CN'))),
+    e('div', {}, e('dt', {}, '创建者'), e('dd', {}, page.creator || '未记录')),
+    e('div', {}, e('dt', {}, '创建时间'), e('dd', {}, created)))
 }
 
 async function editPagePermissions(page) {
@@ -715,7 +920,6 @@ async function editPagePermissions(page) {
     ...data.groups.map(group => [`group:${group.id}`, { ...group, type: '用户组' }]),
   ])
   const roles = [['view', '可查看'], ['edit', '可编辑'], ['none', '不可查看']]
-  const roleLabels = new Map(roles)
   const grants = new Map(data.grants.map(grant => [
     grant.user ? `user:${grant.user}` : `group:${grant.group}`, grant.role,
   ]))
@@ -760,33 +964,17 @@ async function editPagePermissions(page) {
   const list = paginatedList('搜索已授权对象', () => [...grants.keys()].map(key => [key, principals.get(key)]), items => {
     add.disabled = grants.size >= principals.size
     rows.replaceChildren(...items.map(([key, principal]) => {
-      const role = grants.get(key)
-      const badge = e('span', { class: 'permission-badge', 'data-role': role }, roleLabels.get(role))
-      const permission = e('td', {}, badge)
-      const edit = button('编辑', () => {
-        if (permission.contains(badge)) {
-          const choice = select('role', roles)
-          choice.setAttribute('aria-label', '权限')
-          choice.value = grants.get(key)
-          choice.addEventListener('change', () => grants.set(key, choice.value))
-          permission.replaceChildren(choice)
-          edit.textContent = '完成'
-          choice.focus()
-        } else {
-          badge.dataset.role = grants.get(key)
-          badge.textContent = roleLabels.get(grants.get(key))
-          permission.replaceChildren(badge)
-          edit.textContent = '编辑'
-        }
-      })
+      const choice = select('role', roles, { 'aria-label': `${principal.name}的权限` })
+      choice.value = grants.get(key)
+      choice.addEventListener('change', () => grants.set(key, choice.value))
       const remove = iconButton('trash', '移除授权', () => {
         grants.delete(key)
         list.refresh()
         add.focus()
       })
       return e('tr', {}, e('td', {}, identity(principal)),
-        e('td', { class: 'permission-type' }, principal.type), permission,
-        e('td', { class: 'permission-actions' }, edit, remove))
+        e('td', { class: 'permission-type' }, principal.type), e('td', {}, choice),
+        e('td', { class: 'permission-actions' }, remove))
     }))
     if (!items.length) rows.append(e('tr', { class: 'permission-empty' },
       e('td', { colspan: 4 }, grants.size ? '没有匹配的授权' : '暂无单独授权')))
@@ -822,7 +1010,8 @@ async function editPagePermissions(page) {
     notice('页面权限已保存')
     await visit(page.id, page.space)
   }, [
-    e('p', { class: 'permission-hint' }, data.inherited ? '未单独授权时，继承上级页面授权。' : '未单独授权时，使用空间默认权限。'),
+    e('p', { class: 'permission-hint' }, data.inherited ? '未单独授权时，继承上级页面授权。授权仅对空间成员生效。'
+      : '未单独授权时，使用页面默认权限。授权仅对空间成员生效。'),
     e('div', { class: 'permission-toolbar' }, list.search, add),
     e('div', { class: 'permission-table-frame' }, table),
     list.navigation,
@@ -857,9 +1046,10 @@ function movePage(page) {
   picker.value = String(page.space)
   const parent = select('parent', [[0, '空间根目录']])
   async function children() {
-    const options = await api(`/api/pages?space=${picker.value}`)
-    parent.replaceChildren(e('option', { value: 0 }, '空间根目录'),
-      ...options.filter(item => item.id !== page.id).map(item => e('option', { value: item.id }, item.title)))
+    const space = picker.value
+    const options = await api(`/api/pages?space=${space}`)
+    if (picker.value === space) parent.setChoices([[0, '空间根目录'],
+      ...options.filter(item => item.id !== page.id).map(item => [item.id, item.title])])
   }
   picker.addEventListener('change', () => run(children))
   run(children)
@@ -930,9 +1120,9 @@ async function copyPageMarkdown(page) {
   }
 }
 
-function importDialog() {
+function importDialog(spaceID) {
   const modal = dialog('导入文件', form(async (_values, data) => {
-    const result = await put(`/api/import?space=${state.space}`, data)
+    const result = await put(`/api/import?space=${spaceID}`, data)
     modal.close()
     await loadWorkspace(state.page?.id)
     notice(`已导入 ${result.count} 个页面`)
@@ -985,24 +1175,16 @@ function showComments(page, commentID) {
   })
 }
 
-async function showNotifications() {
-  const alerts = await api('/api/notifications')
-  const modal = dialog('通知', alerts.length ? e('div', { class: 'menu' },
-    alerts.map(alert => button(`${alert.Seen ? '' : '● '}${alert.Actor} 在「${alert.Title}」中提及你`, () => {
-      modal.close()
-      return visit(alert.Page)
-    })), button('全部标为已读', async () => {
-      await put('/api/notifications')
-      modal.close()
-    })) : e('p', {}, '暂无通知'))
+function syncSidebarSpaces() {
+  const picker = $('#workspace-sidebar [data-select="space"]')
+  picker?.setChoices(state.spaces.map(item => [item.id, item.name]), state.space)
 }
 
 function updateWorkspaceSpace({ id, name, open }) {
   const space = state.spaces.find(item => item.id === id)
   if (!space) return
   Object.assign(space, { name, open: Boolean(open) })
-  const option = $(`#workspace-sidebar select[name="space"] option[value="${id}"]`)
-  if (option) option.textContent = name
+  syncSidebarSpaces()
   if (state.space !== id) return
   if (state.page) {
     const breadcrumb = $('.breadcrumbs > button')
@@ -1014,16 +1196,58 @@ function updateWorkspaceSpace({ id, name, open }) {
   }
 }
 
-function showAdmin(scoped = false) {
-  return showAdminSettings({
-    spaceID: state.space,
-    scoped,
-    currentUserID: state.user.id,
-    onDeleteSpace: confirmSpaceDeletion,
-    onUpdateSpace: updateWorkspaceSpace,
+async function showSettings(section, deletionRequest = 0) {
+  const url = new URL(location.href)
+  if (!url.searchParams.has('settings')) {
+    if (!(await flushEditor())) return
+    ++state.route
+  }
+  url.searchParams.set('settings', section)
+  if (deletionRequest) url.searchParams.set('deletionRequest', deletionRequest)
+  else url.searchParams.delete('deletionRequest')
+  if (url.href !== location.href) history.pushState(null, '', url)
+  closeFloatingPanel()
+  renderSettings(section, true)
+  window.scrollTo(0, 0)
+}
+
+function returnToWorkspace() {
+  const url = new URL(location.href)
+  url.searchParams.delete('settings')
+  url.searchParams.delete('deletionRequest')
+  history.pushState(null, '', url)
+  return loadWorkspace(Number(url.searchParams.get('page')), Number(url.searchParams.get('space')))
+}
+
+function renderSettings(key, focus = false) {
+  const groups = [['账号', [['profile', '个人资料', 'person'], ['preferences', '偏好设置', 'settings']]]]
+  const manageable = state.spaces.some(space => space.id === state.space && space.manageable)
+  if (state.user.admin) {
+    groups.push(['工作区', [['members', '成员', 'person'], ['groups', '用户组', 'list'], ['spaces', '空间', 'folder']]],
+      ['系统', [['system', '系统设置', 'settings'], ['snapshots', '快照设置', 'clock'], ['mail', '邮件设置', 'mail']]])
+  } else if (manageable) {
+    groups.push(['工作区', [['spaces', '空间', 'folder']]])
+  }
+  const options = groups.flatMap(([, entries]) => entries)
+  const [section, label] = options.find(([entry]) => entry === key) || options[0]
+  const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace)
+  document.title = `${label} · 设置 · 文库`
+  app.replaceChildren(node)
+  if (focus) node.querySelector('[aria-current="page"]').focus({ preventScroll: true })
+  if (section === 'profile') renderProfile(view)
+  else if (section === 'preferences') renderPreferences(view)
+  else return showAdminSettings(view, {
+    section, spaceID: state.space, scoped: !state.user.admin,
+    deletionRequest: state.user.admin && section === 'spaces' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
+    currentUserID: state.user.id, adminEmail: state.user.email,
+    onDeleteSpace: confirmSpaceDeletion, onUpdateSpace: updateWorkspaceSpace,
   })
 }
 
+window.addEventListener('hashchange', () => {
+  const links = new URLSearchParams(location.hash.slice(1))
+  if (mailLinkKeys.some(key => links.get(key))) location.reload()
+})
 setTheme()
 boot().catch(error => {
   app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, '无法打开文库'), e('p', {}, error.message), e('a', { href: appPath('/') }, '返回首页')))

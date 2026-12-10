@@ -1,15 +1,19 @@
 package wiki
 
 import (
+	"fmt"
+	"io"
+	"mime/quotedprintable"
 	"net/http"
+	"net/mail"
+	"strings"
 	"testing"
+	"time"
 )
 
 func (f *fixture) addAccountTestMember() int64 {
 	f.t.Helper()
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{
-		"action": "user", "email": "member@example.test", "name": "成员", "password": "member secret",
-	}, nil)
+	f.addTestMember("member@example.test", "成员", "member secret")
 	var user User
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{
 		"email": "member@example.test", "password": "member secret",
@@ -40,19 +44,20 @@ func TestMemberCanChangeOnlyTheirOwnName(t *testing.T) {
 func TestAdminPasswordResetRevokesMemberSessions(t *testing.T) {
 	f := setupFixture(t)
 	member := f.addAccountTestMember()
-	reset := map[string]any{"action": "resetPassword", "user": member, "password": "short"}
-	f.request(f.admin, "POST", "/api/admin", 400, reset, nil)
-	f.request(f.member, "GET", "/api/spaces", 200, nil, nil)
-
-	reset["password"] = "replacement secret"
+	reset := map[string]any{"action": "resetPassword", "user": member, "password": "ignored old format"}
 	f.request(f.member, "POST", "/api/admin", 403, reset, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, reset, nil)
+	var generated struct{ Password string }
+	f.request(f.admin, "POST", "/api/admin", 200, reset, &generated)
+	checkGeneratedPassword(t, generated.Password)
+	if generated.Password == "ignored old format" {
+		t.Fatal("admin supplied the reset password")
+	}
 	f.request(f.member, "GET", "/api/spaces", 401, nil, nil)
 	f.request(f.member, "POST", "/api/login", 401, map[string]string{
 		"email": "member@example.test", "password": "member secret",
 	}, nil)
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{
-		"email": "member@example.test", "password": "replacement secret",
+		"email": "member@example.test", "password": generated.Password,
 	}, nil)
 
 	var data struct{ Users []map[string]any }
@@ -62,6 +67,28 @@ func TestAdminPasswordResetRevokesMemberSessions(t *testing.T) {
 			t.Fatal("the member list exposes a password hash")
 		}
 	}
+}
+
+func checkGeneratedPassword(t *testing.T, value string) {
+	t.Helper()
+	if len(value) != 20 || strings.ContainsAny(value, "01OolILiZz2Ss5Gg6Bb8") {
+		t.Fatal("the generated password has an incorrect length or ambiguous characters")
+	}
+}
+
+func TestMemberRecoversOwnPasswordViaEmail(t *testing.T) {
+	f := setupFixture(t)
+	f.addAccountTestMember()
+	messages := f.configureAccountMail()
+	f.request(f.member, "POST", "/api/account/reset/request", 202, map[string]string{"email": "member@example.test"}, nil)
+	value := accountMailToken(t, messages, "member@example.test", "reset")
+	redeem := map[string]string{"token": value, "password": "short"}
+	f.request(f.member, "POST", "/api/account/reset", 400, redeem, nil)
+	redeem["password"] = "replacement secret"
+	f.request(f.member, "POST", "/api/account/reset", 200, redeem, nil)
+	f.request(f.member, "POST", "/api/account/reset", 400, redeem, nil)
+	f.request(f.member, "GET", "/api/spaces", 401, nil, nil)
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": redeem["password"]}, nil)
 }
 
 func TestAdminCannotBypassCurrentPasswordForOwnAccount(t *testing.T) {
@@ -132,4 +159,123 @@ func TestChangePasswordKeepsCurrentBrowserAndRevokesOtherSessions(t *testing.T) 
 	f.request(other, "POST", "/api/login", 401, login, nil)
 	login["password"] = "replacement secret"
 	f.request(other, "POST", "/api/login", 200, login, nil)
+}
+
+func (f *fixture) configureAccountMail() <-chan receivedSMTPMail {
+	f.t.Helper()
+	port, messages := localSMTPRelay(f.t, "")
+	f.request(f.admin, "PUT", "/api/admin/smtp", 200, map[string]any{
+		"host": "127.0.0.1", "port": port, "security": "none", "from": "mailer@example.test", "baseURL": "https://docs.example.test",
+	}, nil)
+	return messages
+}
+
+func accountMailToken(t *testing.T, messages <-chan receivedSMTPMail, recipient, purpose string) string {
+	t.Helper()
+	select {
+	case message := <-messages:
+		if message.to != fmt.Sprintf("<%s>", recipient) {
+			t.Fatalf("unexpected recipient: %s", message.to)
+		}
+		parsed, err := mail.ReadMessage(strings.NewReader(message.data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(quotedprintable.NewReader(parsed.Body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, suffix, ok := strings.Cut(string(body), "https://docs.example.test/#"+purpose+"=")
+		value := strings.TrimSpace(suffix)
+		if !ok || len(value) != 64 {
+			t.Fatalf("missing %s token", purpose)
+		}
+		return value
+	case <-time.After(3 * time.Second):
+		t.Fatal("expected mail did not arrive")
+		return ""
+	}
+}
+
+func TestMemberInvitationRoleGroupsAndRevocation(t *testing.T) {
+	f := setupFixture(t)
+	messages := f.configureAccountMail()
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "group", "name": "设计"}, nil)
+	invite := map[string]any{"action": "invite", "email": "invitee@example.test", "role": "admin", "groups": []int{1}}
+	var data struct {
+		Invitations []struct{ ID int }
+		Users       []map[string]any
+	}
+	f.request(f.admin, "POST", "/api/admin", 200, invite, &data)
+	if len(data.Invitations) != 1 || len(data.Users) != 1 {
+		t.Fatalf("expected one pending invitation: %+v", data)
+	}
+	value := accountMailToken(t, messages, "invitee@example.test", "invite")
+	redeem := map[string]string{"token": value, "name": "邀请成员", "password": "invitee secret"}
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "revokeInvitation", "invitation": data.Invitations[0].ID}, nil)
+	f.request(f.member, "POST", "/api/account/invitation", 400, redeem, nil)
+	f.request(f.admin, "POST", "/api/admin", 200, invite, nil)
+	redeem["token"] = accountMailToken(t, messages, "invitee@example.test", "invite")
+	f.request(f.member, "POST", "/api/account/invitation", 201, redeem, nil)
+	f.request(f.member, "POST", "/api/account/invitation", 400, redeem, nil)
+	var session struct{ User User }
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "invitee@example.test", "password": "invitee secret"}, nil)
+	f.request(f.member, "GET", "/api/session", 200, nil, &session)
+	user := session.User
+	var group int
+	if err := f.app.db.QueryRow("SELECT group_id FROM group_users WHERE user_id=?", user.ID).Scan(&group); err != nil || group != 1 || !user.Admin {
+		t.Fatalf("invitation did not apply role and group: user=%+v group=%d err=%v", user, group, err)
+	}
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": user.ID, "role": "member"}, nil)
+	f.request(f.member, "GET", "/api/admin", 403, nil, nil)
+	f.request(f.admin, "POST", "/api/admin", 409, map[string]any{"action": "role", "user": 1, "role": "member"}, nil)
+}
+
+func TestInvitationExpiry(t *testing.T) {
+	f := setupFixture(t)
+	messages := f.configureAccountMail()
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]string{"action": "invite", "email": "late@example.test"}, nil)
+	value := accountMailToken(t, messages, "late@example.test", "invite")
+	if _, err := f.app.db.Exec("UPDATE member_invitations SET expires=unixepoch()-1"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.member, "POST", "/api/account/invitation", 400, map[string]string{"token": value, "name": "Late", "password": "long password"}, nil)
+	var list struct{ Invitations []map[string]any }
+	f.request(f.admin, "GET", "/api/admin", 200, nil, &list)
+	if len(list.Invitations) != 0 {
+		t.Fatalf("expired invitation visible: %+v", list.Invitations)
+	}
+
+}
+
+func TestAdminApprovesInvitationWithoutSMTP(t *testing.T) {
+	f := setupFixture(t)
+	f.addAccountTestMember()
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "group", "name": "审批组"}, nil)
+	var data struct {
+		Invitations []struct{ ID int64 }
+		MailWarning string
+	}
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{
+		"action": "invite", "email": "no-mail@example.test", "role": "admin", "groups": []int{1},
+	}, &data)
+	if len(data.Invitations) != 1 || data.MailWarning == "" {
+		t.Fatalf("failed mail should preserve the pending invitation: %+v", data)
+	}
+	approval := map[string]any{"action": "approveInvitation", "invitation": data.Invitations[0].ID, "name": "手动审批"}
+	f.request(f.member, "POST", "/api/admin", 403, approval, nil)
+	var result struct{ Password string }
+	f.request(f.admin, "POST", "/api/admin", 201, approval, &result)
+	checkGeneratedPassword(t, result.Password)
+	f.request(f.admin, "POST", "/api/admin", 409, approval, nil)
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "no-mail@example.test", "password": result.Password}, nil)
+	var session struct{ User User }
+	f.request(f.member, "GET", "/api/session", 200, nil, &session)
+	if !session.User.Admin || session.User.Name != "手动审批" {
+		t.Fatalf("approval did not set the invited role or name: %+v", session.User)
+	}
+	var group int
+	if err := f.app.db.QueryRow("SELECT group_id FROM group_users WHERE user_id=?", session.User.ID).Scan(&group); err != nil || group != 1 {
+		t.Fatalf("approval did not apply the group: %d %v", group, err)
+	}
 }

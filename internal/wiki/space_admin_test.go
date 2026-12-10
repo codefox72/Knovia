@@ -7,12 +7,8 @@ import (
 
 func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{
-		"action": "user", "email": "manager@example.test", "name": "测试主管", "password": "manager secret",
-	}, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{
-		"action": "user", "email": "reader@example.test", "name": "测试成员", "password": "reader secret",
-	}, nil)
+	f.addTestMember("manager@example.test", "测试主管", "manager secret")
+	f.addTestMember("reader@example.test", "测试成员", "reader secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]any{"email": "manager@example.test", "password": "manager secret"}, nil)
 	member := browser(t)
 	f.request(member, "POST", "/api/login", 200, map[string]any{"email": "reader@example.test", "password": "reader secret"}, nil)
@@ -62,6 +58,8 @@ func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	f.request(f.member, "POST", "/api/pages", 201, Page{Space: created.ID, Title: "管理员可编辑"}, &page)
 	f.request(member, "GET", page.api(), 404, nil, nil)
 	f.request(f.member, "PUT", page.api()+"/permissions", 200, map[string]any{"restricted": true, "grants": []pageGrant{{Group: 1, Role: "view"}}}, nil)
+	f.request(member, "GET", page.api(), 404, nil, nil)
+	f.request(f.member, "POST", current, 200, map[string]any{"action": "spaceMember", "user": 3}, nil)
 	f.request(member, "GET", page.api(), 200, nil, &page)
 	if page.Writable {
 		t.Fatal("a view grant gave edit access")
@@ -102,4 +100,38 @@ func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	if scoped["spaces"][0]["admin_id"] != float64(0) {
 		t.Fatal("the workspace administrator could not clear the assignment")
 	}
+}
+
+func TestSpaceCreationPolicyDefaultsToMembersAndCanBeRestricted(t *testing.T) {
+	f := setupFixture(t)
+	f.addAccountTestMember()
+
+	const settingsPath = "/api/admin/space-creation"
+	var settings struct{ MembersCanCreateSpaces bool }
+	f.request(f.admin, "GET", settingsPath, 200, nil, &settings)
+	if !settings.MembersCanCreateSpaces {
+		t.Fatal("members should be allowed to create spaces by default")
+	}
+	f.request(f.member, "POST", "/api/spaces", 201, map[string]string{"name": "成员空间"}, nil)
+
+	restricted := map[string]bool{"membersCanCreateSpaces": false}
+	f.request(f.member, "PUT", settingsPath, 403, restricted, nil)
+	f.request(f.admin, "PUT", settingsPath, 200, restricted, &settings)
+	if settings.MembersCanCreateSpaces {
+		t.Fatal("space creation policy was not saved")
+	}
+	f.request(f.member, "POST", "/api/spaces", 403, map[string]string{"name": "禁止创建"}, nil)
+	f.request(f.admin, "POST", "/api/spaces", 201, map[string]string{"name": "管理员空间"}, nil)
+
+	var session struct{ CanCreateSpace bool }
+	f.request(f.member, "GET", "/api/session", 200, nil, &session)
+	if session.CanCreateSpace {
+		t.Fatal("restricted member should not see a create button")
+	}
+	f.request(f.admin, "GET", "/api/session", 200, nil, &session)
+	if !session.CanCreateSpace {
+		t.Fatal("administrator should still see a create button")
+	}
+	f.request(f.admin, "PUT", settingsPath, 200, map[string]bool{"membersCanCreateSpaces": true}, nil)
+	f.request(f.member, "POST", "/api/spaces", 201, map[string]string{"name": "恢复创建"}, nil)
 }

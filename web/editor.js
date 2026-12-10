@@ -15,7 +15,8 @@ import { markdownSlice } from './markdown-paste.js'
 import { attachmentDownloadURL, downloadAttachment } from './attachments.js'
 import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
-import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, notice, openFloatingPanel, popoverMenu, select } from './dom.js'
+import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu } from './dom.js'
+import { select } from './select.js'
 
 const LocalImage = Image.extend({
   addNodeView() {
@@ -921,22 +922,27 @@ export function editorToolbar(controller, pageID) {
     if (file) uploadAttachment(editor, pageID, file).catch(error => notice(error.message)).finally(() => { upload.value = '' })
   })
   const insert = button('＋', () => {
-    const actions = [
-      ['列表', () => editor.chain().focus().toggleBulletList().run()],
-      ['待办', () => editor.chain().focus().toggleTaskList().run()],
-      ['引用', () => editor.chain().focus().toggleBlockquote().run()],
-      ['代码', () => codeMenu(editor)],
-      ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
-      ['链接', () => insertLink(editor)],
-      ['引用页面', () => insertPageLink(editor)],
-      ['脚注', () => insertFootnote(editor)],
-      ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
-      ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
-      ['@成员', () => insertMention(editor)],
-      ['附件', () => upload.click()],
-    ]
-    popoverMenu(insert, '插入与排版', actions.map(([label, action]) => button(label, action)), 'end')
-  }, { class: 'editor-insert', 'aria-label': '插入与排版', 'aria-haspopup': 'menu', title: '插入与排版' })
+    popoverMenu(insert, '插入与排版', [
+      menuGroup('排版', [
+        button('列表', () => editor.chain().focus().toggleBulletList().run()),
+        button('待办', () => editor.chain().focus().toggleTaskList().run()),
+        button('引用', () => editor.chain().focus().toggleBlockquote().run()),
+        button('代码', () => codeMenu(editor)),
+        button('表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()),
+      ]),
+      menuGroup('链接与引用', [
+        button('链接', () => insertLink(editor)),
+        button('引用页面', () => insertPageLink(editor)),
+        button('脚注', () => insertFootnote(editor)),
+        button('@成员', () => insertMention(editor)),
+      ]),
+      menuGroup('图表与附件', [
+        button('Draw.io', () => openDrawing(editor, pageID, 'drawio')),
+        button('Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')),
+        button('附件', () => upload.click()),
+      ]),
+    ], 'end', 'grouped-menu')
+  }, { class: 'editor-insert', 'aria-label': '插入与排版', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: '插入与排版' })
   const tableActions = iconButton('table', '表格操作', () => tableMenu(editor, tableActions), {
     class: 'editor-context icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true,
   })

@@ -271,10 +271,24 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/logout", true, s.logout)
 	s.route("POST /api/account/password", true, s.changePassword)
 	s.route("POST /api/account/profile", true, s.updateAccountProfile)
+	s.route("GET /api/account/details", true, s.accountDetails)
+	s.route("PUT /api/account/details", true, s.saveAccountDetails)
+	s.route("GET /api/account/avatar", true, s.getAccountAvatar)
+	s.route("PUT /api/account/avatar", true, s.saveAccountAvatar)
+	s.route("DELETE /api/account/avatar", true, s.saveAccountAvatar)
+	s.route("GET /api/account/preferences", true, s.accountPreferences)
+	s.route("PUT /api/account/preferences", true, s.saveAccountPreferences)
+	s.route("POST /api/account/invitation", false, s.acceptInvitation)
+	s.route("POST /api/account/reset/request", false, s.requestPasswordReset)
+	s.route("POST /api/account/reset", false, s.redeemPassword)
 	s.route("GET /api/admin", true, s.adminList)
 	s.route("POST /api/admin", true, s.adminChange)
 	s.route("GET /api/admin/history", true, s.historySettings)
 	s.route("PUT /api/admin/history", true, s.updateHistorySettings)
+	s.route("GET /api/admin/signup", true, s.signupSettings)
+	s.route("PUT /api/admin/signup", true, s.signupSettings)
+	s.route("GET /api/admin/space-creation", true, s.spaceCreationSettings)
+	s.route("PUT /api/admin/space-creation", true, s.spaceCreationSettings)
 	s.route("GET /api/admin/smtp", true, s.smtpSettings)
 	s.route("PUT /api/admin/smtp", true, s.saveSMTPSettings)
 	s.route("POST /api/admin/smtp/test", true, s.testSMTPSettings)
@@ -282,7 +296,11 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/spaces/{id}/settings", true, s.spaceSettings)
 	s.route("POST /api/spaces/{id}/settings", true, s.spaceSettings)
 	s.route("GET /api/members", true, s.memberDirectory)
+	s.route("GET /api/account/notification-preferences", true, s.notificationPreferences)
+	s.route("PUT /api/account/notification-preferences", true, s.notificationPreferences)
 	s.route("GET /api/notifications", true, s.notifications)
+	s.route("GET /api/notifications/unread", true, s.unreadNotifications)
+	s.route("POST /api/notifications/{kind}/{id}/read", true, s.readNotification)
 	s.route("POST /api/notifications", true, s.notifications)
 	s.route("GET /api/blocks/{id}/{block}", false, s.readBlock)
 	s.route("POST /api/spaces", true, s.createSpace)
@@ -318,6 +336,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("DELETE /api/pages/{id}/favorite", true, s.favorite)
 	if assets != nil {
 		files := http.FileServer(http.FS(assets))
+		s.mux.HandleFunc("GET /manifest.webmanifest", s.serveWebAppManifest)
 		s.mux.Handle("GET /assets/", files)
 		s.mux.HandleFunc("GET /assets/drawio/", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
@@ -350,13 +369,16 @@ func (s *Server) routes(assets fs.FS) {
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
-	var exists, signupEnabled bool
-	if err := s.db.QueryRowContext(r.Context(),
-		"SELECT EXISTS(SELECT 1 FROM users),signup_enabled FROM smtp_settings WHERE singleton=1",
-	).Scan(&exists, &signupEnabled); err != nil {
+	var exists, signupEnabled, membersCanCreateSpaces bool
+	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users), smtp.signup_enabled, ws.members_can_create_spaces
+		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton) WHERE singleton=1`,
+	).Scan(&exists, &signupEnabled, &membersCanCreateSpaces); err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"ready": exists, "user": u, "signupEnabled": exists && signupEnabled})
+	write(w, http.StatusOK, map[string]any{
+		"ready": exists, "user": u, "signupEnabled": exists && signupEnabled,
+		"canCreateSpace": u.ID != 0 && (u.Admin || membersCanCreateSpaces),
+	})
 	return nil
 }
 
@@ -405,10 +427,10 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
 		return err
 	}
 	var space int64
-	if err = tx.QueryRow("INSERT INTO spaces(name) VALUES('知识库') RETURNING id").Scan(&space); err != nil {
+	if err = tx.QueryRow("INSERT INTO spaces(name,open) VALUES('知识库',0) RETURNING id").Scan(&space); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("INSERT INTO space_administrators(space_id,user_id) VALUES(?,?)", space, id); err != nil {
+	if err = assignSpaceAdministrator(tx, space, id); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

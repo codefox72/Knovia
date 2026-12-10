@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type Page struct {
@@ -27,6 +28,8 @@ type Page struct {
 	Revision          int64  `json:"revision"`
 	Epoch             int64  `json:"epoch"`
 	Updated           int64  `json:"updated"`
+	Created           int64  `json:"created,omitempty"`
+	Creator           string `json:"creator,omitempty"`
 	ShareID           string `json:"shareId,omitempty"`
 	OriginalPath      string `json:"originalPath,omitempty"`
 	Writable          bool   `json:"writable"`
@@ -36,8 +39,10 @@ type Page struct {
 }
 
 const trashPathField = "CASE WHEN deleted THEN coalesce((SELECT path FROM trash_paths WHERE page_id=pages.id),'') ELSE '' END"
-const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,public,descendants,indexable,tags,html,body,state,revision,epoch,updated,coalesce((SELECT token FROM shares WHERE page_id=pages.id),''),coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashPathField
-const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,public,descendants,indexable,tags,'','','',revision,epoch,updated,coalesce((SELECT token FROM shares WHERE page_id=pages.id),''),''," + trashPathField
+const creationFields = `coalesce((SELECT created FROM page_creation WHERE page_id=pages.id),0),
+	coalesce((SELECT u.name FROM page_creation c JOIN users u ON u.id=c.creator_id WHERE c.page_id=pages.id),'')`
+const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,public,descendants,indexable,tags,html,body,state,revision,epoch,updated,coalesce((SELECT token FROM shares WHERE page_id=pages.id),''),coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashPathField + "," + creationFields
+const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,public,descendants,indexable,tags,'','','',revision,epoch,updated,coalesce((SELECT token FROM shares WHERE page_id=pages.id),''),''," + trashPathField + ",0,''"
 
 type scanner interface{ Scan(...any) error }
 type reader interface {
@@ -47,7 +52,7 @@ type reader interface {
 
 func scanPage(row scanner) (Page, error) {
 	var p Page
-	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Public, &p.Descendants, &p.Indexable, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.ShareID, &p.document, &p.OriginalPath)
+	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Public, &p.Descendants, &p.Indexable, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.ShareID, &p.document, &p.OriginalPath, &p.Created, &p.Creator)
 	return p, err
 }
 
@@ -90,48 +95,18 @@ func spacePermissionCode(role string, legacyOpen bool) (int, error) {
 		}
 		return 0, nil
 	default:
-		return 0, problem{400, "请选择有效的空间默认权限"}
+		return 0, problem{400, "请选择有效的页面默认权限"}
 	}
 }
 
 func can(q reader, u User, space int64, edit bool) bool {
-	if canManagePagePermissions(q, u, space) {
-		return true
-	}
-	if u.ID == 0 {
-		return false
-	}
-	var open int
-	return q.QueryRow("SELECT open FROM spaces WHERE id=?", space).Scan(&open) == nil && (open == 1 || !edit && open == 2)
+	code, manages, err := spaceAccess(q, u, space)
+	return err == nil && (manages || code == 1 || !edit && code == 2)
 }
 
 func canEnterSpace(q reader, u User, space int64) bool {
-	if can(q, u, space, false) {
-		return true
-	}
-	rows, err := q.Query("SELECT id FROM pages WHERE space_id=? AND deleted=0", space)
-	if err != nil {
-		return false
-	}
-	var ids []int64
-	for rows.Next() {
-		var id int64
-		if rows.Scan(&id) != nil {
-			rows.Close()
-			return false
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if rows.Err() != nil {
-		return false
-	}
-	for _, id := range ids {
-		if view, _ := pageRights(q, u, id, space); view {
-			return true
-		}
-	}
-	return false
+	_, _, err := spaceAccess(q, u, space)
+	return err == nil
 }
 
 func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
@@ -179,8 +154,7 @@ type Space struct {
 }
 
 func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
-	rows, err := s.db.Query(`SELECT id,name,open=1,`+spaceRoleSQL+`,EXISTS(SELECT 1 FROM space_administrators a
-		WHERE a.space_id=spaces.id AND a.user_id=?) FROM spaces ORDER BY name,id`, u.ID)
+	rows, err := s.db.Query("SELECT id,name,open=1," + spaceRoleSQL + " FROM spaces ORDER BY name,id")
 	if err != nil {
 		return err
 	}
@@ -188,10 +162,9 @@ func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
 	all := []Space{}
 	for rows.Next() {
 		var sp Space
-		if err = rows.Scan(&sp.ID, &sp.Name, &sp.Open, &sp.DefaultRole, &sp.Manageable); err != nil {
+		if err = rows.Scan(&sp.ID, &sp.Name, &sp.Open, &sp.DefaultRole); err != nil {
 			return err
 		}
-		sp.Manageable = sp.Manageable || u.Admin
 		all = append(all, sp)
 	}
 	if err = rows.Err(); err != nil {
@@ -200,8 +173,9 @@ func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
 	rows.Close()
 	result := []Space{}
 	for _, sp := range all {
-		if canEnterSpace(s.db, u, sp.ID) {
-			sp.Writable = can(s.db, u, sp.ID, true)
+		if code, manages, err := spaceAccess(s.db, u, sp.ID); err == nil {
+			sp.Writable = manages || code == 1
+			sp.Manageable = manages
 			result = append(result, sp)
 		}
 	}
@@ -231,11 +205,19 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
 		return err
 	}
+	var allowed bool
+	if err = tx.QueryRow(`SELECT u.admin OR ws.members_can_create_spaces
+		FROM users u CROSS JOIN workspace_settings ws WHERE u.id=? AND ws.singleton=1`, u.ID).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return problem{403, "只有管理员可以创建空间"}
+	}
 	if err = tx.QueryRow(`INSERT INTO spaces(id,name,open)
 		SELECT latest+1,?,? FROM space_number WHERE singleton=1 RETURNING id`, sp.Name, code).Scan(&sp.ID); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("INSERT INTO space_administrators(space_id,user_id) VALUES(?,?)", sp.ID, u.ID); err != nil {
+	if err = assignSpaceAdministrator(tx, sp.ID, u.ID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -283,6 +265,11 @@ func nextPageID(tx *sql.Tx) (int64, error) {
 	return id, err
 }
 
+func recordPageCreation(tx *sql.Tx, id, creator, created int64) error {
+	_, err := tx.Exec("INSERT INTO page_creation(page_id,creator_id,created) VALUES(?,nullif(?,0),?)", id, creator, created)
+	return err
+}
+
 func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) error {
 	var in Page
 	if err := read(w, r, &in); err != nil {
@@ -317,6 +304,10 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if _, err = tx.Exec(`INSERT INTO pages(id,space_id,parent_id,title,sort) VALUES(?,?,nullif(?,0),?,unixepoch())`, in.ID, in.Space, in.Parent, in.Title); err != nil {
 		return err
 	}
+	in.Creator, in.Created = u.Name, time.Now().Unix()
+	if err = recordPageCreation(tx, in.ID, u.ID, in.Created); err != nil {
+		return err
+	}
 	if err = s.storePage(tx, in.ID, in.Title, "", "", ""); err != nil {
 		return err
 	}
@@ -346,6 +337,7 @@ func (s *Server) public(key string) (Page, error) {
 		return p, err
 	}
 	p.State = ""
+	p.Creator, p.Created = "", 0
 	p.Indexable = indexable
 	return p, nil
 }
@@ -609,7 +601,8 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = updateLinks(tx, p.ID, in.HTML); err != nil {
 		return err
 	}
-	if err = saveMentions(tx, p, u.ID, in.HTML); err != nil {
+	recipients, err := saveMentions(tx, p, u.ID, in.HTML)
+	if err != nil {
 		return err
 	}
 	if contentChanged {
@@ -621,6 +614,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	p.Revision++
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	if len(recipients) > 0 {
+		go s.mailPageMentions(p, u, recipients)
 	}
 	if contentChanged || in.Source {
 		s.wakeHistory()

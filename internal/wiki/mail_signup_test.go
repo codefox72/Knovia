@@ -86,7 +86,7 @@ func localSMTPRelay(t *testing.T, rejectRecipient string) (int, <-chan receivedS
 func TestSMTPSettingsAreAdminOnlyAndWriteOnly(t *testing.T) {
 	f := setupFixture(t)
 	f.request(f.member, "GET", "/api/admin/smtp", 401, nil, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]string{"action": "user", "email": "member@example.test", "name": "Member", "password": "member secret"}, nil)
+	f.addTestMember("member@example.test", "Member", "member secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	f.request(f.member, "GET", "/api/admin/smtp", 403, nil, nil)
 	f.request(f.member, "PUT", "/api/admin/smtp", 403, map[string]string{}, nil)
@@ -125,7 +125,7 @@ func TestAdminCanSendATestEmailUsingSavedSMTP(t *testing.T) {
 	f := setupFixture(t)
 	const endpoint = "/api/admin/smtp/test"
 	f.request(f.member, "POST", endpoint, 401, map[string]string{}, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]string{"action": "user", "email": "member@example.test", "name": "Member", "password": "member secret"}, nil)
+	f.addTestMember("member@example.test", "Member", "member secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	f.request(f.member, "POST", endpoint, 403, map[string]string{}, nil)
 	f.request(f.admin, "POST", endpoint, 400, map[string]string{}, nil)
@@ -393,5 +393,31 @@ func signupMailCredentials(t *testing.T, messages <-chan receivedSMTPMail, email
 	case <-time.After(3 * time.Second):
 		t.Fatal("no verification email arrived at the local SMTP relay")
 		return "", ""
+	}
+}
+
+func TestSignupPolicyIsIndependentOfSMTPUpdates(t *testing.T) {
+	f := setupFixture(t)
+	enabled := map[string]bool{"signupEnabled": true}
+	f.request(f.admin, "PUT", "/api/admin/signup", 400, enabled, nil)
+	f.addAccountTestMember()
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{
+		"email": "member@example.test", "password": "member secret",
+	}, nil)
+	f.request(f.member, "PUT", "/api/admin/signup", 403, enabled, nil)
+	f.configureAccountMail()
+	f.request(f.admin, "PUT", "/api/admin/signup", 200, enabled, nil)
+	var result smtpSettingsView
+	f.request(f.admin, "PUT", "/api/admin/smtp", 200, map[string]any{
+		"host": "smtp.example.test", "port": 587, "security": "starttls",
+		"from": "mailer@example.test", "baseURL": "https://docs.example.test",
+	}, &result)
+	if !result.SignupEnabled {
+		t.Fatal("saving SMTP settings disabled signup")
+	}
+	f.request(f.admin, "PUT", "/api/admin/signup", 200, map[string]bool{"signupEnabled": false}, nil)
+	f.request(f.admin, "GET", "/api/admin/smtp", 200, nil, &result)
+	if result.SignupEnabled || result.Host != "smtp.example.test" {
+		t.Fatalf("changing signup policy altered SMTP settings: %+v", result)
 	}
 }

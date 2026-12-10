@@ -1,6 +1,9 @@
-import { api, button, dialog, element as e, iconButton, input, select } from './dom.js'
+import { api, button, dialog, element as e, iconButton, input } from './dom.js'
+import { select } from './select.js'
 import { icon } from './icons.js'
 import './search.css'
+
+const updatedDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
 
 function highlight(text, pattern) {
   if (!pattern) return text
@@ -48,10 +51,9 @@ export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage
   const scope = select('space', [[0, '全部空间'], ...spaceNames])
   scope.value = String(spaceNames.has(activeSpace) ? activeSpace : 0)
   const tag = input('tag', { placeholder: '任意标签', autocomplete: 'off' })
-  const tools = e('div', { class: 'document-search-tools' },
-    e('div', { class: 'document-search-input' }, icon('search'), term, clear),
-    e('div', { class: 'document-search-filters' }, filter('空间', scope), filter('标签', tag)))
-  const description = e('span')
+  const searchBox = e('div', { class: 'document-search-input' }, icon('search'), term, clear)
+  const filters = e('div', { class: 'document-search-filters' }, filter('空间', scope), filter('标签', tag))
+  const description = e('h3')
   const status = e('span', { role: 'status' })
   const statusBar = e('div', { class: 'document-search-summary' }, description, status)
   const message = e('div', { class: 'document-search-message' })
@@ -59,9 +61,11 @@ export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage
   const viewport = e('div', { class: 'document-search-viewport' }, message, results)
   const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
     e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), '切换结果'),
-    e('span', {}, e('kbd', {}, 'Enter'), '打开文档'), e('span', {}, e('kbd', {}, 'Esc'), '关闭'))
-  const modal = dialog('搜索文档', [tools, statusBar, viewport, keyboard])
+    e('span', {}, e('kbd', {}, 'Enter'), '打开文档'), e('span', {}, e('kbd', {}, 'Esc'), '退出搜索'))
+  const modal = dialog('搜索文档', [filters, statusBar, viewport, keyboard])
   modal.classList.add('document-search-dialog')
+  modal.querySelector('header').prepend(searchBox)
+  term.focus({ preventScroll: true })
   let rows = []
   let pending
   let timer
@@ -108,13 +112,16 @@ export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage
       const path = resultPath(hit, currentPages, spaceNames)
       const pathID = path ? `document-search-path-${hit.id}` : null
       const preview = excerpt(hit.body, pattern)
+      const updated = hit.updated ? new Date(hit.updated * 1000) : null
       return button([
         e('span', { class: 'document-search-page-icon' }, icon('file')),
         e('span', { class: 'document-search-copy' },
-          e('strong', { class: 'document-search-title', title: hit.title }, highlight(hit.title, pattern)),
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
+          e('strong', { class: 'document-search-title', title: hit.title }, highlight(hit.title, pattern)),
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
-        e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, '›'),
+        e('span', { class: 'document-search-meta' },
+          updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
+          e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon('forward'))),
       ], () => {
         modal.close()
         return openPage(hit.id)
@@ -124,7 +131,11 @@ export function showDocumentSearch({ query, activeSpace, spaces, pages, openPage
     status.textContent = hits.length === 100 ? '显示前 100 项' : `${hits.length} 项`
     results.hidden = !hits.length
     message.hidden = Boolean(hits.length)
-    message.textContent = hits.length ? '' : '没有找到文档'
+    message.replaceChildren(...(hits.length ? [] : [
+      e('span', { class: 'document-search-empty-icon' }, icon('search')),
+      e('strong', {}, keyword || values.get('tag') ? '没有找到匹配的文档' : '这里还没有可搜索的文档'),
+      keyword || values.get('tag') ? e('p', {}, '试试更短的关键词，或调整搜索范围。') : null,
+    ].filter(Boolean)))
   }
 
   for (const control of [term, tag]) {

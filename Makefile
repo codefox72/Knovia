@@ -5,7 +5,7 @@ frontend:
 	npm run build
 
 build: frontend
-	go build -trimpath -o wiki .
+	./scripts/build-wiki.sh -o wiki
 
 test: frontend
 	go test -race ./...

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chooseOption } from './select-controls.js'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -7,6 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from 'playwright'
+import { memberInviter, readAccountLink } from './smtp-inbox.js'
 
 test('admins can find and manage a member across workspace settings', { timeout: 60000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'wenku-admin-settings-'))
@@ -40,8 +42,9 @@ test('admins can find and manage a member across workspace settings', { timeout:
     assert.equal(response.status(), 200, await response.text())
     return response.json()
   }
+  const inviter = await memberInviter(t, request, base)
   for (let i = 1; i <= 24; i++) {
-    await change({ action: 'user', name: `成员 ${i}`, email: `user${i}@example.test`, password })
+    await inviter.add({ name: `成员 ${i}`, email: `user${i}@example.test`, password })
   }
   const { groups, users } = await change({ action: 'group', name: '编辑组' })
   const target = users.find(user => user.email === 'user24@example.test')
@@ -50,19 +53,56 @@ test('admins can find and manage a member across workspace settings', { timeout:
 
   await page.goto(base)
   await page.getByRole('button', { name: '导航', exact: true }).click()
-  await page.getByRole('button', { name: '工作区设置', exact: true }).click()
-  const settings = page.getByRole('dialog', { name: '工作区设置' })
+  await page.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = page.locator('.settings-layout')
+  await settings.getByRole('button', { name: '成员', exact: true }).click()
+  assert.equal(await page.getByRole('dialog').count(), 0)
   const members = settings.getByRole('table', { name: '工作区成员' })
   await members.waitFor()
-  await settings.getByRole('button', { name: '添加成员', exact: true }).click()
-  const addMember = page.getByRole('dialog', { name: '添加成员', exact: true })
-  await addMember.getByLabel('邮箱', { exact: true }).fill('new@example.test')
-  await addMember.getByLabel('初始密码', { exact: true }).fill(password)
-  assert.equal(await addMember.locator('form').evaluate(form => form.checkValidity()), false)
-  await addMember.getByLabel('姓名', { exact: true }).fill('新成员姓名')
-  await addMember.getByRole('button', { name: '添加成员', exact: true }).click()
-  await addMember.waitFor({ state: 'hidden' })
-  assert.equal((await adminData()).users.find(user => user.email === 'new@example.test').name, '新成员姓名')
+  await settings.getByRole('button', { name: '邀请成员', exact: true }).click()
+  const invitation = page.getByRole('region', { name: '邀请成员', exact: true })
+  await invitation.getByLabel('邮箱', { exact: true }).fill('new@example.test')
+  assert.equal(await invitation.getByLabel('角色').textContent(), '成员')
+  await invitation.getByText('编辑组', { exact: true }).click()
+  await invitation.getByRole('button', { name: '发送邀请' }).click()
+  await invitation.waitFor({ state: 'hidden' })
+  const pending = settings.getByRole('region', { name: '待接受邀请' })
+  await pending.getByText('new@example.test').waitFor()
+  const link = readAccountLink(inviter.relay, 'invite')
+  const invitee = await browser.newPage()
+  t.after(() => invitee.close())
+  await invitee.goto(link.href)
+  await invitee.getByLabel('姓名', { exact: true }).fill('新成员姓名')
+  await invitee.getByLabel('新密码', { exact: true }).fill(password)
+  await invitee.getByLabel('确认密码', { exact: true }).fill(password)
+  await invitee.getByRole('button', { name: '加入工作区' }).click()
+  await invitee.getByRole('heading', { name: '已加入工作区' }).waitFor()
+  const onboarded = await adminData()
+  const newMember = onboarded.users.find(user => user.email === 'new@example.test')
+  assert.equal(newMember.name, '新成员姓名')
+  assert.ok(onboarded.members.some(item => item.group_id === group.id && item.user_id === newMember.id))
+  await settings.getByRole('button', { name: '邀请成员', exact: true }).click()
+  await invitation.getByLabel('邮箱', { exact: true }).fill('manual@example.test')
+  await invitation.getByRole('button', { name: '发送邀请' }).click()
+  await invitation.waitFor({ state: 'hidden' })
+  const manualLink = readAccountLink(inviter.relay, 'invite')
+  const manual = pending.getByRole('listitem').filter({ hasText: 'manual@example.test' })
+  await manual.getByRole('button', { name: '审批通过' }).click()
+  const approval = page.getByRole('region', { name: '审批邀请', exact: true })
+  await approval.getByLabel('姓名', { exact: true }).fill('手动审批成员')
+  await approval.getByRole('button', { name: '确认通过' }).click()
+  const approvedPassword = page.getByRole('region', { name: '随机密码', exact: true })
+  const manualPassword = await approvedPassword.getByLabel('生成的密码').inputValue()
+  assert.match(manualPassword, /^[ACDEFHJKMNPQRTUVWXYacdefhjkmnpqrtuvwxy3479]{20}$/)
+  await approvedPassword.getByRole('button', { name: '完成' }).click()
+  await manual.waitFor({ state: 'hidden' })
+  const manualToken = new URLSearchParams(manualLink.hash.slice(1)).get('invite')
+  assert.equal((await invitee.request.post(base + '/api/account/invitation', { data: {
+    token: manualToken, name: '重复账号', password,
+  } })).status(), 400)
+  assert.equal((await invitee.request.post(base + '/api/login', { data: {
+    email: 'manual@example.test', password: manualPassword,
+  } })).status(), 200)
   assert.ok(await members.evaluate(table => table.parentElement.scrollHeight > table.parentElement.clientHeight))
   const memberSearch = settings.getByRole('searchbox', { name: '搜索成员' })
   await memberSearch.fill('USER24@example.test')
@@ -72,16 +112,24 @@ test('admins can find and manage a member across workspace settings', { timeout:
   assert.ok(await memberSearch.evaluate(node => node === document.activeElement))
 
   await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
-  const management = page.getByRole('dialog', { name: '管理成员' })
-  await management.getByLabel('新密码').fill('replacement-password')
-  await management.getByRole('button', { name: '重置密码' }).click()
-  await management.waitFor({ state: 'hidden' })
+  const management = page.getByRole('region', { name: '管理成员' })
+  await chooseOption(management.getByRole('combobox', { name: '角色', exact: true }), 'admin')
+  await management.getByRole('button', { name: '保存角色' }).click()
+  await memberRow.getByText('管理员', { exact: true }).waitFor()
+  await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
+  await management.getByRole('button', { name: '重置密码', exact: true }).click()
+  await page.getByRole('region', { name: '重置密码', exact: true }).getByRole('button', { name: '确认重置' }).click()
+  const generated = page.getByRole('region', { name: '随机密码', exact: true })
+  const passwordValue = await generated.getByLabel('生成的密码').inputValue()
+  assert.match(passwordValue, /^[ACDEFHJKMNPQRTUVWXYacdefhjkmnpqrtuvwxy3479]{20}$/)
+  assert.equal(inviter.relay.messages.length, 0)
+  await generated.getByRole('button', { name: '完成' }).click()
   const member = await browser.newContext({ baseURL: base })
   t.after(() => member.close())
-  assert.equal((await member.request.post('/api/login', { data: { email: target.email, password: 'replacement-password' } })).status(), 200)
+  assert.equal((await member.request.post('/api/login', { data: { email: target.email, password: passwordValue } })).status(), 200)
   await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
   await management.getByRole('button', { name: '停用账号' }).click()
-  await page.getByRole('dialog', { name: '停用账号' }).getByRole('button', { name: '确认停用' }).click()
+  await page.getByRole('region', { name: '停用账号' }).getByRole('button', { name: '确认停用' }).click()
   await memberRow.getByText('已停用').waitFor()
   assert.equal((await member.request.get('/api/spaces')).status(), 401)
   await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
@@ -92,17 +140,17 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await settings.getByRole('searchbox', { name: '搜索用户组' }).fill('编辑')
   await settings.getByRole('button', { name: '管理 编辑组 成员' }).click()
   await settings.getByRole('button', { name: '添加组成员', exact: true }).click()
-  const groupPicker = page.getByRole('dialog', { name: '添加组成员' })
+  const groupPicker = page.getByRole('region', { name: '添加组成员' })
   await groupPicker.getByRole('searchbox', { name: '搜索成员' }).fill(target.email)
   await groupPicker.getByRole('button', { name: '添加 成员 24' }).click()
   await groupPicker.getByText('没有匹配的成员').waitFor()
-  await groupPicker.getByRole('button', { name: '关闭', exact: true }).click()
+  await groupPicker.getByRole('button', { name: '返回', exact: true }).click()
   const groupMembers = settings.getByRole('table', { name: '组成员' })
   await groupMembers.getByRole('row', { name: /成员 24/ }).waitFor()
   assert.ok((await adminData()).members.some(item => item.group_id === group.id && item.user_id === target.id))
 
-  await settings.getByRole('button', { name: '空间与权限', exact: true }).click()
-  await settings.getByLabel('空间默认权限').selectOption('view')
+  await settings.getByRole('button', { name: '空间', exact: true }).click()
+  await chooseOption(settings.getByRole('combobox', { name: '页面默认权限', exact: true }), 'view')
   await Promise.all([
     page.waitForResponse(response => response.url().endsWith('/api/admin') && response.request().postDataJSON()?.defaultRole === 'view'),
     settings.getByRole('button', { name: '更新空间', exact: true }).click(),

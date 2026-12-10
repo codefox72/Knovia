@@ -12,7 +12,7 @@ const spacesWithAdministrator = `SELECT s.id,s.name,s.open=1 AS open,` + spaceRo
 type spaceSettingsChange struct {
 	Action, Name, DefaultRole string
 	Space, User               int64
-	Open                      bool
+	Open, Remove              bool
 }
 
 func requireSpaceManagement(q reader, user User, space int64) error {
@@ -62,6 +62,7 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 		"users": {statement: `SELECT u.id,u.name,su.user_id IS NOT NULL AS suspended
 			FROM users u LEFT JOIN suspended_users su ON su.user_id=u.id ORDER BY u.id`},
 		"groups":         {statement: "SELECT id,name FROM groups ORDER BY id"},
+		"spaceMembers":   {"SELECT space_id,user_id FROM space_memberships WHERE space_id=?", args},
 		"spaceDeletions": {spaceDeletionDetails + " WHERE d.space_id=?", args},
 	})
 	if err != nil {
@@ -116,11 +117,14 @@ func assignSpaceAdministrator(tx *sql.Tx, space, user int64) error {
 	if count == 0 {
 		return problem{400, "请选择有效且未停用的成员"}
 	}
-	return nil
+	_, err = tx.Exec("INSERT OR IGNORE INTO space_memberships VALUES(?,?)", space, user)
+	return err
 }
 
 func applySpaceSettings(tx *sql.Tx, space int64, change spaceSettingsChange) error {
 	switch change.Action {
+	case "spaceMember":
+		return changeSpaceMember(tx, space, change.User, change.Remove)
 	case "space":
 		name := strings.TrimSpace(change.Name)
 		if name == "" {

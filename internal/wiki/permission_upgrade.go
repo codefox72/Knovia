@@ -13,6 +13,9 @@ func upgradePagePermissions(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := initializeSpaceMemberships(tx); err != nil {
+		return err
+	}
 	var migrateSpaceGrants bool
 	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name IN ('space_users','space_groups'))").Scan(&migrateSpaceGrants); err != nil {
 		return err
@@ -51,6 +54,13 @@ func upgradePagePermissions(db *sql.DB) error {
 		}
 		if !legacyExists {
 			continue
+		}
+		users := "SELECT g.space_id,g.user_id FROM " + subject.legacy + " g"
+		if subject.key == "group_id" {
+			users = "SELECT g.space_id,gu.user_id FROM " + subject.legacy + " g JOIN group_users gu USING(group_id)"
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO space_memberships " + users + " WHERE g.role IN ('view','edit')"); err != nil {
+			return err
 		}
 		if _, err := tx.Exec("INSERT OR IGNORE INTO page_restrictions SELECT p.id FROM permission_upgrade_roots p JOIN " + subject.legacy + " g USING(space_id) WHERE g.role IN ('view','edit')"); err != nil {
 			return err

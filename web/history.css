@@ -34,7 +34,7 @@ dialog.history-dialog {
 .history-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
 .history-controls label { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .history-controls label > span { color: var(--muted); flex: 0 0 auto; }
-.history-controls select { max-width: 100%; }
+.history-controls .custom-select { max-width: 100%; }
 .history-modes { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--rule); border-radius: 8px; background: var(--paper); }
 .history-modes[hidden] { display: none; }
 .history-modes button { white-space: nowrap; }

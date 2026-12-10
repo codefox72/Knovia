@@ -2,11 +2,16 @@ package wiki
 
 import (
 	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 )
 
 func (s *Server) adminList(w http.ResponseWriter, r *http.Request, u User) error {
+	return s.adminListWithWarning(w, r, u, "")
+}
+
+func (s *Server) adminListWithWarning(w http.ResponseWriter, r *http.Request, u User, warning string) error {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -18,9 +23,15 @@ func (s *Server) adminList(w http.ResponseWriter, r *http.Request, u User) error
 	data, err := readSettings(tx, map[string]settingsQuery{
 		"users": {statement: `SELECT u.id,u.email,u.name,u.admin,su.user_id IS NOT NULL AS suspended
 			FROM users u LEFT JOIN suspended_users su ON su.user_id=u.id ORDER BY u.id`},
-		"groups":         {statement: "SELECT id,name FROM groups ORDER BY id"},
-		"members":        {statement: "SELECT group_id,user_id FROM group_users"},
-		"spaces":         {statement: spacesWithAdministrator + " ORDER BY id"},
+		"groups":       {statement: "SELECT id,name FROM groups ORDER BY id"},
+		"members":      {statement: "SELECT group_id,user_id FROM group_users"},
+		"spaces":       {statement: spacesWithAdministrator + " ORDER BY id"},
+		"spaceMembers": {statement: "SELECT space_id,user_id FROM space_memberships"},
+		"invitations": {statement: `SELECT i.id,i.email,i.admin,i.expires,
+			(SELECT group_concat(g.name, '、') FROM invitation_groups ig JOIN groups g ON g.id=ig.group_id
+			WHERE ig.invitation_id=i.id) AS groups
+			FROM member_invitations i WHERE i.expires>unixepoch()
+			AND NOT EXISTS(SELECT 1 FROM users WHERE email=i.email) ORDER BY i.id DESC`},
 		"spaceDeletions": {statement: spaceDeletionDetails + " ORDER BY d.id"},
 	})
 	if err != nil {
@@ -29,7 +40,15 @@ func (s *Server) adminList(w http.ResponseWriter, r *http.Request, u User) error
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, 200, data)
+	if warning != "" {
+		response := map[string]any{"mailWarning": warning}
+		for key, records := range data {
+			response[key] = records
+		}
+		write(w, http.StatusOK, response)
+		return nil
+	}
+	write(w, http.StatusOK, data)
 	return nil
 }
 
@@ -84,29 +103,40 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		return problem{403, "需要管理员权限"}
 	}
 	var in struct {
-		credentials
-		Action, DefaultRole string
-		User, Group, Space  int64
-		Open, Remove        bool
-		Suspended           *bool
+		Name, Email                    string
+		Action, DefaultRole, Role      string
+		User, Group, Space, Invitation int64
+		Groups                         []int64
+		Open, Remove                   bool
+		Suspended                      *bool
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
 	var err error
 	switch in.Action {
-	case "user":
-		err = s.addMember(r, u.ID, in.credentials)
+	case "invite":
+		err = s.inviteMember(r, u.ID, in.Email, in.Role, in.Groups)
+		var delivery invitationDeliveryError
+		if errors.As(err, &delivery) {
+			return s.adminListWithWarning(w, r, u, "邀请已保存，可手动审批。邮件发送失败："+delivery.Error())
+		}
+	case "approveInvitation":
+		return s.approveInvitation(w, r, u.ID, in.Invitation, in.Name)
+	case "revokeInvitation":
+		err = s.revokeInvitation(r, u.ID, in.Invitation)
+	case "role":
+		err = s.changeMemberRole(r, u.ID, in.User, in.Role)
 	case "resetPassword":
 		if in.User == u.ID {
 			return problem{400, "请在个人设置中修改密码"}
 		}
-		err = s.changeMemberAccount(r, u.ID, in.User, in.Password, nil)
+		return s.resetMemberPassword(w, r, u.ID, in.User)
 	case "status":
 		if in.Suspended == nil {
 			return problem{400, "请选择成员的账号状态"}
 		}
-		err = s.changeMemberAccount(r, u.ID, in.User, "", in.Suspended)
+		err = s.changeMemberStatus(r, u.ID, in.User, *in.Suspended)
 	case "group":
 		if strings.TrimSpace(in.Name) == "" {
 			return problem{400, "请输入用户组名称"}
@@ -118,10 +148,10 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		} else {
 			_, err = s.db.Exec("INSERT OR IGNORE INTO group_users VALUES(?,?)", in.Group, in.User)
 		}
-	case "space", "spaceAdmin":
+	case "space", "spaceAdmin", "spaceMember":
 		err = s.changeWorkspaceSpace(r, u, in.Space, spaceSettingsChange{
 			Action: in.Action, Name: in.Name, DefaultRole: in.DefaultRole,
-			User: in.User, Open: in.Open,
+			User: in.User, Open: in.Open, Remove: in.Remove,
 		})
 	default:
 		return problem{400, "未知管理操作"}

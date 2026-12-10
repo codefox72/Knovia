@@ -1,0 +1,78 @@
+.custom-select {
+  display: inline-flex;
+  min-width: 0;
+  vertical-align: middle;
+}
+.select-trigger {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  min-height: 40px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 13px;
+  padding: 7px 11px;
+  border: 1px solid var(--rule);
+  border-radius: 9px;
+  background: var(--layer);
+  color: var(--ink);
+  text-align: left;
+  line-height: 1.35;
+  -webkit-tap-highlight-color: transparent;
+}
+.custom-select .select-value {
+  overflow: hidden;
+  color: inherit;
+  font-size: inherit;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.select-trigger > .ui-icon { width: 17px; height: 17px; color: var(--tone); }
+.select-trigger:hover, .select-trigger[aria-expanded=true] {
+  border-color: color-mix(in srgb, var(--tone) 48%, var(--rule));
+  background: color-mix(in srgb, var(--accent) 36%, var(--layer));
+}
+.select-trigger[aria-expanded=true] > .ui-icon { transform: rotate(180deg); }
+.select-trigger:disabled { opacity: .65; cursor: default; }
+.select-popup {
+  position: fixed;
+  z-index: 21;
+  width: max-content;
+  max-width: min(400px, calc(100vw - 16px));
+  max-height: min(320px, max(95px, var(--select-room)));
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 5px;
+  border: 1px solid var(--rule);
+  border-radius: 12px;
+  background: var(--layer);
+  color: var(--ink);
+  box-shadow: var(--shadow), 0 2px 6px #19201918;
+}
+.select-option {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 14px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.select-option > span { min-width: 0; overflow-wrap: anywhere; }
+.select-option > .ui-icon { color: var(--tone); visibility: hidden; }
+.select-option[aria-selected=true] { color: var(--tone); background: var(--accent); font-weight: 650; }
+.select-option[aria-selected=true] > .ui-icon { visibility: visible; }
+.select-option:hover, .select-option[data-active] { background: var(--wash); }
+.select-option[aria-selected=true]:is(:hover, [data-active]) { background: color-mix(in srgb, var(--tone) 14%, var(--accent)); }
+@media (hover: none) {
+  .select-option { min-height: 44px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .select-trigger { transition: background-color 140ms ease, border-color 140ms ease; }
+  .select-trigger > .ui-icon { transition: transform 150ms ease; }
+  .select-popup { animation: select-appear 140ms ease-out; }
+  @keyframes select-appear { from { opacity: .35; } to { opacity: 1; } }
+}

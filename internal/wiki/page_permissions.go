@@ -17,21 +17,22 @@ func pageRestricted(q reader, id int64) (bool, error) {
 }
 
 func pageRights(q reader, u User, page, space int64) (view, edit bool) {
-	if canManagePagePermissions(q, u, space) {
-		return true, true
-	}
-	if u.ID == 0 {
+	defaultCode, manages, err := spaceAccess(q, u, space)
+	if err != nil {
 		return false, false
 	}
+	if manages {
+		return true, true
+	}
 	var role int
-	err := q.QueryRow(pageAncestors+`, grants(depth,role) AS (
+	err = q.QueryRow(pageAncestors+`, grants(depth,role) AS (
   SELECT a.depth,g.role FROM ancestors a JOIN page_user_grants g ON g.page_id=a.id WHERE g.user_id=?
   UNION ALL
   SELECT a.depth,g.role FROM ancestors a JOIN page_group_grants g ON g.page_id=a.id
    JOIN group_users gu ON gu.group_id=g.group_id WHERE gu.user_id=?
  ) SELECT coalesce((SELECT max(CASE role WHEN 'edit' THEN 2 WHEN 'view' THEN 1 ELSE 0 END)
   FROM grants GROUP BY depth ORDER BY depth LIMIT 1),
-  (SELECT CASE open WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE 0 END FROM spaces WHERE id=?),0)`, page, u.ID, u.ID, space).Scan(&role)
+  CASE ? WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE 0 END)`, page, u.ID, u.ID, defaultCode).Scan(&role)
 	return err == nil && role > 0, err == nil && role == 2
 }
 

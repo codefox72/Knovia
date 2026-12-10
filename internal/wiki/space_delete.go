@@ -33,8 +33,13 @@ func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u 
 	if err = requireSpaceManagement(tx, u, space); err != nil {
 		return err
 	}
-	if _, err = tx.Exec(`INSERT INTO space_deletion_requests(space_id,requested_by) VALUES(?,?)
-		ON CONFLICT(space_id) DO NOTHING`, space, u.ID); err != nil {
+	result, err := tx.Exec(`INSERT INTO space_deletion_requests(space_id,requested_by) VALUES(?,?)
+		ON CONFLICT(space_id) DO NOTHING`, space, u.ID)
+	if err != nil {
+		return err
+	}
+	inserted, err := result.RowsAffected()
+	if err != nil {
 		return err
 	}
 	var pending spaceDeletionRequest
@@ -42,8 +47,18 @@ func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u 
 		Scan(&pending.ID, &pending.Space, &pending.RequestedBy, &pending.RequestedAt, &pending.Requester); err != nil {
 		return err
 	}
+	if inserted == 1 {
+		if _, err = tx.Exec(`INSERT INTO space_deletion_notifications(request_id,user_id)
+			SELECT ?,u.id FROM users u WHERE u.admin=1 AND u.id<>?
+			AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)`, pending.ID, u.ID); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	if inserted == 1 {
+		go s.mailSpaceDeletion(pending)
 	}
 	write(w, http.StatusAccepted, pending)
 	return nil

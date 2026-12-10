@@ -33,7 +33,7 @@ func TestDocmostImport(t *testing.T) {
 ["page_permissions",{"page_access_id":"pa","user_id":"u","role":"writer"}]
 ["page_permissions",{"page_access_id":"pa","group_id":"g","role":"reader"}]
 ["page_permissions",{"page_access_id":"pa","user_id":"w","role":"writer"}]
-["pages",{"id":"p","space_id":"s","slug_id":"slug","title":"Page","content":{"type":"doc","content":[{"type":"image","attrs":{"src":"/api/files/a/image.png"}},{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}}]
+["pages",{"id":"p","space_id":"s","slug_id":"slug","title":"Page","creator_id":"u","created_at":"2020-01-01T00:00:00Z","content":{"type":"doc","content":[{"type":"image","attrs":{"src":"/api/files/a/image.png"}},{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}}]
 ["attachments",{"id":"a","page_id":"p","file_path":"image.png","file_name":"image.png","mime_type":"image/png","file_size":5}]
 ["_end",{}]`, "PASSWORD_HASH", string(hash)))
 	output := filepath.Join(root, "out")
@@ -55,6 +55,9 @@ func TestDocmostImport(t *testing.T) {
 	}
 	if !strings.Contains(p.HTML, "/files/") || !strings.Contains(p.HTML, "Hello") {
 		t.Fatal(p.HTML)
+	}
+	if p.Creator != "Eric" || p.Created != 1577836800 {
+		t.Fatalf("unexpected imported page creation metadata: %q %d", p.Creator, p.Created)
 	}
 	if report.RestrictedPages != 1 || report.PageGrants != 3 {
 		t.Fatalf("unexpected import report: %+v", report)

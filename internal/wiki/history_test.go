@@ -13,9 +13,8 @@ func TestHistorySettingsAndTimedSnapshots(t *testing.T) {
 		t.Fatalf("default history settings: %+v", settings)
 	}
 	f.request(f.admin, "PUT", "/api/admin/history", 400, historyConfig{IntervalMinutes: 0}, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{
-		"action": "user", "email": "editor@example.test", "name": "同事", "password": "editor secret",
-	}, nil)
+	f.addTestMember("editor@example.test", "同事", "editor secret")
+	f.allowDefaultPages(2, "edit")
 	f.request(f.member, "POST", "/api/login", 200, credentials{Email: "editor@example.test", Password: "editor secret"}, nil)
 	f.request(f.member, "PUT", "/api/admin/history", 403, historyConfig{IntervalMinutes: 20}, nil)
 	page := f.page(1, 0, "版本间隔")

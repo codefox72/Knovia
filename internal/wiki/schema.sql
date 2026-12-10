@@ -64,3 +64,47 @@ CREATE TABLE IF NOT EXISTS history_editors(history_id INTEGER REFERENCES history
 CREATE TABLE IF NOT EXISTS page_restrictions(page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE);
 CREATE TABLE IF NOT EXISTS page_user_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')),PRIMARY KEY(page_id,user_id));
 CREATE TABLE IF NOT EXISTS page_group_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')),PRIMARY KEY(page_id,group_id));
+CREATE TABLE IF NOT EXISTS member_invitations (
+  id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE COLLATE NOCASE, token TEXT NOT NULL UNIQUE,
+  admin INTEGER NOT NULL, expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invitation_groups (
+  invitation_id INTEGER NOT NULL REFERENCES member_invitations(id) ON DELETE CASCADE,
+  group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE, PRIMARY KEY(invitation_id,group_id)
+);
+CREATE TABLE IF NOT EXISTS account_links (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL CHECK(purpose IN ('reset','email')), email TEXT NOT NULL COLLATE NOCASE,
+  token TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, PRIMARY KEY(user_id,purpose)
+);
+CREATE TABLE IF NOT EXISTS account_preferences (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  theme TEXT NOT NULL, full_width INTEGER NOT NULL, edit_mode INTEGER NOT NULL, toolbar INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_details (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  job_title TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', avatar BLOB, avatar_type TEXT
+);
+CREATE TABLE IF NOT EXISTS workspace_settings (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  members_can_create_spaces INTEGER NOT NULL DEFAULT 1 CHECK(members_can_create_spaces IN (0,1))
+);
+INSERT OR IGNORE INTO workspace_settings(singleton) VALUES(1);
+CREATE TABLE IF NOT EXISTS page_creation (
+  page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+  creator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS space_deletion_notifications (
+  request_id INTEGER NOT NULL REFERENCES space_deletion_requests(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  seen INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(request_id,user_id)
+);
+CREATE INDEX IF NOT EXISTS space_deletion_notifications_user ON space_deletion_notifications(user_id,seen);
+CREATE INDEX IF NOT EXISTS notifications_user_seen ON notifications(user_id,seen);
+CREATE TABLE IF NOT EXISTS notification_email_preferences (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  mentions INTEGER NOT NULL DEFAULT 0,
+  space_deletions INTEGER NOT NULL DEFAULT 0
+);

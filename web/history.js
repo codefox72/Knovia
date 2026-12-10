@@ -1,6 +1,7 @@
 import './history.css'
 import { canonicalLanguage, codeLanguages } from './code-highlight.js'
-import { button, dialog, element as e, select } from './dom.js'
+import { button, dialog, element as e } from './dom.js'
+import { select } from './select.js'
 
 const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
@@ -374,10 +375,10 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   return modal
 
   function updateTargets(previous) {
-    compare.replaceChildren(e('option', { value: 'current' }, '当前版本'),
-      ...snapshots.slice(selected + 1).map(version => e('option', { value: version.id }, description(version))),
-      e('option', { value: 'preview' }, '预览所选版本'))
-    compare.value = [...compare.options].some(option => option.value === previous) ? previous : 'current'
+    const options = [['current', '当前版本'],
+      ...snapshots.slice(selected + 1).map(version => [String(version.id), description(version)]),
+      ['preview', '预览所选版本']]
+    compare.setChoices(options, options.some(([key]) => key === previous) ? previous : 'current')
   }
 
   function preview(version) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chooseOption } from './select-controls.js'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -7,6 +8,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
+import { memberInviter } from './smtp-inbox.js'
 
 async function openWorkspace(t) {
   const dir = await mkdtemp(join(tmpdir(), 'wenku-space-settings-'))
@@ -36,11 +38,11 @@ async function openWorkspace(t) {
   const manager = await browser.newPage({ baseURL })
   workspace.setDefaultTimeout(5000)
   manager.setDefaultTimeout(5000)
-  return { workspace, manager }
+  return { workspace, manager, baseURL }
 }
 
 test('a workspace admin delegates one space and its manager edits the space default', { timeout: 60000 }, async t => {
-  const { workspace, manager } = await openWorkspace(t)
+  const { workspace, manager, baseURL } = await openWorkspace(t)
   const request = workspace.request
   const password = 'initial-password'
   const setup = await request.post('/api/setup', { data: { name: '周凡', email: 'admin@example.test', password } })
@@ -50,7 +52,8 @@ test('a workspace admin delegates one space and its manager edits the space defa
     assert.equal(response.status(), 200, await response.text())
     return response.json()
   }
-  const addUser = (name, email) => change({ action: 'user', name, email, password })
+  const inviter = await memberInviter(t, request, baseURL)
+  const addUser = (name, email) => inviter.add({ name, email, password })
   await addUser('许岚', 'manager@example.test')
   await addUser('张琳', 'successor@example.test')
   const { users } = await addUser('陈东', 'inactive@example.test')
@@ -65,16 +68,17 @@ test('a workspace admin delegates one space and its manager edits the space defa
   }
   const managed = await createSpace('项目空间', false)
   const other = await createSpace('另一个空间', true)
+  await change({ action: 'spaceMember', space: other.id, user: delegate.id })
   await change({ action: 'spaceAdmin', space: managed.id, user: 0 })
 
   await workspace.goto(`/?space=${managed.id}`)
-  await workspace.getByRole('button', { name: '工作区设置', exact: true }).click()
-  const settings = workspace.getByRole('dialog', { name: '工作区设置' })
-  await settings.getByRole('button', { name: '空间与权限', exact: true }).click()
+  await workspace.getByRole('button', { name: '设置', exact: true }).click()
+  const settings = workspace.locator('.settings-layout')
+  await settings.getByRole('button', { name: '空间', exact: true }).click()
   const assignment = settings.getByRole('region', { name: '空间管理员' })
   await assignment.getByText('未设置', { exact: true }).waitFor()
   await assignment.getByRole('button', { name: '设置空间管理员' }).click()
-  const picker = workspace.getByRole('dialog', { name: '设置空间管理员' })
+  const picker = workspace.getByRole('region', { name: '设置空间管理员' })
   await picker.getByRole('columnheader', { name: '姓名', exact: true }).waitFor()
   const search = picker.getByRole('searchbox', { name: '搜索成员' })
   await search.fill(inactive.email)
@@ -88,17 +92,31 @@ test('a workspace admin delegates one space and its manager edits the space defa
   assert.equal(login.status(), 200, await login.text())
   await manager.goto(`/?space=${managed.id}`)
   const sidebar = manager.locator('#workspace-sidebar')
-  const openScope = sidebar.getByRole('button', { name: '空间设置', exact: true })
+  const openScope = sidebar.getByRole('button', { name: '设置', exact: true })
   await openScope.click()
-  const scoped = manager.getByRole('dialog', { name: '空间设置' })
-  await scoped.getByRole('heading', { name: '空间与权限' }).waitFor()
+  const scoped = manager.locator('.settings-layout')
+  await scoped.getByRole('button', { name: '空间', exact: true }).click()
+  await scoped.getByRole('heading', { name: '空间', exact: true }).waitFor()
   assert.equal(await scoped.getByRole('button', { name: /^(成员|用户组|系统设置|删除空间)/ }).count(), 0)
   assert.equal(await scoped.getByRole('region', { name: '空间管理员' }).count(), 0)
   assert.equal(await scoped.getByRole('combobox', { name: '要修改的空间' }).count(), 0)
-  assert.equal(await sidebar.getByRole('button', { name: '工作区设置', exact: true, includeHidden: true }).count(), 0)
+  assert.equal(await sidebar.count(), 0)
+
+  await scoped.getByRole('button', { name: '管理空间成员', exact: true }).click()
+  const roster = scoped.getByRole('region', { name: '空间成员', exact: true })
+  const table = roster.getByRole('table', { name: '空间成员', exact: true })
+  await table.getByRole('row', { name: /许岚.*空间管理员/ }).waitFor()
+  await roster.getByRole('button', { name: '添加空间成员', exact: true }).click()
+  const candidates = scoped.getByRole('region', { name: '添加空间成员', exact: true })
+  await candidates.getByRole('searchbox', { name: '搜索工作区成员', exact: true }).fill('张琳')
+  await candidates.getByRole('button', { name: '添加 张琳', exact: true }).click()
+  await table.getByRole('row', { name: /张琳/ }).waitFor()
+  await table.getByRole('button', { name: '移除 张琳', exact: true }).click()
+  await table.getByRole('row', { name: /张琳/ }).waitFor({ state: 'hidden' })
+  await roster.getByRole('button', { name: '返回', exact: true }).click()
 
   await scoped.getByLabel('名称', { exact: true }).fill('项目知识库')
-  await scoped.getByLabel('空间默认权限').selectOption('view')
+  await chooseOption(scoped.getByRole('combobox', { name: '页面默认权限', exact: true }), 'view')
   await Promise.all([
     manager.waitForResponse(response => response.url().endsWith(`/api/spaces/${managed.id}/settings`) && response.request().postDataJSON()?.defaultRole === 'view'),
     scoped.getByRole('button', { name: '更新空间' }).click(),
@@ -107,18 +125,21 @@ test('a workspace admin delegates one space and its manager edits the space defa
   assert.equal(saved.spaces.find(space => space.id === managed.id).defaultRole, 'view')
   assert.equal(await scoped.getByRole('button', { name: '添加授权' }).count(), 0)
   assert.equal(saved.spaces.find(space => space.id === managed.id).name, '项目知识库')
-  await scoped.getByRole('button', { name: '关闭', exact: true }).click()
+  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
   await manager.getByRole('heading', { name: '项目知识库', exact: true }).waitFor()
   const switcher = sidebar.getByRole('combobox', { name: '选择空间' })
-  assert.equal(await switcher.locator('option:checked').textContent(), '项目知识库')
-  await switcher.selectOption(String(other.id))
+  assert.equal(await switcher.textContent(), '项目知识库')
+  await chooseOption(switcher, String(other.id))
   await manager.getByRole('heading', { name: other.name, exact: true }).waitFor()
-  assert.equal(await openScope.count(), 0)
+  await openScope.click()
+  await scoped.getByRole('heading', { name: '个人资料', exact: true }).waitFor()
+  assert.equal(await scoped.getByRole('button', { name: '空间', exact: true }).count(), 0)
+  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
 
   await sidebar.getByRole('button', { name: '新建空间', exact: true }).click()
   const creation = manager.getByRole('dialog', { name: '新建空间' })
   await creation.getByLabel('空间名称').fill('成员创建的空间')
-  await creation.getByLabel('空间默认权限').selectOption('none')
+  assert.equal(await creation.getByRole('combobox', { name: '页面默认权限', exact: true }).textContent(), '不可查看')
   const [created] = await Promise.all([
     manager.waitForResponse(response => response.url().endsWith('/api/spaces') && response.request().method() === 'POST'),
     creation.getByRole('button', { name: '创建空间' }).click(),
@@ -126,20 +147,37 @@ test('a workspace admin delegates one space and its manager edits the space defa
   assert.equal(created.status(), 201, await created.text())
   await manager.getByRole('heading', { name: '成员创建的空间', exact: true }).waitFor()
   await openScope.click()
-  await scoped.getByRole('heading', { name: '空间与权限' }).waitFor()
-  await scoped.getByRole('button', { name: '关闭', exact: true }).click()
+  await scoped.getByRole('button', { name: '空间', exact: true }).click()
+  await scoped.getByRole('heading', { name: '空间', exact: true }).waitFor()
+  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
   const spaces = (await (await request.get('/api/admin')).json()).spaces
   assert.equal(spaces.find(space => space.name === '成员创建的空间').admin_id, delegate.id)
 
+  await settings.getByRole('button', { name: '系统设置', exact: true }).click()
+  const createPolicy = settings.getByRole('checkbox', { name: '允许所有用户创建空间' })
+  assert.ok(await createPolicy.isChecked())
+  await createPolicy.uncheck()
+  await settings.getByRole('button', { name: '保存空间创建设置', exact: true }).click()
+  await settings.getByText('空间创建设置已保存', { exact: true }).waitFor()
+  await manager.reload()
+  await manager.getByRole('heading', { name: '成员创建的空间', exact: true }).waitFor()
+  assert.equal(await sidebar.getByRole('button', { name: '新建空间', exact: true }).count(), 0)
+  const rejected = await manager.request.post('/api/spaces', { data: { name: '禁止创建的空间' } })
+  assert.equal(rejected.status(), 403)
+  await settings.getByRole('button', { name: '空间', exact: true }).click()
+
   await assignment.getByRole('button', { name: '更换空间管理员' }).click()
-  const replace = workspace.getByRole('dialog', { name: '更换空间管理员' })
+  const replace = workspace.getByRole('region', { name: '更换空间管理员' })
   await replace.getByRole('searchbox', { name: '搜索成员' }).fill(successor.email)
   await replace.getByRole('button', { name: '设为管理员 张琳' }).click()
   await replace.waitFor({ state: 'hidden' })
   await assignment.getByText('张琳', { exact: true }).waitFor()
   await manager.goto(`/?space=${managed.id}`)
   await manager.getByRole('heading', { name: '项目知识库', exact: true }).waitFor()
-  assert.equal(await openScope.count(), 0)
+  await openScope.click()
+  await scoped.getByRole('heading', { name: '个人资料', exact: true }).waitFor()
+  assert.equal(await scoped.getByRole('button', { name: '空间', exact: true }).count(), 0)
+  await scoped.getByRole('button', { name: '返回文库', exact: true }).click()
   await assignment.getByRole('button', { name: '移除空间管理员' }).click()
   await assignment.getByText('未设置', { exact: true }).waitFor()
   const after = await (await request.get('/api/admin')).json()
@@ -147,7 +185,7 @@ test('a workspace admin delegates one space and its manager edits the space defa
 })
 
 test('the workspace admin can revoke or approve a space manager’s deletion request', { timeout: 60000 }, async t => {
-  const { workspace, manager } = await openWorkspace(t)
+  const { workspace, manager, baseURL } = await openWorkspace(t)
   const password = 'initial-password'
   const post = async (request, path, data, status) => {
     const result = await request.post(path, { data })
@@ -155,19 +193,26 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
     return result.json()
   }
   await post(workspace.request, '/api/setup', { name: '周凡', email: 'admin@example.test', password }, 201)
-  await post(workspace.request, '/api/admin', { action: 'user', name: '许岚', email: 'manager@example.test', password }, 200)
+  const inviter = await memberInviter(t, workspace.request, baseURL)
+  await inviter.add({ name: '许岚', email: 'manager@example.test', password })
   await post(manager.request, '/api/login', { email: 'manager@example.test', password }, 200)
   const space = await post(manager.request, '/api/spaces', { name: '项目归档', open: true }, 201)
   const page = await post(manager.request, '/api/pages', { space: space.id, title: '会议记录' }, 201)
+  await workspace.goto(`/?space=${space.id}`)
+  const bell = workspace.getByRole('button', { name: '通知', exact: true })
+  const unreadBell = bell.and(workspace.locator('[data-unread]'))
+  await bell.waitFor()
+  assert.equal(await unreadBell.count(), 0)
 
   await manager.goto(`/?space=${space.id}`)
-  await manager.getByRole('button', { name: '空间设置', exact: true }).click()
-  const scoped = manager.getByRole('dialog', { name: '空间设置' })
+  await manager.getByRole('button', { name: '设置', exact: true }).click()
+  const scoped = manager.locator('.settings-layout')
+  await scoped.getByRole('button', { name: '空间', exact: true }).click()
   const deletion = scoped.getByRole('region', { name: '删除空间' })
   const apply = deletion.getByRole('button', { name: '申请删除空间', exact: true })
   const submit = async () => {
     await apply.click()
-    const confirmation = manager.getByRole('dialog', { name: '申请删除空间' })
+    const confirmation = manager.getByRole('region', { name: '申请删除空间' })
     await confirmation.getByRole('button', { name: '提交删除申请' }).click()
     await confirmation.waitFor({ state: 'hidden' })
     await deletion.getByText('等待系统管理员确认', { exact: false }).waitFor()
@@ -176,22 +221,54 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
   assert.equal(await apply.count(), 0)
   assert.equal((await manager.request.get(`/api/pages/${page.id}`)).status(), 200)
 
-  await workspace.goto(`/?space=${space.id}`)
-  await workspace.getByRole('button', { name: '工作区设置', exact: true }).click()
-  const settings = workspace.getByRole('dialog', { name: '工作区设置' })
-  await settings.getByRole('button', { name: '空间与权限', exact: true }).click()
+  await workspace.bringToFront()
+  await workspace.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await unreadBell.waitFor()
+  assert.equal(await bell.locator('.notification-bell').evaluate(node => getComputedStyle(node, '::after').content), '""')
+  await bell.click()
+  await workspace.getByRole('dialog', { name: '通知', exact: true })
+    .getByRole('button', { name: '许岚 申请删除空间「项目归档」', exact: true }).click()
+  const settings = workspace.locator('.settings-layout')
+  const confirmation = settings.getByRole('region', { name: '永久删除空间' })
+  await confirmation.getByText('许岚', { exact: false }).waitFor()
+  await workspace.reload()
+  await confirmation.getByText('许岚', { exact: false }).waitFor()
+  await confirmation.getByRole('button', { name: '返回', exact: true }).click()
+  await settings.getByRole('button', { name: '返回文库', exact: true }).click()
+  await bell.click()
+  const readAlert = workspace.getByRole('dialog', { name: '通知', exact: true })
+    .getByRole('button', { name: '许岚 申请删除空间「项目归档」', exact: true })
+  assert.equal(await readAlert.getAttribute('data-unread'), null)
+  await unreadBell.waitFor({ state: 'detached' })
+  await workspace.getByRole('dialog', { name: '通知', exact: true }).getByRole('button', { name: '关闭' }).click()
+  await workspace.getByRole('button', { name: '设置', exact: true }).click()
+  await settings.getByRole('button', { name: '空间', exact: true }).click()
+  assert.equal((await workspace.request.get(`/api/pages/${page.id}`)).status(), 200)
   const queue = settings.getByRole('region', { name: '空间删除申请' })
   const approval = queue.getByRole('button', { name: '查看并确认删除 项目归档' })
   await approval.waitFor()
   await queue.getByRole('button', { name: '撤销删除申请 项目归档' }).click()
   await queue.getByText('暂无删除申请').waitFor()
   assert.equal((await workspace.request.get(`/api/pages/${page.id}`)).status(), 200)
+  await settings.getByRole('button', { name: '偏好设置', exact: true }).click()
+  const emailSettings = settings.getByRole('region', { name: '邮件通知', exact: true })
+  const emailDeletion = emailSettings.getByRole('checkbox', { name: '空间删除申请（待审批）', exact: true })
+  assert.equal(await emailDeletion.isChecked(), false)
+  await emailDeletion.check()
+  await emailSettings.getByRole('button', { name: '保存通知偏好' }).click()
+  await emailSettings.getByText('通知偏好已保存').waitFor()
+  await workspace.reload()
+  await emailDeletion.waitFor()
+  assert.equal(await emailDeletion.isChecked(), true)
+  await emailDeletion.uncheck()
+  await emailSettings.getByRole('button', { name: '保存通知偏好' }).click()
+  await emailSettings.getByText('通知偏好已保存').waitFor()
+  await settings.getByRole('button', { name: '空间', exact: true }).click()
 
   await deletion.getByRole('button', { name: '刷新申请状态' }).click()
   await submit()
   await queue.getByRole('button', { name: '刷新申请状态' }).click()
   await approval.click()
-  const confirmation = workspace.getByRole('dialog', { name: '永久删除空间' })
   await confirmation.getByText('许岚', { exact: false }).waitFor()
   const queued = await (await workspace.request.get('/api/admin')).json()
   const request = queued.spaceDeletions.find(entry => entry.space_id === space.id)
@@ -213,15 +290,20 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
 })
 
 test('page permissions grant inherited read access without enabling public sharing', { timeout: 60000 }, async t => {
-  const { workspace, manager } = await openWorkspace(t)
+  const { workspace, manager, baseURL } = await openWorkspace(t)
   const password = 'initial-password'
   const request = workspace.request
   assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
-  assert.equal((await request.post('/api/admin', { data: { action: 'user', name: '成员', email: 'member@example.test', password } })).status(), 200)
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add({ name: '成员', email: 'member@example.test', password })
+  const member = users.find(user => user.email === 'member@example.test')
+  assert.equal((await request.post('/api/admin', { data: { action: 'spaceMember', space: 1, user: member.id } })).status(), 200)
+  assert.equal((await request.post('/api/spaces/1/settings', {
+    data: { action: 'space', name: '知识库', defaultRole: 'edit' },
+  })).status(), 200)
   assert.equal((await manager.request.post('/api/login', { data: { email: 'member@example.test', password } })).status(), 200)
   for (let index = 1; index <= 8; index++) {
-    const added = await request.post('/api/admin', { data: { action: 'user', name: `测试成员 ${index}`, email: `test${index}@example.test`, password } })
-    assert.equal(added.status(), 200)
+    await inviter.add({ name: `测试成员 ${index}`, email: `test${index}@example.test`, password })
   }
   const rootResponse = await request.post('/api/pages', { data: { space: 1, title: '授权目录' } })
   assert.equal(rootResponse.status(), 201)
@@ -243,9 +325,9 @@ test('page permissions grant inherited read access without enabling public shari
   await picker.getByRole('searchbox', { name: '搜索用户或用户组' }).fill('member@example.test')
   await picker.getByRole('button', { name: /成员/ }).click()
   await table.getByText('可查看', { exact: true }).waitFor()
-  await table.getByRole('button', { name: '编辑', exact: true }).click()
-  await table.getByLabel('权限', { exact: true }).selectOption('none')
-  await table.getByRole('button', { name: '完成', exact: true }).click()
+  const permission = table.getByRole('combobox', { name: '成员的权限', exact: true })
+  await chooseOption(permission, 'none')
+  assert.equal(await table.getByRole('button', { name: /^(编辑|完成)$/ }).count(), 0)
   await table.getByText('不可查看', { exact: true }).waitFor()
   await dialog.getByRole('button', { name: '保存权限' }).click()
   await dialog.waitFor({ state: 'hidden' })
@@ -253,8 +335,7 @@ test('page permissions grant inherited read access without enabling public shari
   await workspace.getByRole('button', { name: '更多', exact: true }).click()
   await workspace.getByRole('menuitem', { name: '页面权限', exact: true }).click()
   await table.getByRole('row', { name: /成员/ }).waitFor()
-  await table.getByRole('button', { name: '编辑', exact: true }).click()
-  await table.getByLabel('权限', { exact: true }).selectOption('view')
+  await chooseOption(permission, 'view')
   await dialog.getByRole('button', { name: '保存权限' }).click()
   await dialog.waitFor({ state: 'hidden' })
   const permitted = await manager.request.get(`/api/pages/${child.id}`)
@@ -279,7 +360,7 @@ test('page permissions grant inherited read access without enabling public shari
   await dialog.getByRole('status').getByText(/9–10/).waitFor()
   await dialog.getByRole('searchbox', { name: '搜索已授权对象' }).fill('member@example.test')
   assert.equal(await table.getByRole('row').count(), 2)
-  assert.equal(await table.getByRole('combobox').count(), 0)
+  assert.equal(await table.getByRole('combobox').count(), 1)
   await dialog.getByRole('button', { name: '保存权限' }).click()
   await dialog.waitFor({ state: 'hidden' })
   const saved = await (await request.get(`/api/pages/${root.id}/permissions`)).json()

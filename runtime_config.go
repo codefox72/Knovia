@@ -16,6 +16,7 @@ type runtimeOptions struct {
 	BasePath     string `json:"base_path"`
 	SecureCookie bool   `json:"secure_cookie"`
 	Backup       string `json:"-"`
+	ShowVersion  bool   `json:"-"`
 }
 
 func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, error) {
@@ -28,10 +29,11 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	flags.StringVar(&cli.BasePath, "base-path", defaults.BasePath, "public URL prefix, for example /docmost")
 	flags.BoolVar(&cli.SecureCookie, "secure-cookie", defaults.SecureCookie, "require HTTPS for session cookies behind a TLS proxy")
 	flags.StringVar(&cli.Backup, "backup", defaults.Backup, "write a ZIP backup while the service is stopped")
+	flags.BoolVar(&cli.ShowVersion, "v", false, "print the build version and exit")
 	if err := flags.Parse(args); err != nil {
 		return runtimeOptions{}, err
 	}
-	if configPath == "" {
+	if cli.ShowVersion || configPath == "" {
 		return cli, nil
 	}
 

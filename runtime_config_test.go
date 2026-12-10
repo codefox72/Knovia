@@ -1,12 +1,36 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestVersionFlagPrintsBuildDate(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "wiki")
+	const version = "25.02.03"
+	build := exec.Command("go", "build", "-ldflags=-X main.buildVersion="+version, "-o", binary, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build wiki: %v\n%s", err, out)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	data := filepath.Join(dir, "data")
+	command := exec.CommandContext(ctx, binary, "-v", "-config", filepath.Join(dir, "missing.json"), "-data", data)
+	if out, err := command.CombinedOutput(); err != nil || string(out) != version+"\n" {
+		t.Fatalf("wiki -v = %q (%v), want %q", out, err, version+"\n")
+	}
+	if _, err := os.Stat(data); !os.IsNotExist(err) {
+		t.Fatalf("wiki -v must leave the data directory unopened, stat error: %v", err)
+	}
+}
 
 func TestParseRuntimeOptionsLoadsConfig(t *testing.T) {
 	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true}`)

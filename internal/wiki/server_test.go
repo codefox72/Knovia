@@ -101,6 +101,30 @@ func (f *fixture) request(client *http.Client, method, path string, status int, 
 	return data
 }
 
+func (f *fixture) addTestMember(email, name, password string) {
+	f.t.Helper()
+	hash, err := hashAccountPassword(password)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if _, err = f.app.db.Exec("INSERT INTO users(email,name,password) VALUES (?,?,?)", email, name, hash); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f *fixture) addSpaceMember(space, user int64) {
+	f.t.Helper()
+	f.request(f.admin, "POST", fmt.Sprintf("/api/spaces/%d/settings", space), 200,
+		map[string]any{"action": "spaceMember", "user": user}, nil)
+}
+
+func (f *fixture) allowDefaultPages(user int64, role string) {
+	f.t.Helper()
+	f.addSpaceMember(1, user)
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200,
+		map[string]any{"action": "space", "name": "知识库", "defaultRole": role}, nil)
+}
+
 func (f *fixture) page(space, parent int64, title string) Page {
 	f.t.Helper()
 	var p Page
@@ -133,7 +157,7 @@ func uploadBody(t *testing.T, name string, data []byte) payload {
 
 func TestPermissionsSharingAndDiskAttachments(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "成员", "email": "member@example.test", "password": "member secret"}, nil)
+	f.addTestMember("member@example.test", "成员", "member secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	var space Space
 	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "专用"}, &space)
@@ -144,6 +168,7 @@ func TestPermissionsSharingAndDiskAttachments(t *testing.T) {
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "member", "group": 1, "user": 2}, nil)
 	access := map[string]any{"restricted": true, "grants": []map[string]any{{"group": 1, "role": "view"}}}
 	f.request(f.admin, "PUT", root.api()+"/permissions", 200, access, nil)
+	f.addSpaceMember(space.ID, 2)
 	f.request(f.member, "GET", child.api(), 200, nil, &child)
 	f.request(f.member, "PUT", child.api(), 404, saveInput{Title: "修改"}, nil)
 	access["grants"].([]map[string]any)[0]["role"] = "edit"
@@ -296,8 +321,9 @@ func TestZIPImportPreservesFilesPageLinksAndHierarchy(t *testing.T) {
 
 func TestMentionsAndSynchronizedBlocks(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]string{"action": "user", "email": "member@example.test", "name": "成员", "password": "sample password"}, nil)
+	f.addTestMember("member@example.test", "成员", "sample password")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "sample password"}, nil)
+	f.allowDefaultPages(2, "view")
 	p := f.page(1, 0, "团队文档")
 	block := "abcdef12-abcd-4abc-8abc-0123456789ab"
 	document := fmt.Sprintf(`<div data-kind="sync-source" data-source="{&quot;id&quot;:&quot;%s&quot;,&quot;text&quot;:&quot;共享内容&quot;}">共享内容</div><p><span data-mention="2">@成员</span></p>`, block)
@@ -570,8 +596,9 @@ func TestFavoritesArePersonalAndRespectSpaceAccess(t *testing.T) {
 	var space Space
 	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "仅成员"}, &space)
 	p := f.page(space.ID, 0, "标星")
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "读者", "email": "favorite@example.test", "password": "reader password"}, nil)
+	f.addTestMember("favorite@example.test", "读者", "reader password")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "favorite@example.test", "password": "reader password"}, nil)
+	f.addSpaceMember(space.ID, 2)
 	permission := map[string]any{"restricted": true, "grants": []pageGrant{{User: 2, Role: "view"}}}
 	f.request(f.admin, "PUT", p.api()+"/permissions", 200, permission, nil)
 	f.request(f.member, "POST", p.api()+"/favorite", 200, nil, nil)
@@ -726,5 +753,39 @@ func TestSearchSnippetIncludesMatchesLateInTheBody(t *testing.T) {
 	f.request(f.admin, "GET", "/api/search?q=latematch", 200, nil, &hits)
 	if len(hits) != 1 || hits[0].ID != page.ID || !strings.HasPrefix(hits[0].Body, "…") || !strings.Contains(hits[0].Body, "lateMatch") {
 		t.Fatalf("search result omitted the matching part of the body: %+v", hits)
+	}
+}
+
+func TestPageCreationMetadata(t *testing.T) {
+	f := setupFixture(t)
+	page := f.page(1, 0, "创建信息")
+	path := fmt.Sprintf("/api/pages/%d", page.ID)
+	var details struct {
+		Creator string
+		Created int64
+	}
+	f.request(f.admin, "GET", path, 200, nil, &details)
+	if details.Creator != "管理员" || details.Created <= 0 {
+		t.Fatalf("missing page creation metadata: %+v", details)
+	}
+	created := details.Created
+
+	f.allowDefaultPages(f.addAccountTestMember(), "edit")
+	var copy Page
+	f.request(f.member, "POST", path+"/copy", 201, map[string]int{"space": 1}, &copy)
+	details.Creator, details.Created = "", 0
+	f.request(f.admin, "GET", fmt.Sprintf("/api/pages/%d", copy.ID), 200, nil, &details)
+	if details.Creator != "成员" || details.Created < created {
+		t.Fatalf("missing copy creation metadata: %+v", details)
+	}
+
+	f.request(f.admin, "PATCH", path, 200, map[string]bool{"public": true}, &page)
+	if page.Creator != "管理员" || page.Created != created {
+		t.Fatalf("editing page settings changed its creation metadata: %+v", page)
+	}
+	var shared struct{ Page Page }
+	f.request(browser(t), "GET", "/api/public/"+page.ShareID, 200, nil, &shared)
+	if shared.Page.Creator != "" || shared.Page.Created != 0 {
+		t.Fatal("public pages expose internal creation metadata")
 	}
 }

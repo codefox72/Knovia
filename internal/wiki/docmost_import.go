@@ -248,6 +248,13 @@ func (m *docmostImporter) run(t map[string][]docmostRow) error {
 			return errors.New("source page references an unknown space")
 		}
 		id := m.exec("INSERT INTO pages(space_id,title,sort,deleted,updated) VALUES(?,?,?,?,?)", space, r.str("title"), i, r.str("deleted_at") != "" || deletedSpaces[r.str("space_id")], r.date("updated_at"))
+		creator := m.users[r.str("creator_id")]
+		created := r.date("created_at")
+		if id != 0 && (creator != 0 || created != 0) {
+			if err := recordPageCreation(m.tx, id, creator, created); err != nil {
+				return err
+			}
+		}
 		key := r.str("id")
 		if key == "" || m.pages[key] != 0 {
 			return errors.New("missing or duplicate page ID")
@@ -502,6 +509,13 @@ func (m *docmostImporter) importPermissions(t map[string][]docmostRow, parents, 
 			// intact when the destination would otherwise bypass the rules.
 			if active && len(t["page_access"]) == 0 {
 				m.exec("INSERT OR IGNORE INTO space_administrators VALUES(?,?)", m.spaces[space], m.users[user])
+			}
+		}
+	}
+	for space, membership := range bySpace {
+		for user, destination := range m.users {
+			if effective(membership, user) > 0 {
+				m.exec("INSERT OR IGNORE INTO space_memberships VALUES(?,?)", m.spaces[space], destination)
 			}
 		}
 	}

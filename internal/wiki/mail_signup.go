@@ -68,6 +68,7 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	var in struct {
 		smtpConfig
 		Password *string `json:"password"`
+		Signup   *bool   `json:"signupEnabled"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
@@ -79,6 +80,11 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	}
 	defer tx.Rollback()
 	c := in.smtpConfig
+	if in.Signup != nil {
+		c.SignupEnabled = *in.Signup
+	} else if err = tx.QueryRowContext(ctx, "SELECT signup_enabled FROM smtp_settings WHERE singleton=1").Scan(&c.SignupEnabled); err != nil {
+		return err
+	}
 	c.Host = strings.TrimSpace(c.Host)
 	c.Username = strings.TrimSpace(c.Username)
 	c.From = strings.TrimSpace(c.From)
@@ -106,6 +112,60 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 		return err
 	}
 	write(w, http.StatusOK, smtpSettingsView{c, c.Password != ""})
+	return nil
+}
+
+func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user User) error {
+	if !user.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	type settings struct {
+		Enabled bool `json:"signupEnabled"`
+	}
+	var result settings
+	if r.Method == http.MethodGet {
+		if err := s.db.QueryRowContext(r.Context(), "SELECT signup_enabled FROM smtp_settings WHERE singleton=1").Scan(&result.Enabled); err != nil {
+			return err
+		}
+		write(w, http.StatusOK, result)
+		return nil
+	}
+	var input struct {
+		Enabled *bool `json:"signupEnabled"`
+	}
+	if err := read(w, r, &input); err != nil {
+		return err
+	}
+	if input.Enabled == nil {
+		return problem{400, "请选择是否开放注册"}
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, user.ID, true); err != nil {
+		return err
+	}
+	config, err := scanSMTPSettings(tx.QueryRowContext(r.Context(), smtpSettingsQuery))
+	if err != nil {
+		return err
+	}
+	config.SignupEnabled = *input.Enabled
+	if config.SignupEnabled {
+		if err = config.validate(); err != nil {
+			return err
+		}
+	} else if _, err = tx.Exec("UPDATE signup_requests SET token=NULL WHERE token IS NOT NULL"); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE smtp_settings SET signup_enabled=? WHERE singleton=1", config.SignupEnabled); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, settings{Enabled: config.SignupEnabled})
 	return nil
 }
 
@@ -253,9 +313,10 @@ func (s *Server) requestSignup(w http.ResponseWriter, r *http.Request, _ User) e
 	}
 	var send bool
 	err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM users WHERE email=?)
+		AND NOT EXISTS(SELECT 1 FROM member_invitations WHERE email=? AND expires>unixepoch())
 		AND NOT EXISTS(SELECT 1 FROM signup_requests WHERE email=? AND issued>unixepoch()-60)
 		AND (SELECT count(*) FROM signup_requests WHERE email=? AND issued>unixepoch()-3600)<3
-		AND (SELECT count(*) FROM signup_requests WHERE issued>unixepoch()-3600)<30`, email, email, email).Scan(&send)
+		AND (SELECT count(*) FROM signup_requests WHERE issued>unixepoch()-3600)<30`, email, email, email, email).Scan(&send)
 	if err != nil {
 		return err
 	}
@@ -386,6 +447,7 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 	var email string
 	err = tx.QueryRowContext(ctx, `INSERT INTO users(email,name,password)
 		SELECT email,?,? FROM signup_requests WHERE token=? AND expires>unixepoch()
+		AND NOT EXISTS(SELECT 1 FROM member_invitations i WHERE i.email=signup_requests.email AND i.expires>unixepoch())
 		AND (NOT ? OR (`+activeSignupCode+`))
 		AND (SELECT signup_enabled FROM smtp_settings WHERE singleton=1)
 		ON CONFLICT(email) DO NOTHING RETURNING email`, strings.TrimSpace(in.Name), hash, key, usingCode).Scan(&email)

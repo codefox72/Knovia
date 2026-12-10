@@ -1,6 +1,7 @@
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { common, createLowlight } from 'lowlight'
-import { element, select } from './dom.js'
+import { element } from './dom.js'
+import { select } from './select.js'
 
 const lowlight = createLowlight(common)
 
@@ -21,9 +22,8 @@ export const highlightedCode = CodeBlockLowlight.extend({
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const contentDOM = element('code')
-      const language = select('language', codeLanguages)
-      language.className = 'code-language-select'
-      language.setAttribute('aria-label', '代码语言')
+      const language = select('language', codeLanguages, { 'aria-label': '代码语言' })
+      language.classList.add('code-language-select')
       const label = element('span', { class: 'code-language-label' })
       const dom = element('section', { class: 'code-block-view' },
         element('header', { class: 'code-block-header', contenteditable: 'false' }, label, language),
@@ -31,9 +31,9 @@ export const highlightedCode = CodeBlockLowlight.extend({
       function update(current) {
         if (current.type !== node.type) return false
         const value = canonicalLanguage(current.attrs.language)
-        if (![...language.options].some(option => option.value === value)) language.add(new Option(value, value))
-        language.value = value
-        label.textContent = codeLanguages.find(option => option[0] === value)?.[1] || value
+        const known = codeLanguages.find(option => option[0] === value)
+        if (language.value !== value) language.setChoices(known ? codeLanguages : [...codeLanguages, [value, value]], value)
+        label.textContent = known?.[1] || value
         return true
       }
       language.addEventListener('change', () => {

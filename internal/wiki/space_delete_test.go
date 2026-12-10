@@ -139,10 +139,11 @@ func TestSpaceDeletionApprovalAndCancellationAreMutuallyExclusive(t *testing.T) 
 
 func TestDeleteSpaceRequiresWorkspaceAdmin(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "编辑", "email": "editor@example.test", "password": "editor secret"}, nil)
+	f.addTestMember("editor@example.test", "编辑", "editor secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "editor@example.test", "password": "editor secret"}, nil)
 	var space Space
 	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "私有空间"}, &space)
+	f.addSpaceMember(space.ID, 2)
 	page := f.page(space.ID, 0, "有编辑权限的页面")
 	f.request(f.admin, "PUT", page.api()+"/permissions", 200, map[string]any{"restricted": true, "grants": []pageGrant{{User: 2, Role: "edit"}}}, nil)
 	path := fmt.Sprintf("/api/spaces/%d", space.ID)
@@ -229,7 +230,8 @@ func TestDeleteSpaceDoesNotReuseIDsAfterRestart(t *testing.T) {
 
 func TestDeleteSpaceRetainsAttachmentsReferencedBySurvivingDocuments(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "成员", "email": "reader@example.test", "password": "reader secret"}, nil)
+	f.addTestMember("reader@example.test", "成员", "reader secret")
+	f.allowDefaultPages(2, "view")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "reader@example.test", "password": "reader secret"}, nil)
 	var space Space
 	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "私有空间"}, &space)

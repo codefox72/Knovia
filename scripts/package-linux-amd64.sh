@@ -33,7 +33,7 @@ mkdir -p -- "$source_dir" "$bundle/bin" "$bundle/etc" "$bundle/service"
 # Stage only build inputs. Local data, binaries and development dependencies are excluded.
 cp -- "$root"/*.go "$root/go.mod" "$root/go.sum" "$root/index.html" \
   "$root/package.json" "$root/package-lock.json" "$root/vite.config.js" "$source_dir/"
-cp -R -- "$root/internal" "$root/web" "$root/scripts" "$source_dir/"
+cp -R -- "$root/internal" "$root/web" "$root/scripts" "$root/public" "$source_dir/"
 
 (
   cd -- "$source_dir"
@@ -77,8 +77,8 @@ done
 
 (
   cd -- "$source_dir"
-  GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 \
-    go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$bundle/bin/team-wiki-md" .
+  GOOS=linux GOARCH=amd64 GOAMD64=v1 CGO_ENABLED=0 WIKI_BUILD_LDFLAGS="-s -w" \
+    ./scripts/build-wiki.sh -buildvcs=false -o "$bundle/bin/team-wiki-md"
 )
 
 COPYFILE_DISABLE=1 tar -C "$bundle" -czf "$work/$name.tar.gz" bin etc service

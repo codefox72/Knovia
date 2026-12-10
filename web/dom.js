@@ -60,7 +60,7 @@ export class APIError extends Error {
 }
 
 export async function api(path, { method = 'GET', body, signal } = {}) {
-  const json = body !== undefined && !(body instanceof FormData)
+  const json = body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)
   const response = await fetch(appPath(path), {
     method,
     body: json ? JSON.stringify(body) : body,
@@ -78,10 +78,6 @@ export function field(label, input) {
 
 export function input(name, options = {}) {
   return element('input', { name, ...options })
-}
-
-export function select(name, choices) {
-  return element('select', { name }, choices.map(([value, label]) => element('option', { value }, label)))
 }
 
 export function form(action, fields, submit) {
@@ -144,7 +140,7 @@ export function closeFloatingPanel() {
   floatingPanel?.close()
 }
 
-export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onEscape } = {}) {
+export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onEscape, onClose } = {}) {
   closeFloatingPanel()
   const listeners = new AbortController()
   const options = { capture: true, signal: listeners.signal }
@@ -154,6 +150,7 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
     panel.remove()
     trigger?.setAttribute('aria-expanded', 'false')
     floatingPanel = undefined
+    onClose?.()
     if (restoreFocus) trigger?.focus({ preventScroll: true })
   }
   floatingPanel = { trigger, close }
@@ -184,12 +181,18 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   return close
 }
 
-export function popoverMenu(trigger, label, children, align = 'start') {
+export function menuGroup(label, items) {
+  if (!items.some(Boolean)) return null
+  return element('div', { class: 'menu-group', role: 'group', 'aria-label': label },
+    element('span', { class: 'menu-group-label', 'aria-hidden': 'true' }, label), items)
+}
+
+export function popoverMenu(trigger, label, children, align = 'start', className = '') {
   if (floatingPanel?.trigger === trigger) {
     closeFloatingPanel()
     return
   }
-  const menu = element('div', { class: 'action-popover', role: 'menu', 'aria-label': label }, children)
+  const menu = element('div', { class: `action-popover ${className}`.trim(), role: 'menu', 'aria-label': label }, children)
   const buttons = [...menu.querySelectorAll('button')]
   for (const item of buttons) item.setAttribute('role', 'menuitem')
   decorateMenu(buttons)

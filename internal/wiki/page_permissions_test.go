@@ -7,7 +7,8 @@ import (
 
 func TestPagePermissionsInheritedAndPublic(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "Member", "email": "member@example.test", "password": "member secret"}, nil)
+	f.addTestMember("member@example.test", "Member", "member secret")
+	f.allowDefaultPages(2, "edit")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	root := f.page(1, 0, "Public root")
 	child := f.page(1, root.ID, "Restricted child")
@@ -32,7 +33,8 @@ func TestPagePermissionsInheritedAndPublic(t *testing.T) {
 
 func TestPagePermissionOverridesSpaceDefault(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "Member", "email": "member@example.test", "password": "member secret"}, nil)
+	f.addTestMember("member@example.test", "Member", "member secret")
+	f.addSpaceMember(1, 2)
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "space", "space": 1, "name": "Wiki", "defaultRole": "view"}, nil)
 	root := f.page(1, 0, "root")
@@ -63,7 +65,7 @@ func TestPagePermissionOverridesSpaceDefault(t *testing.T) {
 
 func TestLegacySpaceGrantsMoveToExistingRootPages(t *testing.T) {
 	f := setupFixture(t)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "user", "name": "Member", "email": "member@example.test", "password": "member secret"}, nil)
+	f.addTestMember("member@example.test", "Member", "member secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	var space Space
 	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "Private"}, &space)

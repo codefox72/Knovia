@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { chooseOption } from './select-controls.js'
 import { execFileSync, spawn } from 'node:child_process'
 import { createServer as httpServer, request as httpRequest } from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
@@ -8,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
+import { memberInviter, readAccountLink, smtpInbox } from './smtp-inbox.js'
 
 function launchBrowser() {
   return process.env.WENKU_BROWSER === 'webkit'
@@ -31,41 +33,6 @@ async function port() {
   const value = server.address().port
   await new Promise(resolve => server.close(resolve))
   return value
-}
-
-async function smtpInbox(t) {
-  const messages = []
-  const relay = createServer(socket => {
-    let buffer = ''
-    let message
-    socket.setEncoding('utf8')
-    socket.write('220 test relay\r\n')
-    socket.on('data', chunk => {
-      buffer += chunk
-      let end
-      while ((end = buffer.indexOf('\r\n')) !== -1) {
-        const line = buffer.slice(0, end)
-        buffer = buffer.slice(end + 2)
-        if (message) {
-          if (line === '.') {
-            messages.push(message.join('\r\n'))
-            message = undefined
-            socket.write('250 accepted\r\n')
-          } else message.push(line)
-        } else if (line === 'DATA') {
-          message = []
-          socket.write('354 send message\r\n')
-        } else if (line === 'QUIT') {
-          socket.end('221 goodbye\r\n')
-        } else {
-          socket.write('250 OK\r\n')
-        }
-      }
-    })
-  })
-  await new Promise((resolve, reject) => relay.listen(0, '127.0.0.1', resolve).once('error', reject))
-  t.after(() => new Promise(resolve => relay.close(resolve)))
-  return { port: relay.address().port, messages }
 }
 
 test('two browsers merge offline edits across a process restart', { timeout: 100000 }, async t => {
@@ -109,6 +76,20 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await a.getByRole('button', { name: '新建页面' }).last().click()
   await a.getByRole('switch', { name: '编辑模式' }).click()
   await a.locator('.tiptap[contenteditable=true]').waitFor()
+  const insertButton = a.getByRole('button', { name: '插入与排版', exact: true })
+  const insertMenu = a.getByRole('menu', { name: '插入与排版', exact: true })
+  await insertButton.click()
+  const formatting = insertMenu.getByRole('group', { name: '排版', exact: true })
+  const links = insertMenu.getByRole('group', { name: '链接与引用', exact: true })
+  const diagrams = insertMenu.getByRole('group', { name: '图表与附件', exact: true })
+  await formatting.getByRole('menuitem', { name: '列表', exact: true }).waitFor()
+  assert.deepEqual(await formatting.getByRole('menuitem').allTextContents(), ['列表', '待办', '引用', '代码', '表格'])
+  assert.deepEqual(await links.getByRole('menuitem').allTextContents(), ['链接', '引用页面', '脚注', '@成员'])
+  assert.deepEqual(await diagrams.getByRole('menuitem').allTextContents(), ['Draw.io', 'Excalidraw', '附件'])
+  await formatting.getByRole('menuitem', { name: '表格', exact: true }).press('ArrowDown')
+  assert.ok(await links.getByRole('menuitem', { name: '链接', exact: true }).evaluate(node => node === document.activeElement))
+  await a.keyboard.press('Escape')
+  await insertMenu.waitFor({ state: 'hidden' })
   await a.getByRole('textbox', { name: '页面标题' }).fill('合作页面')
   const editorA = a.locator('.tiptap')
   await editorA.click()
@@ -124,9 +105,15 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   const path = `/api/pages/${id}`
 
   await until(async () => (await (await one.request.get(path)).json()).body?.includes('初始段落'), 'initial edit did not persist')
-  assert.equal((await one.request.post('/api/admin', { data: {
-    action: 'user', name: '作者乙', email: 'b@example.test', password: 'b test password',
-  } })).status(), 200)
+  const inviter = await memberInviter(t, one.request, base)
+  const { users } = await inviter.add({ name: '作者乙', email: 'b@example.test', password: 'b test password' })
+  const collaborator = users.find(user => user.email === 'b@example.test')
+  assert.equal((await one.request.post('/api/spaces/1/settings', {
+    data: { action: 'spaceMember', user: collaborator.id },
+  })).status(), 200)
+  assert.equal((await one.request.post('/api/spaces/1/settings', {
+    data: { action: 'space', name: '知识库', defaultRole: 'edit' },
+  })).status(), 200)
   await b.goto(a.url())
   await b.getByLabel('邮箱').fill('b@example.test')
   await b.getByLabel('密码').fill('b test password')
@@ -188,7 +175,8 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await editorA.getByRole('button', { name: '查看评论', exact: true }).first().click()
   const focusedThread = comments.locator('.comment-thread-focused')
   await focusedThread.waitFor()
-  assert.equal(await focusedThread.evaluate(node => getComputedStyle(node).outlineStyle), 'none')
+  await until(() => focusedThread.evaluate(node => node.isConnected && getComputedStyle(node).outlineStyle === 'none'),
+    'focused comment thread retained its outline')
   await focusedThread.getByRole('button', { name: '定位' }).click()
   await comments.waitFor({ state: 'hidden' })
   await editorA.locator('.comment-marker-active').waitFor()
@@ -211,7 +199,19 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await comments.getByRole('button', { name: '重新打开' }).waitFor()
   await comments.getByRole('button', { name: '关闭', exact: true }).click()
   await a.getByRole('button', { name: '更多', exact: true }).click()
-  await a.getByRole('menuitem', { name: '收藏页面', exact: true }).click()
+  const pageActions = a.getByRole('menu', { name: '页面操作', exact: true })
+  const menuBounds = await pageActions.boundingBox()
+  assert.ok(menuBounds.x >= 0 && menuBounds.x + menuBounds.width <= a.viewportSize().width)
+  await pageActions.getByRole('group', { name: '查看与收藏' }).getByRole('menuitem', { name: '版本历史' }).waitFor()
+  await pageActions.getByRole('group', { name: '页面管理' }).getByRole('menuitem', { name: '移动页面' }).waitFor()
+  await pageActions.getByRole('group', { name: '导出与打印' }).getByRole('menuitem', { name: '打印为 PDF' }).waitFor()
+  await pageActions.getByRole('group', { name: '删除' }).getByRole('menuitem', { name: '移入回收站' }).waitFor()
+  const pageInfo = pageActions.locator('.page-menu-meta')
+  await pageInfo.getByText('字数', { exact: true }).waitFor()
+  assert.ok(Number(await pageInfo.locator('dd').first().textContent()) > 0)
+  await pageInfo.getByText('作者甲', { exact: true }).waitFor()
+  await pageInfo.locator('time[datetime]').waitFor()
+  await pageActions.getByRole('group', { name: '查看与收藏' }).getByRole('menuitem', { name: '收藏页面', exact: true }).click()
   await until(async () => (await (await one.request.get('/api/favorites')).json()).some(page => page.id === Number(id)), 'favorite not persisted')
   await two.setOffline(true)
   await editorB.click()
@@ -293,7 +293,7 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await a.getByRole('searchbox', { name: '搜索插入命令' }).fill('内容块')
   await a.getByRole('button', { name: '内容块', exact: true }).click()
   const block = a.getByRole('dialog', { name: '内容块' })
-  await block.getByLabel('类型').selectOption('mermaid')
+  await chooseOption(block.getByRole('combobox', { name: '类型', exact: true }), 'mermaid')
   await block.getByLabel('内容').fill('flowchart LR\n A --> B')
   await block.getByRole('button', { name: '保存内容块' }).click()
   await a.locator('.tiptap img[alt="Mermaid 图表"]').waitFor({ timeout: 12000 })
@@ -372,6 +372,29 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     const errors = []
     page.on('pageerror', error => errors.push(error.message))
     await page.goto(base + scoped('/index.html'))
+    const manifestURL = await page.evaluate(() => document.querySelector('link[rel="manifest"]')?.href)
+    assert.equal(manifestURL, base + scoped('/manifest.webmanifest'))
+    const manifestResponse = await page.request.get(manifestURL)
+    assert.equal(manifestResponse.status(), 200)
+    assert.match(manifestResponse.headers()['content-type'], /^application\/manifest\+json/)
+    const manifest = await manifestResponse.json()
+    assert.equal(manifest.display, 'standalone')
+    for (const key of ['id', 'start_url', 'scope']) {
+      assert.equal(new URL(manifest[key], manifestURL).href, base + scoped('/'))
+    }
+    for (const size of [192, 512]) {
+      const icon = manifest.icons.find(item => item.sizes === `${size}x${size}` && item.purpose === 'any')
+      assert.ok(icon)
+      const iconURL = new URL(icon.src, manifestURL)
+      assert.ok(iconURL.pathname.startsWith(scoped('/assets/')))
+      const dimensions = await page.evaluate(async url => {
+        const image = new Image()
+        image.src = url
+        await image.decode()
+        return [image.naturalWidth, image.naturalHeight]
+      }, iconURL.href)
+      assert.deepEqual(dimensions, [size, size])
+    }
     await page.getByLabel('姓名', { exact: true }).fill('管理员')
     await page.getByLabel('邮箱').fill('prefix@example.test')
     await page.getByLabel('密码').fill('proxy test password')
@@ -440,8 +463,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.match(await editor.locator('pre code').textContent(), /const answer = 42/)
     assert.equal(await editor.locator('pre .hljs-keyword').textContent(), 'const')
     const language = editor.getByRole('combobox', { name: '代码语言' })
-    assert.equal(await language.inputValue({ timeout: 3000 }), 'javascript')
-    await language.selectOption('python')
+    assert.equal(await language.textContent({ timeout: 3000 }), 'JavaScript')
+    await chooseOption(language, 'python')
     await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('language-python'), 'changed code language did not save')
     await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('<h1>粘贴标题</h1>'), 'Markdown paste did not persist')
 
@@ -523,7 +546,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.ok((await zipItem.boundingBox()).height < 30)
     await zipItem.click()
     const exportModal = page.getByRole('dialog', { name: '导出页面', exact: true })
-    assert.equal(await exportModal.getByLabel('文件格式').inputValue(), 'markdown')
+    assert.equal(await exportModal.getByRole('combobox', { name: '文件格式' }).textContent(), 'Markdown')
     assert.equal(await exportModal.getByLabel('包含子页面').isChecked(), true)
     const [archive] = await Promise.all([
       page.waitForEvent('download'), exportModal.getByRole('button', { name: '导出', exact: true }).click(),
@@ -631,7 +654,23 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
       return path
     }))
     await page.getByRole('button', { name: '导航', exact: true }).click()
-    await page.getByRole('button', { name: '回收站', exact: true }).click()
+    const spaceMenu = page.getByRole('button', { name: '空间菜单', exact: true })
+    const sidebarSpaceActions = page.getByRole('menu', { name: '空间菜单', exact: true })
+    await spaceMenu.click()
+    await sidebarSpaceActions.getByRole('menuitem', { name: '导入文件', exact: true }).click()
+    const importFiles = page.getByRole('dialog', { name: '导入文件', exact: true })
+    await importFiles.getByLabel('Markdown、HTML 或 ZIP').waitFor()
+    await importFiles.getByRole('button', { name: '关闭', exact: true }).click()
+    await spaceMenu.click()
+    await sidebarSpaceActions.getByRole('menuitem', { name: '导出空间', exact: true }).click()
+    const spaceExport = page.getByRole('dialog', { name: '导出空间', exact: true })
+    assert.equal(await spaceExport.getByRole('link', { name: 'Markdown ZIP' }).getAttribute('href'),
+      scoped(`/api/spaces/${removable.id}/export?format=markdown`))
+    await spaceExport.getByRole('button', { name: '关闭', exact: true }).click()
+    await spaceMenu.click()
+    await sidebarSpaceActions.getByRole('menuitem', { name: '回收站', exact: true }).click()
+    await page.waitForURL(url => url.searchParams.get('trash') === '1')
+    await page.reload()
     const trash = page.getByRole('region', { name: '已删除页面' })
     await trash.getByText('临时测试空间 / 废弃页面甲', { exact: true }).waitFor()
     await trash.getByRole('button', { name: '永久删除 废弃页面甲' }).click()
@@ -643,12 +682,14 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await trash.getByText('回收站为空。').waitFor()
     assert.equal((await owner.request.get(trashPages[1])).status(), 404)
     await page.getByRole('button', { name: '导航', exact: true }).click()
-    await page.getByRole('button', { name: '返回页面', exact: true }).click()
+    await spaceMenu.click()
+    await sidebarSpaceActions.getByRole('menuitem', { name: '返回页面', exact: true }).click()
+    await page.waitForURL(url => !url.searchParams.has('trash'))
     await page.getByRole('button', { name: '导航', exact: true }).click()
-    await page.getByRole('button', { name: '工作区设置', exact: true }).click()
-    const settings = page.getByRole('dialog', { name: '工作区设置' })
-    await settings.getByRole('button', { name: '系统设置', exact: true }).click()
-    const snapshots = settings.getByRole('region', { name: '版本快照' })
+    await page.getByRole('button', { name: '设置', exact: true }).click()
+    const settings = page.locator('.settings-layout')
+    await settings.getByRole('button', { name: '快照设置', exact: true }).click()
+    const snapshots = settings.getByRole('region', { name: '快照设置' })
     const interval = snapshots.getByLabel('快照间隔（分钟）')
     await interval.waitFor()
     assert.equal(await interval.inputValue(), '10')
@@ -656,12 +697,12 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await interval.fill('12')
     await snapshots.getByRole('button', { name: '保存快照设置' }).click()
     await snapshots.getByText('快照设置已保存').waitFor()
-    await settings.getByRole('button', { name: '空间与权限', exact: true }).click()
+    await settings.getByRole('button', { name: '空间', exact: true }).click()
     const selectSpace = settings.getByRole('combobox', { name: '要修改的空间', exact: true })
-    const openSpace = settings.getByLabel('空间默认权限')
-    await selectSpace.selectOption(String(removable.id))
+    const openSpace = settings.getByRole('combobox', { name: '页面默认权限', exact: true })
+    await chooseOption(selectSpace, String(removable.id))
     await settings.getByLabel('名称', { exact: true }).fill('临时测试空间已编辑')
-    await openSpace.selectOption('edit')
+    await chooseOption(openSpace, 'edit')
     await settings.getByRole('button', { name: '更新空间', exact: true }).click()
     const readSettings = async () => (await (await owner.request.get(scoped('/api/admin'))).json()).spaces.find(space => space.id === removable.id)
     await until(async () => {
@@ -669,8 +710,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
       return space.name === '临时测试空间已编辑' && Boolean(space.open)
     }, 'space settings did not accept enabling editing')
     await page.locator('.toast', { hasText: '设置已保存' }).waitFor()
-    await selectSpace.selectOption(String(removable.id))
-    await openSpace.selectOption('none')
+    await chooseOption(selectSpace, String(removable.id))
+    await chooseOption(openSpace, 'none')
     await settings.getByRole('button', { name: '更新空间', exact: true }).click()
     await until(async () => !(await readSettings()).open, 'space settings did not accept disabling editing')
     await settings.getByRole('button', { name: '删除空间 临时测试空间已编辑', exact: true }).click()
@@ -678,9 +719,18 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await until(async () => !(await (await owner.request.get(scoped('/api/spaces'))).json()).some(space => space.id === removable.id), 'temporary space not deleted')
 
     const relay = await smtpInbox(t)
-    assert.equal((await owner.request.put(scoped('/api/admin/smtp'), { data: {
-      host: '127.0.0.1', port: relay.port, security: 'none', from: 'wiki@example.test', baseURL: base, signupEnabled: true,
-    } })).status(), 200)
+    await settings.getByRole('button', { name: '邮件设置', exact: true }).click()
+    await settings.getByLabel('SMTP 主机').fill('127.0.0.1')
+    await settings.getByLabel('端口').fill(String(relay.port))
+    await chooseOption(settings.getByRole('combobox', { name: '连接加密', exact: true }), 'none')
+    await settings.getByLabel('发件人地址').fill('wiki@example.test')
+    await settings.getByLabel('公开站点地址').fill(base)
+    await settings.getByRole('button', { name: '保存邮件设置' }).click()
+    await settings.getByText('邮件设置已保存').waitFor()
+    await settings.getByRole('button', { name: '系统设置', exact: true }).click()
+    await settings.getByLabel('允许通过邮箱验证自行注册').check()
+    await settings.getByRole('button', { name: '保存注册设置' }).click()
+    await settings.getByText('注册设置已保存').waitFor()
     await guest.goto(base + scoped('/'))
     await guest.getByRole('link', { name: '注册账号' }).click()
     await guest.getByLabel('邮箱').fill('invitee@example.test')
@@ -704,30 +754,130 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await guest.getByLabel('密码', { exact: true }).fill(initialPassword)
     await guest.getByRole('button', { name: '登录', exact: true }).click()
     await guest.getByRole('button', { name: '注册成员', exact: true }).click()
-    const account = guest.getByRole('dialog', { name: '账户与外观' })
-    await account.getByText('注册成员', { exact: true }).waitFor()
-    await account.getByRole('button', { name: '修改姓名', exact: true }).click()
-    const editName = guest.getByRole('dialog', { name: '修改姓名', exact: true })
-    assert.equal(await editName.getByLabel('姓名', { exact: true }).inputValue(), '注册成员')
-    await editName.getByLabel('姓名', { exact: true }).fill('新的注册人姓名')
-    await editName.getByRole('button', { name: '保存姓名', exact: true }).click()
-    await account.getByText('新的注册人姓名', { exact: true }).waitFor()
+    const account = guest.locator('.settings-layout')
+    const profile = account.getByRole('region', { name: '个人资料', exact: true })
+    const emailField = profile.getByLabel('登录邮箱', { exact: true })
+    assert.equal(await emailField.inputValue(), 'invitee@example.test')
+    assert.equal(await emailField.getAttribute('readonly'), '')
+    assert.equal(await profile.getByLabel('姓名', { exact: true }).inputValue(), '注册成员')
+    await profile.getByLabel('姓名', { exact: true }).fill('新的注册人姓名')
+    await profile.getByRole('button', { name: '保存资料', exact: true }).click()
+    await guest.getByText('个人资料已保存', { exact: true }).waitFor()
     assert.equal((await (await guest.request.get(scoped('/api/session'))).json()).user.name, '新的注册人姓名')
-    const darkMode = account.getByRole('button', { name: '深色' })
-    await darkMode.click()
-    assert.equal(await darkMode.getAttribute('aria-pressed'), 'true')
-    await account.getByRole('button', { name: '修改密码', exact: true }).click()
-    const editPassword = guest.getByRole('dialog', { name: '修改密码', exact: true })
+    await profile.getByRole('button', { name: '修改密码', exact: true }).click()
+    const editPassword = guest.getByRole('region', { name: '修改密码', exact: true })
     await editPassword.getByLabel('当前密码', { exact: true }).fill(initialPassword)
     await editPassword.getByLabel('新密码', { exact: true }).fill('new account password')
     await editPassword.getByLabel('确认密码', { exact: true }).fill('new account password')
     await editPassword.getByRole('button', { name: '保存新密码', exact: true }).click()
     await editPassword.waitFor({ state: 'hidden' })
     assert.ok((await (await guest.request.get(scoped('/api/session'))).json()).user.id > 0)
-    await account.getByRole('button', { name: '关闭', exact: true }).click()
-    await guest.getByRole('button', { name: '新的注册人姓名', exact: true }).waitFor()
+    await account.getByRole('button', { name: '偏好设置', exact: true }).click()
+    const preferences = account.getByRole('region', { name: '偏好设置' })
+    await chooseOption(preferences.getByRole('combobox', { name: '外观主题', exact: true }), 'dark')
+    await preferences.getByRole('button', { name: '保存偏好' }).click()
+    await preferences.getByText('偏好设置已保存').waitFor()
+    assert.equal(await guest.locator('html').getAttribute('data-theme'), 'dark')
+    await account.getByRole('button', { name: '返回文库', exact: true }).click()
+    await guest.getByRole('button', { name: '新的注册人姓名', exact: true }).click()
+    await profile.getByRole('button', { name: '退出登录', exact: true }).click()
+    await guest.getByRole('link', { name: '忘记密码' }).click()
+    await guest.getByLabel('邮箱').fill('invitee@example.test')
+    await guest.getByRole('button', { name: '发送重置邮件' }).click()
+    await guest.getByRole('heading', { name: '请查收邮件' }).waitFor()
+    await until(() => relay.messages.length === 2, 'reset email never arrived')
+    relay.messages.shift()
+    const resetLink = readAccountLink(relay, 'reset')
+    await guest.goto(resetLink.href)
+    await guest.getByLabel('新密码', { exact: true }).fill('recovered account secret')
+    await guest.getByLabel('确认密码', { exact: true }).fill('recovered account secret')
+    await guest.getByRole('button', { name: '保存新密码' }).click()
+    await guest.getByRole('heading', { name: '密码已重置' }).waitFor()
+    assert.equal((await guest.request.post(scoped('/api/login'), { data: {
+      email: 'invitee@example.test', password: 'recovered account secret',
+    } })).status(), 200)
     assert.deepEqual(errors, [])
   } finally {
     await browser.close()
   }
+})
+
+test('page tree previews sibling and child drops and clears cancelled targets', { timeout: 60000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'wenku-tree-drop-'))
+  const binary = join(dir, 'wenku')
+  execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
+  const listen = `127.0.0.1:${await port()}`
+  const baseURL = `http://${listen}`
+  const child = spawn(binary, ['-listen', listen, '-data', dir], { stdio: 'ignore' })
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      await new Promise(resolve => {
+        child.once('exit', resolve)
+        child.kill()
+      })
+    }
+    await rm(dir, { force: true, recursive: true })
+  })
+  await until(async () => (await fetch(baseURL + '/api/session')).ok, 'Go server did not start')
+  const browser = await launchBrowser()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ baseURL })
+  const setup = await page.request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'admin test password' } })
+  assert.equal(setup.status(), 201)
+  const add = async (title, parent = 0) => {
+    const response = await page.request.post('/api/pages', { data: { space: 1, title, parent } })
+    assert.equal(response.status(), 201)
+    return (await response.json()).id
+  }
+  const source = await add('移动页面')
+  const folder = await add('目标页面')
+  await add('目标的子页面', folder)
+  await page.goto('/')
+  const tree = page.getByRole('navigation', { name: '页面树' })
+  await tree.getByRole('button', { name: '目标页面的子页面' }).click()
+  const row = name => tree.locator('.tree-row').filter({ has: page.getByRole('button', { name, exact: true }) })
+  const sourceRow = row('移动页面')
+  const folderRow = row('目标页面')
+  const childRow = row('目标的子页面')
+  const indicator = tree.locator('[data-drop-placement]')
+  const drag = async (from, to, position) => {
+    const origin = await from.boundingBox()
+    const target = await to.boundingBox()
+    const x = target.x + target.width * 0.55
+    const y = target.y + target.height * position
+    await page.mouse.move(origin.x + origin.width * 0.55, origin.y + origin.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(x, y, { steps: 8 })
+    await page.mouse.move(x + 1, y)
+  }
+
+  await drag(sourceRow, folderRow, 0.12)
+  await folderRow.and(tree.locator('[data-drop-placement="before"]')).waitFor()
+  assert.equal(await indicator.evaluate(node => getComputedStyle(node, '::before').height), '2px')
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await indicator.waitFor({ state: 'detached' })
+
+  await drag(sourceRow, folderRow, 0.9)
+  await childRow.and(tree.locator('[data-drop-placement="after"]')).waitFor()
+  await page.mouse.up()
+  await until(async () => {
+    const pages = await (await page.request.get('/api/pages?space=1')).json()
+    return pages.filter(item => !item.parent).map(item => item.id).join() === `${folder},${source}`
+  }, 'page did not move after the expanded branch')
+  await until(async () => (await tree.locator('.tree-link').allTextContents()).join() === '目标页面,目标的子页面,移动页面',
+    'sidebar order did not refresh')
+
+  await drag(sourceRow, folderRow, 0.5)
+  await folderRow.and(tree.locator('[data-drop-placement="inside"]')).waitFor()
+  await page.mouse.up()
+  await until(async () => (await (await page.request.get(`/api/pages/${source}`)).json()).parent === folder,
+    'page did not become a child')
+  await indicator.waitFor({ state: 'detached' })
+  await sourceRow.waitFor()
+
+  await drag(folderRow, childRow, 0.5)
+  assert.equal(await indicator.count(), 0)
+  await page.mouse.up()
+  assert.equal((await (await page.request.get(`/api/pages/${folder}`)).json()).parent, 0)
 })

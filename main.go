@@ -5,6 +5,7 @@ import (
 	"embed"
 	"errors"
 	"flag"
+	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
@@ -20,10 +21,16 @@ import (
 //go:embed all:dist
 var frontend embed.FS
 
+var buildVersion = "dev"
+
 func main() {
 	options, err := parseRuntimeOptions(flag.CommandLine, os.Args[1:])
 	if err != nil {
 		log.Fatal(err)
+	}
+	if options.ShowVersion {
+		fmt.Println(buildVersion)
+		return
 	}
 	dir, err := filepath.Abs(options.Data)
 	if err != nil {

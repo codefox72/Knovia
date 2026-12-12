@@ -229,4 +229,41 @@ test('a shared draft goes through return and approval while the formal link stay
   await collaborator.page.getByRole('button', { name: '打开草稿' }).click()
   await edit(collaborator.page).getByText('待交接的第二稿', { exact: true }).waitFor()
   assert.equal((await author.page.request.get(`${path}/review/draft`)).status(), 404)
+
+  // Only the workspace admin can edit this page until another member is granted access.
+  const limited = await succeeded(request.post('/api/pages', { data: { space: 1, title: '仅作者可编辑的草稿' } }), 201)
+  const limitedPath = `/api/pages/${limited.id}`
+  const grantEditors = grants => succeeded(request.put(`${limitedPath}/permissions`, { data: {
+    restricted: true, defaultRole: 'view', grants: grants.map(person => ({ user: person.id, role: 'edit' })),
+  } }))
+  await grantEditors([])
+  await succeeded(request.put(`${limitedPath}/review`, { data: { enabled: true } }))
+  await admin.goto(`/?page=${limited.id}`)
+  await admin.getByRole('button', { name: '创建草稿', exact: true }).click()
+  const solo = draft(admin)
+  await solo.getByRole('button', { name: '邀请协作', exact: true }).click()
+  const invitePicker = admin.getByRole('dialog', { name: '邀请协作', exact: true })
+  await invitePicker.getByText(/暂无可邀请的协作者/).waitFor({ timeout: 4000 })
+  assert.equal(await invitePicker.getByRole('combobox').count(), 0)
+  await grantEditors([collaborator])
+  await admin.route(`**${limitedPath}/review`, route => route.fulfill({
+    status: 503, json: { error: '成员名单暂时不可用' },
+  }), { times: 1 })
+  await invitePicker.getByRole('button', { name: '刷新名单' }).click()
+  await invitePicker.getByRole('alert').filter({ hasText: '成员名单暂时不可用' }).waitFor()
+  await invitePicker.getByRole('button', { name: '刷新名单' }).click()
+  await chooseOption(invitePicker.getByRole('combobox'), collaborator.id)
+  await invitePicker.getByRole('button', { name: '邀请协作', exact: true }).click()
+  await invitePicker.waitFor({ state: 'hidden' })
+  await solo.getByRole('button', { name: '提交审阅', exact: true }).click()
+  const reviewPicker = admin.getByRole('dialog', { name: '提交审阅', exact: true })
+  await reviewPicker.getByText(/暂无可选的审阅人/).waitFor()
+  assert.equal(await reviewPicker.getByRole('combobox').count(), 0)
+  await reviewPicker.getByRole('button', { name: '关闭', exact: true }).click()
+  assert.equal((await succeeded(request.get(`${limitedPath}/review`))).draft.state, 'draft')
+  await grantEditors([collaborator, reviewer])
+  await solo.getByRole('button', { name: '提交审阅', exact: true }).click()
+  await chooseOption(reviewPicker.getByRole('combobox'), reviewer.id)
+  await reviewPicker.getByRole('button', { name: '提交审阅', exact: true }).click()
+  await solo.getByText('待审阅', { exact: true }).waitFor()
 })

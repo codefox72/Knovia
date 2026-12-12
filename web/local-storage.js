@@ -31,3 +31,21 @@ export function isLocalDraftKey(key, path, userID) {
   const scope = `draft${path}:${userID}:`
   return key?.startsWith(prefix + scope) || key?.startsWith(previousPrefix + scope)
 }
+
+const lastSpaceKey = (path, userID) => `${prefix}last-space${path}:${userID}`
+
+export function readLastSpace(storage, path, userID) {
+  try {
+    return Number(storage.getItem(lastSpaceKey(path, userID))) || 0
+  } catch {
+    return 0
+  }
+}
+
+export function saveLastSpace(storage, path, userID, spaceID) {
+  try {
+    storage.setItem(lastSpaceKey(path, userID), String(spaceID))
+  } catch {
+    // A storage quota or browser policy should not interrupt navigation.
+  }
+}

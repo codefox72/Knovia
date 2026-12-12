@@ -14,7 +14,7 @@ import { settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
-import { isLocalDraftKey, migrateBrowserStorage } from './local-storage.js'
+import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
 
@@ -77,9 +77,7 @@ async function boot() {
     setTheme()
   }
   state.readOnly = !preferences.editMode
-  const route = new URLSearchParams(location.search)
-  state.trash = route.get('trash') === '1'
-  await loadWorkspace(Number(route.get('page')), Number(route.get('space')))
+  await loadWorkspaceURL(new URL(location.href))
   watchNotifications()
   window.addEventListener('popstate', () => run(async () => {
     const navigation = ++state.navigation
@@ -91,8 +89,7 @@ async function boot() {
       return
     }
     state.readOnly = !preferences.editMode
-    state.trash = url.searchParams.get('trash') === '1'
-    return loadWorkspace(Number(url.searchParams.get('page')), Number(url.searchParams.get('space')))
+    return loadWorkspaceURL(url)
   }))
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !$('dialog[open], .insert-menu, .action-popover')) {
@@ -213,21 +210,49 @@ async function flushEditor() {
   return true
 }
 
+function loadWorkspaceURL(url) {
+  const page = Number(url.searchParams.get('page'))
+  const space = Number(url.searchParams.get('space'))
+  state.trash = url.searchParams.get('trash') === '1'
+  const remembered = !page && !space && !state.trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
+  return loadWorkspace(page, space || remembered)
+}
+
+async function loadSpaceContents(space, trash) {
+  return space ? Promise.all([
+    api(`/api/pages?space=${space}&trash=${trash ? 1 : 0}`),
+    api(`/api/favorites?space=${space}`),
+  ]) : [[], []]
+}
+
 async function loadWorkspace(id = 0, requestedSpace = 0) {
   const route = ++state.route
+  const trash = state.trash
   if (!(await leaveSource()) || route !== state.route) return
   await state.controller?.sync()
   if (route !== state.route) return
-  const spaces = await api('/api/spaces')
+  let spaces = await api('/api/spaces')
   const page = id ? await api(`/api/pages/${id}`) : null
   const comments = page && !page.deleted ? await api(pageAPI(page, '/comments')) : []
-  const space = page?.space || spaces.find(item => item.id === requestedSpace)?.id || spaces.find(item => item.id === state.space)?.id || spaces[0]?.id || 0
-  const [pages, favorites] = space ? await Promise.all([
-    api(`/api/pages?space=${space}&trash=${state.trash ? 1 : 0}`),
-    api(`/api/favorites?space=${space}`),
-  ]) : [[], []]
+  const chooseSpace = () => page?.space || spaces.find(item => item.id === requestedSpace)?.id ||
+    spaces.find(item => item.id === state.space)?.id || spaces[0]?.id || 0
+  let space = chooseSpace()
+  let contents
+  try {
+    contents = await loadSpaceContents(space, trash)
+  } catch (error) {
+    if (route !== state.route) return
+    if (page || error.status !== 404) throw error
+    spaces = await api('/api/spaces')
+    if (route !== state.route) return
+    if (spaces.some(item => item.id === space)) throw error
+    space = chooseSpace()
+    contents = await loadSpaceContents(space, trash)
+  }
   if (route !== state.route || !(await flushEditor()) || route !== state.route) return
+  const [pages, favorites] = contents
   Object.assign(state, { spaces, space, pages, favorites, page, comments })
+  if (space) saveLastSpace(localStorage, basePath, state.user.id, space)
   for (const ancestor of ancestors(page, pages)) expandedPages.add(ancestor.id)
   renderWorkspace()
 }

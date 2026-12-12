@@ -328,7 +328,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
   const dir = await mkdtemp(join(tmpdir(), 'knovia-prefix-'))
   const binary = join(dir, 'knovia')
   const prefix = '/docmost'
-  execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
+  execFileSync('go', ['build', '-ldflags=-X main.buildVersion=25.02.03', '-o', binary, '.'], { stdio: 'inherit' })
+  const version = execFileSync(binary, ['-v'], { encoding: 'utf8' }).trim()
   const upstreamPort = await port()
   const child = spawn(binary, ['-listen', `127.0.0.1:${upstreamPort}`, '-data', dir, '-base-path', prefix], { stdio: 'ignore' })
   const requested = []
@@ -400,6 +401,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await page.getByLabel('邮箱').fill('prefix@example.test')
     await page.getByLabel('密码').fill('proxy test password')
     await page.getByRole('button', { name: '创建管理员账号' }).click()
+    const sidebarVersion = page.locator('#workspace-sidebar').getByText(`版本 ${version}`, { exact: true })
+    await sidebarVersion.waitFor()
     const spaceActions = page.getByRole('button', { name: '空间操作', exact: true })
     await spaceActions.click()
     const singleMenu = page.getByRole('menu', { name: '空间操作', exact: true })
@@ -654,6 +657,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     }))
     await page.getByRole('button', { name: '导航', exact: true }).click()
     const spaceMenu = page.getByRole('button', { name: '空间菜单', exact: true })
+    await sidebarVersion.waitFor()
     const sidebarSpaceActions = page.getByRole('menu', { name: '空间菜单', exact: true })
     await spaceMenu.click()
     await sidebarSpaceActions.getByRole('menuitem', { name: '导入文件', exact: true }).click()

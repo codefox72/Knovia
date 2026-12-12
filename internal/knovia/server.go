@@ -39,6 +39,7 @@ type Server struct {
 	documents      string
 	documentWrites sync.RWMutex
 	collab         collaborationHub
+	draftCollab    collaborationHub
 	closed         chan struct{}
 	closeOnce      sync.Once
 	historyWake    chan struct{}
@@ -46,6 +47,7 @@ type Server struct {
 	stopHistory    context.CancelFunc
 	basePath       string
 	secureCookie   bool
+	version        string
 }
 
 type User struct {
@@ -65,6 +67,7 @@ func (p problem) Error() string { return p.message }
 type Options struct {
 	BasePath     string
 	SecureCookie bool
+	Version      string
 }
 
 var pathPrefix = regexp.MustCompile(`^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$`)
@@ -102,10 +105,16 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	db.SetMaxOpenConns(1)
 	source, err := schema.ReadFile("schema.sql")
 	if err == nil {
-		_, err = db.Exec(string(source))
+		_, err = db.Exec(string(source) + documentSearchSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
 	}
 	if err == nil {
 		err = upgradePagePermissions(db)
+	}
+	if err == nil {
+		err = upgradeReviewAbandonment(db)
+	}
+	if err == nil {
+		err = upgradePageReviewRounds(db)
 	}
 	if err != nil {
 		db.Close()
@@ -131,7 +140,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, err
 	}
-	s := &Server{dataLock: lock, documents: documents, closed: make(chan struct{}), db: db, mux: http.NewServeMux(), clean: p, uploads: uploads, basePath: basePath, secureCookie: options.SecureCookie}
+	s := &Server{dataLock: lock, documents: documents, closed: make(chan struct{}), db: db, mux: http.NewServeMux(), clean: p, uploads: uploads, basePath: basePath, secureCookie: options.SecureCookie, version: options.Version}
 	if err = s.migrateDocuments(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
@@ -338,9 +347,16 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/pages/{id}/export", true, s.exportPage)
 	s.route("POST /api/import", true, s.importPages)
 	s.route("POST /api/pages/{id}/files", true, s.upload)
+	s.route("POST /api/pages/{id}/review/draft/files", true, s.uploadReviewDraftFile)
 	s.route("GET /files/{id}", false, s.download)
 	s.route("GET /api/public/{id}", false, s.publicPage)
-	s.route("GET /api/search", true, s.search)
+	s.route("GET /api/search", true, s.searchDocuments)
+	s.registerDocumentSearchRoutes()
+	s.registerPageWatchRoutes()
+	s.registerPageReviewRoutes()
+	s.route("GET /api/pages/{id}/review/records", true, s.reviewRecords)
+	s.route("GET /api/pages/{id}/review/records/{draft}", true, s.reviewRecords)
+	s.route("GET /api/spaces/{id}/review-drafts", true, s.reviewDraftOverview)
 	s.route("GET /api/pages/{id}/backlinks", true, s.backlinks)
 	s.route("GET /api/favorites", true, s.favorites)
 	s.route("POST /api/pages/{id}/favorite", true, s.favorite)
@@ -387,7 +403,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	write(w, http.StatusOK, map[string]any{
-		"ready": exists, "user": u, "signupEnabled": exists && signupEnabled,
+		"ready": exists, "user": u, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"canCreateSpace": u.ID != 0 && (u.Admin || membersCanCreateSpaces),
 	})
 	return nil

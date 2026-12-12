@@ -88,7 +88,7 @@ const Block = Node.create({
   },
   addNodeView() {
     return ({ node, editor, getPos }) => {
-      const page = editor.options.element.closest('.document')?.dataset.page
+      const page = editor.options.element.closest('[data-page]')?.dataset.page
       const dom = blockView(node.attrs.kind, node.attrs.source, page)
       if (editor.isEditable) dom.append(button('编辑块', () => {
         if (node.attrs.kind === 'drawio' || node.attrs.kind === 'excalidraw') {
@@ -190,9 +190,17 @@ function documentHTML(model) {
   return container.innerHTML
 }
 
-export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore, onPresence, onComment, onSourceComments }) {
+const editorAttachmentEndpoints = new WeakMap()
+
+function attachmentEndpoint(editor, pageID) {
+  return editorAttachmentEndpoints.get(editor) ?? `/api/pages/${pageID}/files`
+}
+
+export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
+  onPresence, onComment, onSourceComments, onAccessLost, draft = null }) {
   let activeComment = 0
-  const editable = () => !readOnly && page.writable
+  const canWrite = () => page.writable && (draft !== null || !page.reviewEnabled)
+  const editable = () => !readOnly && canWrite()
   let revision = page.revision
   let epoch = page.epoch
   let dirty = false
@@ -204,9 +212,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let closed = false
   let bumpTimer
   let cursors = []
-  const draftKey = () => `knovia-draft${basePath}:${user.id}:${page.id}:${epoch}`
+  const draftKey = () => `knovia-draft${basePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}`
   const doc = initialDocument(page)
-  const path = `/api/pages/${page.id}`
+  const path = draft?.path ?? `/api/pages/${page.id}`
+  const collaborationPath = draft?.room ?? path
 
   function keepDraft() {
     if (!dirty || !editable()) return
@@ -288,6 +297,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       },
     },
   })
+  if (draft?.attachments) editorAttachmentEndpoints.set(editor, draft.attachments)
 
   function changed() {
     if (closed || !editable()) return
@@ -309,6 +319,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   title.addEventListener('input', changeTitle)
 
   function merge(remote) {
+    if (draft && remote.draftId !== draft.id) {
+      keepDraft()
+      onAccessLost?.()
+      return false
+    }
     if (remote.epoch !== epoch) {
       if (dirty) notice('页面已被替换，未提交草稿已保留，可从账户面板导出')
       closed = true
@@ -350,6 +365,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         const delta = page.state ? Y.diffUpdate(state, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
         const saved = await api(path, { method: 'PUT', body: {
           revision, epoch, title: savedTitle,
+          draftId: draft?.id,
           html: documentHTML(editor.state.doc), body: editor.getText({ blockSeparator: '\n' }),
           state: encode(state),
           delta: delta && delta.length < state.length ? encode(delta) : undefined,
@@ -381,6 +397,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           editor.setEditable(false)
           title.readOnly = true
           status('访问权限已变更')
+          onAccessLost?.()
         } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
       }).finally(() => { running = undefined })
     }
@@ -389,7 +406,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   async function applyDelta(remote) {
     if (!remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
-        remote.revision !== revision + 1 || remote.epoch !== epoch || remote.writable !== page.writable || sourceSave) return false
+        remote.revision !== revision + 1 || remote.epoch !== epoch || remote.writable !== canWrite() || sourceSave) return false
     const baseState = page.state
     const candidate = new Y.Doc()
     let state
@@ -417,7 +434,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let lastNotice = 0
   function connect() {
     if (closed) return
-    const endpoint = new URL(appPath(`${path}/collaboration`), location.href)
+    const endpoint = new URL(appPath(`${collaborationPath}/collaboration`), location.href)
     endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     socket = new WebSocket(endpoint)
     socket.addEventListener('open', sendPresence)
@@ -426,10 +443,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       lastNotice = Date.now()
       const remote = JSON.parse(event.data)
       if (remote.epoch === epoch && remote.cursors) renderCursors(remote.cursors)
-      if (remote.revision > revision || remote.epoch !== epoch || remote.writable !== page.writable) {
-        if (remote.writable !== page.writable) checkPermission = true
+      if (remote.revision > revision || remote.epoch !== epoch || remote.writable !== canWrite()) {
+        if (remote.writable !== canWrite()) checkPermission = true
         if (running) await running
-        if (closed || (remote.epoch === epoch && remote.revision <= revision && remote.writable === page.writable)) return
+        if (closed || (remote.epoch === epoch && remote.revision <= revision && remote.writable === canWrite())) return
         if (await applyDelta(remote)) return
         sync()
       }
@@ -462,6 +479,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let cursorTimer
   async function sendPresence() {
     if (closed || readOnly || presencePending) return
+    if (!draft && page.reviewEnabled && document.querySelector('dialog.review-dialog[open]')) return
     const binding = ySyncPluginKey.getState(editor.state)?.binding
     if (!binding) return
     presencePending = true
@@ -469,7 +487,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const pos = absolutePositionToRelativePosition(editor.state.selection.head, doc.getXmlFragment('content'), binding.mapping)
       const body = { anchor: encode(Y.encodeRelativePosition(pos)), epoch }
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body))
-      else renderCursors(await api(`${path}/presence`, { method: 'POST', body }))
+      else renderCursors(await api(`${collaborationPath}/presence`, { method: 'POST', body }))
     } catch {
       // A disconnected client resumes presence on its next successful heartbeat.
     } finally {
@@ -566,8 +584,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   function sourceState() {
     if (closed || editor.isDestroyed) return null
     return {
-      revision, epoch, writable: page.writable, pending: dirty, document: editor.state.doc,
-      localDraft: page.writable && hasLocalDraft(),
+      revision, epoch, writable: canWrite(), pending: dirty, document: editor.state.doc,
+      localDraft: canWrite() && hasLocalDraft(),
     }
   }
 
@@ -634,6 +652,12 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   return {
     editor, sync, sourceState, saveSource,
+    async flush() {
+      await sync()
+      if (dirty) await sync()
+      if (dirty || closed) throw new Error('草稿尚未保存，请等待同步后重试。')
+      return page
+    },
     selectedRange, commentSelection,
     setComments(items) {
       comments = items
@@ -764,7 +788,7 @@ export function editBlock(editor, position, initial = { kind: 'note', source: ''
 
 function openDrawing(editor, page, kind, initial, position) {
   const open = kind === 'drawio' ? drawio : excalidraw
-  return open(page, initial, source => {
+  return open(attachmentEndpoint(editor, page), initial, source => {
     const node = { type: 'wikiBlock', attrs: { kind, source } }
     const at = position?.()
     if (typeof at === 'number') editor.chain().focus().insertContentAt({ from: at, to: at + 1 }, node).run()
@@ -837,7 +861,7 @@ function openInsertMenu(editor, pageID) {
     }
   })
   update()
-  const close = openFloatingPanel(menu, caret, { onEscape: () => editor.commands.focus() })
+  const close = openFloatingPanel(menu, caret, { trigger: editor.view.dom, onEscape: () => editor.commands.focus() })
   query.focus({ preventScroll: true })
 }
 
@@ -845,7 +869,7 @@ async function insertPageLink(editor) {
   const results = element('div', { class: 'menu' })
   const modal = dialog('引用页面', [form(({ q }) => load(q), [field('页面名称', input('q'))], '搜索'), results])
   async function load(query) {
-    const pages = await api(`/api/search?${new URLSearchParams({ q: query })}`)
+    const pages = await api(`/api/search?${new URLSearchParams({ q: query, kind: 'page' })}`)
     results.replaceChildren(...pages.map(page => button(page.title, () => {
       editor.chain().focus().insertContent({ type: 'text', text: page.title, marks: [{ type: 'link', attrs: { href: `/?page=${page.id}` } }] }).run()
       modal.close()
@@ -907,7 +931,7 @@ function insertLink(editor) {
 async function uploadAttachment(editor, pageID, file) {
   const body = new FormData()
   body.append('file', file)
-  const result = await api(`/api/pages/${pageID}/files`, { method: 'POST', body })
+  const result = await api(attachmentEndpoint(editor, pageID), { method: 'POST', body })
   if (editor.isDestroyed || !editor.isEditable) return
   const chain = editor.chain().focus()
   if (/^image\/(png|jpeg|gif|webp|avif)$/.test(result.mime)) chain.setImage({ src: result.url, alt: result.name }).run()

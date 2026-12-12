@@ -175,6 +175,17 @@ function diffSection(label, before, after, changes) {
   return e('section', { class: 'history-diff-section' }, e('h4', {}, label), content)
 }
 
+export function renderReviewDiff(before, after) {
+  const fragment = document.createDocumentFragment()
+  const changes = []
+  const from = versionText(before)
+  const to = versionText(after)
+  if (before.title !== after.title) fragment.append(diffSection('标题', before.title ?? '', after.title ?? '', changes))
+  if (from !== to) fragment.append(diffSection('正文', from, to, changes))
+  if (!fragment.childNodes.length) fragment.append(e('p', { class: 'history-unchanged' }, '文字相同。'))
+  return fragment
+}
+
 function contentBlocks(root) {
   return Array.from(root.childNodes).filter(node =>
     node.nodeType === Node.ELEMENT_NODE || (node.nodeType === Node.TEXT_NODE && node.nodeValue.trim()))
@@ -298,7 +309,7 @@ function attributionRows({ names, recordedAuthors, complete }, label) {
   return rows
 }
 
-export async function showVersionHistory({ page, current, versions, currentEditors, currentEditorsComplete, renderContent, onRestore }) {
+export async function showVersionHistory({ page, current, versions, currentEditors, currentEditorsComplete, renderContent, onRestore, initialFrom, initialTo }) {
   const snapshots = (versions ?? []).map(item => ({
     id: item.ID, revision: item.Revision, created: item.Created, author: item.Author,
     title: item.Title ?? '', html: item.HTML ?? '', body: item.Body ?? '',
@@ -314,7 +325,9 @@ export async function showVersionHistory({ page, current, versions, currentEdito
       attribution.names.length ? e('div', { class: 'history-attribution' }, attributionRows(attribution, '当前参与编辑者')) : null))
   }
 
-  let selected = 0
+  const firstTarget = snapshots.findIndex(version => version.id === initialTo)
+  const initialRange = firstTarget >= 0 && snapshots.slice(firstTarget + 1).some(version => version.id === initialFrom)
+  let selected = initialRange ? firstTarget : 0
   let mode = 'text'
   const changes = []
   let activeChange = -1
@@ -334,7 +347,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     position, previousChange, nextChange)
   const view = e('div', { class: 'history-view', tabindex: 0, role: 'region', 'aria-label': '版本内容' })
   const error = e('p', { class: 'history-error', role: 'alert', hidden: true })
-  const restore = page.writable && !page.deleted ? button('恢复这个版本', async () => {
+  const restore = page.writable && !page.deleted && onRestore ? button('恢复这个版本', async () => {
     restore.disabled = true
     error.hidden = true
     try {
@@ -370,15 +383,16 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   compare.addEventListener('change', render)
   narrowLayout.addEventListener('change', resetFormatNavigation)
   modal.addEventListener('close', () => narrowLayout.removeEventListener('change', resetFormatNavigation), { once: true })
-  updateTargets('current')
+  updateTargets(initialRange ? String(initialFrom) : 'current')
   render()
   return modal
 
   function updateTargets(previous) {
-    const options = [['current', '当前版本'],
+    const options = [
+      ...(initialRange ? [] : [['current', '当前版本']]),
       ...snapshots.slice(selected + 1).map(version => [String(version.id), description(version)]),
       ['preview', '预览所选版本']]
-    compare.setChoices(options, options.some(([key]) => key === previous) ? previous : 'current')
+    compare.setChoices(options, options.some(([key]) => key === previous) ? previous : options[0][0])
   }
 
   function preview(version) {

@@ -1,6 +1,7 @@
 import { api, button, dialog, element as e, iconButton, input } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
+import { downloadAttachment } from './attachments.js'
 import './search.css'
 
 const updatedDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
@@ -8,6 +9,14 @@ const updatedDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'num
 function highlight(text, pattern) {
   if (!pattern) return text
   return text.split(pattern).map((part, index) => index % 2 ? e('mark', {}, part) : part)
+}
+
+function searchPattern(query) {
+  const terms = Array.from(query.matchAll(/"([^"]*)"?|“([^”]*)”?|([^\s"“]+)/gu), match =>
+    (match[1] ?? match[2] ?? match[3]).trim().replace(/\s+/gu, ' ')).filter(Boolean)
+  const escaped = [...new Set(terms)].sort((a, b) => b.length - a.length)
+    .map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/ /g, '\\s+'))
+  return escaped.length ? new RegExp(`(${escaped.join('|')})`, 'iu') : null
 }
 
 function excerpt(body, pattern) {
@@ -40,7 +49,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
-    type: 'search', value: query, 'aria-label': '搜索词', placeholder: initialTag ? '搜索标题' : '搜索标题或正文',
+    type: 'search', value: query, 'aria-label': '搜索词', placeholder: initialTag ? '搜索标题' : '搜索标题、正文、别名或附件',
+    'aria-description': '多个词须同时匹配，使用双引号搜索短语。',
     autocomplete: 'off', spellcheck: 'false', autofocus: true,
   })
   const clear = iconButton('close', '清空搜索词', () => {
@@ -61,7 +71,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const viewport = e('div', { class: 'document-search-viewport' }, message, results)
   const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
     e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), '切换结果'),
-    e('span', {}, e('kbd', {}, 'Enter'), '打开文档'), e('span', {}, e('kbd', {}, 'Esc'), '退出搜索'))
+    e('span', {}, e('kbd', {}, 'Enter'), '打开结果'), e('span', {}, e('kbd', {}, 'Esc'), '退出搜索'))
   const modal = dialog('搜索文档', [filters, statusBar, viewport, keyboard])
   modal.classList.add('document-search-dialog')
   modal.querySelector('header').prepend(searchBox)
@@ -108,28 +118,36 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     }
     if (!active()) return
 
-    const keyword = values.get('q').replace(/\s+/gu, ' ')
-    const pattern = keyword ? new RegExp(`(${keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'iu') : null
+    const keyword = values.get('q')
+    const pattern = searchPattern(keyword)
     const currentPages = new Map(knownPages)
     for (const hit of hits) currentPages.set(hit.id, hit)
     rows = hits.map(hit => {
-      const path = resultPath(hit, currentPages, spaceNames)
-      const pathID = path ? `document-search-path-${hit.id}` : null
+      const file = hit.attachment
+      const title = file?.name || hit.title
+      const path = [hit.path?.join(' › ') || resultPath(hit, currentPages, spaceNames), file && hit.title].filter(Boolean).join(' › ')
+      const key = `${hit.id}${file ? `-${file.id}` : ''}`
+      const pathID = path ? `document-search-path-${key}` : null
       const preview = excerpt(hit.body, pattern)
-      const updated = hit.updated ? new Date(hit.updated * 1000) : null
+      const updated = !file && hit.updated ? new Date(hit.updated * 1000) : null
+      const alias = hit.match?.source === 'pageAlias' || hit.match?.source === 'attachmentAlias' ? hit.match.text : ''
+      const aliasID = alias ? `document-search-alias-${key}` : null
+      const descriptionIDs = [pathID, aliasID].filter(Boolean).join(' ')
       return button([
-        e('span', { class: 'document-search-page-icon' }, icon('file')),
+        e('span', { class: 'document-search-page-icon' }, icon(file ? 'download' : 'file')),
         e('span', { class: 'document-search-copy' },
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
-          e('strong', { class: 'document-search-title', title: hit.title }, highlight(hit.title, pattern)),
+          e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
+          alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? '附件别名 · ' : '页面别名 · ', highlight(alias, pattern)) : null,
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
         e('span', { class: 'document-search-meta' },
           updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
           e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon('forward'))),
       ], () => {
         modal.close()
+        if (file) return downloadAttachment(`/files/${file.id}`)
         return openPage(hit.id)
-      }, { class: 'document-search-result', 'aria-label': hit.title, 'aria-describedby': pathID })
+      }, { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null })
     })
     results.replaceChildren(...rows.map(row => e('li', {}, row)))
     status.textContent = hits.length === 100 ? '显示前 100 项' : `${hits.length} 项`

@@ -1,0 +1,15 @@
+dialog.review-records-dialog {
+  width: min(880px, calc(100vw - 32px));
+  max-height: 90dvh;
+}
+.review-records-body h3 { margin-block: 1em .4em; }
+.review-records-body select { max-width: 100%; }
+.review-record-list { display: grid; gap: 6px; }
+.review-record-list > button {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
+  padding: 10px; gap: 3px 12px; text-align: start;
+}
+.review-record-list small { grid-column: 1 / -1; color: var(--muted); }
+.review-record-content { margin-block: 12px; overflow-wrap: anywhere; }
+.review-record-events { padding-inline-start: 1.5em; }
+.review-record-events p { white-space: pre-wrap; overflow-wrap: anywhere; }

@@ -12,23 +12,27 @@ import { mountSource } from './source.js'
 import { showAdminSettings } from './admin-settings.js'
 import { settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
+import { reviewOverview } from './review-overview.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
+import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
+import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
 
 const app = $('#app')
 migrateBrowserStorage(localStorage)
-const state = { user: null, canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
+const state = { user: null, version: '', canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
 const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
 let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
-const brand = () => e('div', { class: 'brand' },
+const brand = version => e('div', { class: 'brand' },
   e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
-  e('strong', {}, 'Knovia'))
+  e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
+    version ? e('small', { class: 'brand-version' }, `版本 ${version}`) : null))
 const time = unix => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
 const pageAPI = (page, operation = '') => `/api/pages/${page.id}${operation}`
@@ -66,6 +70,7 @@ async function boot() {
     return
   }
   state.user = session.user
+  state.version = session.version
   state.canCreateSpace = session.canCreateSpace ?? true
   const [savedPreferences, details] = await Promise.all([
     api('/api/account/preferences').catch(() => null),
@@ -413,7 +418,7 @@ function renderWorkspace() {
   spacePicker.value = String(state.space)
   spacePicker.addEventListener('change', () => run(() => visit(0, Number(spacePicker.value))))
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
-  const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand())
+  const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand(state.version))
   const overview = space ? button([icon('home'), '空间概览'], () => visit(0, space.id), {
     class: 'sidebar-item has-icon', 'aria-current': !state.page && !state.trash ? 'page' : null,
   }) : null
@@ -431,7 +436,7 @@ function renderWorkspace() {
       space?.writable && !state.trash ? iconButton('plus', '新建页面', () => createPage()) : null),
     pageTree(),
     e('footer', { class: 'sidebar-footer' },
-      notificationButton(alert => alert.Kind === 'spaceDeletion' ? showSettings('spaces', alert.Request) : visit(alert.Page)),
+      notificationButton(openNotification),
       button([avatar('sidebar-avatar'),
         e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
       () => showSettings('profile'), { class: 'account', title: '个人资料' })))
@@ -518,6 +523,13 @@ function renderOverview(host, space) {
         ? button([icon('trash'), '清空回收站'], () => confirmTrashDeletion(space), { class: 'has-icon' })
         : null)),
     space ? e('div', { class: 'overview-grid' },
+      state.trash ? null : reviewOverview(space, async item => {
+        await visit(item.pageId, space.id)
+        const page = state.page
+        if (page?.id === item.pageId) {
+          await showPageReview(page, state.user, { ...pageReviewOptions(page), draftId: item.draftId })
+        }
+      }),
       state.trash ? trashList() : pageList('最近更新', byRecent.slice(0, 12), '这个空间还没有页面。'),
       state.trash ? null : pageList('收藏', state.favorites, '此空间暂无收藏的页面。')) :
       e('p', { class: 'overview-empty' }, '暂无可访问的空间。')))
@@ -758,11 +770,11 @@ function setTheme() {
 
 function renderPage(host, page, space) {
   document.title = `${page.title} · Knovia`
-  const writable = page.writable && !page.deleted && !state.readOnly
+  const writable = page.writable && !page.reviewEnabled && !page.deleted && !state.readOnly
   const status = e('span', { class: 'save-status', role: 'status' }, writable ? '已保存' : '只读')
   const presence = e('span', { class: 'presence' })
   const title = input('title', { class: 'page-title', value: page.title, 'aria-label': '页面标题', readonly: !writable })
-  const mode = page.writable && !page.deleted ? button(state.readOnly ? '阅读' : '编辑', async () => {
+  const mode = page.writable && !page.reviewEnabled && !page.deleted ? button(state.readOnly ? '阅读' : '编辑', async () => {
     const navigation = ++state.navigation
     if (!(await leaveSource()) || navigation !== state.navigation) return
     state.readOnly = !state.readOnly
@@ -801,7 +813,8 @@ function renderPage(host, page, space) {
       outline,
       !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => share(page), { class: 'has-icon share-action' }) : null,
       more))
-  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, title, byline)
+  const review = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
+  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, review, title, byline)
   host.append(e('div', { class: 'workspace-page' }, header, doc))
   if (!page.deleted) {
     const editorHost = e('div', { class: 'editor-host' })
@@ -814,11 +827,20 @@ function renderPage(host, page, space) {
       status: text => { status.textContent = text },
       onPage: remote => {
         if (state.page?.id === remote.id) {
+          const policyChanged = Boolean(state.page.reviewEnabled) !== Boolean(remote.reviewEnabled)
           const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable
           state.page = remote
           currentCrumb.textContent = remote.title
           currentCrumb.title = remote.title
           state.source?.refresh()
+          if (policyChanged && !state.source?.hasChanges()) queueMicrotask(() => {
+            if (state.page !== remote) return
+            state.source?.destroy()
+            state.source = null
+            state.controller?.close()
+            state.controller = null
+            renderWorkspace()
+          })
           if (changed && detailsPanel?.panel.open) void detailsPanel.refresh()
         }
         const link = $('.tree-row .active')
@@ -943,10 +965,14 @@ function pageMenu(page, trigger, toggleDetails, editPermissions) {
         $('.document')?.classList.toggle('document-wide', !wide)
       }) : null,
       button('版本历史', () => { return showHistory(page) }),
+      !page.deleted ? pageWatchAction(page) : null,
       !page.deleted ? button('页面详情', toggleDetails) : null,
     ]),
     menuGroup('页面管理', [
       editPermissions ? button('页面权限', editPermissions) : null,
+      page.canManageReview ? button(page.reviewEnabled ? '审阅设置' : '启用审阅发布',
+        () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
+      !page.reviewEnabled && page.hasReviewRecords ? button('审阅记录', () => showReviewRecords(page, content)) : null,
       page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('移动页面', () => { return movePage(page) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('复制页面', async () => {
@@ -971,6 +997,44 @@ function pageMenu(page, trigger, toggleDetails, editPermissions) {
     metadata,
   ], 'end', 'grouped-menu page-menu')
   menu?.setAttribute('aria-describedby', metadata.id)
+}
+
+function pageReviewOptions(page) {
+  return { renderContent: content, afterChange: () => visit(page.id, page.space) }
+}
+
+function pageWatchAction(page) {
+  const path = pageAPI(page, '/watch')
+  const label = e('span', {}, '关注页面')
+  void api(path).then(({ watching }) => { label.textContent = watching ? '取消关注' : '关注页面' }).catch(() => {})
+  return button([icon('bell'), label], async () => {
+    const current = await api(path)
+    const { watching } = await put(path, { watching: !current.watching }, 'PUT')
+    notice(watching ? '已关注页面' : '已取消关注')
+  })
+}
+
+async function openNotification(alert) {
+  if (alert.Kind === 'spaceDeletion') return showSettings('spaces', alert.Request)
+  await visit(alert.Page)
+  const page = state.page
+  if (page?.id !== alert.Page) return
+  if (['reviewRequest', 'reviewInvite', 'reviewResult'].includes(alert.Kind)) {
+    const review = await api(pageAPI(page, '/review'))
+    const sameDraft = review.draft?.id === alert.Draft
+    if (sameDraft && alert.Kind === 'reviewResult' && alert.Round && review.draft.canSubmit &&
+        review.draft.round?.id === alert.Round && review.draft.round.state === 'returned') {
+      return showPageReview(page, state.user, {
+        ...pageReviewOptions(page), draftId: alert.Draft, returnedRoundId: alert.Round,
+      })
+    }
+    const sameRound = !alert.Round || (review.draft?.state === 'pending' && review.draft.round?.id === alert.Round)
+    if (sameDraft && sameRound) return showPageReview(page, state.user, {
+      ...pageReviewOptions(page), draftId: alert.Draft, roundId: alert.Round,
+    })
+    return showReviewRecords(page, content, { draftId: alert.Draft, roundId: alert.Round })
+  }
+  if (alert.Kind === 'pageWatch') return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
 }
 
 function pageMenuMetadata(page) {
@@ -1097,12 +1161,17 @@ function showSearch(query, initialTag = '') {
   return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages, openPage: visit })
 }
 
-async function showHistory(page) {
+async function showHistory(page, range = {}) {
   await state.controller?.sync()
-  const { versions, current, currentEditors, currentEditorsComplete } = await api(pageAPI(page, '/history?compare=1'))
+  const query = new URLSearchParams({ compare: '1' })
+  if (range.initialFrom && range.initialTo) {
+    query.set('from', range.initialFrom)
+    query.set('to', range.initialTo)
+  }
+  const { versions, current, currentEditors, currentEditorsComplete } = await api(pageAPI(page, '/history?' + query))
   return showVersionHistory({
-    page, current, versions, currentEditors, currentEditorsComplete, renderContent: content,
-    onRestore: async id => {
+    page, current, versions, currentEditors, currentEditorsComplete, renderContent: content, ...range,
+    onRestore: page.reviewEnabled ? undefined : async id => {
       if (!(await flushEditor())) throw new Error('源码修改尚未保存。')
       await put(pageAPI(page, '/restore'), { id })
       await loadWorkspace(page.id)

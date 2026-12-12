@@ -101,3 +101,67 @@ func TestOverdueHistorySurvivesRestart(t *testing.T) {
 	}
 	t.Fatal("overdue history was not captured after restart")
 }
+
+func TestForcedHistorySnapshotPreservesPendingWatchChanges(t *testing.T) {
+	for _, action := range []string{"source", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			f := setupFixture(t)
+			p := f.page(1, 0, "关注与强制快照")
+			f.request(f.admin, "PUT", p.api(), 200, saveInput{
+				Title: p.Title, HTML: "<p>起始版本</p>", Body: "起始版本",
+			}, &p)
+			var baseline []Version
+			f.request(f.admin, "GET", p.api()+"/history", 200, nil, &baseline)
+			f.request(f.admin, "PUT", p.api()+"/watch", 200, pageWatchStatus{Watching: true}, nil)
+
+			f.request(f.admin, "PUT", p.api(), 200, saveInput{
+				Revision: p.Revision, Epoch: p.Epoch, Title: p.Title, HTML: "<p>待快照修改</p>", Body: "待快照修改",
+			}, &p)
+			pendingRevision := p.Revision
+			if action == "source" {
+				f.request(f.admin, "PUT", p.api(), 200, saveInput{
+					Revision: p.Revision, Epoch: p.Epoch, Title: p.Title, HTML: "<p>源码保存</p>", Body: "源码保存", Source: true,
+				}, &p)
+			} else {
+				f.request(f.admin, "POST", p.api()+"/restore", 200, map[string]int64{"id": baseline[0].ID}, &p)
+			}
+
+			assertDigest := func(expectedRevision int64) {
+				t.Helper()
+				var from, to int64
+				err := f.app.db.QueryRow(`SELECT min(prior.revision),max(next.revision) FROM page_watch_digests d
+					JOIN history prior ON prior.id=d.from_history_id JOIN history next ON next.id=d.to_history_id
+					WHERE d.page_id=? AND d.user_id=1`, p.ID).Scan(&from, &to)
+				if err != nil || from != baseline[0].Revision || to != expectedRevision {
+					t.Fatalf("wanted digest from %d to %d, got from=%d to=%d err=%v", baseline[0].Revision, expectedRevision, from, to, err)
+				}
+			}
+			assertDigest(pendingRevision)
+			if err := f.app.flushHistory(t.Context(), time.Now().Add(15*time.Minute).Unix()); err != nil {
+				t.Fatal(err)
+			}
+			assertDigest(p.Revision)
+		})
+	}
+}
+
+func TestForcedHistorySnapshotKeepsIdenticalRevisionWithoutWatchDigest(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "保留源码保存前的版本")
+	original := saveInput{Title: p.Title, HTML: "<p>原文</p>", Body: "原文"}
+	f.request(f.admin, "PUT", p.api(), 200, original, &p)
+	f.request(f.admin, "PUT", p.api()+"/watch", 200, pageWatchStatus{Watching: true}, nil)
+	original.Revision = p.Revision
+	original.State = "AQ=="
+	f.request(f.admin, "PUT", p.api(), 200, original, &p)
+	pinnedRevision := p.Revision
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{
+		Revision: p.Revision, Epoch: p.Epoch, Title: p.Title, HTML: "<p>源码保存</p>", Body: "源码保存", Source: true,
+	}, &p)
+	var historyCount, digestCount int
+	err := f.app.db.QueryRow(`SELECT (SELECT count(*) FROM history WHERE page_id=? AND revision=?),
+		(SELECT count(*) FROM page_watch_digests WHERE page_id=?)`, p.ID, pinnedRevision, p.ID).Scan(&historyCount, &digestCount)
+	if err != nil || historyCount != 1 || digestCount != 0 {
+		t.Fatalf("equivalent forced checkpoint had history=%d digests=%d err=%v", historyCount, digestCount, err)
+	}
+}

@@ -1,0 +1,551 @@
+import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice } from './dom.js'
+import { editorToolbar, mountEditor } from './editor.js'
+import { renderReviewDiff } from './history.js'
+import { icon } from './icons.js'
+import { showReviewRecords } from './review-records.js'
+import { select } from './select.js'
+import './page-review.css'
+
+const reviewPath = page => `/api/pages/${page.id}/review`
+const formatDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
+const eventNames = { comment: '审阅意见', submit: '提交审阅', withdraw: '撤回送审', return: '退回修改', approve: '同意本版', publish: '批准并发布', transfer: '转交草稿', discard: '放弃本稿' }
+const modeNames = { any: '任一人处理', all: '全员通过' }
+const rules = { any: '任一位审阅人同意即发布，退回即结束本轮。', all: '所有审阅人同意后发布，任一人退回即结束本轮。' }
+
+export function editReviewPolicy(page, afterChange) {
+  const label = page.reviewEnabled ? '审阅设置' : '启用审阅发布'
+  const path = reviewPath(page)
+  return loadedReviewDialog(label, async modal => {
+    const { candidates, reviewers, selfId, mode } = await api(path + '/settings')
+    const selected = new Map((reviewers ?? []).map(person => [person.id, person]))
+    const chips = e('div', { class: 'review-chips', 'aria-label': '已选审阅人' })
+    const member = select('member', [], { 'aria-label': '添加成员' })
+    const self = candidates.find(person => person.id === selfId)
+    const addSelf = button('加入我', () => add(self))
+    const rule = e('fieldset', { class: 'review-rule' }, e('legend', {}, '发布规则'),
+      Object.entries(modeNames).map(([key, name]) => e('label', {},
+        input('mode', { type: 'radio', value: key, checked: key === (mode || 'any') }),
+        e('span', {}, e('strong', {}, name), e('small', {}, rules[key])))))
+    function update() {
+      chips.replaceChildren(...Array.from(selected.values(), person => e('span', { class: 'review-chip' },
+        person.name, iconButton('close', '移除' + person.name, () => { selected.delete(person.id); update() }))))
+      const available = candidates.filter(person => !selected.has(person.id))
+      member.setChoices(available.length ? [['', '＋ 添加成员'], ...available.map(person => [person.id, person.name])] : [])
+      member.hidden = available.length === 0
+      addSelf.hidden = !self || selected.has(selfId)
+      rule.hidden = selected.size < 2
+    }
+    function add(person) {
+      if (person) selected.set(person.id, person)
+      update()
+    }
+    member.addEventListener('change', () => add(candidates.find(person => person.id === Number(member.value))))
+    update()
+    const settings = reviewForm(async values => {
+      if (!selected.size) throw new Error('请选择成员作为页面审阅人')
+      await api(path, { method: 'PUT', body: { enabled: true, mode: selected.size > 1 ? values.mode : 'any', reviewers: [...selected.keys()] } })
+      modal.close()
+      await afterChange?.()
+    }, [
+      e('p', {}, page.reviewEnabled ? '设置从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
+      e('fieldset', { class: 'review-members' }, e('legend', {}, '页面审阅人'), chips,
+        e('div', { class: 'actions' }, member, addSelf),
+        candidates.length ? null : e('p', {}, '当前没有具备本页编辑权限的成员。')), rule,
+    ], page.reviewEnabled ? '保存设置' : label)
+    if (page.reviewEnabled) settings.append(button('关闭审阅发布', () => loadedReviewDialog('关闭审阅发布', async confirm => {
+      const status = await api(path)
+      if (status.hasDraft) return e('div', {}, e('p', {}, status.draft?.state === 'pending'
+        ? '当前草稿正在审阅中。请先完成发布，或由发起人撤回送审后放弃本稿。'
+        : '当前有未发布的草稿。请先完成发布，或由草稿发起人放弃本稿。'), button('返回设置', () => confirm.close()))
+      return reviewForm(async () => {
+        await api(path, { method: 'PUT', body: { enabled: false } })
+        confirm.close()
+        modal.close()
+        await afterChange?.()
+      }, [e('p', {}, '关闭后，有编辑权限的成员可以直接修改正式页。')], '确认关闭')
+    }), { class: 'review-disable' }))
+    return settings
+  })
+}
+
+export function publishedReviewBanner(page, user, options) {
+  if (!page.reviewEnabled) return null
+  const status = e('p', {}, e('strong', {}, `正式版 V${page.revision}`))
+  if (!page.writable) return e('section', { class: 'review-banner', 'aria-label': '发布状态' }, status)
+  const record = button('审阅记录', () => showReviewRecords(page, options.renderContent))
+  const open = button('草稿', () => showPageReview(page, user, { ...options, create: true, onState: update }), {
+    'aria-haspopup': 'dialog',
+  })
+  function update(state) {
+    if (state.transfer) {
+      open.textContent = '转交草稿'
+      return
+    }
+    open.textContent = state.draft?.canReview ? '开始审阅' : state.hasDraft ? '打开草稿' : '创建草稿'
+  }
+  void api(reviewPath(page)).then(update).catch(() => {})
+  return e('section', { class: 'review-banner', 'aria-label': '发布状态' }, status, e('div', { class: 'actions' }, record, open))
+}
+
+function reviewForm(action, fields, submit) {
+  const error = e('p', { role: 'alert', class: 'review-error', hidden: true })
+  return form(async values => {
+    error.hidden = true
+    try { await action(values) } catch (failure) {
+      error.textContent = failure.message
+      error.hidden = false
+    }
+  }, [...fields, error], submit)
+}
+
+function loadedReviewDialog(label, content) {
+  const body = e('div')
+  const modal = dialog(label, body)
+  async function load() {
+    body.replaceChildren(e('p', { role: 'status' }, '正在加载…'))
+    try {
+      const view = await content(modal, load)
+      if (modal.open) body.replaceChildren(view)
+    } catch (error) {
+      if (modal.open) body.replaceChildren(e('p', { role: 'alert' }, error.message), button('重试', load))
+    }
+  }
+  void load()
+  return modal
+}
+
+function personForm(label, loadPeople, action, { memberLabel, emptyMessage, description }) {
+  return loadedReviewDialog(label, async (modal, reload) => {
+    const { candidates, reviewer } = await loadPeople()
+    if (!candidates.length) return e('div', {}, e('p', { role: 'status' }, emptyMessage), button('刷新名单', reload))
+    const choices = [['', '请选择成员'], ...candidates.map(person => [person.id, person.name])]
+    const member = select('user', choices, { 'aria-label': memberLabel })
+    if (candidates.some(person => person.id === reviewer?.id)) member.value = reviewer.id
+    return reviewForm(async ({ user }) => {
+      if (!user) throw new Error('请选择成员')
+      await action({ user: Number(user) })
+      modal.close()
+    }, [description ? e('p', {}, description) : null, field(memberLabel, member)], label)
+  })
+}
+
+function commentSections(version) {
+  return [...htmlView(version.html).children].map((node, index) =>
+    `${index + 1} · ${node.textContent.trim().replace(/\s+/g, ' ').slice(0, 80)}`)
+}
+
+function sectionPicker(sections, label) {
+  return e('select', { name: 'section', 'aria-label': label }, e('option', { value: '' }, '整份文档'),
+    sections.map(section => e('option', { value: section }, section)))
+}
+
+function feedbackForm(version, action) {
+  const modal = dialog('退回修改', reviewForm(async ({ reason, section }) => {
+    if (!reason.trim()) throw new Error('请输入退回原因')
+    await action({ note: reason, section })
+    modal.close()
+  }, [field('退回原因', e('textarea', { name: 'reason', required: true, rows: 4, maxlength: 2000 })),
+    field('对应段落', sectionPicker(commentSections(version), '对应段落'))], '退回修改'))
+  return modal
+}
+
+function discardForm(draft, action) {
+  const submitted = draft.hasSubmissions || draft.round || draft.comments.some(event => event.kind === 'submit')
+  const confirmation = dialog('放弃本稿', reviewForm(async ({ reason = '' }) => {
+    if (submitted && !reason.trim()) throw new Error('请填写放弃原因')
+    await action({ note: reason.trim() })
+    confirmation.close()
+  }, [
+    e('p', {}, submitted
+      ? '放弃后将关闭这份草稿。审阅记录会保留已送审的版本、审阅意见和放弃原因。'
+      : '放弃后，这份未送审草稿的内容将被删除。'),
+    e('p', {}, '正式版仍可阅读，成员之后可以创建新草稿。'),
+    submitted ? field('放弃原因', e('textarea', { name: 'reason', rows: 3, required: true, maxlength: 2000 })) : null,
+    button('保留草稿', () => confirmation.close()),
+  ], '确认放弃本稿'))
+  return confirmation
+}
+
+function reviewFeedback(draft, version, comment, locate) {
+  const events = draft.comments ?? []
+  const sections = commentSections(version)
+  const anchor = sectionPicker(sections, '评论位置')
+  function quote(section) {
+    if (!section) return null
+    const index = sections.indexOf(section)
+    return e('blockquote', {}, locate && index >= 0
+      ? button(section, () => locate(index), { title: '查看对应段落' })
+      : section)
+  }
+  return e('section', { class: 'review-feedback', 'aria-label': '审阅记录' },
+    e('h3', {}, '审阅记录'),
+    events.length ? e('ul', {}, events.map(event => e('li', {},
+      e('p', {}, e('strong', {}, event.author.name), ' · ', eventNames[event.kind] ?? event.kind, event.recipient ? '给' + event.recipient.name : event.reviewer ? '给' + event.reviewer.name : '', ' · ',
+        formatDate.format(event.created * 1000)),
+      quote(event.section),
+      event.text ? e('p', { class: 'review-feedback-message' }, event.text) : null))) : e('p', {}, '暂无审阅意见'),
+    draft.canComment ? reviewForm(async ({ text, section }) => {
+      if (!text.trim()) throw new Error('请输入审阅意见')
+      await comment({ section, text })
+    }, [field('评论位置', anchor), field('审阅意见', e('textarea', { name: 'text', required: true, rows: 2, maxlength: 4000 }))], '添加意见') : null)
+}
+
+export async function showPageReview(page, user, {
+  create = false, afterChange, renderContent, onState = () => {}, draftId, roundId, returnedRoundId,
+} = {}) {
+  const path = reviewPath(page)
+  const draftPath = `${path}/draft`
+  let state = await api(path)
+  if (returnedRoundId && (state.draft?.id !== draftId || state.draft.state !== 'draft' ||
+    state.draft.round?.id !== returnedRoundId || state.draft.round.state !== 'returned')) {
+    return showReviewRecords(page, renderContent, { draftId, roundId: returnedRoundId })
+  }
+  if (draftId && (state.draft?.id !== draftId || (roundId && (state.draft.round?.id !== roundId || state.draft.state !== 'pending')))) {
+    return showReviewRecords(page, renderContent, { draftId, roundId })
+  }
+  if (!state.enabled) throw new Error('此页面已关闭审阅发布')
+  if (!state.hasDraft && state.canCreate && create) {
+    try { state = await api(draftPath, { method: 'POST' }) }
+    catch (error) {
+      if (error.status !== 409) throw error
+      state = await api(path)
+      if (!state.draft) throw error
+    }
+  }
+  onState(state)
+  const openDraftId = state.draft?.id ?? state.transfer?.draftId
+  const reviewRoundId = roundId || (state.draft?.state === 'pending' && !state.draft.canWithdraw ? state.draft.round?.id : undefined)
+  const surface = e('div', { class: 'review-workflow' }, e('p', {}, '正在加载草稿…'))
+  const modal = dialog('页面审阅', surface)
+  modal.classList.add('review-dialog')
+  const header = modal.querySelector('header')
+  const back = button([icon('back'), e('span', {}, '返回正式页')], () => modal.close(), {
+    class: 'review-back', 'aria-label': '返回正式页', title: '返回正式页',
+  })
+  const documentName = e('span', { class: 'review-document-name', title: page.title }, page.title)
+  const presence = e('span', { class: 'draft-presence', 'aria-label': '草稿在线成员', hidden: true })
+  const headerTitle = e('div', { class: 'review-document-heading' }, header.querySelector('h2'),
+    e('div', { class: 'review-document-info' }, documentName, presence))
+  const stateLabel = e('strong', { class: 'review-state-label' })
+  const saveStatus = e('span', { class: 'review-save-status', role: 'status' })
+  const controls = e('div', { class: 'actions review-controls' })
+  header.replaceChildren(back, headerTitle, stateLabel, saveStatus, controls)
+  back.focus({ preventScroll: true })
+  const narrow = matchMedia('(max-width: 760px)')
+  let recordsOpen = Boolean(state.draft?.canReview && !narrow.matches)
+  let controller, version, pending, busy = false
+  let lastRound = state.draft?.round
+  let comparison = 'previous'
+  let pollRunning = false
+  let tab = state.draft?.canEdit ? 'draft' : 'diff'
+  modal.addEventListener('cancel', event => {
+    if (recordsOpen && narrow.matches && surface.querySelector('.review-side:not([hidden])')) {
+      event.preventDefault()
+      surface.querySelector('.review-record-toggle').click()
+    }
+  })
+  modal.addEventListener('close', () => {
+    clearInterval(poll)
+    const editing = controller
+    if (editing?.sourceState()?.pending) {
+      void editing.flush().catch(error => notice(error.message)).finally(() => editing.close())
+    } else editing?.close()
+  }, { once: true })
+
+  function applyState(latest) {
+    if (latest.draft && latest.draft.id === openDraftId) {
+      const next = latest.draft
+      if (next.state === 'draft' && state.draft?.state === 'pending' && next.author.id === user.id) tab = 'draft'
+      if (next.round?.id !== lastRound?.id) comparison = 'previous'
+      if (!reviewRoundId || next.round?.id === reviewRoundId) lastRound = next.round
+    } else if (latest.lastPublished?.id === openDraftId && latest.lastPublished?.round?.id === lastRound?.id) lastRound = latest.lastPublished?.round
+    state = latest
+    onState(latest)
+  }
+
+  async function refresh(onlyChanges = false) {
+    const initial = state
+    const local = controller?.sourceState()
+    if (local?.pending && local.writable) await controller.flush()
+    const latest = await api(path)
+    if (!modal.open || state !== initial || (onlyChanges && busy)) return
+    if (onlyChanges && JSON.stringify(latest.draft) === JSON.stringify(state.draft)) return
+    applyState(latest)
+    await render()
+  }
+
+  const poll = setInterval(async () => {
+    if (!modal.open || busy || pollRunning || state.draft?.id !== openDraftId || state.draft?.state !== 'pending' ||
+      (reviewRoundId && state.draft?.round?.id !== reviewRoundId) || document.querySelector('dialog[open]:last-of-type') !== modal) return
+    pollRunning = true
+    try { await refresh(true) } catch (error) {
+      if ([401, 403, 404].includes(error.status) && modal.open) {
+        modal.close()
+        notice('草稿已结束或访问权限已变更')
+      }
+    }
+    finally { pollRunning = false }
+  }, 3000)
+
+  async function perform(action, draft, details = {}) {
+    if (busy) throw new Error('正在处理草稿，请稍候')
+    if (state.draft?.id !== draft.id || state.draft?.state !== draft.state || state.draft?.round?.id !== draft.round?.id) {
+      throw new Error('本轮审阅状态已变化，请查看最新记录。')
+    }
+    busy = true
+    try {
+      if (controller?.sourceState()?.pending || controller && action === 'submit') version = await controller.flush()
+      const latest = await api(`${path}/actions`, { method: 'POST', body: {
+        action, draftId: draft.id, revision: version.revision, roundId: draft.round?.id, ...details,
+      } })
+      applyState(latest)
+      if (action === 'discard' || action === 'publish' && !latest.hasDraft) {
+        modal.close()
+        notice(action === 'discard' ? '已放弃本稿' : '正式版已发布')
+        await afterChange?.()
+        return
+      }
+      if (action === 'comment') surface.querySelector('.review-feedback form')?.reset()
+      if (action === 'return' || action === 'withdraw') tab = state.draft?.canEdit ? 'draft' : 'diff'
+      if (action === 'submit') tab = 'diff'
+      await render()
+    } catch (error) {
+      if (error.status === 409) {
+        await refresh()
+        error.message += '。请检查最新草稿后重试'
+      }
+      throw error
+    } finally {
+      busy = false
+    }
+  }
+
+  async function changeTab(next) {
+    if (tab === next) return
+    if (controller?.sourceState()?.pending) await controller.flush()
+    tab = next
+    await render()
+  }
+
+  async function render() {
+    const token = Symbol()
+    pending = token
+    const previousCanvas = surface.querySelector('.review-canvas')
+    const previousScroll = previousCanvas?.scrollTop ?? 0
+    const opinionForm = surface.querySelector('.review-feedback form')
+    const previousOpinion = opinionForm && {
+      text: opinionForm.elements.text.value, section: opinionForm.elements.section.value,
+      focus: opinionForm.contains(document.activeElement), round: Number(opinionForm.dataset.round),
+    }
+    const selection = controller?.editor.state.selection
+    const previousEpoch = version?.epoch
+    controller?.close()
+    controller = undefined
+    presence.hidden = true
+    const draft = state.draft
+    const transfer = state.transfer
+    const transferAction = transfer ? button('转交草稿', () => personForm('转交草稿', async () => {
+      const latest = (await api(path)).transfer
+      if (latest?.draftId !== transfer.draftId) throw new Error('草稿状态已变更，请关闭窗口并刷新草稿状态。')
+      return latest
+    }, async ({ user }) => {
+      state = await api(`${path}/actions`, { method: 'POST', body: {
+        action: 'transfer', user, draftId: transfer.draftId, revision: transfer.revision,
+      } })
+      onState(state)
+      await render()
+    }, { memberLabel: '新负责人', emptyMessage: '暂无可接手的成员。请先由管理员为接手人授予本页编辑权限。' })) : null
+    if (!draft || draft.id !== openDraftId || reviewRoundId && (draft.round?.id !== reviewRoundId || draft.state !== 'pending')) {
+      stateLabel.hidden = true
+      saveStatus.hidden = true
+      controls.replaceChildren()
+      const historical = lastRound && openDraftId
+      const terminal = { published: '本轮已发布正式版。', returned: '本轮已退回修改。', withdrawn: '发起人已撤回本轮送审。', transferred: '草稿已转交，本轮审阅已结束。' }
+      surface.replaceChildren(e('div', { class: 'review-empty' },
+        e('p', { role: 'status' }, historical ? terminal[lastRound.state] ?? '本轮审阅已结束。' : transfer ? '原作者已无本页编辑权限，请选择一位有编辑权限的成员接手草稿。' : '此草稿已结束。'),
+        historical ? button('打开本轮记录', () => showReviewRecords(page, renderContent, { draftId: openDraftId, roundId: lastRound.id })) : transferAction))
+      return
+    }
+    if (tab === 'draft' && !draft.canEdit) tab = 'diff'
+    const isEditing = tab === 'draft'
+    const view = isEditing
+      ? await api(`${draftPath}?draftId=${draft.id}`)
+      : await api(`${path}/compare?draftId=${draft.id}${draft.state === 'pending' && draft.round ? '&roundId=' + draft.round.id : ''}`)
+    if (!modal.open || pending !== token) return
+    version = isEditing ? view : view.after
+    const act = (action, details) => perform(action, draft, details)
+    function submitForReview() {
+      return loadedReviewDialog('提交审阅', async (confirmation, reload) => {
+        const latest = await api(path)
+        if (latest.draft?.id !== draft.id || !latest.draft.canSubmit || latest.draft.round?.id !== draft.round?.id) throw new Error('草稿状态已变化，请关闭窗口后刷新草稿。')
+        const recipients = latest.eligibleReviewers ?? []
+        const exclusions = latest.exclusions?.length ? e('div', { class: 'review-exclusions' },
+          e('strong', {}, '未列入本轮'), e('ul', {}, latest.exclusions.map(person => e('li', {}, person.name + ' · ' + person.reason)))) : null
+        if (latest.submitIssue) {
+          return e('div', {}, e('p', { role: 'status' }, latest.submitIssue), e('p', {}, modeNames[latest.mode]),
+            exclusions, latest.canManage ? button('审阅设置', () => editReviewPolicy(page, reload)) : null, button('刷新状态', reload))
+        }
+        return reviewForm(async ({ note }) => {
+          await act('submit', { reviewerIds: recipients.map(person => person.id), mode: latest.mode, note })
+          confirmation.close()
+        }, [e('div', {}, e('p', {}, '本轮将通知'), e('div', { class: 'review-chips' },
+          recipients.map(person => e('strong', { class: 'review-chip' }, person.name)))),
+          e('p', {}, modeNames[latest.mode], ' · ', rules[latest.mode]), exclusions,
+          field('修改说明', e('textarea', { name: 'note', rows: 3, maxlength: 2000 })), button('刷新名单', reload)], '提交审阅')
+      })
+    }
+    const nav = e('nav', { class: 'review-tabs', 'aria-label': '审阅视图' },
+      draft.canEdit ? button('编辑草稿', () => selectView('draft'), { 'aria-pressed': String(isEditing) }) : null,
+      button('文字差异', () => selectView('diff'), { 'aria-pressed': String(tab === 'diff') }),
+      button('页面预览', () => selectView('preview'), { 'aria-pressed': String(tab === 'preview') }))
+    const round = draft.round
+    const pendingRound = draft.state === 'pending' && round
+    const votes = round?.reviewers ?? []
+    const waiting = votes.filter(person => person.decision === 'pending')
+    const approved = votes.filter(person => person.decision === 'approved')
+    const returned = round?.state === 'returned' ? votes.find(person => person.decision === 'returned') : null
+    const approveLabel = votes.length === 1 ? '同意并发布' : round?.mode === 'any' ? '批准并发布'
+      : waiting.length === 1 ? '同意并发布' : '同意本版'
+    stateLabel.textContent = pendingRound ? '待审阅' : returned ? '已退回' : '共享草稿'
+    stateLabel.hidden = false
+    saveStatus.hidden = !isEditing
+    saveStatus.textContent = isEditing ? '已保存' : ''
+    controls.replaceChildren(...[
+      transferAction,
+      draft.canWithdraw ? button('撤回送审', () => act('withdraw')) : null,
+      draft.canSubmit ? button('放弃本稿', () => discardForm(draft, details => act('discard', details))) : null,
+      draft.canSubmit ? button('提交审阅', submitForReview, { class: 'primary' }) : null,
+      draft.canReview ? button('退回修改', () => feedbackForm(version, details => act('return', details))) : null,
+      draft.canReview ? button(approveLabel, () => act('publish'), { class: 'primary' }) : null,
+    ].filter(Boolean))
+    const meta = e('dl', { class: 'review-meta' })
+    for (const [label, value] of [
+      ['基于版本', `正式版 V${draft.baseRevision}`], ['作者', draft.author.name], ['审阅人', (pendingRound ? votes : state.reviewers)?.map(person => person.name).join('、')],
+      ['参与编写', draft.participants?.map(person => person.name).join('、')], ['修改说明', draft.note],
+    ]) if (value) meta.append(e('dt', {}, label), e('dd', {}, value))
+    const toggle = button([icon('comment'), e('span', {}, '记录')], () => setRecords(!recordsOpen), {
+      class: 'review-record-toggle', 'aria-label': '审阅记录', 'aria-controls': 'draft-review-records',
+    })
+    const aside = e('aside', { id: 'draft-review-records', class: 'review-side', 'aria-label': '审阅详情', tabindex: -1 },
+      e('div', { class: 'review-side-head' }, e('h3', {}, '审阅详情'), iconButton('close', '收起审阅记录', () => setRecords(false))), meta)
+    const feedback = reviewFeedback(draft, version, details => act('comment', details), async index => {
+      if (narrow.matches) setRecords(false)
+      await changeTab('preview')
+      const target = surface.querySelector('.review-preview > section:last-child .prose')?.children[index]
+      if (target) {
+        target.tabIndex = -1
+        target.focus({ preventScroll: true })
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' })
+      }
+    })
+    aside.append(feedback)
+    const nextOpinion = feedback.querySelector('form')
+    if (nextOpinion) {
+      nextOpinion.dataset.round = round?.id ?? 0
+      if (previousOpinion?.round === Number(nextOpinion.dataset.round)) {
+        nextOpinion.elements.text.value = previousOpinion.text
+        nextOpinion.elements.section.value = previousOpinion.section
+      }
+    }
+    const tools = e('div', { class: 'review-tools' }, iconButton('refresh', '刷新状态', refresh), toggle)
+    const bar = e('div', { class: 'review-view-bar' }, nav, tools)
+    const canvas = e('div', { class: 'review-canvas', 'data-view': tab })
+    const layout = e('div', { class: 'review-layout' }, canvas, aside)
+    function showRecords() {
+      aside.hidden = !recordsOpen
+      layout.classList.toggle('with-records', recordsOpen)
+      toggle.setAttribute('aria-expanded', String(recordsOpen))
+    }
+    function setRecords(open) {
+      recordsOpen = open
+      showRecords()
+      if (open) aside.focus({ preventScroll: true })
+      else toggle.focus({ preventScroll: true })
+    }
+    async function selectView(next) {
+      if (recordsOpen && narrow.matches) setRecords(false)
+      await changeTab(next)
+      surface.querySelector('.review-tabs [aria-pressed="true"]')?.focus({ preventScroll: true })
+    }
+    showRecords()
+    const top = e('div', { class: 'review-context' })
+    if (pendingRound) {
+      const mine = votes.find(person => person.id === user.id)
+      const status = e('section', { class: 'review-progress', 'aria-label': '本轮审阅进度' },
+        e('strong', {}, `第 ${round.number} 轮 · ${modeNames[round.mode]}`),
+        e('span', {}, `已同意 ${approved.length}/${votes.length}`),
+        approved.length ? e('span', {}, '已同意：' + approved.map(person => person.name).join('、')) : null,
+        e('span', {}, '待处理：' + waiting.map(person => person.name).join('、')),
+        mine ? e('strong', {}, mine.decision === 'approved' ? '你已同意本版' : '等待你处理') : null)
+      top.append(status)
+    }
+    if (returned) top.append(e('section', { class: 'review-return', 'aria-label': '退回原因' },
+      e('strong', {}, `第 ${round.number} 轮由${returned.name}退回`), e('p', {}, returned.note),
+      returned.section ? e('blockquote', {}, returned.section) : null))
+    surface.replaceChildren(bar, ...(top.childNodes.length ? [top] : []), layout)
+    if (nextOpinion && previousOpinion?.focus && !aside.hidden) nextOpinion.elements.text.focus({ preventScroll: true })
+    if (isEditing) {
+      const title = input('title', { value: version.title, 'aria-label': '草稿标题' })
+      const editorHost = e('div', { class: 'review-editor-host', 'data-page': page.id })
+      canvas.append(e('section', { class: 'review-editor', 'aria-label': '草稿编辑器' }, title, editorHost))
+      controller = mountEditor({ host: editorHost, title, page: version, user,
+        draft: { id: draft.id, path: `${draftPath}?draftId=${draft.id}`, room: `${draftPath}/${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}` },
+        status: text => { if (saveStatus.textContent !== text) saveStatus.textContent = text },
+        onPresence: names => {
+          presence.textContent = names.length ? '在线：' + names.join('、') : ''
+          presence.title = names.join('、')
+          presence.hidden = names.length === 0
+        },
+        onAccessLost: () => {
+          if (busy || !modal.open) return
+          modal.close()
+          notice('草稿已结束或访问权限已变更')
+          void api(path).then(onState).catch(() => {})
+        },
+        onPage: remote => {
+          if (!busy && !remote.writable && version.writable) queueMicrotask(() => refresh().catch(error => notice(error.message)))
+          version = remote
+        },
+        onRestore: () => queueMicrotask(() => refresh().catch(error => notice(error.message))),
+      })
+      const toolbar = editorToolbar(controller, page.id)
+      toolbar.querySelector('.editor-insert').replaceChildren(icon('plus'), e('span', {}, '插入'))
+      tools.prepend(toolbar)
+      if (selection && previousEpoch === version.epoch) {
+        controller.editor.commands.setTextSelection({ from: selection.from, to: selection.to })
+      }
+    } else {
+      const previous = view.previous
+      const before = previous && comparison === 'previous' ? previous : view.before
+      const basis = before === previous ? `上次审阅稿（第 ${previous.number} 轮）` : `正式版 V${draft.baseRevision}`
+      if (previous) {
+        const priorDecision = previous.decision === 'returned' ? '你上次退回了此稿' : '你上次同意了此稿'
+        const prior = e('section', { class: 'review-prior', 'aria-label': '上次审阅' },
+          e('strong', {}, `${priorDecision}（第 ${previous.number} 轮）`),
+          previous.note ? e('p', {}, previous.note) : null, previous.section ? e('blockquote', {}, previous.section) : null)
+        const decisions = (view.feedback ?? []).filter(item => item.roundId === previous.id && item.author.id !== user.id)
+        const comments = draft.comments.filter(item => item.kind === 'comment' && item.revision === previous.revision)
+        for (const item of [...decisions, ...comments]) prior.append(e('p', {}, item.author.name + ' · ' + item.text),
+          ...(item.section ? [e('blockquote', {}, item.section)] : []))
+        const options = e('div', { class: 'actions', 'aria-label': '比较基准' },
+          ...[['previous', '与上次审阅稿比较'], ['formal', '与正式版比较']].map(([value, label]) =>
+            button(label, async () => { comparison = value; await render() }, { 'aria-pressed': String(comparison === value) })))
+        canvas.append(prior, options)
+      }
+      const body = tab === 'preview' ? e('div', { class: 'review-preview' },
+        e('section', {}, e('h3', {}, basis), renderContent(before.html)),
+        e('section', {}, e('h3', {}, '草稿预览'), renderContent(view.after.html)))
+        : e('div', { class: 'review-diff', 'aria-label': basis + '与本稿的文字差异' },
+          e('h3', {}, basis + ' → 本稿'), renderReviewDiff(before, view.after))
+      canvas.append(body)
+    }
+    if (previousCanvas?.dataset.view === tab) canvas.scrollTop = previousScroll
+  }
+
+  try {
+    await render()
+  } catch (error) {
+    surface.replaceChildren(e('p', { role: 'alert' }, error.message), button('刷新状态', refresh))
+  }
+  return modal
+}

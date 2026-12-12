@@ -1,0 +1,47 @@
+.review-overview {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding: 17px;
+  border: 1px solid var(--rule);
+  border-radius: 15px;
+  background: var(--layer);
+}
+.review-overview > header, .review-overview h2, .review-overview-title, .review-overview-byline,
+.review-overview-filters { display: flex; align-items: center; gap: 9px; }
+.review-overview > header { justify-content: space-between; padding: 0 4px 8px; }
+.review-overview h2 { margin: 0; font-size: 15px; }
+.review-overview h2 .ui-icon, .review-overview-more { color: var(--tone); }
+.review-overview-count {
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: var(--wash);
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.review-overview-more, .review-overview-filters button { font-size: 13px; }
+.review-overview-list { list-style: none; padding: 0; margin: 0; }
+.review-overview-list li + li { border-top: 1px solid var(--rule); }
+.review-overview-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 4px 16px;
+  width: 100%;
+  padding: 9px 5px;
+  text-align: start;
+}
+.review-overview-title { font-weight: 600; overflow-wrap: anywhere; }
+.review-overview-title .ui-icon { flex: 0 0 auto; color: var(--muted); }
+.review-overview-status, .review-overview-byline, .review-overview-empty { color: var(--muted); }
+.review-overview-status { font-size: 13px; text-align: end; }
+.review-overview-status[data-awaiting] { color: var(--tone); font-weight: 600; }
+.review-overview-byline { grid-column: 1 / -1; flex-wrap: wrap; font-size: 12px; margin-inline-start: 26px; }
+.review-overview-byline time { font-variant-numeric: tabular-nums; }
+.review-overview-empty { margin: 8px 4px; }
+.review-overview-filters { flex-wrap: wrap; margin-bottom: 10px; }
+.review-overview-filters button[aria-pressed=true] { color: var(--tone); background: var(--accent); }
+@media (max-width: 600px) {
+  .review-overview-row { grid-template-columns: minmax(0, 1fr); }
+  .review-overview-status { margin-inline-start: 26px; text-align: start; }
+}

@@ -36,6 +36,9 @@ type Page struct {
 	Writable          bool   `json:"writable"`
 	ManagePermissions bool   `json:"managePermissions,omitempty"`
 	Restricted        bool   `json:"restricted,omitempty"`
+	CanManageReview   bool   `json:"canManageReview,omitempty"`
+	HasReviewRecords  bool   `json:"hasReviewRecords,omitempty"`
+	ReviewEnabled     bool   `json:"reviewEnabled,omitempty"`
 	document          string
 }
 
@@ -128,7 +131,14 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	if err != nil {
 		return p, err
 	}
-	return p, nil
+	p.ReviewEnabled, err = pageReviewEnabled(q, p.ID)
+	if err == nil && writable && !p.Deleted {
+		p.CanManageReview = canManagePageReview(q, p, u)
+		if !p.ReviewEnabled {
+			p.HasReviewRecords, err = hasClosedReviewRecords(q, p, u)
+		}
+	}
+	return p, err
 }
 func (s *Server) live(q reader, u User, id int64, edit bool) (Page, error) {
 	p, err := s.access(q, u, id, edit)
@@ -403,6 +413,11 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if change.Title != nil {
+		if err := requireDirectPageEdit(tx, p.ID); err != nil {
+			return err
+		}
+	}
 	space, parent, err := s.pageMoveDestination(tx, u, p, change)
 	if err != nil {
 		return err
@@ -609,6 +624,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if err := requireDirectPageEdit(s.db, p.ID); err != nil {
+		return err
+	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, 409, s.db, u, p)
 	}
@@ -638,6 +656,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if err := requireDirectPageEdit(tx, p.ID); err != nil {
+		return err
+	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, 409, tx, u, p)
 	}
@@ -645,7 +666,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
 			return err
 		}
-		if err = captureHistory(tx, p.ID, u.ID); err != nil {
+		if err = s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 			return err
 		}
 		p.Epoch++
@@ -682,16 +703,20 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if contentChanged || in.Source {
 		s.wakeHistory()
 	}
+	s.collab.publish(p.ID, savedRevisionNotice(p, in))
+	projectPageParent(s.db, u, &p)
+	write(w, 200, p)
+	return nil
+}
+
+func savedRevisionNotice(p Page, in saveInput) revisionNotice {
 	notice := revisionNotice{Revision: p.Revision, Epoch: p.Epoch}
 	if in.Delta != "" && len(in.Delta) < len(in.State) && len(in.Delta) <= 64<<10 {
 		if _, err := base64.StdEncoding.DecodeString(in.Delta); err == nil {
 			notice.Delta, notice.StateHash, notice.Title = in.Delta, digest(in.State), p.Title
 		}
 	}
-	s.collab.publish(p.ID, notice)
-	projectPageParent(s.db, u, &p)
-	write(w, 200, p)
-	return nil
+	return notice
 }
 
 func preserveSourceAnchors(tx *sql.Tx, page Page, preserved map[int64]string) error {
@@ -736,6 +761,9 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if err := requireDirectPageEdit(tx, p.ID); err != nil {
+		return err
+	}
 	var title, version string
 	if err = tx.QueryRow("SELECT title,version FROM history JOIN history_documents ON history_id=id WHERE id=? AND page_id=?", in.ID, p.ID).Scan(&title, &version); err != nil {
 		return err
@@ -748,7 +776,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	if err = captureHistory(tx, p.ID, u.ID); err != nil {
+	if err = s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE pages SET title=?,body=?,revision=revision+1,epoch=epoch+1,updated=unixepoch() WHERE id=?", title, content.Body, p.ID); err != nil {
@@ -775,45 +803,6 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	s.collab.publish(p.ID, revisionNotice{Revision: p.Revision + 1, Epoch: p.Epoch + 1})
 	return s.getPage(w, r, u)
 }
-func (s *Server) search(w http.ResponseWriter, r *http.Request, u User) error {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	space := parseID(r.URL.Query().Get("space"))
-	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
-	tagFilter := tag
-	exactTag := ""
-	if r.URL.Query().Get("exactTag") == "1" {
-		exactTag = normalizePageTag(tag)
-		tagFilter = ""
-	}
-	titleOnly := r.URL.Query().Get("titleOnly") == "1"
-	// Apply access checks before limiting results.
-	snippet := `CASE WHEN ?<>'' AND instr(lower(body),lower(?))>29
-		THEN '…'||substr(body,instr(lower(body),lower(?))-28,240) ELSE substr(body,1,240) END`
-	fields := strings.Replace(listFields, "'','',''", "'',"+snippet+",''", 1)
-	pages, err := s.list(s.db, "SELECT "+fields+` FROM pages WHERE deleted=0
-		AND (?=0 OR space_id=?) AND (?='' OR instr(lower(title),lower(?))>0 OR (NOT ? AND instr(lower(body),lower(?))>0))
-		AND (?='' OR tags<>'') AND (?='' OR instr(lower(tags),lower(?))>0)
-		ORDER BY (instr(lower(title),lower(?))>0) DESC,updated DESC,id DESC`,
-		q, q, q, space, space, q, q, titleOnly, q, exactTag, tagFilter, tagFilter, q)
-	if err != nil {
-		return err
-	}
-	result := []Page{}
-	for _, p := range pages {
-		if exactTag != "" && !hasPageTag(pageTags(p.Tags), exactTag) {
-			continue
-		}
-		if allowed, _ := pageRights(s.db, u, p.ID, p.Space); allowed {
-			projectPageParent(s.db, u, &p)
-			result = append(result, p)
-			if len(result) == 100 {
-				break
-			}
-		}
-	}
-	write(w, 200, result)
-	return nil
-}
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error {
 	if _, err := s.live(s.db, u, pageID(r), false); err != nil {
 		return err
@@ -830,72 +819,6 @@ func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error
 		}
 	}
 	write(w, 200, result)
-	return nil
-}
-
-type cursor struct {
-	ID           int64
-	Name, Anchor string
-}
-
-func (s *Server) pageCursors(page, user, epoch int64) ([]cursor, error) {
-	rows, err := s.db.Query(`SELECT u.id,u.name,c.anchor FROM users u JOIN cursors c ON c.user_id=u.id
- WHERE c.page_id=? AND c.expires>unixepoch() AND u.id<>? AND c.epoch=? ORDER BY u.name`, page, user, epoch)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	all := []cursor{}
-	for rows.Next() {
-		var c cursor
-		if err = rows.Scan(&c.ID, &c.Name, &c.Anchor); err != nil {
-			return nil, err
-		}
-		all = append(all, c)
-	}
-	return all, rows.Err()
-}
-
-type cursorInput struct {
-	Anchor string
-	Epoch  int64
-}
-
-func (s *Server) updateCursor(page int64, u User, in cursorInput) (Page, error) {
-	if len(in.Anchor) > 1024 {
-		return Page{}, problem{400, "光标数据过长"}
-	}
-	p, err := s.live(s.db, u, page, false)
-	if err != nil {
-		return p, err
-	}
-	result, err := s.db.Exec(`INSERT INTO cursors SELECT id,?,?,?,unixepoch()+12
- FROM pages WHERE id=? AND epoch=? AND deleted=0
- ON CONFLICT(page_id,user_id) DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
-		u.ID, in.Anchor, in.Epoch, p.ID, in.Epoch)
-	if err != nil {
-		return p, err
-	}
-	if changed, err := result.RowsAffected(); err == nil && changed > 0 {
-		s.collab.publish(p.ID, revisionNotice{})
-	}
-	return p, nil
-}
-
-func (s *Server) presence(w http.ResponseWriter, r *http.Request, u User) error {
-	var in cursorInput
-	if err := read(w, r, &in); err != nil {
-		return err
-	}
-	p, err := s.updateCursor(pageID(r), u, in)
-	if err != nil {
-		return err
-	}
-	all, err := s.pageCursors(p.ID, u.ID, p.Epoch)
-	if err != nil {
-		return err
-	}
-	write(w, 200, all)
 	return nil
 }
 

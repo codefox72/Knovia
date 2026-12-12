@@ -116,6 +116,29 @@ func (s *Server) recordHistoryEdit(tx *sql.Tx, previous Page, author int64) erro
 	return nil
 }
 
+// Pin the current revision before replacing its content or starting a watch.
+// Only a visible difference from the preceding version belongs in a digest.
+func (s *Server) pinHistorySnapshot(tx *sql.Tx, page Page, authorID int64) error {
+	latest, err := newestSnapshot(tx, page.ID)
+	changed := false
+	if err == nil {
+		same, err := s.sameSnapshot(page, latest)
+		if err != nil {
+			return err
+		}
+		changed = !same
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := captureHistory(tx, page.ID, authorID); err != nil {
+		return err
+	}
+	if changed {
+		return recordPageWatchSnapshot(tx, page.ID)
+	}
+	return nil
+}
+
 func captureHistory(tx *sql.Tx, page, author int64) error {
 	res, err := tx.Exec(`INSERT INTO history(page_id,author_id,title,html,body,state,revision)
 		SELECT id,coalesce((SELECT author_id FROM history_pending WHERE page_id=pages.id),?),title,'','','',revision
@@ -246,6 +269,9 @@ func (s *Server) flushPageHistory(ctx context.Context, now, id int64) error {
 		_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", id)
 	} else {
 		err = captureHistory(tx, id, author)
+		if err == nil {
+			err = recordPageWatchSnapshot(tx, id)
+		}
 	}
 	if err != nil {
 		return err
@@ -275,7 +301,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	versions, err := s.historyVersions(tx, p.ID)
+	from, to := parseID(r.URL.Query().Get("from")), parseID(r.URL.Query().Get("to"))
+	if r.URL.Query().Has("from") || r.URL.Query().Has("to") {
+		var exists bool
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_watch_digests WHERE user_id=? AND page_id=?
+			AND from_history_id=? AND to_history_id=? AND available_at<=unixepoch())`, u.ID, p.ID, from, to).Scan(&exists); err != nil {
+			return err
+		}
+		if !exists {
+			return sql.ErrNoRows
+		}
+	}
+	versions, err := s.historyVersions(tx, p.ID, from, to)
 	if err != nil {
 		return err
 	}
@@ -319,12 +356,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	return nil
 }
 
-func (s *Server) historyVersions(tx *sql.Tx, page int64) ([]Version, error) {
+func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, error) {
+	window := "ORDER BY h.id DESC LIMIT 100"
+	args := []any{page}
+	if from > 0 {
+		window = "AND h.id BETWEEN ? AND ? ORDER BY h.id DESC"
+		args = append(args, from, to)
+	}
 	rows, err := tx.Query(`SELECT h.id,h.revision,h.created,u.name,h.title,d.version,coalesce(a.complete,0),
 		(SELECT json_group_array(json_object('id',m.id,'name',m.name) ORDER BY m.id)
 		 FROM history_editors e JOIN users m ON m.id=e.user_id WHERE e.history_id=h.id)
 		FROM history h JOIN users u ON u.id=h.author_id JOIN history_documents d ON d.history_id=h.id
-		LEFT JOIN history_attribution a ON a.history_id=h.id WHERE h.page_id=? ORDER BY h.id DESC LIMIT 100`, page)
+		LEFT JOIN history_attribution a ON a.history_id=h.id WHERE h.page_id=? `+window, args...)
 	if err != nil {
 		return nil, err
 	}

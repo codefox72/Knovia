@@ -1,0 +1,510 @@
+package knovia
+
+import (
+	"cmp"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const documentSearchSchema = `
+CREATE TABLE IF NOT EXISTS page_search_aliases (
+ page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+ aliases TEXT NOT NULL CHECK(json_valid(aliases) AND json_type(aliases)='array')
+);
+CREATE TABLE IF NOT EXISTS file_search_aliases (
+ file_id TEXT PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+ aliases TEXT NOT NULL CHECK(json_valid(aliases) AND json_type(aliases)='array')
+);
+CREATE INDEX IF NOT EXISTS files_page ON files(page_id);
+`
+
+const (
+	maxSearchAliases = 20
+	maxAliasLength   = 100
+	maxSearchResults = 100
+)
+
+type searchAliases struct {
+	Aliases []string `json:"aliases"`
+}
+
+type attachmentSearchAliases struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+	searchAliases
+}
+
+func (s *Server) registerDocumentSearchRoutes() {
+	s.route("GET /api/pages/{id}/aliases", true, s.documentAliases)
+	s.route("PUT /api/pages/{id}/aliases", true, s.saveDocumentAliases)
+	s.route("PUT /api/pages/{id}/files/{file}/aliases", true, s.saveDocumentAliases)
+}
+
+func normalizedSearchText(value string) string {
+	return strings.Join(strings.Fields(value), " ")
+}
+
+func searchKey(value string) string {
+	return strings.ToLower(normalizedSearchText(value))
+}
+
+func normalizeSearchAliases(values []string) ([]string, error) {
+	if values == nil || len(values) > maxSearchAliases {
+		return nil, problem{400, "请提供别名列表，最多设置 20 个别名"}
+	}
+	aliases := []string{}
+	seen := make(map[string]bool, len(values))
+	for _, raw := range values {
+		name := normalizedSearchText(raw)
+		if name == "" || utf8.RuneCountInString(name) > maxAliasLength || strings.ContainsFunc(raw, unicode.IsControl) {
+			return nil, problem{400, "每个别名须为 1–100 个字符，且不能包含控制字符"}
+		}
+		if key := strings.ToLower(name); !seen[key] {
+			seen[key] = true
+			aliases = append(aliases, name)
+		}
+	}
+	return aliases, nil
+}
+
+func (s *Server) documentAliases(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	p, err := s.live(tx, u, pageID(r), true)
+	if err != nil {
+		return err
+	}
+	result := struct {
+		searchAliases
+		Attachments []attachmentSearchAliases `json:"attachments"`
+	}{Attachments: []attachmentSearchAliases{}}
+	var raw string
+	if err := tx.QueryRow(`SELECT coalesce((SELECT aliases FROM page_search_aliases WHERE page_id=?),'[]')`, p.ID).Scan(&raw); err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(raw), &result.Aliases); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT files.id,name,coalesce(aliases,'[]') FROM files
+		LEFT JOIN file_search_aliases ON file_id=files.id WHERE page_id=? ORDER BY name,files.id`, p.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item attachmentSearchAliases
+		if err := rows.Scan(&item.ID, &item.Name, &raw); err != nil {
+			return err
+		}
+		if err := json.Unmarshal([]byte(raw), &item.Aliases); err != nil {
+			return err
+		}
+		result.Attachments = append(result.Attachments, item)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, result)
+	return nil
+}
+
+func (s *Server) saveDocumentAliases(w http.ResponseWriter, r *http.Request, u User) error {
+	var in searchAliases
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	aliases, err := normalizeSearchAliases(in.Aliases)
+	if err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	p, err := s.live(tx, u, pageID(r), true)
+	if err != nil {
+		return err
+	}
+	value, err := json.Marshal(aliases)
+	if err != nil {
+		return err
+	}
+	if file := r.PathValue("file"); file != "" {
+		var id string
+		if err := tx.QueryRow("SELECT id FROM files WHERE id=? AND page_id=?", file, p.ID).Scan(&id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`INSERT INTO file_search_aliases(file_id,aliases) VALUES(?,?)
+			ON CONFLICT(file_id) DO UPDATE SET aliases=excluded.aliases`, id, string(value)); err != nil {
+			return err
+		}
+	} else if _, err := tx.Exec(`INSERT INTO page_search_aliases(page_id,aliases) VALUES(?,?)
+		ON CONFLICT(page_id) DO UPDATE SET aliases=excluded.aliases`, p.ID, string(value)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, searchAliases{Aliases: aliases})
+	return nil
+}
+
+type documentSearchMatch struct {
+	Source string `json:"source"`
+	Text   string `json:"text,omitempty"`
+}
+
+type documentSearchAttachment struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+type documentSearchHit struct {
+	Page
+	Path       []string                  `json:"path"`
+	Match      *documentSearchMatch      `json:"match,omitempty"`
+	Attachment *documentSearchAttachment `json:"attachment,omitempty"`
+	rank       int
+	nameTerms  int
+	aliasTerms int
+}
+
+func documentSearchTerms(query string) []string {
+	var terms []string
+	var term strings.Builder
+	var quote rune
+	flush := func() {
+		if key := searchKey(term.String()); key != "" {
+			terms = append(terms, key)
+		}
+		term.Reset()
+	}
+	for _, char := range query {
+		switch {
+		case quote != 0 && char == quote:
+			flush()
+			quote = 0
+		case quote == 0 && (char == '"' || char == '“'):
+			flush()
+			quote = char
+			if char == '“' {
+				quote = '”'
+			}
+		case quote == 0 && unicode.IsSpace(char):
+			flush()
+		default:
+			term.WriteRune(char)
+		}
+	}
+	flush()
+	return terms
+}
+
+func searchSnippet(body string, start int) string {
+	const length = 240
+	if start >= 0 {
+		start = max(0, start-28)
+	} else {
+		start = 0
+	}
+	begin, end, index := 0, len(body), 0
+	for offset := range body {
+		if index == start {
+			begin = offset
+		}
+		if index == start+length {
+			end = offset
+			break
+		}
+		index++
+	}
+	result := body[begin:end]
+	if begin != 0 {
+		result = "…" + result
+	}
+	if end != len(body) {
+		result += "…"
+	}
+	return result
+}
+
+func (h *documentSearchHit) match(terms []string, exact string, aliases []string, titleOnly bool) bool {
+	if len(terms) == 0 {
+		h.Body = searchSnippet(normalizedSearchText(h.Body), -1)
+		return true
+	}
+	name := h.Title
+	nameSource, aliasSource := "title", "pageAlias"
+	if h.Attachment != nil {
+		name = h.Attachment.Name
+		nameSource, aliasSource = "attachmentName", "attachmentAlias"
+	}
+	nameKey := searchKey(name)
+	if titleOnly && slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(nameKey, term) }) {
+		return false
+	}
+	body := normalizedSearchText(h.Body)
+	bodyKey := strings.ToLower(body)
+	aliasKeys := make([]string, len(aliases))
+	aliasHits := make([]int, len(aliases))
+	for i, alias := range aliases {
+		aliasKeys[i] = searchKey(alias)
+	}
+	bodyStart := -1
+	for _, term := range terms {
+		inName := strings.Contains(nameKey, term)
+		inAlias := false
+		for i, alias := range aliasKeys {
+			if strings.Contains(alias, term) {
+				aliasHits[i]++
+				inAlias = true
+			}
+		}
+		at := strings.Index(bodyKey, term)
+		if !inName && !inAlias && at < 0 {
+			return false
+		}
+		if inName {
+			h.nameTerms++
+		}
+		if inAlias {
+			h.aliasTerms++
+		}
+		if at >= 0 && (bodyStart < 0 || at < bodyStart) {
+			bodyStart = at
+		}
+	}
+	if bodyStart >= 0 {
+		bodyStart = utf8.RuneCountInString(bodyKey[:bodyStart])
+	}
+	h.Body = searchSnippet(body, bodyStart)
+	alias, best := "", 0
+	for i, count := range aliasHits {
+		if aliasKeys[i] == exact {
+			alias = aliases[i]
+			break
+		}
+		if count > best {
+			alias, best = aliases[i], count
+		}
+	}
+	switch {
+	case nameKey == exact:
+		h.rank, h.Match = 5, &documentSearchMatch{Source: nameSource, Text: name}
+	case alias != "" && searchKey(alias) == exact:
+		h.rank, h.Match = 4, &documentSearchMatch{Source: aliasSource, Text: alias}
+	case h.nameTerms == len(terms):
+		h.rank, h.Match = 3, &documentSearchMatch{Source: nameSource, Text: name}
+	case h.aliasTerms == len(terms):
+		h.rank, h.Match = 2, &documentSearchMatch{Source: aliasSource, Text: alias}
+	case alias != "":
+		h.rank, h.Match = 1, &documentSearchMatch{Source: aliasSource, Text: alias}
+	default:
+		h.Match = &documentSearchMatch{Source: "body"}
+	}
+	return true
+}
+
+type documentSearchRow struct {
+	*sql.Rows
+	extra []any
+}
+
+func (r documentSearchRow) Scan(fields ...any) error {
+	return r.Rows.Scan(append(fields, r.extra...)...)
+}
+
+func compareDocumentSearchHits(a, b documentSearchHit) int {
+	if a.rank != b.rank {
+		return cmp.Compare(b.rank, a.rank)
+	}
+	if a.nameTerms != b.nameTerms {
+		return cmp.Compare(b.nameTerms, a.nameTerms)
+	}
+	if a.aliasTerms != b.aliasTerms {
+		return cmp.Compare(b.aliasTerms, a.aliasTerms)
+	}
+	if a.Updated != b.Updated {
+		return cmp.Compare(b.Updated, a.Updated)
+	}
+	if a.ID != b.ID {
+		return cmp.Compare(b.ID, a.ID)
+	}
+	switch {
+	case a.Attachment == nil && b.Attachment == nil:
+		return 0
+	case a.Attachment == nil:
+		return -1
+	case b.Attachment == nil:
+		return 1
+	}
+	return cmp.Compare(a.Attachment.ID, b.Attachment.ID)
+}
+
+func documentSearchPath(q reader, u User, page Page, spaceName string) ([]string, error) {
+	path := []string{}
+	seen := map[int64]bool{page.ID: true}
+	for id := page.Parent; id != 0 && !seen[id]; {
+		if allowed, _ := pageRights(q, u, id, page.Space); !allowed {
+			break
+		}
+		seen[id] = true
+		var title string
+		var parent int64
+		err := q.QueryRow(`SELECT title,coalesce(parent_id,0) FROM pages WHERE id=? AND space_id=? AND deleted=0`, id, page.Space).Scan(&title, &parent)
+		if err == sql.ErrNoRows {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		path = append(path, title)
+		id = parent
+	}
+	path = append(path, spaceName)
+	slices.Reverse(path)
+	return path, nil
+}
+
+func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User) error {
+	params := r.URL.Query()
+	query := strings.TrimSpace(params.Get("q"))
+	if utf8.RuneCountInString(query) > 512 {
+		return problem{400, "搜索词最多 512 个字符"}
+	}
+	terms := documentSearchTerms(query)
+	if len(terms) > 32 {
+		return problem{400, "最多可搜索 32 个词或短语"}
+	}
+	exact := strings.Join(terms, " ")
+	space := parseID(params.Get("space"))
+	tag := strings.TrimSpace(params.Get("tag"))
+	exactTag := ""
+	if params.Get("exactTag") == "1" {
+		exactTag, tag = normalizePageTag(tag), ""
+	}
+	titleOnly := params.Get("titleOnly") == "1"
+	includeAttachments := len(terms) != 0 && !titleOnly && params.Get("kind") != "page"
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	result := make([]documentSearchHit, 0, maxSearchResults)
+	access := map[int64]bool{}
+	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
+		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
+	order := ""
+	if len(terms) == 0 {
+		order = " ORDER BY pages.updated DESC,pages.id DESC"
+	}
+	collect := func(fields, from string, attachments bool) error {
+		rows, err := tx.QueryContext(r.Context(), "SELECT "+fields+" FROM "+from+filter+order, space, space, exactTag, tag, tag)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var hit documentSearchHit
+			var raw string
+			extra := []any{&raw}
+			if attachments {
+				hit.Attachment = &documentSearchAttachment{}
+				extra = append(extra, &hit.Attachment.ID, &hit.Attachment.Name)
+			}
+			hit.Page, err = scanPage(documentSearchRow{rows, extra})
+			if err != nil {
+				return err
+			}
+			if exactTag != "" && !hasPageTag(pageTags(hit.Tags), exactTag) {
+				continue
+			}
+			var aliases []string
+			if !titleOnly && len(terms) != 0 && raw != "[]" {
+				if err := json.Unmarshal([]byte(raw), &aliases); err != nil {
+					return err
+				}
+			}
+			if !hit.match(terms, exact, aliases, titleOnly) {
+				continue
+			}
+			index, _ := slices.BinarySearchFunc(result, hit, compareDocumentSearchHits)
+			if index == maxSearchResults {
+				continue
+			}
+			allowed, checked := access[hit.ID]
+			if !checked {
+				allowed, _ = pageRights(tx, u, hit.ID, hit.Space)
+				access[hit.ID] = allowed
+			}
+			if !allowed {
+				continue
+			}
+			if len(result) == maxSearchResults {
+				result = result[:maxSearchResults-1]
+			}
+			result = slices.Insert(result, index, hit)
+			if len(terms) == 0 && len(result) == maxSearchResults {
+				break
+			}
+		}
+		return rows.Err()
+	}
+	bodyField := "body"
+	if len(terms) == 0 {
+		bodyField = "substr(body,1,241)"
+	}
+	pageFields := strings.Replace(listFields, "'','',''", "'',"+bodyField+",''", 1)
+	if err := collect(pageFields+`,coalesce((SELECT aliases FROM page_search_aliases WHERE page_id=pages.id),'[]')`, "pages", false); err != nil {
+		return err
+	}
+	if includeAttachments {
+		fields := listFields + `,coalesce((SELECT aliases FROM file_search_aliases WHERE file_id=f.file),'[]'),f.file,f.name`
+		from := `pages JOIN (SELECT id AS file,page_id AS owner,name FROM files) f ON f.owner=pages.id`
+		if err := collect(fields, from, true); err != nil {
+			return err
+		}
+	}
+	spaceNames := map[int64]string{}
+	paths := map[int64][]string{}
+	for i := range result {
+		hit := &result[i]
+		projectPageParent(tx, u, &hit.Page)
+		path, known := paths[hit.ID]
+		if !known {
+			name, known := spaceNames[hit.Space]
+			if !known {
+				if err := tx.QueryRow("SELECT name FROM spaces WHERE id=?", hit.Space).Scan(&name); err != nil {
+					return err
+				}
+				spaceNames[hit.Space] = name
+			}
+			path, err = documentSearchPath(tx, u, hit.Page, name)
+			if err != nil {
+				return err
+			}
+			paths[hit.ID] = path
+		}
+		hit.Path = path
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, result)
+	return nil
+}

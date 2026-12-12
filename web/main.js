@@ -843,7 +843,7 @@ function renderPage(host, page, space) {
     source.toggle.prepend(icon('code'))
     state.source = source
     const permissions = editPermissions
-      ? button([icon('key'), '页面权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
+      ? button([icon('key'), '权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
     more.before(e('div', { class: 'page-source-actions' }, source.toggle, permissions))
     doc.append(...[tools, editorHost, selection, source.panel].filter(Boolean))
   } else {

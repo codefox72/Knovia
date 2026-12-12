@@ -316,7 +316,7 @@ test('page permissions grant inherited read access without enabling public shari
   assert.equal(childResponse.status(), 201)
   const child = await childResponse.json()
   await workspace.goto(`/?page=${root.id}`)
-  const shortcut = workspace.getByRole('button', { name: '页面权限', exact: true })
+  const shortcut = workspace.getByRole('button', { name: '权限', exact: true })
   await shortcut.waitFor()
   assert.equal(await shortcut.evaluate(node => node.previousElementSibling?.getAttribute('aria-label')), '源码模式')
   await shortcut.click()
@@ -493,7 +493,7 @@ test('a separately shared child opens at the top of the normal page tree', { tim
 
   await wangPage.goto(`/?page=${statement.id}`)
   await wangPage.getByRole('button', { name: '源码模式', exact: true }).waitFor()
-  assert.equal(await wangPage.getByRole('button', { name: '页面权限', exact: true }).count(), 0)
+  assert.equal(await wangPage.getByRole('button', { name: '权限', exact: true }).count(), 0)
   const tree = wangPage.getByRole('navigation', { name: '页面树' })
   const treeRow = (name) => tree.locator('.tree-row').filter({ has: wangPage.getByRole('button', { name, exact: true }) })
   const entry = treeRow('12 月明细')

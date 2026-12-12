@@ -1,10 +1,10 @@
 import { api, appPath, button, contentURL, dialog, element, notice } from './dom.js'
 import './diagrams.css'
 
-async function upload(page, blob, filename) {
+async function upload(endpoint, blob, filename) {
   const body = new FormData()
   body.append('file', blob, filename)
-  return (await api(`/api/pages/${page}/files`, { method: 'POST', body })).url
+  return (await api(endpoint, { method: 'POST', body })).url
 }
 
 export function drawingSource(value) {
@@ -22,7 +22,7 @@ function drawingDialog(title, canvas, action) {
   return modal
 }
 
-export async function drawio(page, value, save) {
+export async function drawio(endpoint, value, save) {
   const initial = drawingSource(value)
   const xml = initial.file ? await (await fetch(contentURL(initial.file))).text() : '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>'
   const origin = window.location.origin
@@ -46,8 +46,8 @@ export async function drawio(page, value, save) {
       try {
         if (!data.data?.startsWith('data:image/png;base64,')) throw new Error('图表预览格式无效')
         const image = await (await fetch(data.data)).blob()
-        const file = await upload(page, new Blob([pendingXML], { type: 'application/xml' }), 'diagram.drawio')
-        const preview = await upload(page, image, 'diagram.png')
+        const file = await upload(endpoint, new Blob([pendingXML], { type: 'application/xml' }), 'diagram.drawio')
+        const preview = await upload(endpoint, image, 'diagram.png')
         save(JSON.stringify({ file, preview }))
         modal.close()
       } catch (error) {
@@ -62,7 +62,7 @@ export async function drawio(page, value, save) {
   frame.src = appPath('/assets/drawio/?embed=1&proto=json&spin=1&libraries=1&lang=zh')
 }
 
-export async function excalidraw(page, value, save) {
+export async function excalidraw(endpoint, value, save) {
   globalThis.EXCALIDRAW_ASSET_PATH = appPath('/assets/excalidraw/')
   const [{ default: React }, { createRoot }, { Excalidraw, exportToBlob }] = await Promise.all([
     import('react'), import('react-dom/client'), import('@excalidraw/excalidraw'), import('@excalidraw/excalidraw/index.css'),
@@ -81,8 +81,8 @@ export async function excalidraw(page, value, save) {
       const appState = { viewBackgroundColor, theme }
       const files = drawing.getFiles()
       const image = await exportToBlob({ elements, appState, files, mimeType: 'image/png' })
-      const file = await upload(page, new Blob([JSON.stringify({ elements, appState, files })], { type: 'application/json' }), 'diagram.excalidraw')
-      const preview = await upload(page, image, 'diagram.png')
+      const file = await upload(endpoint, new Blob([JSON.stringify({ elements, appState, files })], { type: 'application/json' }), 'diagram.excalidraw')
+      const preview = await upload(endpoint, image, 'diagram.png')
       save(JSON.stringify({ file, preview }))
       modal.close()
     } finally { commit.disabled = false }

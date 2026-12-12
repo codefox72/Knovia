@@ -1,0 +1,704 @@
+package knovia
+
+import (
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"strings"
+)
+
+const pageReviewSchema = `
+CREATE TABLE IF NOT EXISTS page_review_settings (
+	page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS page_review_drafts (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+	author_id INTEGER NOT NULL REFERENCES users(id),
+	reviewer_id INTEGER REFERENCES users(id),
+	state TEXT NOT NULL DEFAULT 'draft' CHECK (state IN ('draft','pending','published')),
+	base_revision INTEGER NOT NULL,
+	revision INTEGER NOT NULL DEFAULT 1,
+	epoch INTEGER NOT NULL,
+	title TEXT NOT NULL,
+	html TEXT NOT NULL,
+	body TEXT NOT NULL,
+	yjs TEXT NOT NULL,
+	note TEXT NOT NULL DEFAULT '',
+	section TEXT NOT NULL DEFAULT '',
+	updated INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE UNIQUE INDEX IF NOT EXISTS page_review_active_draft ON page_review_drafts(page_id) WHERE state <> 'published';
+CREATE INDEX IF NOT EXISTS page_review_draft_page ON page_review_drafts(page_id,id DESC);
+CREATE TABLE IF NOT EXISTS page_review_participants (
+	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (draft_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS page_review_editors (
+	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	PRIMARY KEY (draft_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS page_review_comments (
+	id INTEGER PRIMARY KEY,
+	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
+	author_id INTEGER NOT NULL REFERENCES users(id),
+	recipient_id INTEGER REFERENCES users(id),
+	kind TEXT NOT NULL CHECK (kind IN ('comment','submit','withdraw','return','publish','transfer')),
+	revision INTEGER NOT NULL,
+	text TEXT NOT NULL,
+	section TEXT NOT NULL,
+	created INTEGER NOT NULL DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS page_review_comment_draft ON page_review_comments(draft_id,id);
+CREATE TABLE IF NOT EXISTS review_draft_files (
+	id TEXT PRIMARY KEY,
+	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
+	name TEXT NOT NULL,
+	mime TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS review_draft_file_draft ON review_draft_files(draft_id);
+CREATE TABLE IF NOT EXISTS page_review_alerts (
+	id INTEGER PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+	actor_id INTEGER NOT NULL REFERENCES users(id),
+	kind TEXT NOT NULL CHECK (kind IN ('reviewInvite','reviewRequest','reviewResult')),
+	created INTEGER NOT NULL DEFAULT (unixepoch()),
+	seen INTEGER NOT NULL DEFAULT 0,
+	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS page_review_alert_user ON page_review_alerts(user_id,seen,id DESC);
+`
+
+func (s *Server) registerPageReviewRoutes() {
+	s.route("GET /api/pages/{id}/review", true, s.getPageReview)
+	s.route("PUT /api/pages/{id}/review", true, s.setPageReview)
+	s.route("POST /api/pages/{id}/review/draft", true, s.createPageReviewDraft)
+	s.route("GET /api/pages/{id}/review/draft", true, s.getPageReviewDraft)
+	s.route("PUT /api/pages/{id}/review/draft", true, s.savePageReviewDraft)
+	s.route("GET /api/pages/{id}/review/compare", true, s.comparePageReviewDraft)
+	s.route("POST /api/pages/{id}/review/actions", true, s.actOnPageReview)
+}
+
+func pageReviewEnabled(q reader, pageID int64) (bool, error) {
+	var enabled bool
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_review_settings WHERE page_id=?)", pageID).Scan(&enabled)
+	return enabled, err
+}
+
+func requireDirectPageEdit(q reader, pageID int64) error {
+	enabled, err := pageReviewEnabled(q, pageID)
+	if enabled {
+		return problem{409, "此页面须通过审阅发布，请编辑审阅草稿"}
+	}
+	return err
+}
+
+type reviewPerson struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+type reviewDraft struct {
+	ID, PageID, AuthorID, ReviewerID, BaseRevision, Revision, Epoch, Updated int64
+	State, Note, Section                                                     string
+}
+
+const reviewDraftFields = "id,page_id,author_id,coalesce(reviewer_id,0),base_revision,revision,epoch,updated,state,note,section"
+
+func scanReviewDraft(row scanner) (reviewDraft, error) {
+	var draft reviewDraft
+	err := row.Scan(&draft.ID, &draft.PageID, &draft.AuthorID, &draft.ReviewerID, &draft.BaseRevision,
+		&draft.Revision, &draft.Epoch, &draft.Updated, &draft.State, &draft.Note, &draft.Section)
+	return draft, err
+}
+
+func activePageReviewDraft(q reader, pageID int64) (reviewDraft, error) {
+	return scanReviewDraft(q.QueryRow("SELECT "+reviewDraftFields+" FROM page_review_drafts WHERE page_id=? AND state<>'published'", pageID))
+}
+
+type reviewRole struct {
+	author, collaborator, reviewer bool
+}
+
+func (role reviewRole) canRead() bool {
+	return role.author || role.collaborator || role.reviewer
+}
+
+func (role reviewRole) canEdit(draft reviewDraft) bool {
+	return draft.State == "draft" && (role.author || role.collaborator)
+}
+
+func pageReviewRole(q reader, u User, draft reviewDraft) (reviewRole, error) {
+	role := reviewRole{author: draft.AuthorID == u.ID, reviewer: draft.ReviewerID == u.ID}
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_review_participants WHERE draft_id=? AND user_id=?)",
+		draft.ID, u.ID).Scan(&role.collaborator)
+	return role, err
+}
+
+func activeReviewUser(q reader, userID int64) (User, error) {
+	var user User
+	err := q.QueryRow(`SELECT id,name,admin FROM users WHERE id=?
+		AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=users.id)`, userID).Scan(&user.ID, &user.Name, &user.Admin)
+	return user, err
+}
+
+func currentReviewEditor(q reader, pageID, userID int64) (User, error) {
+	var space int64
+	if err := q.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", pageID).Scan(&space); err != nil {
+		return User{}, err
+	}
+	user, err := activeReviewUser(q, userID)
+	if err != nil {
+		return user, err
+	}
+	if _, edit := pageRights(q, user, pageID, space); !edit {
+		return User{}, sql.ErrNoRows
+	}
+	return user, nil
+}
+
+func reviewDraftFileAccess(q reader, u User, draftID int64, edit bool) (int64, error) {
+	draft, err := scanReviewDraft(q.QueryRow(`SELECT `+reviewDraftFields+` FROM page_review_drafts
+		WHERE id=? AND state<>'published' AND page_id IN (SELECT page_id FROM page_review_settings)`, draftID))
+	if err != nil {
+		return 0, err
+	}
+	user, err := currentReviewEditor(q, draft.PageID, u.ID)
+	if err != nil {
+		return 0, err
+	}
+	role, err := pageReviewRole(q, user, draft)
+	if err != nil {
+		return 0, err
+	}
+	if !role.canRead() {
+		return 0, sql.ErrNoRows
+	}
+	if edit && !role.canEdit(draft) {
+		return 0, problem{409, "当前审阅草稿不可编辑"}
+	}
+	return draft.PageID, nil
+}
+
+func reviewDraftUploadAccess(q reader, u User, pageID, draftID int64) error {
+	actualPage, err := reviewDraftFileAccess(q, u, draftID, true)
+	if err == nil && actualPage != pageID {
+		return sql.ErrNoRows
+	}
+	return err
+}
+
+type reviewComment struct {
+	ID        int64         `json:"id"`
+	Author    reviewPerson  `json:"author"`
+	Reviewer  *reviewPerson `json:"reviewer,omitempty"`
+	Recipient *reviewPerson `json:"recipient,omitempty"`
+	Text      string        `json:"text"`
+	Section   string        `json:"section"`
+	Kind      string        `json:"kind"`
+	Revision  int64         `json:"revision"`
+	Created   int64         `json:"created"`
+}
+
+type reviewDraftStatus struct {
+	ID           int64           `json:"id"`
+	Revision     int64           `json:"revision"`
+	BaseRevision int64           `json:"baseRevision"`
+	State        string          `json:"state"`
+	Author       reviewPerson    `json:"author"`
+	Reviewer     *reviewPerson   `json:"reviewer,omitempty"`
+	Participants []reviewPerson  `json:"participants"`
+	CanEdit      bool            `json:"canEdit"`
+	CanInvite    bool            `json:"canInvite"`
+	CanSubmit    bool            `json:"canSubmit"`
+	CanReview    bool            `json:"canReview"`
+	CanWithdraw  bool            `json:"canWithdraw"`
+	CanComment   bool            `json:"canComment"`
+	Note         string          `json:"note"`
+	Section      string          `json:"section"`
+	Comments     []reviewComment `json:"comments"`
+}
+
+type pageReviewStatus struct {
+	Enabled       bool               `json:"enabled"`
+	CanManage     bool               `json:"canManage"`
+	CanCreate     bool               `json:"canCreate"`
+	HasDraft      bool               `json:"hasDraft"`
+	Candidates    []reviewPerson     `json:"candidates"`
+	Draft         *reviewDraftStatus `json:"draft,omitempty"`
+	LastPublished *reviewDraftStatus `json:"lastPublished,omitempty"`
+	Transfer      *reviewTransfer    `json:"transfer,omitempty"`
+}
+
+type reviewTransfer struct {
+	DraftID    int64          `json:"draftId"`
+	Revision   int64          `json:"revision"`
+	Candidates []reviewPerson `json:"candidates"`
+}
+
+func reviewComments(q reader, draftID int64) ([]reviewComment, error) {
+	rows, err := q.Query(`SELECT c.id,u.id,u.name,c.text,c.section,c.kind,c.revision,c.created,
+		coalesce(v.id,0),coalesce(v.name,'') FROM page_review_comments c JOIN users u ON u.id=c.author_id
+		LEFT JOIN users v ON v.id=c.recipient_id WHERE c.draft_id=? ORDER BY c.id`, draftID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []reviewComment{}
+	for rows.Next() {
+		var comment reviewComment
+		var recipient reviewPerson
+		if err := rows.Scan(&comment.ID, &comment.Author.ID, &comment.Author.Name, &comment.Text,
+			&comment.Section, &comment.Kind, &comment.Revision, &comment.Created, &recipient.ID, &recipient.Name); err != nil {
+			return nil, err
+		}
+		switch comment.Kind {
+		case "submit":
+			comment.Reviewer = &recipient
+		case "transfer":
+			comment.Recipient = &recipient
+		}
+		result = append(result, comment)
+	}
+	return result, rows.Err()
+}
+
+func reviewParticipants(q reader, draftID int64) ([]reviewPerson, error) {
+	rows, err := q.Query(`SELECT u.id,u.name FROM page_review_participants p JOIN users u ON u.id=p.user_id
+		WHERE p.draft_id=? ORDER BY u.name,u.id`, draftID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []reviewPerson{}
+	for rows.Next() {
+		var person reviewPerson
+		if err = rows.Scan(&person.ID, &person.Name); err != nil {
+			return nil, err
+		}
+		result = append(result, person)
+	}
+	return result, rows.Err()
+}
+
+func describeReviewDraft(q reader, draft reviewDraft, role reviewRole) (*reviewDraftStatus, error) {
+	status := &reviewDraftStatus{
+		ID: draft.ID, Revision: draft.Revision, BaseRevision: draft.BaseRevision, State: draft.State,
+		CanEdit: role.canEdit(draft), CanInvite: role.author && draft.State == "draft",
+		CanSubmit: role.author && draft.State == "draft", CanReview: role.reviewer && draft.State == "pending",
+		CanWithdraw: role.author && draft.State == "pending", CanComment: draft.State != "published",
+		Note: draft.Note, Section: draft.Section, Author: reviewPerson{ID: draft.AuthorID},
+	}
+	if err := q.QueryRow("SELECT name FROM users WHERE id=?", draft.AuthorID).Scan(&status.Author.Name); err != nil {
+		return nil, err
+	}
+	if draft.ReviewerID != 0 {
+		status.Reviewer = &reviewPerson{ID: draft.ReviewerID}
+		if err := q.QueryRow("SELECT name FROM users WHERE id=?", draft.ReviewerID).Scan(&status.Reviewer.Name); err != nil {
+			return nil, err
+		}
+	}
+	var err error
+	if status.Participants, err = reviewParticipants(q, draft.ID); err != nil {
+		return nil, err
+	}
+	status.Comments, err = reviewComments(q, draft.ID)
+	return status, err
+}
+
+func pageReviewCandidates(q reader, page Page, u User) ([]reviewPerson, error) {
+	rows, err := q.Query(`SELECT u.id,u.name,u.admin FROM users u
+		WHERE u.id<>? AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
+		AND (u.admin OR EXISTS(SELECT 1 FROM space_memberships WHERE space_id=? AND user_id=u.id))
+		ORDER BY u.name,u.id`, u.ID, page.Space)
+	if err != nil {
+		return nil, err
+	}
+	var possible []User
+	for rows.Next() {
+		var candidate User
+		if err = rows.Scan(&candidate.ID, &candidate.Name, &candidate.Admin); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		possible = append(possible, candidate)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	candidates := []reviewPerson{}
+	for _, candidate := range possible {
+		if _, edit := pageRights(q, candidate, page.ID, page.Space); edit {
+			candidates = append(candidates, reviewPerson{ID: candidate.ID, Name: candidate.Name})
+		}
+	}
+	return candidates, nil
+}
+
+func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
+	enabled, err := pageReviewEnabled(q, page.ID)
+	status := pageReviewStatus{Enabled: enabled, CanManage: page.ManagePermissions, Candidates: []reviewPerson{}}
+	if err != nil || !page.Writable {
+		return status, err
+	}
+	if enabled {
+		draft, err := activePageReviewDraft(q, page.ID)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			status.CanCreate = true
+		case err != nil:
+			return status, err
+		default:
+			status.HasDraft = true
+			role, err := pageReviewRole(q, u, draft)
+			if err != nil {
+				return status, err
+			}
+			if role.canRead() {
+				if status.Draft, err = describeReviewDraft(q, draft, role); err != nil {
+					return status, err
+				}
+			}
+			if status.CanManage {
+				_, err = currentReviewEditor(q, page.ID, draft.AuthorID)
+				if errors.Is(err, sql.ErrNoRows) {
+					status.Transfer = &reviewTransfer{DraftID: draft.ID, Revision: draft.Revision}
+				} else if err != nil {
+					return status, err
+				}
+			}
+		}
+		if (status.Draft != nil && status.Draft.CanInvite) || status.CanManage {
+			if status.Candidates, err = pageReviewCandidates(q, page, u); err != nil {
+				return status, err
+			}
+		}
+		if status.Transfer != nil {
+			status.Transfer.Candidates = append([]reviewPerson{{ID: u.ID, Name: u.Name}}, status.Candidates...)
+		}
+	}
+	latest, err := scanReviewDraft(q.QueryRow(`SELECT `+reviewDraftFields+` FROM page_review_drafts d
+		WHERE page_id=? AND state='published' AND (author_id=? OR reviewer_id=? OR EXISTS (
+			SELECT 1 FROM page_review_participants p WHERE p.draft_id=d.id AND p.user_id=?))
+		ORDER BY id DESC LIMIT 1`, page.ID, u.ID, u.ID, u.ID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return status, nil
+	}
+	if err != nil {
+		return status, err
+	}
+	status.LastPublished, err = describeReviewDraft(q, latest, reviewRole{})
+	return status, err
+}
+
+func (s *Server) reviewPage(tx *sql.Tx, r *http.Request, u User, edit bool) (Page, User, error) {
+	if err := verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return Page{}, User{}, err
+	}
+	user, err := activeReviewUser(tx, u.ID)
+	if err != nil {
+		return Page{}, User{}, err
+	}
+	page, err := s.live(tx, user, pageID(r), edit)
+	return page, user, err
+}
+
+func writePageReviewStatus(w http.ResponseWriter, tx *sql.Tx, p Page, u User, code int) error {
+	status, err := getReviewStatus(tx, p, u)
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	write(w, code, status)
+	return nil
+}
+
+func (s *Server) getPageReview(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, user, err := s.reviewPage(tx, r, u, false)
+	if err != nil {
+		return err
+	}
+	return writePageReviewStatus(w, tx, page, user, 200)
+}
+
+func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) error {
+	var in struct {
+		Enabled *bool `json:"enabled"`
+	}
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	if in.Enabled == nil {
+		return problem{400, "请选择是否启用正式审阅"}
+	}
+	if *in.Enabled {
+		s.documentWrites.RLock()
+		defer s.documentWrites.RUnlock()
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, user, err := s.reviewPage(tx, r, u, false)
+	if err != nil {
+		return err
+	}
+	if !page.ManagePermissions {
+		return problem{403, "只有工作区或空间管理员可以设置正式审阅"}
+	}
+	if *in.Enabled {
+		if !page.ReviewEnabled {
+			if err := s.captureOrdinaryReviewBase(tx, page, user.ID); err != nil {
+				return err
+			}
+		}
+		_, err = tx.Exec("INSERT OR IGNORE INTO page_review_settings VALUES(?)", page.ID)
+	} else {
+		_, err = activePageReviewDraft(tx, page.ID)
+		if err == nil {
+			return problem{409, "请先完成当前草稿的审阅"}
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM page_review_settings WHERE page_id=?", page.ID)
+	}
+	if err != nil {
+		return err
+	}
+	if err = writePageReviewStatus(w, tx, page, user, 200); err != nil {
+		return err
+	}
+	if *in.Enabled != page.ReviewEnabled {
+		s.collab.publish(page.ID, revisionNotice{Revision: page.Revision, Epoch: page.Epoch})
+	}
+	return nil
+}
+
+func (s *Server) captureOrdinaryReviewBase(tx *sql.Tx, page Page, authorID int64) error {
+	var pending bool
+	err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM history_pending WHERE page_id=?)", page.ID).Scan(&pending)
+	if err != nil || !pending {
+		return err
+	}
+	return s.pinHistorySnapshot(tx, page, authorID)
+}
+
+func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, user, err := s.reviewPage(tx, r, u, true)
+	if err != nil {
+		return err
+	}
+	enabled, err := pageReviewEnabled(tx, page.ID)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return problem{409, "此页面尚未启用审阅"}
+	}
+	if _, err = activePageReviewDraft(tx, page.ID); err == nil {
+		return problem{409, "此页面已有共享草稿"}
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err = s.loadPage(&page); err != nil {
+		return err
+	}
+	if err = captureHistory(tx, page.ID, user.ID); err != nil {
+		return err
+	}
+	var draftID int64
+	err = tx.QueryRow(`INSERT INTO page_review_drafts(page_id,author_id,base_revision,epoch,title,html,body,yjs)
+		VALUES(?,?,?,0,?,?,?,?) RETURNING id`, page.ID, user.ID, page.Revision, page.Title, page.HTML, page.Body, page.State).Scan(&draftID)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE page_review_drafts SET epoch=id WHERE id=?", draftID); err != nil {
+		return err
+	}
+	return writePageReviewStatus(w, tx, page, user, 201)
+}
+
+type reviewDraftPage struct {
+	Page
+	DraftID int64 `json:"draftId"`
+}
+
+func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Page, User, reviewDraft, reviewRole, error) {
+	page, user, err := s.reviewPage(tx, r, u, true)
+	if err != nil {
+		return page, user, reviewDraft{}, reviewRole{}, err
+	}
+	if !page.ReviewEnabled {
+		return page, user, reviewDraft{}, reviewRole{}, sql.ErrNoRows
+	}
+	draft, err := activePageReviewDraft(tx, page.ID)
+	if err != nil {
+		return page, user, draft, reviewRole{}, err
+	}
+	role, err := pageReviewRole(tx, user, draft)
+	if err == nil && !role.canRead() {
+		err = sql.ErrNoRows
+	}
+	return page, user, draft, role, err
+}
+
+func readReviewPage(q reader, p Page, u User, draft reviewDraft, role reviewRole) (reviewDraftPage, error) {
+	p.Writable = role.canEdit(draft)
+	p.ReviewEnabled = false
+	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated
+	p.Public, p.Descendants, p.Indexable, p.ShareID = false, false, false, ""
+	p.document = ""
+	projectPageParent(q, u, &p)
+	err := q.QueryRow("SELECT title,html,body,yjs FROM page_review_drafts WHERE id=?", draft.ID).
+		Scan(&p.Title, &p.HTML, &p.Body, &p.State)
+	return reviewDraftPage{Page: p, DraftID: draft.ID}, err
+}
+
+func (s *Server) getPageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	if err != nil {
+		return err
+	}
+	if id := r.URL.Query().Get("draftId"); id != "" && parseID(id) != draft.ID {
+		return sql.ErrNoRows
+	}
+	data, err := readReviewPage(tx, page, user, draft, role)
+	if err != nil {
+		return err
+	}
+	write(w, 200, data)
+	return nil
+}
+
+func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {
+	var in struct {
+		saveInput
+		DraftID int64 `json:"draftId"`
+	}
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	if raw := r.URL.Query().Get("draftId"); raw != "" {
+		queryID := parseID(raw)
+		if in.DraftID != 0 && in.DraftID != queryID {
+			return problem{400, "草稿编号不一致"}
+		}
+		in.DraftID = queryID
+	}
+	if in.DraftID <= 0 {
+		return problem{400, "请指定草稿编号"}
+	}
+	if _, err := base64.StdEncoding.DecodeString(in.State); err != nil {
+		return problem{400, "协作状态格式无效"}
+	}
+	if strings.TrimSpace(in.Title) == "" {
+		in.Title = "未命名页面"
+	}
+	in.HTML = s.clean.Sanitize(in.HTML)
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	if err != nil {
+		return err
+	}
+	data, err := readReviewPage(tx, page, user, draft, role)
+	if err != nil {
+		return err
+	}
+	if draft.ID != in.DraftID || draft.Revision != in.Revision || draft.Epoch != in.Epoch || !role.canEdit(draft) {
+		write(w, 409, data)
+		return nil
+	}
+	changed := data.Title != in.Title || data.HTML != in.HTML || data.Body != in.Body || data.State != in.State
+	if !changed && !in.Source {
+		write(w, 200, data)
+		return nil
+	}
+	if in.Source {
+		draft.Epoch++
+	}
+	err = tx.QueryRow(`UPDATE page_review_drafts SET title=?,html=?,body=?,yjs=?,epoch=?,revision=revision+1,
+		updated=unixepoch() WHERE id=? RETURNING revision,updated`, in.Title, in.HTML, in.Body, in.State, draft.Epoch, draft.ID).
+		Scan(&draft.Revision, &draft.Updated)
+	if err != nil {
+		return err
+	}
+	if changed {
+		if _, err = tx.Exec("INSERT OR IGNORE INTO page_review_editors VALUES(?,?)", draft.ID, user.ID); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	data.Title, data.HTML, data.Body, data.State = in.Title, in.HTML, in.Body, in.State
+	data.Epoch, data.Revision, data.Updated = draft.Epoch, draft.Revision, draft.Updated
+	write(w, 200, data)
+	return nil
+}
+
+func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	if err != nil {
+		return err
+	}
+	if id := r.URL.Query().Get("draftId"); id != "" && parseID(id) != draft.ID {
+		return sql.ErrNoRows
+	}
+	after, err := readReviewPage(tx, page, user, draft, role)
+	if err != nil {
+		return err
+	}
+	before := page
+	before.Revision, before.Writable = draft.BaseRevision, false
+	err = tx.QueryRow(`SELECT h.title,d.version FROM history h JOIN history_documents d ON d.history_id=h.id
+		WHERE h.page_id=? AND h.revision=?`, draft.PageID, draft.BaseRevision).Scan(&before.Title, &before.document)
+	if err != nil {
+		return err
+	}
+	if err = s.loadPage(&before); err != nil {
+		return err
+	}
+	before.State, after.State = "", ""
+	projectPageParent(tx, user, &before)
+	write(w, 200, map[string]any{"before": before, "after": after})
+	return nil
+}

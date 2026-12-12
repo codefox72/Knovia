@@ -36,6 +36,7 @@ type Page struct {
 	Writable          bool   `json:"writable"`
 	ManagePermissions bool   `json:"managePermissions,omitempty"`
 	Restricted        bool   `json:"restricted,omitempty"`
+	ReviewEnabled     bool   `json:"reviewEnabled,omitempty"`
 	document          string
 }
 
@@ -128,7 +129,8 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	if err != nil {
 		return p, err
 	}
-	return p, nil
+	p.ReviewEnabled, err = pageReviewEnabled(q, p.ID)
+	return p, err
 }
 func (s *Server) live(q reader, u User, id int64, edit bool) (Page, error) {
 	p, err := s.access(q, u, id, edit)
@@ -403,6 +405,11 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if change.Title != nil {
+		if err := requireDirectPageEdit(tx, p.ID); err != nil {
+			return err
+		}
+	}
 	space, parent, err := s.pageMoveDestination(tx, u, p, change)
 	if err != nil {
 		return err
@@ -609,6 +616,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if err := requireDirectPageEdit(s.db, p.ID); err != nil {
+		return err
+	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, 409, s.db, u, p)
 	}
@@ -638,6 +648,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if err := requireDirectPageEdit(tx, p.ID); err != nil {
+		return err
+	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, 409, tx, u, p)
 	}
@@ -645,7 +658,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
 			return err
 		}
-		if err = captureHistory(tx, p.ID, u.ID); err != nil {
+		if err = s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 			return err
 		}
 		p.Epoch++
@@ -736,6 +749,9 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if err := requireDirectPageEdit(tx, p.ID); err != nil {
+		return err
+	}
 	var title, version string
 	if err = tx.QueryRow("SELECT title,version FROM history JOIN history_documents ON history_id=id WHERE id=? AND page_id=?", in.ID, p.ID).Scan(&title, &version); err != nil {
 		return err
@@ -748,7 +764,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	if err = captureHistory(tx, p.ID, u.ID); err != nil {
+	if err = s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE pages SET title=?,body=?,revision=revision+1,epoch=epoch+1,updated=unixepoch() WHERE id=?", title, content.Body, p.ID); err != nil {
@@ -774,45 +790,6 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	s.wakeHistory()
 	s.collab.publish(p.ID, revisionNotice{Revision: p.Revision + 1, Epoch: p.Epoch + 1})
 	return s.getPage(w, r, u)
-}
-func (s *Server) search(w http.ResponseWriter, r *http.Request, u User) error {
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	space := parseID(r.URL.Query().Get("space"))
-	tag := strings.TrimSpace(r.URL.Query().Get("tag"))
-	tagFilter := tag
-	exactTag := ""
-	if r.URL.Query().Get("exactTag") == "1" {
-		exactTag = normalizePageTag(tag)
-		tagFilter = ""
-	}
-	titleOnly := r.URL.Query().Get("titleOnly") == "1"
-	// Apply access checks before limiting results.
-	snippet := `CASE WHEN ?<>'' AND instr(lower(body),lower(?))>29
-		THEN '…'||substr(body,instr(lower(body),lower(?))-28,240) ELSE substr(body,1,240) END`
-	fields := strings.Replace(listFields, "'','',''", "'',"+snippet+",''", 1)
-	pages, err := s.list(s.db, "SELECT "+fields+` FROM pages WHERE deleted=0
-		AND (?=0 OR space_id=?) AND (?='' OR instr(lower(title),lower(?))>0 OR (NOT ? AND instr(lower(body),lower(?))>0))
-		AND (?='' OR tags<>'') AND (?='' OR instr(lower(tags),lower(?))>0)
-		ORDER BY (instr(lower(title),lower(?))>0) DESC,updated DESC,id DESC`,
-		q, q, q, space, space, q, q, titleOnly, q, exactTag, tagFilter, tagFilter, q)
-	if err != nil {
-		return err
-	}
-	result := []Page{}
-	for _, p := range pages {
-		if exactTag != "" && !hasPageTag(pageTags(p.Tags), exactTag) {
-			continue
-		}
-		if allowed, _ := pageRights(s.db, u, p.ID, p.Space); allowed {
-			projectPageParent(s.db, u, &p)
-			result = append(result, p)
-			if len(result) == 100 {
-				break
-			}
-		}
-	}
-	write(w, 200, result)
-	return nil
 }
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error {
 	if _, err := s.live(s.db, u, pageID(r), false); err != nil {

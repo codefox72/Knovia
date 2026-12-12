@@ -36,13 +36,23 @@ export function watchNotifications() {
   window.setInterval(refreshNotifications, 15000)
 }
 
+function notificationLabel(alert) {
+  switch (alert.Kind) {
+    case 'spaceDeletion': return `${alert.Actor} 申请删除空间「${alert.Title}」`
+    case 'pageWatch': return `「${alert.Title}」的更新摘要（${alert.Day}）`
+    case 'reviewInvite': return `${alert.Actor} 邀请你协作编辑「${alert.Title}」的草稿`
+    case 'reviewRequest': return `${alert.Actor} 请你审阅「${alert.Title}」`
+    case 'reviewResult': return `${alert.Actor} 更新了「${alert.Title}」的审阅结果`
+    default: return `${alert.Actor} 在「${alert.Title}」中提及你`
+  }
+}
+
 async function showNotifications(openAlert) {
   const alerts = await api('/api/notifications')
   const modal = dialog('通知', alerts.length ? e('div', { class: 'menu notification-list' },
     alerts.map(alert => {
       const deletion = alert.Kind === 'spaceDeletion'
-      const label = deletion ? `${alert.Actor} 申请删除空间「${alert.Title}」` : `${alert.Actor} 在「${alert.Title}」中提及你`
-      return button([icon(deletion ? 'folder' : 'bell'), e('span', {}, label)],
+      return button([icon(deletion ? 'folder' : 'bell'), e('span', {}, notificationLabel(alert))],
         async () => {
           if (!alert.Seen) await api(`/api/notifications/${alert.Kind}/${alert.ID}/read`, { method: 'POST' })
           void refreshNotifications()

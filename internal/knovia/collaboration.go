@@ -83,7 +83,9 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 			if !view {
 				err = sql.ErrNoRows
 			} else {
-				notice.Writable = edit
+				var formal bool
+				formal, err = pageReviewEnabled(s.db, id)
+				notice.Writable = edit && !formal
 			}
 		}
 		return notice, err

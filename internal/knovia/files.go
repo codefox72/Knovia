@@ -29,9 +29,42 @@ import (
 
 const maxFile = 20 << 20
 
+const reviewFilesSchema = `
+CREATE TRIGGER IF NOT EXISTS review_draft_file_cleanup AFTER DELETE ON review_draft_files
+WHEN NOT EXISTS(SELECT 1 FROM files WHERE id=OLD.id)
+BEGIN
+ INSERT OR IGNORE INTO deleted_space_files(kind,id) VALUES('upload',OLD.id);
+END;
+`
+
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
-	p, err := s.live(s.db, u, pageID(r), true)
-	if err != nil {
+	page := pageID(r)
+	return s.receiveAttachment(w, r, func(q reader) error {
+		if _, err := s.live(q, u, page, true); err != nil {
+			return err
+		}
+		return requireDirectPageEdit(q, page)
+	}, func(tx *sql.Tx, file attachment) error {
+		_, err := tx.Exec("INSERT INTO files VALUES(?,?,?,?)", file.id, page, file.name, file.mime)
+		return err
+	})
+}
+
+func (s *Server) uploadReviewDraftFile(w http.ResponseWriter, r *http.Request, u User) error {
+	page, draft := pageID(r), parseID(r.URL.Query().Get("draftId"))
+	return s.receiveAttachment(w, r, func(q reader) error {
+		return reviewDraftUploadAccess(q, u, page, draft)
+	}, func(tx *sql.Tx, file attachment) error {
+		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+			return err
+		}
+		_, err := tx.Exec("INSERT INTO review_draft_files(id,draft_id,name,mime) VALUES(?,?,?,?)", file.id, draft, file.name, file.mime)
+		return err
+	})
+}
+
+func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, authorize func(reader) error, insert func(*sql.Tx, attachment) error) error {
+	if err := authorize(s.db); err != nil {
 		return err
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxFile+65536)
@@ -57,6 +90,12 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	committed := false
+	defer func() {
+		if !committed {
+			os.Remove(path)
+		}
+	}()
 	_, err = out.Write(b)
 	if err == nil {
 		err = out.Sync()
@@ -66,28 +105,24 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
 		err = closeErr
 	}
 	if err != nil {
-		os.Remove(path)
 		return err
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
-		os.Remove(path)
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = s.live(tx, u, p.ID, true); err != nil {
-		os.Remove(path)
+	if err = authorize(tx); err != nil {
 		return err
 	}
 	kind := http.DetectContentType(b)
-	if _, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", id, p.ID, part.FileName(), kind); err != nil {
-		os.Remove(path)
+	if err = insert(tx, attachment{id: id, name: part.FileName(), mime: kind}); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
-		os.Remove(path)
 		return err
 	}
+	committed = true
 	write(w, 201, map[string]string{"id": id, "url": "/files/" + id, "name": part.FileName(), "mime": kind})
 	return nil
 }
@@ -96,6 +131,14 @@ func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
 	var page int64
 	err := s.db.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
 	if errors.Is(err, sql.ErrNoRows) {
+		var draft int64
+		err = s.db.QueryRow("SELECT draft_id,name,mime FROM review_draft_files WHERE id=?", id).Scan(&draft, &file.name, &file.mime)
+		if !errors.Is(err, sql.ErrNoRows) {
+			if err == nil {
+				_, err = reviewDraftFileAccess(s.db, u, draft, false)
+			}
+			return file, err
+		}
 		var space int64
 		err = s.db.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
 		if errors.Is(err, sql.ErrNoRows) && u.Admin {

@@ -1,5 +1,6 @@
-import { api, appPath, button, dialog, element as e, iconButton, input, openFloatingPanel, run } from './dom.js'
+import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run } from './dom.js'
 import { icon } from './icons.js'
+import { select } from './select.js'
 import './page-details.css'
 
 const number = new Intl.NumberFormat('zh-CN')
@@ -66,8 +67,12 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     class: 'page-tag-add', 'aria-label': '添加标签', 'aria-haspopup': 'listbox', 'aria-expanded': 'false',
   })
   const tagsSection = section('标签', e('div', { class: 'page-tags' }, pills, add))
+  const manageAliases = button(['管理别名', icon('chevronRight')], () => {
+    aliasesDialog = showSearchAliases(path, page.title)
+  }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog' })
+  const aliasesSection = section('搜索别名', e('div', { class: 'page-details-links' }, manageAliases))
   const panel = dialog('页面详情', [
-    people, section('统计', stats), section('反向链接', links), tagsSection, error,
+    people, section('统计', stats), section('反向链接', links), tagsSection, aliasesSection, error,
   ], host)
   panel.id = 'page-details'
   panel.classList.add('page-details')
@@ -80,6 +85,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   let writing = false
   let tagVersion = 0
   let renderedTags
+  let aliasesDialog
 
   function renderStats() {
     const body = editor?.getText({ blockSeparator: '\n' }) ?? page.body ?? ''
@@ -116,6 +122,8 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
       control.disabled = !entries
     }
     renderTags()
+    aliasesSection.hidden = !data.writable
+    if (!data.writable && aliasesDialog?.open) aliasesDialog.close()
   }
 
   async function refresh() {
@@ -178,6 +186,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
 
   panel.addEventListener('close', () => {
     picker?.close()
+    if (aliasesDialog?.open) aliasesDialog.close()
     refreshRequest?.abort()
     editor?.off('update', renderStats)
     trigger.setAttribute('aria-expanded', 'false')
@@ -187,6 +196,63 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   render()
   void refresh()
   return { panel, refresh }
+}
+
+function showSearchAliases(path, title) {
+  const request = new AbortController()
+  const target = select('aliasTarget', [], { 'aria-label': '别名对象' })
+  const values = e('textarea', { name: 'aliases', rows: 6, spellcheck: 'false', 'aria-describedby': 'search-alias-instructions' })
+  const status = e('div', { role: 'status', class: 'page-details-status' }, '正在读取别名…')
+  const drafts = new Map()
+  const edit = form(async () => {
+    const file = target.value
+    const previous = drafts.get(file)
+    const aliases = previous.split(/\r?\n/u).map(value => value.trim()).filter(Boolean)
+    const endpoint = file ? `${path}/files/${encodeURIComponent(file)}/aliases` : `${path}/aliases`
+    try {
+      const saved = await api(endpoint, { method: 'PUT', body: { aliases } })
+      if (!modal.open || drafts.get(file) !== previous) return
+      drafts.set(file, saved.aliases.join('\n'))
+      if (target.value === file) {
+        values.value = drafts.get(file)
+        status.textContent = '已保存'
+      }
+    } catch (error) {
+      if (modal.open && target.value === file) status.textContent = error.message
+    }
+  }, [field('页面或附件', target), field('搜索别名', values),
+    e('small', { id: 'search-alias-instructions' }, '每行一个别名。最多 20 个，每个 100 字符。')], '保存别名')
+  edit.hidden = true
+  const modal = dialog('搜索别名', [edit, status])
+  modal.classList.add('search-alias-dialog')
+  modal.addEventListener('close', () => request.abort())
+  target.addEventListener('change', () => {
+    values.value = drafts.get(target.value)
+    status.textContent = ''
+  })
+  values.addEventListener('input', () => {
+    drafts.set(target.value, values.value)
+    status.textContent = ''
+  })
+
+  async function load() {
+    status.textContent = '正在读取别名…'
+    try {
+      const { aliases, attachments } = await api(`${path}/aliases`, { signal: request.signal })
+      if (!modal.open) return
+      drafts.set('', aliases.join('\n'))
+      for (const file of attachments) drafts.set(file.id, file.aliases.join('\n'))
+      target.setChoices([['', `页面 · ${title}`], ...attachments.map(file => [file.id, `附件 · ${file.name}`])])
+      values.value = drafts.get('')
+      edit.hidden = false
+      status.textContent = ''
+      values.focus({ preventScroll: true })
+    } catch (error) {
+      if (!request.signal.aborted && modal.open) status.replaceChildren(error.message, button('重试', load))
+    }
+  }
+  void load()
+  return modal
 }
 
 function showLinkedPages(data, openPage, pageURL) {

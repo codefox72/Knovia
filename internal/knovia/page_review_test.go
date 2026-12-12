@@ -1,0 +1,363 @@
+package knovia
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestPageReviewDraftRequiresMembershipAndPublishesInPlace(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	collaborator := addPermissionAccount(f, "collaborator", space.ID)
+	reviewer := addPermissionAccount(f, "reviewer", space.ID)
+	outsider := addPermissionAccount(f, "outsider", space.ID)
+	p := f.page(space.ID, 0, "正式标题")
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: "<p>正式正文</p>", Body: "正式正文"}, &p)
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"public": true}, &p)
+
+	review := p.api() + "/review"
+	f.request(reviewer.client, "PUT", review, 403, map[string]bool{"enabled": true}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	f.request(f.admin, "PUT", p.api(), 409, saveInput{Title: p.Title, Revision: p.Revision}, nil)
+	f.request(f.admin, "PATCH", p.api(), 409, map[string]string{"title": "绕过审阅"}, nil)
+	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
+	f.request(outsider.client, "POST", review+"/draft", 409, nil, nil)
+	f.request(outsider.client, "GET", review+"/draft", 404, nil, nil)
+	f.request(outsider.client, "GET", review+"/compare", 404, nil, nil)
+	if data := f.request(outsider.client, "GET", review, 200, nil, nil); strings.Contains(string(data), `"draft":`) {
+		t.Fatalf("uninvited editor received draft metadata: %s", data)
+	}
+
+	type draftPage struct {
+		Page
+		DraftID int64 `json:"draftId"`
+	}
+	var draft, concurrent draftPage
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	act := func(client *http.Client, status int, action string, target int64, note, section string) {
+		f.request(client, "POST", review+"/actions", status, map[string]any{
+			"action": action, "user": target, "draftId": draft.DraftID, "revision": draft.Revision,
+			"note": note, "section": section, "text": note,
+		}, nil)
+	}
+	act(f.admin, 200, "invite", collaborator.id, "", "")
+	f.request(collaborator.client, "GET", review+"/draft", 200, nil, &draft)
+	save := map[string]any{"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch,
+		"title": "草稿标题", "html": "<p>秘密草稿</p><script>unsafe()</script>", "body": "正文中未审阅的内容", "state": "AQ=="}
+	f.request(collaborator.client, "PUT", review+"/draft", 200, save, &draft)
+	f.request(f.admin, "PUT", review+"/draft", 409, save, &concurrent)
+	if concurrent.Revision != draft.Revision || concurrent.Title != "草稿标题" || strings.Contains(concurrent.HTML, "script") {
+		t.Fatalf("unexpected conflict data: %+v", concurrent)
+	}
+	var compared struct{ Before, After Page }
+	f.request(collaborator.client, "GET", review+"/compare", 200, nil, &compared)
+	if compared.Before.Revision != p.Revision || compared.Before.Title != p.Title || compared.After.HTML != "<p>秘密草稿</p>" {
+		t.Fatalf("comparison failed: %+v", compared)
+	}
+	anonymous := browser(t)
+	if data := f.request(anonymous, "GET", "/api/public/"+p.ShareID, 200, nil, nil); strings.Contains(string(data), "草稿") {
+		t.Fatalf("public response leaked draft: %s", data)
+	}
+	f.request(anonymous, "GET", review+"/draft", 401, nil, nil)
+	var hits []Page
+	f.request(outsider.client, "GET", "/api/search?q=秘密草稿", 200, nil, &hits)
+	if len(hits) != 0 {
+		t.Fatalf("draft appeared in search: %+v", hits)
+	}
+	act(f.admin, 400, "submit", 1, "", "")
+	act(f.admin, 400, "submit", collaborator.id, "", "")
+	act(f.admin, 200, "submit", reviewer.id, "初次送审", "第一节")
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	f.request(collaborator.client, "PUT", review+"/draft", 409, save, &concurrent)
+	if concurrent.Writable {
+		t.Fatal("pending draft must be read-only")
+	}
+	act(f.admin, 403, "publish", 0, "", "")
+	act(reviewer.client, 200, "comment", 0, "需要补充", "第一节")
+	act(reviewer.client, 200, "return", 0, "请补充引用", "第二节")
+	act(reviewer.client, 409, "publish", 0, "", "")
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	act(f.admin, 200, "submit", reviewer.id, "再次送审", "")
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	act(f.admin, 200, "withdraw", 0, "", "")
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	act(f.admin, 200, "submit", reviewer.id, "最终送审", "")
+	f.request(reviewer.client, "GET", review+"/draft", 200, nil, &draft)
+	act(reviewer.client, 200, "publish", 0, "同意", "")
+	var published Page
+	f.request(outsider.client, "GET", p.api(), 200, nil, &published)
+	if published.ID != p.ID || published.ShareID != p.ShareID || published.Title != draft.Title || published.HTML != draft.HTML || published.Revision != p.Revision+1 {
+		t.Fatalf("publication did not update the original page: %+v", published)
+	}
+	if published.Body != "秘密草稿" || published.State != "" {
+		t.Fatalf("publication kept draft text or state outside the approved HTML: %+v", published)
+	}
+	f.request(reviewer.client, "GET", review+"/draft", 404, nil, nil)
+	act(reviewer.client, 409, "publish", 0, "", "")
+	var versions []Version
+	f.request(outsider.client, "GET", p.api()+"/history", 200, nil, &versions)
+	if len(versions) != 2 || versions[0].Title != "草稿标题" || versions[1].Title != "正式标题" {
+		t.Fatalf("missing history versions: %+v", versions)
+	}
+}
+
+func TestPageReviewRechecksCurrentEditorAccessAndPersistsAcrossRestart(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	reviewer := addPermissionAccount(f, "revoked-reviewer", space.ID)
+	p := f.page(space.ID, 0, "正式页")
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	var state struct {
+		Draft struct{ ID, Revision int64 }
+	}
+	f.request(f.admin, "POST", review+"/draft", 201, nil, &state)
+	f.request(f.admin, "POST", review+"/actions", 200, map[string]any{
+		"action": "submit", "user": reviewer.id, "draftId": state.Draft.ID, "revision": state.Draft.Revision,
+	}, &state)
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	f.request(reviewer.client, "GET", review+"/draft", 200, nil, nil)
+	setPermissionRows(f, p, "view")
+	f.request(reviewer.client, "GET", p.api(), 200, nil, nil)
+	f.request(reviewer.client, "GET", review+"/draft", 404, nil, nil)
+	f.request(reviewer.client, "POST", review+"/actions", 404, map[string]any{
+		"action": "publish", "draftId": state.Draft.ID, "revision": state.Draft.Revision,
+	}, nil)
+	var official Page
+	f.request(f.admin, "GET", p.api(), 200, nil, &official)
+	if official.Revision != p.Revision {
+		t.Fatalf("revoked reviewer released revision %d, expected %d", official.Revision, p.Revision)
+	}
+}
+
+func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	reviewer := addPermissionAccount(f, "attachment-reviewer", space.ID)
+	outsider := addPermissionAccount(f, "attachment-outsider", space.ID)
+	anonymous := browser(t)
+	p := f.page(space.ID, 0, "公开手册")
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"public": true}, &p)
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	var status pageReviewStatus
+	f.request(f.admin, "POST", review+"/draft", 201, nil, &status)
+	f.request(f.admin, "PUT", review, 409, map[string]bool{"enabled": false}, nil)
+	upload := fmt.Sprintf("%s/draft/files?draftId=%d", review, status.Draft.ID)
+	body := uploadBody(t, "审阅附件.txt", []byte("private before approval"))
+	var kept, unused map[string]string
+	f.request(f.admin, "POST", upload, 201, body, &kept)
+	f.request(f.admin, "POST", upload, 201, body, &unused)
+	f.request(f.admin, "POST", p.api()+"/files", 409, body, nil)
+	f.request(anonymous, "GET", kept["url"], 404, nil, nil)
+	f.request(outsider.client, "GET", kept["url"], 404, nil, nil)
+	f.request(reviewer.client, "GET", kept["url"], 404, nil, nil)
+	f.request(f.admin, "GET", kept["url"], 200, nil, nil)
+	var draft reviewDraftPage
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	f.request(f.admin, "PUT", review+"/draft", 200, map[string]any{
+		"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch, "title": p.Title,
+		"html": "<p><a href=\"" + kept["url"] + "\">审阅附件</a></p>", "body": "审阅附件",
+	}, &draft)
+	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "submit", User: reviewer.id, DraftID: draft.DraftID, Revision: draft.Revision,
+	}, &status)
+	f.request(f.admin, "POST", upload, 409, body, nil)
+	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
+	f.request(anonymous, "GET", kept["url"], 404, nil, nil)
+	f.request(reviewer.client, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "publish", DraftID: status.Draft.ID, Revision: status.Draft.Revision,
+	}, &status)
+	f.request(anonymous, "GET", kept["url"], 200, nil, nil)
+	f.request(anonymous, "GET", unused["url"], 404, nil, nil)
+	if _, err := os.Stat(filepath.Join(f.dir, "uploads", unused["id"])); !os.IsNotExist(err) {
+		t.Fatalf("unused draft attachment remains on disk: %v", err)
+	}
+	if status.LastPublished == nil || len(status.LastPublished.Comments) != 2 ||
+		status.LastPublished.Comments[0].Reviewer == nil || status.LastPublished.Comments[0].Reviewer.ID != reviewer.id {
+		t.Fatalf("published review dropped its submission records: %+v", status.LastPublished)
+	}
+	f.request(f.admin, "POST", review+"/draft", 201, nil, &status)
+	if status.Draft.ID == draft.DraftID {
+		t.Fatal("reused published generation for a new draft")
+	}
+	var current reviewDraftPage
+	f.request(f.admin, "PUT", review+"/draft", 409, map[string]any{
+		"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch,
+		"title": "stale update",
+	}, &current)
+	if current.DraftID != status.Draft.ID || current.Title == "stale update" {
+		t.Fatalf("old draft request reached the new draft: %+v", current)
+	}
+}
+
+func TestPageReviewDraftRejectsConcurrentRevisionAndPinsOfficialBase(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	reviewer := addPermissionAccount(f, "concurrent-reviewer", space.ID)
+	p := f.page(space.ID, 0, "锁定基准")
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
+	var draft reviewDraftPage
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+
+	results := make(chan int, 2)
+	for _, title := range []string{"第一个并行稿", "第二个并行稿"} {
+		data, err := json.Marshal(map[string]any{
+			"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch,
+			"title": title, "html": "<p>编辑</p>", "body": "编辑",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		req := httptest.NewRequest("PUT", fmt.Sprintf("http://knovia.test:%d%s/draft", 8000+f.generation, review), bytes.NewReader(data))
+		for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+			req.AddCookie(cookie)
+		}
+		go func() {
+			w := httptest.NewRecorder()
+			f.app.ServeHTTP(w, req)
+			results <- w.Code
+		}()
+	}
+	a, b := <-results, <-results
+	if !(a == 200 && b == 409 || a == 409 && b == 200) {
+		t.Fatalf("parallel edits returned %d and %d", a, b)
+	}
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	var status pageReviewStatus
+	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "submit", User: reviewer.id, DraftID: draft.DraftID, Revision: draft.Revision,
+	}, &status)
+	if _, err := f.app.db.Exec("UPDATE pages SET revision=revision+1,title=? WHERE id=?", "外部更新", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	var comparison struct{ Before, After Page }
+	f.request(reviewer.client, "GET", review+"/compare", 200, nil, &comparison)
+	if comparison.Before.Title != p.Title || comparison.Before.Revision != p.Revision || comparison.After.Title != draft.Title {
+		t.Fatalf("comparison failed to use the pinned base: %+v", comparison)
+	}
+	f.request(reviewer.client, "POST", review+"/actions", 409, pageReviewAction{
+		Action: "publish", DraftID: status.Draft.ID, Revision: status.Draft.Revision,
+	}, nil)
+	var official Page
+	f.request(f.admin, "GET", p.api(), 200, nil, &official)
+	if official.Title != "外部更新" {
+		t.Fatalf("approval replaced the changed base: %+v", official)
+	}
+}
+
+func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	author := addPermissionAccount(f, "transfer-author", space.ID)
+	collaborator := addPermissionAccount(f, "transfer-collaborator", space.ID)
+	recipient := addPermissionAccount(f, "transfer-recipient", space.ID)
+	reviewer := addPermissionAccount(f, "transfer-reviewer", space.ID)
+	p := f.page(space.ID, 0, "待转交")
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	var state pageReviewStatus
+	f.request(author.client, "POST", review+"/draft", 201, nil, &state)
+	for _, account := range []permissionAccount{collaborator, recipient} {
+		f.request(author.client, "POST", review+"/actions", 200, pageReviewAction{
+			Action: "invite", User: account.id, DraftID: state.Draft.ID, Revision: state.Draft.Revision,
+		}, nil)
+	}
+	var draft reviewDraftPage
+	f.request(author.client, "GET", review+"/draft", 200, nil, &draft)
+	f.request(author.client, "PUT", review+"/draft", 200, map[string]any{
+		"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch,
+		"title": "保留草稿", "html": "<p>保留草稿</p>", "body": "保留草稿",
+	}, &draft)
+	f.request(author.client, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "submit", User: reviewer.id, DraftID: draft.DraftID, Revision: draft.Revision,
+		Note: "旧送审", Section: "第一节",
+	}, &state)
+	transfer := pageReviewAction{Action: "transfer", User: recipient.id, DraftID: state.Draft.ID, Revision: state.Draft.Revision}
+	f.request(f.admin, "POST", review+"/actions", 409, transfer, nil)
+	f.request(reviewer.client, "POST", review+"/actions", 403, transfer, nil)
+	setPermissionRows(f, p, "edit", pageGrant{User: author.id, Role: "view"})
+
+	var manager pageReviewStatus
+	f.request(f.admin, "GET", review, 200, nil, &manager)
+	f.request(f.admin, "GET", review+"/draft", 404, nil, nil)
+	if manager.Draft != nil || manager.Transfer == nil || manager.Transfer.DraftID != draft.DraftID ||
+		manager.Transfer.Revision != transfer.Revision || len(manager.Transfer.Candidates) != 4 {
+		t.Fatalf("manager did not get the restricted transfer controls: %+v", manager)
+	}
+	for _, candidate := range manager.Transfer.Candidates {
+		if candidate.ID == author.id {
+			t.Fatal("author without edit access remained eligible for transfer")
+		}
+	}
+	invalid := transfer
+	invalid.User = author.id
+	f.request(f.admin, "POST", review+"/actions", 400, invalid, nil)
+	invalid = transfer
+	invalid.Revision--
+	f.request(f.admin, "POST", review+"/actions", 409, invalid, nil)
+	f.request(f.admin, "POST", review+"/actions", 200, transfer, nil)
+	f.request(f.admin, "POST", review+"/actions", 409, transfer, nil)
+	f.request(reviewer.client, "GET", review+"/draft", 404, nil, nil)
+	f.request(reviewer.client, "POST", review+"/actions", 404, pageReviewAction{
+		Action: "publish", DraftID: transfer.DraftID, Revision: transfer.Revision,
+	}, nil)
+	f.request(collaborator.client, "GET", review+"/draft", 200, nil, nil)
+
+	var recovered pageReviewStatus
+	f.request(recipient.client, "GET", review, 200, nil, &recovered)
+	active := recovered.Draft
+	if active == nil || active.State != "draft" || active.Author.ID != recipient.id || !active.CanSubmit ||
+		active.Reviewer != nil || active.Note != "" || active.Section != "" || len(active.Participants) != 1 ||
+		active.Participants[0].ID != collaborator.id || len(active.Comments) != 2 {
+		t.Fatalf("transfer did not reset approval and preserve collaboration: %+v", active)
+	}
+	if event := active.Comments[1]; event.Kind != "transfer" || event.Recipient == nil || event.Recipient.ID != recipient.id {
+		t.Fatalf("transfer record lost the recipient: %+v", event)
+	}
+	var transferred reviewDraftPage
+	f.request(recipient.client, "GET", review+"/draft", 200, nil, &transferred)
+	if transferred.DraftID != draft.DraftID || transferred.HTML != draft.HTML || transferred.Epoch == draft.Epoch {
+		t.Fatalf("transfer replaced content or kept an old editor epoch: %+v", transferred)
+	}
+
+	setPermissionRows(f, p, "inherit")
+	f.request(author.client, "GET", review+"/draft", 404, nil, nil)
+	f.request(recipient.client, "POST", review+"/actions", 400, pageReviewAction{
+		Action: "submit", User: author.id, DraftID: active.ID, Revision: active.Revision,
+	}, nil)
+	f.request(recipient.client, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "submit", User: reviewer.id, DraftID: active.ID, Revision: active.Revision,
+	}, nil)
+}
+
+func TestPageReviewEnablingPreservesPendingOrdinaryWatchSnapshot(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "原版")
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: "第一版", HTML: "<p>第一版</p>", Body: "第一版"}, &p)
+	f.request(f.admin, "PUT", p.api()+"/watch", 200, map[string]bool{"watching": true}, nil)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{
+		Title: "待记录的版本", HTML: "<p>待记录的版本</p>", Body: "待记录的版本", Revision: p.Revision,
+	}, &p)
+	f.request(f.admin, "PUT", p.api()+"/review", 200, map[string]bool{"enabled": true}, nil)
+	f.request(f.admin, "POST", p.api()+"/review/draft", 201, nil, nil)
+	var from, to int64
+	err := f.app.db.QueryRow(`SELECT prior.revision,current.revision FROM page_watch_digests d
+		JOIN history prior ON prior.id=d.from_history_id JOIN history current ON current.id=d.to_history_id
+		WHERE d.page_id=? AND d.user_id=1`, p.ID).Scan(&from, &to)
+	if err != nil || from != p.Revision-1 || to != p.Revision {
+		t.Fatalf("enabling review lost the ordinary update: from=%d to=%d err=%v", from, to, err)
+	}
+}

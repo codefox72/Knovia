@@ -102,7 +102,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	db.SetMaxOpenConns(1)
 	source, err := schema.ReadFile("schema.sql")
 	if err == nil {
-		_, err = db.Exec(string(source))
+		_, err = db.Exec(string(source) + documentSearchSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
 	}
 	if err == nil {
 		err = upgradePagePermissions(db)
@@ -338,9 +338,13 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/pages/{id}/export", true, s.exportPage)
 	s.route("POST /api/import", true, s.importPages)
 	s.route("POST /api/pages/{id}/files", true, s.upload)
+	s.route("POST /api/pages/{id}/review/draft/files", true, s.uploadReviewDraftFile)
 	s.route("GET /files/{id}", false, s.download)
 	s.route("GET /api/public/{id}", false, s.publicPage)
-	s.route("GET /api/search", true, s.search)
+	s.route("GET /api/search", true, s.searchDocuments)
+	s.registerDocumentSearchRoutes()
+	s.registerPageWatchRoutes()
+	s.registerPageReviewRoutes()
 	s.route("GET /api/pages/{id}/backlinks", true, s.backlinks)
 	s.route("GET /api/favorites", true, s.favorites)
 	s.route("POST /api/pages/{id}/favorite", true, s.favorite)

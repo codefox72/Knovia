@@ -1,0 +1,36 @@
+.review-banner, .review-status {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--panel);
+}
+.review-banner { justify-content: space-between; margin-block-end: 14px; }
+.review-banner p, .review-status p { margin: 0; }
+.review-status p { flex-basis: 100%; white-space: pre-wrap; }
+dialog.review-dialog { width: min(calc(100vw - 28px), 1100px); max-width: calc(100vw - 28px); }
+.review-workflow { display: grid; gap: 14px; }
+.review-tabs { display: flex; flex-wrap: wrap; gap: 5px; border-bottom: 1px solid var(--rule); }
+.review-tabs button[aria-pressed=true] { color: var(--tone); background: var(--accent); }
+.review-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.review-preview > section, .review-editor { padding: 14px; border: 1px solid var(--rule); border-radius: 8px; }
+.review-preview h3 { margin: 0 0 12px; }
+.review-preview .prose, .review-editor .prose { min-height: 160px; overflow-wrap: anywhere; }
+.review-editor .editor-actions { display: flex; justify-content: flex-end; }
+.review-editor .editor-insert { position: static; width: 32px; height: 32px; font-size: 20px; }
+.review-editor > input { width: 100%; font-size: 22px; font-weight: 650; }
+.review-save-status { margin: 5px 0; font-size: 12px; color: var(--muted); }
+.review-feedback { border-top: 1px solid var(--rule); padding-top: 10px; }
+.review-feedback select { min-width: 0; max-width: 100%; }
+.review-feedback h3 { margin: 0 0 10px; }
+.review-feedback ul { list-style: none; padding: 0; margin: 0 0 14px; }
+.review-feedback li { padding: 6px 0; border-bottom: 1px solid var(--rule); }
+.review-feedback p { margin: 2px 0; }
+.review-feedback blockquote { margin: 5px 0; padding-inline-start: 10px; border-inline-start: 2px solid var(--rule); color: var(--muted); }
+.review-feedback blockquote button { text-align: start; color: inherit; background: transparent; padding: 2px 4px; }
+.review-preview .prose [tabindex="-1"]:focus { outline: 2px solid var(--tone); outline-offset: 3px; }
+.review-feedback-message { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 680px) { .review-preview { grid-template-columns: minmax(0, 1fr); } }

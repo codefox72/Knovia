@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
+import { createServer as createListener } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { chromium } from 'playwright'
+import { setTimeout as delay } from 'node:timers/promises'
+import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
+import { chooseOption } from './select-controls.js'
 
 test('document search shows paths and matches and opens the keyboard-selected result', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-search-vite-'))
@@ -106,5 +110,93 @@ test('document search shows paths and matches and opens the keyboard-selected re
   assert.equal(await term.inputValue(), '')
   await term.fill('退出前的搜索')
   await page.keyboard.press('Escape')
+  await search.waitFor({ state: 'hidden' })
+})
+
+test('page details save page and attachment aliases that can be searched and downloaded', { timeout: 60000 }, async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-search-aliases-'))
+  const binary = join(dir, 'knovia')
+  let child
+  let server
+  let browser
+  t.after(async () => {
+    await browser?.close()
+    await server?.close()
+    if (child && child.exitCode === null && child.signalCode === null) {
+      await new Promise(resolve => {
+        child.once('exit', resolve)
+        child.kill()
+      })
+    }
+    await rm(dir, { recursive: true, force: true })
+  })
+  execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
+  const listener = createListener()
+  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
+  const address = `127.0.0.1:${listener.address().port}`
+  await new Promise(resolve => listener.close(resolve))
+  const backend = `http://${address}`
+  child = spawn(binary, ['-listen', address, '-data', dir])
+  for (let tries = 0; tries < 50; tries++) {
+    if (await fetch(`${backend}/api/session`).then(response => response.ok).catch(() => false)) break
+    await delay(100)
+  }
+  server = await createServer({
+    configFile: false, cacheDir: join(dir, 'vite'), logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0, proxy: { '/api': { target: backend, ws: true }, '/files': backend } },
+  })
+  await server.listen()
+  browser = process.env.KNOVIA_BROWSER === 'webkit'
+    ? await webkit.launch()
+    : await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
+  const tab = await browser.newPage({ baseURL: `http://127.0.0.1:${server.httpServer.address().port}` })
+  tab.setDefaultTimeout(8000)
+  const request = tab.request
+  async function created(pending) {
+    const response = await pending
+    assert.equal(response.status(), 201, await response.text())
+    return response.json()
+  }
+  await created(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } }))
+  const parent = await created(request.post('/api/pages', { data: { space: 1, title: '运营' } }))
+  const current = await created(request.post('/api/pages', { data: { space: 1, parent: parent.id, title: '值班手册' } }))
+  const path = `/api/pages/${current.id}`
+  const file = await created(request.post(`${path}/files`, { multipart: {
+    file: { name: '轮班日历.txt', mimeType: 'text/plain', buffer: Buffer.from('calendar') },
+  } }))
+  await tab.goto(`/?page=${current.id}`)
+  await tab.getByRole('button', { name: '页面详情', exact: true }).click()
+  const details = tab.getByRole('dialog', { name: '页面详情', exact: true })
+  await details.getByRole('button', { name: '管理别名', exact: true }).click()
+  const aliases = tab.getByRole('dialog', { name: '搜索别名', exact: true })
+  const entry = aliases.getByRole('textbox', { name: '搜索别名', exact: true })
+  await entry.fill('交接 指南\n交接　指南')
+  await aliases.getByRole('button', { name: '保存别名', exact: true }).click()
+  await aliases.getByText('已保存', { exact: true }).waitFor()
+  assert.equal(await entry.inputValue(), '交接 指南')
+  const target = aliases.getByRole('combobox', { name: '别名对象', exact: true })
+  await chooseOption(target, file.id)
+  await entry.fill('夜班 计划')
+  await aliases.getByRole('button', { name: '保存别名', exact: true }).click()
+  await aliases.getByText('已保存', { exact: true }).waitFor()
+  await aliases.getByRole('button', { name: '关闭', exact: true }).click()
+  await details.getByRole('button', { name: '关闭', exact: true }).click()
+  await tab.keyboard.press('Control+k')
+  const search = tab.getByRole('dialog', { name: '搜索文档' })
+  const term = search.getByRole('searchbox', { name: '搜索词' })
+  await term.fill('"交接 指南"')
+  const pageHit = search.getByRole('button', { name: current.title, exact: true })
+  await pageHit.waitFor()
+  assert.deepEqual(await pageHit.locator('mark').allTextContents(), ['交接 指南'])
+  await term.fill('轮班 "夜班 计划"')
+  const attachmentHit = search.getByRole('button', { name: file.name, exact: true })
+  await attachmentHit.waitFor()
+  assert.match(await attachmentHit.innerText(), /运营 › 值班手册/)
+  assert.match(await attachmentHit.innerText(), /附件别名 · 夜班 计划/)
+  assert.deepEqual(await attachmentHit.locator('mark').allTextContents(), ['轮班', '夜班 计划'])
+  const downloaded = tab.waitForEvent('download')
+  await term.press('ArrowDown')
+  await tab.keyboard.press('Enter')
+  assert.equal((await downloaded).suggestedFilename(), file.name)
   await search.waitFor({ state: 'hidden' })
 })

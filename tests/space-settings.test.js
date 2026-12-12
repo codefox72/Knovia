@@ -41,6 +41,71 @@ async function openWorkspace(t) {
   return { workspace, manager, baseURL }
 }
 
+test('the home page remembers each account’s last accessible space', { timeout: 60000 }, async t => {
+  const { workspace, manager, baseURL } = await openWorkspace(t)
+  const password = 'initial-password'
+  const request = workspace.request
+  async function successful(pending, status) {
+    const response = await pending
+    assert.equal(response.status(), status, await response.text())
+    return response.json()
+  }
+  await successful(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } }), 201)
+  const createSpace = name => successful(request.post('/api/spaces', { data: { name, defaultRole: 'view' } }), 201)
+  const first = await createSpace('01 默认空间')
+  const recent = await createSpace('02 上次空间')
+  const opened = await successful(request.post('/api/pages', {
+    data: { space: recent.id, title: '直达页面' },
+  }), 201)
+  const inviter = await memberInviter(t, request, baseURL)
+  const membership = (space, user, remove = false) => successful(request.post('/api/admin', {
+    data: { action: 'spaceMember', space: space.id, user, remove },
+  }), 200)
+  async function addMember(name, email) {
+    const { users } = await inviter.add({ name, email, password })
+    const { id } = users.find(user => user.email === email)
+    await membership(first, id)
+    await membership(recent, id)
+    return id
+  }
+  const member = await addMember('成员甲', 'first@example.test')
+  await addMember('成员乙', 'second@example.test')
+  const login = email => successful(manager.request.post('/api/login', { data: { email, password } }), 200)
+  const logout = () => successful(manager.request.post('/api/logout'), 200)
+  const heading = space => manager.getByRole('heading', { name: space.name, exact: true })
+  const home = async space => {
+    await manager.goto('/')
+    await heading(space).waitFor()
+  }
+
+  await login('first@example.test')
+  await home(first)
+  await chooseOption(manager.getByRole('combobox', { name: '选择空间' }), recent.id)
+  await heading(recent).waitFor()
+  await home(recent)
+
+  await manager.goto(`/?space=${first.id}`)
+  await heading(first).waitFor()
+  await manager.goto(`/?page=${opened.id}`)
+  await manager.getByRole('textbox', { name: '页面标题' }).waitFor()
+  assert.equal(await manager.getByRole('textbox', { name: '页面标题' }).inputValue(), opened.title)
+  await logout()
+  await login('second@example.test')
+  await home(first)
+  await logout()
+  await login('first@example.test')
+  await home(recent)
+
+  const list = await successful(manager.request.get('/api/spaces'), 200)
+  await membership(recent, member, true)
+  await manager.route('**/api/spaces', route => route.fulfill({ json: list }), { times: 1 })
+  await home(first)
+  await home(first)
+  await membership(first, member, true)
+  await manager.goto('/')
+  await manager.getByText('暂无可访问的空间。').waitFor()
+})
+
 test('a workspace admin delegates one space and its manager edits the space default', { timeout: 60000 }, async t => {
   const { workspace, manager, baseURL } = await openWorkspace(t)
   const request = workspace.request

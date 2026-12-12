@@ -63,6 +63,8 @@
 .sidebar { padding: 18px 14px 12px; }
 .sidebar-top { gap: 18px; }
 .sidebar-brand { padding-inline: 3px; }
+.sidebar-brand .brand-name { display: grid; gap: 2px; line-height: 1; }
+.brand-version { color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .sidebar-primary { display: grid; gap: 2px; }
 .sidebar-item {
   display: flex;

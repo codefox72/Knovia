@@ -47,6 +47,7 @@ type Server struct {
 	stopHistory    context.CancelFunc
 	basePath       string
 	secureCookie   bool
+	version        string
 }
 
 type User struct {
@@ -66,6 +67,7 @@ func (p problem) Error() string { return p.message }
 type Options struct {
 	BasePath     string
 	SecureCookie bool
+	Version      string
 }
 
 var pathPrefix = regexp.MustCompile(`^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$`)
@@ -138,7 +140,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, err
 	}
-	s := &Server{dataLock: lock, documents: documents, closed: make(chan struct{}), db: db, mux: http.NewServeMux(), clean: p, uploads: uploads, basePath: basePath, secureCookie: options.SecureCookie}
+	s := &Server{dataLock: lock, documents: documents, closed: make(chan struct{}), db: db, mux: http.NewServeMux(), clean: p, uploads: uploads, basePath: basePath, secureCookie: options.SecureCookie, version: options.Version}
 	if err = s.migrateDocuments(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
@@ -401,7 +403,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	write(w, http.StatusOK, map[string]any{
-		"ready": exists, "user": u, "signupEnabled": exists && signupEnabled,
+		"ready": exists, "user": u, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"canCreateSpace": u.ID != 0 && (u.Admin || membersCanCreateSpaces),
 	})
 	return nil

@@ -23,15 +23,16 @@ import './workspace.css'
 
 const app = $('#app')
 migrateBrowserStorage(localStorage)
-const state = { user: null, canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
+const state = { user: null, version: '', canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
 const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
 let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
-const brand = () => e('div', { class: 'brand' },
+const brand = version => e('div', { class: 'brand' },
   e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
-  e('strong', {}, 'Knovia'))
+  e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
+    version ? e('small', { class: 'brand-version' }, `版本 ${version}`) : null))
 const time = unix => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
 const pageAPI = (page, operation = '') => `/api/pages/${page.id}${operation}`
@@ -69,6 +70,7 @@ async function boot() {
     return
   }
   state.user = session.user
+  state.version = session.version
   state.canCreateSpace = session.canCreateSpace ?? true
   const [savedPreferences, details] = await Promise.all([
     api('/api/account/preferences').catch(() => null),
@@ -416,7 +418,7 @@ function renderWorkspace() {
   spacePicker.value = String(state.space)
   spacePicker.addEventListener('change', () => run(() => visit(0, Number(spacePicker.value))))
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
-  const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand())
+  const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand(state.version))
   const overview = space ? button([icon('home'), '空间概览'], () => visit(0, space.id), {
     class: 'sidebar-item has-icon', 'aria-current': !state.page && !state.trash ? 'page' : null,
   }) : null

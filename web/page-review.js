@@ -1,6 +1,7 @@
-import { api, button, dialog, element as e, field, form, htmlView, input, notice } from './dom.js'
+import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice } from './dom.js'
 import { editorToolbar, mountEditor } from './editor.js'
 import { renderReviewDiff } from './history.js'
+import { icon } from './icons.js'
 import { select } from './select.js'
 import './page-review.css'
 
@@ -124,8 +125,27 @@ export async function showPageReview(page, user, { create = false, afterChange, 
   const surface = e('div', { class: 'review-workflow' }, e('p', {}, '正在加载草稿…'))
   const modal = dialog('页面审阅', surface)
   modal.classList.add('review-dialog')
+  const header = modal.querySelector('header')
+  const back = button([icon('back'), e('span', {}, '返回正式页')], () => modal.close(), {
+    class: 'review-back', 'aria-label': '返回正式页', title: '返回正式页',
+  })
+  const documentName = e('span', { class: 'review-document-name', title: page.title }, page.title)
+  const headerTitle = e('div', { class: 'review-document-heading' }, header.querySelector('h2'), documentName)
+  const stateLabel = e('strong', { class: 'review-state-label' })
+  const saveStatus = e('span', { class: 'review-save-status', role: 'status' })
+  const controls = e('div', { class: 'actions review-controls' })
+  header.replaceChildren(back, headerTitle, stateLabel, saveStatus, controls)
+  back.focus({ preventScroll: true })
+  const narrow = matchMedia('(max-width: 760px)')
+  let recordsOpen = Boolean(state.draft?.canReview && !narrow.matches)
   let controller, version, pending, busy = false
   let tab = state.draft?.canEdit ? 'draft' : 'diff'
+  modal.addEventListener('cancel', event => {
+    if (recordsOpen && narrow.matches && surface.querySelector('.review-side:not([hidden])')) {
+      event.preventDefault()
+      surface.querySelector('.review-record-toggle').click()
+    }
+  })
   modal.addEventListener('close', () => {
     const editing = controller
     if (editing?.sourceState()?.pending) {
@@ -180,6 +200,10 @@ export async function showPageReview(page, user, { create = false, afterChange, 
   async function render() {
     const token = Symbol()
     pending = token
+    const previousCanvas = surface.querySelector('.review-canvas')
+    const previousScroll = previousCanvas?.scrollTop ?? 0
+    const selection = controller?.editor.state.selection
+    const previousEpoch = version?.epoch
     controller?.close()
     controller = undefined
     const draft = state.draft
@@ -192,8 +216,12 @@ export async function showPageReview(page, user, { create = false, afterChange, 
       await render()
     }, { memberLabel: '新负责人' })) : null
     if (!draft) {
-      surface.replaceChildren(e('p', {}, transfer ? '原作者已无本页编辑权限，请选择一位有编辑权限的成员接手草稿。' : state.hasDraft ? '当前草稿开放给已加入协作的成员和指定审阅人。' : '当前没有待审阅的草稿。'),
-        transferAction ?? button('关闭', () => modal.close()))
+      stateLabel.hidden = true
+      saveStatus.hidden = true
+      controls.replaceChildren()
+      surface.replaceChildren(e('div', { class: 'review-empty' },
+        e('p', {}, transfer ? '原作者已无本页编辑权限，请选择一位有编辑权限的成员接手草稿。' : state.hasDraft ? '当前草稿开放给已加入协作的成员和指定审阅人。' : '当前没有待审阅的草稿。'),
+        transferAction))
       return
     }
     if (tab === 'draft' && !draft.canEdit) tab = 'diff'
@@ -206,23 +234,33 @@ export async function showPageReview(page, user, { create = false, afterChange, 
     const people = state.candidates ?? []
     const participants = new Set([draft.author.id, ...(draft.participants ?? []).map(person => person.id)])
     const nav = e('nav', { class: 'review-tabs', 'aria-label': '审阅视图' },
-      draft.canEdit ? button('编辑草稿', () => changeTab('draft'), { 'aria-pressed': String(isEditing) }) : null,
-      button('文字差异', () => changeTab('diff'), { 'aria-pressed': String(tab === 'diff') }),
-      button('页面预览', () => changeTab('preview'), { 'aria-pressed': String(tab === 'preview') }),
-      button('刷新状态', refresh))
-    const controls = e('div', { class: 'actions end-actions review-controls' }, transferAction,
+      draft.canEdit ? button('编辑草稿', () => selectView('draft'), { 'aria-pressed': String(isEditing) }) : null,
+      button('文字差异', () => selectView('diff'), { 'aria-pressed': String(tab === 'diff') }),
+      button('页面预览', () => selectView('preview'), { 'aria-pressed': String(tab === 'preview') }))
+    stateLabel.textContent = draft.state === 'pending' ? '待审阅' : '共享草稿'
+    stateLabel.hidden = false
+    saveStatus.hidden = !isEditing
+    saveStatus.textContent = isEditing ? '已保存' : ''
+    controls.replaceChildren(...[
+      transferAction,
       draft.canInvite ? button('邀请协作', () => personForm('邀请协作', people.filter(person => !participants.has(person.id)), details => perform('invite', details))) : null,
       draft.canWithdraw ? button('撤回送审', () => perform('withdraw')) : null,
       draft.canSubmit ? button('提交审阅', () => personForm('提交审阅', people.filter(person => !participants.has(person.id)), details => perform('submit', details), { note: true }), { class: 'primary' }) : null,
       draft.canReview ? button('退回修改', () => feedbackForm(details => perform('return', details))) : null,
-      draft.canReview ? button('批准并发布', () => perform('publish'), { class: 'primary' }) : null)
-    const status = e('div', { class: 'review-status', role: 'status' },
-      e('strong', {}, draft.state === 'pending' ? '待审阅' : '共享草稿'),
-      `基于正式版 V${draft.baseRevision} · 作者 ${draft.author.name}`,
-      draft.reviewer ? ` · 审阅人 ${draft.reviewer.name}` : null,
-      draft.participants?.length ? ` · 协作者 ${draft.participants.map(person => person.name).join('、')}` : null,
-      draft.note ? e('p', {}, draft.note) : null)
+      draft.canReview ? button('批准并发布', () => perform('publish'), { class: 'primary' }) : null,
+    ].filter(Boolean))
+    const meta = e('dl', { class: 'review-meta' })
+    for (const [label, value] of [
+      ['基于版本', `正式版 V${draft.baseRevision}`], ['作者', draft.author.name], ['审阅人', draft.reviewer?.name],
+      ['协作者', draft.participants?.map(person => person.name).join('、')], ['修改说明', draft.note],
+    ]) if (value) meta.append(e('dt', {}, label), e('dd', {}, value))
+    const toggle = button([icon('comment'), e('span', {}, '记录')], () => setRecords(!recordsOpen), {
+      class: 'review-record-toggle', 'aria-label': '审阅记录', 'aria-controls': 'draft-review-records',
+    })
+    const aside = e('aside', { id: 'draft-review-records', class: 'review-side', 'aria-label': '审阅详情', tabindex: -1 },
+      e('div', { class: 'review-side-head' }, e('h3', {}, '审阅详情'), iconButton('close', '收起审阅记录', () => setRecords(false))), meta)
     const feedback = reviewFeedback(draft, version, details => perform('comment', details), async index => {
+      if (narrow.matches) setRecords(false)
       await changeTab('preview')
       const target = surface.querySelector('.review-preview > section:last-child .prose')?.children[index]
       if (target) {
@@ -231,30 +269,56 @@ export async function showPageReview(page, user, { create = false, afterChange, 
         target.scrollIntoView({ block: 'center', behavior: 'smooth' })
       }
     })
-    let body
+    aside.append(feedback)
+    const tools = e('div', { class: 'review-tools' }, iconButton('refresh', '刷新状态', refresh), toggle)
+    const bar = e('div', { class: 'review-view-bar' }, nav, tools)
+    const canvas = e('div', { class: 'review-canvas', 'data-view': tab })
+    const layout = e('div', { class: 'review-layout' }, canvas, aside)
+    function showRecords() {
+      aside.hidden = !recordsOpen
+      layout.classList.toggle('with-records', recordsOpen)
+      toggle.setAttribute('aria-expanded', String(recordsOpen))
+    }
+    function setRecords(open) {
+      recordsOpen = open
+      showRecords()
+      if (open) aside.focus({ preventScroll: true })
+      else toggle.focus({ preventScroll: true })
+    }
+    async function selectView(next) {
+      if (recordsOpen && narrow.matches) setRecords(false)
+      await changeTab(next)
+      surface.querySelector('.review-tabs [aria-pressed="true"]')?.focus({ preventScroll: true })
+    }
+    showRecords()
+    surface.replaceChildren(bar, layout)
     if (isEditing) {
       const title = input('title', { value: version.title, 'aria-label': '草稿标题' })
       const editorHost = e('div', { class: 'review-editor-host', 'data-page': page.id })
-      const editorStatus = e('p', { class: 'review-save-status', role: 'status' }, '已保存')
-      body = e('section', { class: 'review-editor', 'aria-label': '草稿编辑器' }, title, editorStatus, editorHost)
-      surface.replaceChildren(status, nav, body, controls, feedback)
+      canvas.append(e('section', { class: 'review-editor', 'aria-label': '草稿编辑器' }, title, editorHost))
       controller = mountEditor({ host: editorHost, title, page: version, user,
         draft: { id: draft.id, path: `${draftPath}?draftId=${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}` },
-        status: text => { editorStatus.textContent = text },
+        status: text => { if (saveStatus.textContent !== text) saveStatus.textContent = text },
         onPage: remote => {
           if (!remote.writable && version.writable) queueMicrotask(() => refresh().catch(error => notice(error.message)))
           version = remote
         },
         onRestore: () => queueMicrotask(() => refresh().catch(error => notice(error.message))),
       })
-      editorHost.before(editorToolbar(controller, page.id))
+      const toolbar = editorToolbar(controller, page.id)
+      toolbar.querySelector('.editor-insert').replaceChildren(icon('plus'), e('span', {}, '插入'))
+      tools.prepend(toolbar)
+      if (selection && previousEpoch === version.epoch) {
+        controller.editor.commands.setTextSelection({ from: selection.from, to: selection.to })
+      }
     } else {
-      body = tab === 'preview' ? e('div', { class: 'review-preview' },
+      const body = tab === 'preview' ? e('div', { class: 'review-preview' },
         e('section', {}, e('h3', {}, `正式版 V${draft.baseRevision}`), renderContent(view.before.html)),
         e('section', {}, e('h3', {}, '草稿预览'), renderContent(view.after.html)))
-        : renderReviewDiff(view.before, view.after)
-      surface.replaceChildren(status, nav, body, controls, feedback)
+        : e('div', { class: 'review-diff' }, renderReviewDiff(view.before, view.after))
+      canvas.append(body)
     }
+    if (previousCanvas?.dataset.view === tab) canvas.scrollTop = previousScroll
   }
 
   try {

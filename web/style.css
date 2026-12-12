@@ -385,7 +385,7 @@ body:has(.side-panel[open]) > .toast { z-index: 11; }
 dialog .menu > a { color: var(--ink); text-decoration: none; }
 dialog .menu > a:hover, dialog .menu > button:hover, .action-popover button:hover { background: var(--wash); }
 
-dialog:not(.side-panel, .drawing-dialog, .history-dialog) {
+dialog:not(.side-panel, .drawing-dialog, .history-dialog, .review-dialog) {
   width: min(calc(100vw - 28px), 540px);
   max-height: calc(100dvh - 36px);
   border-radius: 12px;
@@ -401,7 +401,7 @@ dialog > header {
 }
 dialog > header h2 { font-size: 16px; font-weight: 700; }
 dialog > header > .icon-button { min-width: 29px; min-height: 29px; }
-dialog:not(.side-panel, .drawing-dialog, .history-dialog) > .dialog-content { padding: 16px 18px; }
+dialog:not(.side-panel, .drawing-dialog, .history-dialog, .review-dialog) > .dialog-content { padding: 16px 18px; }
 dialog .form { gap: 10px; }
 dialog .field span { color: var(--muted); font-size: 12px; }
 .end-actions { justify-content: flex-end; gap: 7px; }

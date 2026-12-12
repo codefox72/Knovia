@@ -108,19 +108,19 @@ func submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role review
 	if draft.State != "draft" {
 		return problem{409, "当前草稿已送审"}
 	}
-	reviewer, err := currentReviewEditor(tx, p.ID, in.User)
-	if errors.Is(err, sql.ErrNoRows) {
-		return problem{400, "请选择当前可以编辑此页面的审阅人"}
-	}
+	reviewer, err := configuredReviewer(tx, p.ID)
 	if err != nil {
 		return err
 	}
-	reviewerRole, err := pageReviewRole(tx, reviewer, draft)
+	issue, err := reviewSubmissionIssue(tx, draft, reviewer)
 	if err != nil {
 		return err
 	}
-	if reviewerRole.author || reviewerRole.contributor {
-		return problem{400, "请选择草稿发起人和实际编写人以外的成员审阅"}
+	if issue != "" {
+		return problem{409, issue}
+	}
+	if in.User != 0 && in.User != reviewer.ID {
+		return problem{409, "页面审阅人已变化，请重新打开提交审阅窗口确认"}
 	}
 	if _, err = tx.Exec(`UPDATE page_review_drafts SET state='pending',reviewer_id=?,note=?,section=?,
 		revision=revision+1,updated=unixepoch() WHERE id=?`, reviewer.ID, in.Note, in.Section, draft.ID); err != nil {

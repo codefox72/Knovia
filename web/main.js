@@ -959,6 +959,8 @@ function pageMenu(page, trigger, toggleDetails, editPermissions) {
     ]),
     menuGroup('页面管理', [
       editPermissions ? button('页面权限', editPermissions) : null,
+      editPermissions && page.reviewEnabled ? button('设置审阅人',
+        () => editReviewPolicy(page, () => visit(page.id, page.space), true)) : null,
       editPermissions ? button(page.reviewEnabled ? '关闭审阅发布' : '启用审阅发布',
         () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
       page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,

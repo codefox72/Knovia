@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
-import { chooseOption, selectOptions } from './select-controls.js'
+import { chooseOption } from './select-controls.js'
 import { memberInviter } from './smtp-inbox.js'
 
 test('a shared draft goes through return and approval while the formal link stays readable', { timeout: 90000 }, async t => {
@@ -70,7 +70,11 @@ test('a shared draft goes through return and approval while the formal link stay
   await admin.goto(address)
   await admin.getByRole('button', { name: '更多', exact: true }).click()
   await admin.getByRole('menuitem', { name: '启用审阅发布', exact: true }).click()
-  await admin.getByRole('dialog', { name: '启用审阅发布', exact: true }).getByRole('button', { name: '启用审阅发布', exact: true }).click()
+  const settings = admin.getByRole('dialog', { name: '启用审阅发布', exact: true })
+  await settings.getByRole('button', { name: '启用审阅发布', exact: true }).click()
+  await settings.getByRole('alert').filter({ hasText: '请选择成员' }).waitFor()
+  await chooseOption(settings.getByRole('combobox'), reviewer.id)
+  await settings.getByRole('button', { name: '启用审阅发布', exact: true }).click()
   await admin.getByRole('region', { name: '发布状态' }).waitFor()
 
   await author.page.goto(address)
@@ -160,9 +164,8 @@ test('a shared draft goes through return and approval while the formal link stay
   async function submit() {
     await authorDraft.getByRole('button', { name: '提交审阅', exact: true }).click()
     const form = author.page.getByRole('dialog', { name: '提交审阅', exact: true })
-    const options = await selectOptions(form.getByRole('combobox'))
-    assert.equal(await options.getByRole('option', { name: '小陈', exact: true }).count(), 0)
-    await options.getByRole('option', { name: '小王', exact: true }).click()
+    await form.getByText('小王', { exact: true }).waitFor()
+    assert.equal(await form.getByRole('combobox').count(), 0)
     await form.getByLabel('修改说明').fill('确认联调参数')
     await form.getByRole('button', { name: '提交审阅', exact: true }).click()
     await form.waitFor({ state: 'hidden' })
@@ -265,7 +268,7 @@ test('a shared draft goes through return and approval while the formal link stay
     restricted: true, defaultRole: 'view', grants: grants.map(person => ({ user: person.id, role: 'edit' })),
   } }))
   await grantEditors([])
-  await succeeded(request.put(`${limitedPath}/review`, { data: { enabled: true } }))
+  await succeeded(request.put(`${limitedPath}/review`, { data: { enabled: true, reviewer: 1 } }))
   await admin.goto(`/?page=${limited.id}`)
   await admin.getByRole('button', { name: '创建草稿', exact: true }).click()
   const solo = draft(admin)
@@ -278,13 +281,7 @@ test('a shared draft goes through return and approval while the formal link stay
   assert.equal((await succeeded(reader.page.request.get(`${limitedPath}/review`))).draft, undefined)
   await solo.getByRole('button', { name: '提交审阅', exact: true }).click()
   const reviewPicker = admin.getByRole('dialog', { name: '提交审阅', exact: true })
-  await reviewPicker.getByText(/暂无可选的审阅人/).waitFor()
-  assert.equal(await reviewPicker.getByRole('combobox').count(), 0)
-  await admin.route(`**${limitedPath}/review`, route => route.fulfill({
-    status: 503, json: { error: '成员名单暂时不可用' },
-  }), { times: 1 })
-  await reviewPicker.getByRole('button', { name: '刷新名单' }).click()
-  await reviewPicker.getByRole('alert').filter({ hasText: '成员名单暂时不可用' }).waitFor()
+  await reviewPicker.getByText(/指定审阅人是本稿发起人/).waitFor()
   assert.equal((await succeeded(request.get(`${limitedPath}/review`))).draft.state, 'draft')
   await grantEditors([collaborator])
   await collaborator.page.goto(`/?page=${limited.id}`)
@@ -296,8 +293,16 @@ test('a shared draft goes through return and approval while the formal link stay
   await disconnected
   await draft(collaborator.page).waitFor({ state: 'hidden' })
   assert.equal((await collaborator.page.request.get(`${limitedPath}/review/draft`)).status(), 404)
-  await reviewPicker.getByRole('button', { name: '刷新名单' }).click()
-  await chooseOption(reviewPicker.getByRole('combobox'), reviewer.id)
+  await admin.route(`**${limitedPath}/review/settings`, route => route.fulfill({
+    status: 503, json: { error: '成员名单暂时不可用' },
+  }), { times: 1 })
+  await reviewPicker.getByRole('button', { name: '设置审阅人' }).click()
+  const configure = admin.getByRole('dialog', { name: '设置审阅人' })
+  await configure.getByRole('alert').filter({ hasText: '成员名单暂时不可用' }).waitFor()
+  await configure.getByRole('button', { name: '重试' }).click()
+  await chooseOption(configure.getByRole('combobox'), reviewer.id)
+  await configure.getByRole('button', { name: '设置审阅人' }).click()
+  await reviewPicker.getByText('小王', { exact: true }).waitFor()
   await reviewPicker.getByRole('button', { name: '提交审阅', exact: true }).click()
   await solo.getByText('待审阅', { exact: true }).waitFor()
 })

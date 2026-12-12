@@ -12,6 +12,10 @@ const pageReviewSchema = `
 CREATE TABLE IF NOT EXISTS page_review_settings (
 	page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE
 );
+CREATE TABLE IF NOT EXISTS page_review_reviewers (
+	page_id INTEGER PRIMARY KEY REFERENCES page_review_settings(page_id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS page_review_drafts (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -83,6 +87,7 @@ CREATE INDEX IF NOT EXISTS page_review_alert_user ON page_review_alerts(user_id,
 
 func (s *Server) registerPageReviewRoutes() {
 	s.route("GET /api/pages/{id}/review", true, s.getPageReview)
+	s.route("GET /api/pages/{id}/review/settings", true, s.getPageReviewSettings)
 	s.route("PUT /api/pages/{id}/review", true, s.setPageReview)
 	s.route("POST /api/pages/{id}/review/draft", true, s.createPageReviewDraft)
 	s.route("GET /api/pages/{id}/review/draft", true, s.getPageReviewDraft)
@@ -222,7 +227,8 @@ type pageReviewStatus struct {
 	CanManage     bool               `json:"canManage"`
 	CanCreate     bool               `json:"canCreate"`
 	HasDraft      bool               `json:"hasDraft"`
-	Candidates    []reviewPerson     `json:"candidates"`
+	Reviewer      *reviewPerson      `json:"reviewer,omitempty"`
+	SubmitIssue   string             `json:"submitIssue,omitempty"`
 	Draft         *reviewDraftStatus `json:"draft,omitempty"`
 	LastPublished *reviewDraftStatus `json:"lastPublished,omitempty"`
 	Transfer      *reviewTransfer    `json:"transfer,omitempty"`
@@ -304,11 +310,11 @@ func describeReviewDraft(q reader, draft reviewDraft, role reviewRole) (*reviewD
 	return status, err
 }
 
-func pageReviewCandidates(q reader, page Page, u User) ([]reviewPerson, error) {
+func pageReviewCandidates(q reader, page Page) ([]reviewPerson, error) {
 	rows, err := q.Query(`SELECT u.id,u.name,u.admin FROM users u
-		WHERE u.id<>? AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
+		WHERE NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
 		AND (u.admin OR EXISTS(SELECT 1 FROM space_memberships WHERE space_id=? AND user_id=u.id))
-		ORDER BY u.name,u.id`, u.ID, page.Space)
+		ORDER BY u.name,u.id`, page.Space)
 	if err != nil {
 		return nil, err
 	}
@@ -335,13 +341,47 @@ func pageReviewCandidates(q reader, page Page, u User) ([]reviewPerson, error) {
 	return candidates, nil
 }
 
+func configuredReviewer(q reader, pageID int64) (*reviewPerson, error) {
+	var reviewer reviewPerson
+	err := q.QueryRow(`SELECT u.id,u.name FROM page_review_reviewers r JOIN users u ON u.id=r.user_id
+		WHERE r.page_id=?`, pageID).Scan(&reviewer.ID, &reviewer.Name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	return &reviewer, err
+}
+
+func reviewSubmissionIssue(q reader, draft reviewDraft, reviewer *reviewPerson) (string, error) {
+	if reviewer == nil {
+		return "本页尚未指定审阅人，请联系工作区或本空间管理员设置。", nil
+	}
+	user, err := currentReviewEditor(q, draft.PageID, reviewer.ID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "指定审阅人已无法编辑本页，请联系管理员更换审阅人。", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	role, err := pageReviewRole(q, user, draft)
+	if err != nil {
+		return "", err
+	}
+	if role.author || role.contributor {
+		return "指定审阅人是本稿发起人或参与过编写，请联系管理员更换审阅人。", nil
+	}
+	return "", nil
+}
+
 func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 	enabled, err := pageReviewEnabled(q, page.ID)
-	status := pageReviewStatus{Enabled: enabled, CanManage: page.ManagePermissions, Candidates: []reviewPerson{}}
+	status := pageReviewStatus{Enabled: enabled, CanManage: page.ManagePermissions}
 	if err != nil || !page.Writable {
 		return status, err
 	}
 	if enabled {
+		if status.Reviewer, err = configuredReviewer(q, page.ID); err != nil {
+			return status, err
+		}
 		draft, err := activePageReviewDraft(q, page.ID)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -357,6 +397,11 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 			if status.Draft, err = describeReviewDraft(q, draft, role); err != nil {
 				return status, err
 			}
+			if status.Draft.CanSubmit {
+				if status.SubmitIssue, err = reviewSubmissionIssue(q, draft, status.Reviewer); err != nil {
+					return status, err
+				}
+			}
 			if status.CanManage {
 				_, err = currentReviewEditor(q, page.ID, draft.AuthorID)
 				if errors.Is(err, sql.ErrNoRows) {
@@ -366,13 +411,10 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 				}
 			}
 		}
-		if (status.Draft != nil && status.Draft.CanSubmit) || status.Transfer != nil {
-			if status.Candidates, err = pageReviewCandidates(q, page, u); err != nil {
+		if status.Transfer != nil {
+			if status.Transfer.Candidates, err = pageReviewCandidates(q, page); err != nil {
 				return status, err
 			}
-		}
-		if status.Transfer != nil {
-			status.Transfer.Candidates = append([]reviewPerson{{ID: u.ID, Name: u.Name}}, status.Candidates...)
 		}
 	}
 	latest, err := scanReviewDraft(q.QueryRow(`SELECT `+reviewDraftFields+` FROM page_review_drafts d
@@ -427,9 +469,35 @@ func (s *Server) getPageReview(w http.ResponseWriter, r *http.Request, u User) e
 	return writePageReviewStatus(w, tx, page, user, 200)
 }
 
+func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	page, _, err := s.reviewPage(tx, r, u, false)
+	if err != nil {
+		return err
+	}
+	if !page.ManagePermissions {
+		return problem{403, "只有工作区或本空间管理员可以设置审阅人"}
+	}
+	reviewer, err := configuredReviewer(tx, page.ID)
+	if err != nil {
+		return err
+	}
+	candidates, err := pageReviewCandidates(tx, page)
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"reviewer": reviewer, "candidates": candidates})
+	return nil
+}
+
 func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		Enabled *bool `json:"enabled"`
+		Enabled  *bool `json:"enabled"`
+		Reviewer int64 `json:"reviewer"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
@@ -454,12 +522,24 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 		return problem{403, "只有工作区或空间管理员可以设置正式审阅"}
 	}
 	if *in.Enabled {
+		if in.Reviewer <= 0 {
+			return problem{400, "请选择一位页面审阅人"}
+		}
+		if _, err = currentReviewEditor(tx, page.ID, in.Reviewer); errors.Is(err, sql.ErrNoRows) {
+			return problem{400, "请选择有本页编辑权限的有效成员作为审阅人"}
+		} else if err != nil {
+			return err
+		}
 		if !page.ReviewEnabled {
 			if err := s.captureOrdinaryReviewBase(tx, page, user.ID); err != nil {
 				return err
 			}
 		}
-		_, err = tx.Exec("INSERT OR IGNORE INTO page_review_settings VALUES(?)", page.ID)
+		if _, err = tx.Exec("INSERT OR IGNORE INTO page_review_settings(page_id) VALUES(?)", page.ID); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO page_review_reviewers(page_id,user_id) VALUES(?,?)
+			ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id`, page.ID, in.Reviewer)
 	} else {
 		_, err = activePageReviewDraft(tx, page.ID)
 		if err == nil {

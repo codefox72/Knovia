@@ -221,7 +221,7 @@ func TestPageWatchRecordsReviewPublicationOnly(t *testing.T) {
 	p := f.page(1, 0, "正式文档关注")
 	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: "<p>原正式版本</p>"}, &p)
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer}, nil)
 	f.request(f.member, "PUT", p.api()+"/watch", 200, pageWatchStatus{Watching: true}, nil)
 	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
 	var draft reviewDraftPage

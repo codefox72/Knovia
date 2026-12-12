@@ -450,7 +450,7 @@ func (m *docmostImporter) activity(t map[string][]docmostRow) error {
 // Move Docmost membership defaults to root page grants. At restricted pages,
 // snapshot the source's effective access: Docmost requires both membership and
 // access on every restricted ancestor, whereas the destination uses the nearest
-// matching grant.
+// matching grant. Imported grants start on that same legacy policy.
 func (m *docmostImporter) importPermissions(t map[string][]docmostRow, parents, spaces map[string]string, deletedSpaces map[string]bool) error {
 	type grants struct{ users, groups map[string]int }
 	newGrants := func() grants { return grants{map[string]int{}, map[string]int{}} }
@@ -568,8 +568,13 @@ func (m *docmostImporter) importPermissions(t map[string][]docmostRow, parents, 
 	for source, id := range m.pages {
 		space := spaces[source]
 		membership := bySpace[space]
-		if direct, restricted := byPage[source]; restricted {
-			m.exec("INSERT INTO page_restrictions VALUES(?)", id)
+		direct, restricted := byPage[source]
+		if !restricted && (parents[source] != "" || len(membership.users)+len(membership.groups) == 0) {
+			continue
+		}
+		m.exec("INSERT OR IGNORE INTO space_permission_legacy(space_id) VALUES(?)", m.spaces[space])
+		m.exec("INSERT INTO page_restrictions VALUES(?)", id)
+		if restricted {
 			m.report.RestrictedPages++
 			for user, destination := range m.users {
 				role := effective(direct, user)
@@ -586,10 +591,6 @@ func (m *docmostImporter) importPermissions(t map[string][]docmostRow, parents, 
 			}
 			continue
 		}
-		if parents[source] != "" || len(membership.users)+len(membership.groups) == 0 {
-			continue
-		}
-		m.exec("INSERT INTO page_restrictions VALUES(?)", id)
 		for user, role := range membership.users {
 			m.exec("INSERT INTO page_user_grants VALUES(?,?,?)", id, m.users[user], roles[role])
 			m.report.PageGrants++

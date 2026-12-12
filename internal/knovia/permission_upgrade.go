@@ -77,5 +77,20 @@ func upgradePagePermissions(db *sql.DB) error {
 			return err
 		}
 	}
+	// Creating the table and recording preexisting spaces is a single upgrade.
+	// A subsequent startup must preserve spaces that an administrator switched.
+	var modelsInitialized bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='space_permission_legacy')").Scan(&modelsInitialized); err != nil {
+		return err
+	}
+	if !modelsInitialized {
+		if _, err := tx.Exec(`CREATE TABLE space_permission_legacy (
+		 space_id INTEGER PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE
+		);
+		INSERT INTO space_permission_legacy(space_id)
+		 SELECT DISTINCT p.space_id FROM pages p JOIN page_restrictions r ON r.page_id=p.id;`); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }

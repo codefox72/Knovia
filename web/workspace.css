@@ -185,6 +185,14 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
 
 .topbar { padding-inline: clamp(12px, 2.4vw, 36px); background: var(--paper); }
 .breadcrumbs .workspace-nav-controls { min-height: 0; padding: 0; }
+.breadcrumb-current {
+  max-width: min(38vw, 28ch);
+  color: var(--muted);
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .page-actions { gap: 5px; font-size: 13px; }
 .save-status { white-space: nowrap; }
 .save-status::before {
@@ -259,6 +267,29 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
   .topbar .page-actions { gap: 2px; }
   .topbar .page-actions button { padding-inline: 5px; }
   .page-actions :is(.has-icon, .source-toggle) .ui-icon { display: none; }
+}
+
+.permission-table-inherited { min-width: 540px; }
+.permission-table-inherited thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
+.permission-table-inherited th { position: static; }
+.permission-table-inherited td:first-child { min-width: 146px; }
+.permission-table-inherited .permission-default-row td { border-bottom-color: var(--rule); }
+.permission-table-inherited .permission-source { max-width: 14ch; color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.permission-editor-actions { flex-wrap: wrap; }
+.permission-editor-actions .permission-assess { margin-inline-end: auto; }
+.permission-impact-dialog { width: min(94vw, 560px); }
+.permission-impact-details { margin-block: 10px 16px; }
+.permission-impact-details summary { color: var(--muted); cursor: pointer; }
+.permission-impact-details ul { max-height: 32dvh; padding-inline-start: 24px; overflow: auto; }
+.permission-impact-details li + li { margin-block-start: 6px; }
+.permission-inspection { display: grid; gap: 5px; font-size: 14px; }
+.permission-inspection :is(span, ul) { color: var(--muted); }
+.permission-inspection ul { margin: 0; padding-inline-start: 24px; }
+
+@media (max-width: 560px) {
+  .permission-table-inherited { min-width: 360px; }
+  .permission-table-inherited tr > :nth-child(2) { display: none; }
+  .permission-table-inherited td:first-child { min-width: 100px; }
 }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes workspace-appear {

@@ -70,10 +70,11 @@ func (s *Server) loadPage(p *Page) error {
 	return nil
 }
 
-func (s *Server) writePage(w http.ResponseWriter, status int, p Page) error {
+func (s *Server) writePage(w http.ResponseWriter, status int, q reader, u User, p Page) error {
 	if err := s.loadPage(&p); err != nil {
 		return err
 	}
+	projectPageParent(q, u, &p)
 	write(w, status, p)
 	return nil
 }
@@ -324,7 +325,17 @@ func (s *Server) getPage(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	return s.writePage(w, 200, p)
+	return s.writePage(w, 200, s.db, u, p)
+}
+
+func projectPageParent(q reader, u User, p *Page) {
+	if p.Parent == 0 {
+		return
+	}
+	if view, _ := pageRights(q, u, p.Parent, p.Space); !view {
+		p.Parent = 0
+		p.OriginalPath = ""
+	}
 }
 func (s *Server) public(key string) (Page, error) {
 	p, err := scanPage(s.db.QueryRow("SELECT "+pageFields+" FROM pages WHERE id=(SELECT page_id FROM shares WHERE token=?)", key))
@@ -375,6 +386,7 @@ type pageChange struct {
 	Descendants   *bool
 	Indexable     *bool
 	Deleted       *bool
+	Preview       string
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
@@ -391,40 +403,30 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	space, parent := p.Space, p.Parent
-	if change.Space != nil && *change.Space != space {
-		space = *change.Space
-		parent = 0
+	space, parent, err := s.pageMoveDestination(tx, u, p, change)
+	if err != nil {
+		return err
 	}
-	if change.Parent != nil {
-		parent = *change.Parent
+	restrictedDestination, err := restrictedMoveDestination(tx, p, space, parent)
+	if err != nil {
+		return err
 	}
-	if (space != p.Space || parent != p.Parent) && !can(tx, u, space, true) {
-		return sql.ErrNoRows
-	}
-	if parent != 0 {
-		var cycle bool
-		if err = tx.QueryRow(subtree+"SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)", p.ID, parent).Scan(&cycle); err != nil {
-			return err
-		}
-		target, err := s.access(tx, u, parent, true)
-		if err != nil {
-			return err
-		}
-		if cycle || target.Space != space || target.Deleted && (change.Deleted == nil || !*change.Deleted) {
-			return problem{400, "无效的上级页面"}
-		}
-	}
-	if p.Restricted && change.Public != nil && *change.Public {
+	if (p.Restricted || restrictedDestination) && change.Public != nil && *change.Public {
 		return problem{409, "受限页面不能公开分享"}
 	}
-	if parent != p.Parent || space != p.Space {
-		restricted, err := subtreeRestricted(tx, p.ID)
+	if change.Preview != "" {
+		if err := validateMovePreviewChange(change); err != nil {
+			return err
+		}
+		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+			return err
+		}
+		impact, err := movePermissionImpact(tx, u, p, space, parent)
 		if err != nil {
 			return err
 		}
-		if p.Restricted || restricted {
-			return problem{409, "受限页面或包含受限页面的目录不能移动"}
+		if err := confirmPermissionImpact(change.Preview, impact); err != nil {
+			return err
 		}
 	}
 	if change.Deleted != nil {
@@ -435,10 +437,8 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	if space != p.Space {
-		if _, err = tx.Exec(subtree+"UPDATE pages SET space_id=?,public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", p.ID, space); err != nil {
-			return err
-		}
+	if err := applyMovedPageSharing(tx, p, space, restrictedDestination); err != nil {
+		return err
 	}
 	if change.Deleted != nil {
 		if _, err = tx.Exec(subtree+`INSERT INTO page_updates(page_id,user_id)
@@ -485,6 +485,53 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		s.collab.publish(p.ID, revisionNotice{Revision: p.Revision + 1, Epoch: p.Epoch})
 	}
 	return s.getPage(w, r, u)
+}
+
+func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChange) (int64, int64, error) {
+	space, parent := p.Space, p.Parent
+	if change.Space != nil && *change.Space != space {
+		space = *change.Space
+		parent = 0
+	}
+	if change.Parent != nil {
+		parent = *change.Parent
+	}
+	moving := space != p.Space || parent != p.Parent
+	reordering := change.Sort != nil || change.Before != 0 || change.After != 0
+	if moving && !can(tx, u, space, true) {
+		return 0, 0, sql.ErrNoRows
+	}
+	if parent != 0 && (moving || reordering) {
+		var cycle bool
+		if err := tx.QueryRow(subtree+"SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)", p.ID, parent).Scan(&cycle); err != nil {
+			return 0, 0, err
+		}
+		target, err := s.access(tx, u, parent, true)
+		if err != nil {
+			return 0, 0, err
+		}
+		if cycle || target.Space != space || target.Deleted && (change.Deleted == nil || !*change.Deleted) {
+			return 0, 0, problem{400, "无效的上级页面"}
+		}
+	} else if parent != 0 && change.Deleted != nil && !*change.Deleted {
+		var valid bool
+		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pages WHERE id=? AND space_id=? AND deleted=0)", parent, space).Scan(&valid); err != nil {
+			return 0, 0, err
+		}
+		if !valid {
+			return 0, 0, problem{400, "无效的上级页面"}
+		}
+	}
+	if moving {
+		restricted, err := subtreeRestricted(tx, p.ID)
+		if err != nil {
+			return 0, 0, err
+		}
+		if p.Restricted || restricted {
+			return 0, 0, problem{409, "受限页面或包含受限页面的目录不能移动"}
+		}
+	}
+	return space, parent, nil
 }
 
 func orderSiblings(tx *sql.Tx, moving, space, parent, before, after int64) error {
@@ -563,7 +610,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
-		return s.writePage(w, 409, p)
+		return s.writePage(w, 409, s.db, u, p)
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = "未命名页面"
@@ -574,6 +621,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	contentChanged := p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
+		projectPageParent(s.db, u, &p)
 		write(w, 200, p)
 		return nil
 	}
@@ -591,7 +639,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
-		return s.writePage(w, 409, p)
+		return s.writePage(w, 409, tx, u, p)
 	}
 	if in.Source {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
@@ -641,6 +689,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}
 	s.collab.publish(p.ID, notice)
+	projectPageParent(s.db, u, &p)
 	write(w, 200, p)
 	return nil
 }
@@ -755,6 +804,7 @@ func (s *Server) search(w http.ResponseWriter, r *http.Request, u User) error {
 			continue
 		}
 		if allowed, _ := pageRights(s.db, u, p.ID, p.Space); allowed {
+			projectPageParent(s.db, u, &p)
 			result = append(result, p)
 			if len(result) == 100 {
 				break
@@ -775,6 +825,7 @@ func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error
 	result := []Page{}
 	for _, p := range pages {
 		if allowed, _ := pageRights(s.db, u, p.ID, p.Space); allowed {
+			projectPageParent(s.db, u, &p)
 			result = append(result, p)
 		}
 	}

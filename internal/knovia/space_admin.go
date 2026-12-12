@@ -11,8 +11,9 @@ const spacesWithAdministrator = `SELECT s.id,s.name,s.open=1 AS open,` + spaceRo
 
 type spaceSettingsChange struct {
 	Action, Name, DefaultRole string
+	Preview                   string
 	Space, User               int64
-	Open, Remove              bool
+	Open, Remove, NameOnly    bool
 }
 
 func requireSpaceManagement(q reader, user User, space int64) error {
@@ -52,7 +53,7 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 		if change.Space != 0 && change.Space != space {
 			return sql.ErrNoRows
 		}
-		if err = applySpaceSettings(tx, space, change); err != nil {
+		if err = applySpaceSettingsWithPreview(tx, u, space, change); err != nil {
 			return err
 		}
 	}
@@ -91,7 +92,7 @@ func (s *Server) changeWorkspaceSpace(r *http.Request, u User, space int64, chan
 	if change.Action == "spaceAdmin" {
 		err = assignSpaceAdministrator(tx, space, change.User)
 	} else {
-		err = applySpaceSettings(tx, space, change)
+		err = applySpaceSettingsWithPreview(tx, u, space, change)
 	}
 	if err != nil {
 		return err
@@ -121,6 +122,19 @@ func assignSpaceAdministrator(tx *sql.Tx, space, user int64) error {
 	return err
 }
 
+func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change spaceSettingsChange) error {
+	if change.Action == "space" && !change.NameOnly && change.Preview != "" {
+		impact, err := spaceDefaultImpact(tx, actor, space, change.DefaultRole, change.Open)
+		if err != nil {
+			return err
+		}
+		if err := confirmPermissionImpact(change.Preview, impact); err != nil {
+			return err
+		}
+	}
+	return applySpaceSettings(tx, space, change)
+}
+
 func applySpaceSettings(tx *sql.Tx, space int64, change spaceSettingsChange) error {
 	switch change.Action {
 	case "spaceMember":
@@ -129,6 +143,10 @@ func applySpaceSettings(tx *sql.Tx, space int64, change spaceSettingsChange) err
 		name := strings.TrimSpace(change.Name)
 		if name == "" {
 			return problem{400, "请输入空间名称"}
+		}
+		if change.NameOnly {
+			_, err := tx.Exec("UPDATE spaces SET name=? WHERE id=?", name, space)
+			return err
 		}
 		code, err := spacePermissionCode(change.DefaultRole, change.Open)
 		if err != nil {

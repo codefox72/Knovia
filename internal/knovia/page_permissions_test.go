@@ -1,9 +1,108 @@
 package knovia
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
+
+func TestInheritedPagePermissionRows(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "view")
+	root := f.page(1, 0, "薪酬资料")
+	child := f.page(1, root.ID, "12 月明细")
+	grandchild := f.page(1, child.ID, "工资发放表")
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "group", "name": "财务组"}, nil)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "group", "name": "其他组"}, nil)
+	for _, group := range []int64{1, 2} {
+		f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "member", "group": group, "user": member}, nil)
+	}
+	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]any{
+		"defaultRole": "none", "restricted": true, "grants": []pageGrant{{User: member, Role: "view"}, {Group: 1, Role: "view"}},
+	}, nil)
+	f.request(f.admin, "PUT", child.api()+"/permissions", 200, map[string]any{
+		"defaultRole": "inherit", "restricted": true, "grants": []pageGrant{{Group: 1, Role: "edit"}, {Group: 2, Role: "none"}},
+	}, nil)
+	var got Page
+	f.request(f.member, "GET", grandchild.api(), 200, nil, &got)
+	if got.Writable {
+		t.Fatal("the inherited personal view must override the nearer group edit")
+	}
+	var details struct {
+		Model            string `json:"model"`
+		DefaultRole      string `json:"defaultRole"`
+		InheritedDefault struct {
+			Role     string `json:"role"`
+			SourceID int64  `json:"sourceId"`
+		} `json:"inheritedDefault"`
+		InheritedGrants []struct {
+			pageGrant
+			SourceID int64 `json:"sourceId"`
+		} `json:"inheritedGrants"`
+	}
+	f.request(f.admin, "GET", child.api()+"/permissions", 200, nil, &details)
+	if details.Model != "inherited" || details.DefaultRole != "inherit" || details.InheritedDefault.Role != "none" || details.InheritedDefault.SourceID != root.ID || len(details.InheritedGrants) != 2 {
+		t.Fatalf("child must report the inherited default and original grant rows: %+v", details)
+	}
+	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]any{"defaultRole": "none"}, nil)
+	f.request(f.member, "GET", root.api(), 404, nil, nil)
+	f.request(f.member, "GET", grandchild.api(), 200, nil, &got)
+	if !got.Writable {
+		t.Fatal("after removing the personal exception, the strongest group should allow edit")
+	}
+	f.request(f.admin, "PUT", child.api()+"/permissions", 200, map[string]any{
+		"defaultRole": "inherit", "restricted": true, "grants": []pageGrant{{Group: 1, Role: "edit"}, {Group: 2, Role: "edit"}},
+	}, nil)
+	var inspection struct {
+		Role   string `json:"role"`
+		Source struct {
+			GroupSources []struct {
+				Name   string `json:"principalName"`
+				PageID int64  `json:"sourceId"`
+			} `json:"groupSources"`
+		} `json:"source"`
+	}
+	f.request(f.admin, "POST", grandchild.api()+"/permissions/inspect", 200, map[string]int64{"user": member}, &inspection)
+	groups := inspection.Source.GroupSources
+	if inspection.Role != "edit" || len(groups) != 2 || groups[0].Name != "财务组" || groups[0].PageID != child.ID || groups[1].Name != "其他组" {
+		t.Fatalf("the inspector must expose both groups granting the effective role: %+v", inspection)
+	}
+	var pages []Page
+	f.request(f.member, "GET", fmt.Sprintf("/api/pages?space=%d", root.Space), 200, nil, &pages)
+	if len(pages) != 2 || pages[0].ID != child.ID || pages[0].Parent != 0 || pages[1].ID != grandchild.ID || pages[1].Parent != child.ID {
+		t.Fatalf("viewable child should appear as a regular root with its descendants: %+v", pages)
+	}
+	f.request(f.admin, "PUT", child.api()+"/permissions", 200, map[string]any{"defaultRole": "inherit"}, nil)
+	f.request(f.member, "GET", grandchild.api(), 404, nil, nil)
+	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]any{"defaultRole": "inherit"}, nil)
+	f.request(f.member, "GET", grandchild.api(), 200, nil, &got)
+	if got.Writable {
+		t.Fatal("resetting all rows should restore the space default view")
+	}
+}
+
+func TestPagePermissionDefaultPreservedForOriginalGrantRequests(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.addSpaceMember(1, member)
+	root := f.page(1, 0, "页面级默认")
+	endpoint := root.api() + "/permissions"
+	f.request(f.admin, "PUT", endpoint, 200, map[string]any{"defaultRole": "view"}, nil)
+	f.request(f.admin, "PUT", endpoint, 200, map[string]any{
+		"restricted": true, "grants": []pageGrant{{User: member, Role: "edit"}},
+	}, nil)
+	var updated pagePermissions
+	f.request(f.admin, "PUT", endpoint, 200, map[string]any{"restricted": false}, &updated)
+	if updated.DefaultRole != "view" || !updated.Restricted || len(updated.Grants) != 0 {
+		t.Fatalf("an original grant request should preserve the modern default: %+v", updated)
+	}
+	var page Page
+	f.request(f.member, "GET", root.api(), 200, nil, &page)
+	if page.Writable {
+		t.Fatal("the explicit default should allow viewing")
+	}
+}
 
 func TestPagePermissionsInheritedAndPublic(t *testing.T) {
 	f := setupFixture(t)

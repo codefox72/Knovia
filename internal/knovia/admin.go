@@ -105,9 +105,10 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 	var in struct {
 		Name, Email                    string
 		Action, DefaultRole, Role      string
+		Preview                        string
 		User, Group, Space, Invitation int64
 		Groups                         []int64
-		Open, Remove                   bool
+		Open, Remove, NameOnly         bool
 		Suspended                      *bool
 	}
 	if err := read(w, r, &in); err != nil {
@@ -151,7 +152,7 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 	case "space", "spaceAdmin", "spaceMember":
 		err = s.changeWorkspaceSpace(r, u, in.Space, spaceSettingsChange{
 			Action: in.Action, Name: in.Name, DefaultRole: in.DefaultRole,
-			User: in.User, Open: in.Open, Remove: in.Remove,
+			User: in.User, Open: in.Open, Remove: in.Remove, NameOnly: in.NameOnly, Preview: in.Preview,
 		})
 	default:
 		return problem{400, "未知管理操作"}

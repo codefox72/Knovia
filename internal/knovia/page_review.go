@@ -33,7 +33,6 @@ CREATE TABLE IF NOT EXISTS page_review_drafts (
 	section TEXT NOT NULL DEFAULT '',
 	updated INTEGER NOT NULL DEFAULT (unixepoch())
 );
-CREATE UNIQUE INDEX IF NOT EXISTS page_review_active_draft ON page_review_drafts(page_id) WHERE state <> 'published';
 CREATE INDEX IF NOT EXISTS page_review_draft_page ON page_review_drafts(page_id,id DESC);
 CREATE TABLE IF NOT EXISTS page_review_participants (
 	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
@@ -119,31 +118,36 @@ type reviewPerson struct {
 
 type reviewDraft struct {
 	ID, PageID, AuthorID, ReviewerID, BaseRevision, Revision, Epoch, Updated int64
+	InitiatorID                                                              int64
 	State, Note, Section                                                     string
 }
 
-const reviewDraftFields = "id,page_id,author_id,coalesce(reviewer_id,0),base_revision,revision,epoch,updated,state,note,section"
+const reviewDraftFields = "id,page_id,author_id,coalesce(reviewer_id,0),base_revision,revision,epoch,updated,state,note,section,coalesce(initiator_id,author_id)"
 
 func scanReviewDraft(row scanner) (reviewDraft, error) {
 	var draft reviewDraft
 	err := row.Scan(&draft.ID, &draft.PageID, &draft.AuthorID, &draft.ReviewerID, &draft.BaseRevision,
-		&draft.Revision, &draft.Epoch, &draft.Updated, &draft.State, &draft.Note, &draft.Section)
+		&draft.Revision, &draft.Epoch, &draft.Updated, &draft.State, &draft.Note, &draft.Section, &draft.InitiatorID)
 	return draft, err
 }
 
 func activePageReviewDraft(q reader, pageID int64) (reviewDraft, error) {
-	return scanReviewDraft(q.QueryRow("SELECT "+reviewDraftFields+" FROM page_review_drafts WHERE page_id=? AND state<>'published'", pageID))
+	return scanReviewDraft(q.QueryRow("SELECT "+reviewDraftFields+" FROM page_review_drafts WHERE page_id=? AND state<>'published' AND abandoned_at IS NULL", pageID))
 }
 
 type reviewRole struct {
-	author, invited, contributor, reviewer bool
+	author, invited, contributor, reviewer, pendingVote bool
 }
 
 func pageReviewRole(q reader, u User, draft reviewDraft) (reviewRole, error) {
-	role := reviewRole{author: draft.AuthorID == u.ID, reviewer: draft.ReviewerID == u.ID}
-	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_review_participants WHERE draft_id=? AND user_id=?),
-		EXISTS(SELECT 1 FROM page_review_editors WHERE draft_id=? AND user_id=?)`,
-		draft.ID, u.ID, draft.ID, u.ID).Scan(&role.invited, &role.contributor)
+	role := reviewRole{author: draft.AuthorID == u.ID}
+	err := q.QueryRow(`WITH latest AS (SELECT id FROM page_review_rounds WHERE draft_id=?1 ORDER BY id DESC LIMIT 1)
+		SELECT EXISTS(SELECT 1 FROM page_review_participants WHERE draft_id=?1 AND user_id=?2),
+			EXISTS(SELECT 1 FROM page_review_editors WHERE draft_id=?1 AND user_id=?2),
+			EXISTS(SELECT 1 FROM page_review_round_votes WHERE round_id IN (SELECT id FROM latest) AND user_id=?2)
+				OR (NOT EXISTS(SELECT 1 FROM latest) AND ?3=?2),
+			EXISTS(SELECT 1 FROM page_review_round_votes WHERE round_id IN (SELECT id FROM latest) AND user_id=?2 AND decision='pending')`,
+		draft.ID, u.ID, draft.ReviewerID).Scan(&role.invited, &role.contributor, &role.reviewer, &role.pendingVote)
 	return role, err
 }
 
@@ -171,7 +175,7 @@ func currentReviewEditor(q reader, pageID, userID int64) (User, error) {
 
 func reviewDraftFileAccess(q reader, u User, draftID int64, edit bool) (int64, error) {
 	draft, err := scanReviewDraft(q.QueryRow(`SELECT `+reviewDraftFields+` FROM page_review_drafts
-		WHERE id=? AND state<>'published' AND page_id IN (SELECT page_id FROM page_review_settings)`, draftID))
+		WHERE id=? AND state<>'published' AND abandoned_at IS NULL AND page_id IN (SELECT page_id FROM page_review_settings)`, draftID))
 	if err != nil {
 		return 0, err
 	}
@@ -205,6 +209,7 @@ type reviewComment struct {
 }
 
 type reviewDraftStatus struct {
+	Round        *reviewRound    `json:"round,omitempty"`
 	ID           int64           `json:"id"`
 	Revision     int64           `json:"revision"`
 	BaseRevision int64           `json:"baseRevision"`
@@ -223,12 +228,12 @@ type reviewDraftStatus struct {
 }
 
 type pageReviewStatus struct {
-	Enabled       bool               `json:"enabled"`
-	CanManage     bool               `json:"canManage"`
-	CanCreate     bool               `json:"canCreate"`
-	HasDraft      bool               `json:"hasDraft"`
-	Reviewer      *reviewPerson      `json:"reviewer,omitempty"`
-	SubmitIssue   string             `json:"submitIssue,omitempty"`
+	Enabled   bool `json:"enabled"`
+	CanManage bool `json:"canManage"`
+	CanCreate bool `json:"canCreate"`
+	HasDraft  bool `json:"hasDraft"`
+	reviewPolicy
+	reviewEligibility
 	Draft         *reviewDraftStatus `json:"draft,omitempty"`
 	LastPublished *reviewDraftStatus `json:"lastPublished,omitempty"`
 	Transfer      *reviewTransfer    `json:"transfer,omitempty"`
@@ -289,7 +294,7 @@ func describeReviewDraft(q reader, draft reviewDraft, role reviewRole) (*reviewD
 	status := &reviewDraftStatus{
 		ID: draft.ID, Revision: draft.Revision, BaseRevision: draft.BaseRevision, State: draft.State,
 		CanEdit:   draft.State == "draft",
-		CanSubmit: role.author && draft.State == "draft", CanReview: role.reviewer && draft.State == "pending",
+		CanSubmit: role.author && draft.State == "draft", CanReview: role.pendingVote && !role.author && !role.contributor && draft.State == "pending",
 		CanWithdraw: role.author && draft.State == "pending", CanComment: draft.State != "published",
 		Note: draft.Note, Section: draft.Section, Author: reviewPerson{ID: draft.AuthorID},
 	}
@@ -303,6 +308,9 @@ func describeReviewDraft(q reader, draft reviewDraft, role reviewRole) (*reviewD
 		}
 	}
 	var err error
+	if status.Round, err = readReviewRound(q, draft.ID, 0); err != nil {
+		return nil, err
+	}
 	if status.Participants, err = reviewParticipants(q, draft.ID); err != nil {
 		return nil, err
 	}
@@ -341,45 +349,18 @@ func pageReviewCandidates(q reader, page Page) ([]reviewPerson, error) {
 	return candidates, nil
 }
 
-func configuredReviewer(q reader, pageID int64) (*reviewPerson, error) {
-	var reviewer reviewPerson
-	err := q.QueryRow(`SELECT u.id,u.name FROM page_review_reviewers r JOIN users u ON u.id=r.user_id
-		WHERE r.page_id=?`, pageID).Scan(&reviewer.ID, &reviewer.Name)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	return &reviewer, err
-}
-
-func reviewSubmissionIssue(q reader, draft reviewDraft, reviewer *reviewPerson) (string, error) {
-	if reviewer == nil {
-		return "本页尚未指定审阅人，请联系工作区或本空间管理员设置。", nil
-	}
-	user, err := currentReviewEditor(q, draft.PageID, reviewer.ID)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "指定审阅人已无法编辑本页，请联系管理员更换审阅人。", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	role, err := pageReviewRole(q, user, draft)
-	if err != nil {
-		return "", err
-	}
-	if role.author || role.contributor {
-		return "指定审阅人是本稿发起人或参与过编写，请联系管理员更换审阅人。", nil
-	}
-	return "", nil
-}
-
 func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 	enabled, err := pageReviewEnabled(q, page.ID)
-	status := pageReviewStatus{Enabled: enabled, CanManage: page.ManagePermissions}
+	status := pageReviewStatus{
+		Enabled: enabled, CanManage: canManagePageReview(q, page, u),
+		reviewPolicy:      reviewPolicy{Mode: "any", Reviewers: []reviewPerson{}},
+		reviewEligibility: reviewEligibility{EligibleReviewers: []reviewPerson{}, Exclusions: []reviewExclusion{}},
+	}
 	if err != nil || !page.Writable {
 		return status, err
 	}
 	if enabled {
-		if status.Reviewer, err = configuredReviewer(q, page.ID); err != nil {
+		if status.reviewPolicy, err = configuredReviewPolicy(q, page.ID); err != nil {
 			return status, err
 		}
 		draft, err := activePageReviewDraft(q, page.ID)
@@ -397,12 +378,12 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 			if status.Draft, err = describeReviewDraft(q, draft, role); err != nil {
 				return status, err
 			}
-			if status.Draft.CanSubmit {
-				if status.SubmitIssue, err = reviewSubmissionIssue(q, draft, status.Reviewer); err != nil {
+			if draft.State == "draft" {
+				if status.reviewEligibility, err = reviewSubmissionEligibility(q, draft, status.reviewPolicy); err != nil {
 					return status, err
 				}
 			}
-			if status.CanManage {
+			if page.ManagePermissions {
 				_, err = currentReviewEditor(q, page.ID, draft.AuthorID)
 				if errors.Is(err, sql.ErrNoRows) {
 					status.Transfer = &reviewTransfer{DraftID: draft.ID, Revision: draft.Revision}
@@ -418,10 +399,7 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 		}
 	}
 	latest, err := scanReviewDraft(q.QueryRow(`SELECT `+reviewDraftFields+` FROM page_review_drafts d
-		WHERE page_id=? AND state='published' AND (author_id=? OR reviewer_id=? OR EXISTS (
-			SELECT 1 FROM page_review_participants p WHERE p.draft_id=d.id AND p.user_id=?) OR EXISTS (
-			SELECT 1 FROM page_review_editors e WHERE e.draft_id=d.id AND e.user_id=?))
-		ORDER BY id DESC LIMIT 1`, page.ID, u.ID, u.ID, u.ID, u.ID))
+		WHERE state='published' AND `+reviewRecordVisibility+` ORDER BY id DESC LIMIT 1`, page.ID, u.ID, status.CanManage))
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
 	}
@@ -475,14 +453,14 @@ func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u
 		return err
 	}
 	defer tx.Rollback()
-	page, _, err := s.reviewPage(tx, r, u, false)
+	page, user, err := s.reviewPage(tx, r, u, false)
 	if err != nil {
 		return err
 	}
-	if !page.ManagePermissions {
-		return problem{403, "只有工作区或本空间管理员可以设置审阅人"}
+	if !canManagePageReview(tx, page, user) {
+		return problem{403, "你没有管理此页审阅策略的权限"}
 	}
-	reviewer, err := configuredReviewer(tx, page.ID)
+	policy, err := configuredReviewPolicy(tx, page.ID)
 	if err != nil {
 		return err
 	}
@@ -490,14 +468,16 @@ func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u
 	if err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"reviewer": reviewer, "candidates": candidates})
+	write(w, 200, map[string]any{"enabled": page.ReviewEnabled, "selfId": user.ID, "mode": policy.Mode, "reviewers": policy.Reviewers, "reviewer": policy.Reviewer, "candidates": candidates})
 	return nil
 }
 
 func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		Enabled  *bool `json:"enabled"`
-		Reviewer int64 `json:"reviewer"`
+		Enabled   *bool   `json:"enabled"`
+		Reviewer  int64   `json:"reviewer"`
+		Mode      string  `json:"mode"`
+		Reviewers []int64 `json:"reviewers"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
@@ -518,28 +498,51 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 	if err != nil {
 		return err
 	}
-	if !page.ManagePermissions {
-		return problem{403, "只有工作区或空间管理员可以设置正式审阅"}
+	if !canManagePageReview(tx, page, user) {
+		return problem{403, "你没有管理此页审阅策略的权限"}
 	}
 	if *in.Enabled {
-		if in.Reviewer <= 0 {
-			return problem{400, "请选择一位页面审阅人"}
+		if in.Mode == "" {
+			in.Mode = "any"
 		}
-		if _, err = currentReviewEditor(tx, page.ID, in.Reviewer); errors.Is(err, sql.ErrNoRows) {
-			return problem{400, "请选择有本页编辑权限的有效成员作为审阅人"}
-		} else if err != nil {
-			return err
+		if in.Mode != "any" && in.Mode != "all" {
+			return problem{400, "请选择有效的审阅方式"}
+		}
+		if in.Reviewers == nil && in.Reviewer > 0 {
+			in.Reviewers = []int64{in.Reviewer}
+		}
+		if len(in.Reviewers) == 0 {
+			return problem{400, "请至少选择一位页面审阅人"}
+		}
+		seen := map[int64]bool{}
+		for _, id := range in.Reviewers {
+			if seen[id] {
+				return problem{400, "请勿重复选择同一位审阅人"}
+			}
+			seen[id] = true
+			if _, err = currentReviewEditor(tx, page.ID, id); errors.Is(err, sql.ErrNoRows) {
+				return problem{400, "请选择有本页编辑权限的有效成员作为审阅人"}
+			} else if err != nil {
+				return err
+			}
 		}
 		if !page.ReviewEnabled {
 			if err := s.captureOrdinaryReviewBase(tx, page, user.ID); err != nil {
 				return err
 			}
 		}
-		if _, err = tx.Exec("INSERT OR IGNORE INTO page_review_settings(page_id) VALUES(?)", page.ID); err != nil {
+		if _, err = tx.Exec(`INSERT INTO page_review_settings(page_id,mode) VALUES(?,?)
+			ON CONFLICT(page_id) DO UPDATE SET mode=excluded.mode`, page.ID, in.Mode); err != nil {
 			return err
 		}
-		_, err = tx.Exec(`INSERT INTO page_review_reviewers(page_id,user_id) VALUES(?,?)
-			ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id`, page.ID, in.Reviewer)
+		if _, err = tx.Exec("DELETE FROM page_review_reviewers WHERE page_id=?", page.ID); err != nil {
+			return err
+		}
+		for _, id := range in.Reviewers {
+			if _, err = tx.Exec("INSERT INTO page_review_reviewers(page_id,user_id) VALUES(?,?)", page.ID, id); err != nil {
+				return err
+			}
+		}
 	} else {
 		_, err = activePageReviewDraft(tx, page.ID)
 		if err == nil {
@@ -603,8 +606,8 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 		return err
 	}
 	var draftID int64
-	err = tx.QueryRow(`INSERT INTO page_review_drafts(page_id,author_id,base_revision,epoch,title,html,body,yjs)
-		VALUES(?,?,?,0,?,?,?,?) RETURNING id`, page.ID, user.ID, page.Revision, page.Title, page.HTML, page.Body, page.State).Scan(&draftID)
+	err = tx.QueryRow(`INSERT INTO page_review_drafts(page_id,author_id,initiator_id,base_revision,epoch,title,html,body,yjs)
+		VALUES(?1,?2,?2,?3,0,?4,?5,?6,?7) RETURNING id`, page.ID, user.ID, page.Revision, page.Title, page.HTML, page.Body, page.State).Scan(&draftID)
 	if err != nil {
 		return err
 	}
@@ -743,14 +746,63 @@ func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	defer tx.Rollback()
-	page, user, draft, err := s.accessPageReviewDraft(tx, r, u)
+	page, user, err := s.reviewPage(tx, r, u, true)
 	if err != nil {
 		return err
 	}
-	if id := r.URL.Query().Get("draftId"); id != "" && parseID(id) != draft.ID {
+	query := r.URL.Query()
+	var draft reviewDraft
+	var round *reviewRound
+	if query.Has("roundId") {
+		roundID := parseID(query.Get("roundId"))
+		if roundID <= 0 {
+			return sql.ErrNoRows
+		}
+		draft, err = scanReviewDraft(tx.QueryRow("SELECT "+reviewDraftFields+` FROM page_review_drafts WHERE page_id=? AND
+			id=(SELECT draft_id FROM page_review_rounds WHERE id=?)`, page.ID, roundID))
+		if err != nil {
+			return err
+		}
+		round, err = readReviewRound(tx, draft.ID, roundID)
+		if err != nil {
+			return err
+		}
+		if round.State != "pending" {
+			visible, err := canSeeReviewRecord(tx, page, user, draft.ID)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return sql.ErrNoRows
+			}
+		}
+	} else {
+		if !page.ReviewEnabled {
+			return sql.ErrNoRows
+		}
+		draft, err = activePageReviewDraft(tx, page.ID)
+		if err != nil {
+			return err
+		}
+		if draft.State == "pending" {
+			round, err = readReviewRound(tx, draft.ID, 0)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	if id := query.Get("draftId"); id != "" && parseID(id) != draft.ID {
 		return sql.ErrNoRows
 	}
-	after, err := readReviewPage(tx, page, user, draft)
+	var after Page
+	if round != nil {
+		after.ID, after.Revision = page.ID, round.Revision
+		err = tx.QueryRow("SELECT title,html,body FROM page_review_rounds WHERE id=?", round.ID).Scan(&after.Title, &after.HTML, &after.Body)
+	} else {
+		var data reviewDraftPage
+		data, err = readReviewPage(tx, page, user, draft)
+		after = data.Page
+	}
 	if err != nil {
 		return err
 	}
@@ -766,6 +818,14 @@ func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, 
 	}
 	before.State, after.State = "", ""
 	projectPageParent(tx, user, &before)
-	write(w, 200, map[string]any{"before": before, "after": after})
+	var roundID int64
+	if round != nil {
+		roundID = round.ID
+	}
+	previous, feedback, err := previousReviewComparison(tx, draft.ID, roundID, user.ID)
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"before": before, "after": after, "round": round, "previous": previous, "feedback": feedback})
 	return nil
 }

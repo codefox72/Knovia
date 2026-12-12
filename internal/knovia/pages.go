@@ -36,6 +36,8 @@ type Page struct {
 	Writable          bool   `json:"writable"`
 	ManagePermissions bool   `json:"managePermissions,omitempty"`
 	Restricted        bool   `json:"restricted,omitempty"`
+	CanManageReview   bool   `json:"canManageReview,omitempty"`
+	HasReviewRecords  bool   `json:"hasReviewRecords,omitempty"`
 	ReviewEnabled     bool   `json:"reviewEnabled,omitempty"`
 	document          string
 }
@@ -130,6 +132,12 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 		return p, err
 	}
 	p.ReviewEnabled, err = pageReviewEnabled(q, p.ID)
+	if err == nil && writable && !p.Deleted {
+		p.CanManageReview = canManagePageReview(q, p, u)
+		if !p.ReviewEnabled {
+			p.HasReviewRecords, err = hasClosedReviewRecords(q, p, u)
+		}
+	}
 	return p, err
 }
 func (s *Server) live(q reader, u User, id int64, edit bool) (Page, error) {

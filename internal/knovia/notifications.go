@@ -14,6 +14,7 @@ type notification struct {
 	To                                int64  `json:",omitempty"`
 	Day                               string `json:",omitempty"`
 	Draft                             int64  `json:",omitempty"`
+	Round                             int64  `json:",omitempty"`
 }
 
 func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bool) ([]notification, error) {
@@ -30,21 +31,22 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 		AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=users.id)`, user.ID).Scan(&user.Admin); err != nil {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,'mention',n.seen,0,0,'',0
+	rows, err := tx.QueryContext(ctx, `SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,'mention',n.seen,0,0,'',0,0
 		FROM notifications n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
 		WHERE n.user_id=? AND p.deleted=0 AND (NOT ? OR n.seen=0)
 		UNION ALL
-		SELECT d.id,0,d.space_id,d.id,d.requested_at,s.name,a.name,'spaceDeletion',n.seen,0,0,'',0
+		SELECT d.id,0,d.space_id,d.id,d.requested_at,s.name,a.name,'spaceDeletion',n.seen,0,0,'',0,0
 		FROM space_deletion_notifications n JOIN space_deletion_requests d ON d.id=n.request_id
 		JOIN spaces s ON s.id=d.space_id JOIN users a ON a.id=d.requested_by
 		WHERE n.user_id=? AND ? AND (NOT ? OR n.seen=0)
 		UNION ALL
-		SELECT n.id,p.id,p.space_id,0,n.available_at,p.title,'','pageWatch',n.seen,n.from_history_id,n.to_history_id,n.day,0
+		SELECT n.id,p.id,p.space_id,0,n.available_at,p.title,'','pageWatch',n.seen,n.from_history_id,n.to_history_id,n.day,0,0
 		FROM page_watch_digests n JOIN pages p ON p.id=n.page_id
 		WHERE n.user_id=? AND p.deleted=0 AND n.available_at<=unixepoch() AND (NOT ? OR n.seen=0)
 		UNION ALL
-		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,n.kind,n.seen,0,0,'',n.draft_id
+		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,n.kind,n.seen,0,0,'',n.draft_id,coalesce(ar.round_id,0)
 		FROM page_review_alerts n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
+		LEFT JOIN page_review_alert_rounds ar ON ar.alert_id=n.id
 		WHERE n.user_id=? AND p.deleted=0 AND (NOT ? OR n.seen=0)
 		ORDER BY 9, 5 DESC, 1 DESC`, user.ID, unreadOnly, user.ID, user.Admin, unreadOnly,
 		user.ID, unreadOnly, user.ID, unreadOnly)
@@ -56,7 +58,7 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 	for rows.Next() {
 		var alert notification
 		if err = rows.Scan(&alert.ID, &alert.Page, &alert.Space, &alert.Request, &alert.Created, &alert.Title,
-			&alert.Actor, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft); err != nil {
+			&alert.Actor, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round); err != nil {
 			return nil, err
 		}
 		if !notificationVisible(tx, user, alert) {

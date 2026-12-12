@@ -5,18 +5,22 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
 
 type pageReviewAction struct {
-	Action   string `json:"action"`
-	User     int64  `json:"user"`
-	DraftID  int64  `json:"draftId"`
-	Revision int64  `json:"revision"`
-	Note     string `json:"note"`
-	Text     string `json:"text"`
-	Section  string `json:"section"`
+	Action      string  `json:"action"`
+	User        int64   `json:"user"`
+	DraftID     int64   `json:"draftId"`
+	Revision    int64   `json:"revision"`
+	RoundID     int64   `json:"roundId"`
+	ReviewerIDs []int64 `json:"reviewerIds"`
+	Mode        string  `json:"mode"`
+	Note        string  `json:"note"`
+	Text        string  `json:"text"`
+	Section     string  `json:"section"`
 }
 
 func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User) error {
@@ -63,19 +67,25 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 		return err
 	}
 	var recipients []int64
+	published := false
 	switch in.Action {
 	case "submit":
 		err = submitPageReview(tx, page, user, draft, role, in)
-	case "withdraw", "return":
-		err = reopenPageReview(tx, user, draft, role, in)
-	case "publish":
-		if !role.reviewer {
-			return problem{403, "只有此稿的审阅人可以批准发布"}
+	case "withdraw", "return", "publish":
+		var round *reviewRound
+		round, err = readReviewRound(tx, draft.ID, 0)
+		if err != nil {
+			return err
 		}
-		if draft.State != "pending" || role.author || role.contributor {
-			return problem{409, "此稿当前不可批准发布"}
+		if draft.State != "pending" || round == nil || round.State != "pending" || round.Revision != draft.Revision || in.RoundID != 0 && in.RoundID != round.ID {
+			return problem{409, "审阅轮次已变化，请刷新页面"}
 		}
-		page, recipients, err = s.publishPageReview(tx, page, user, draft, in)
+		published, err = decideReviewRound(tx, page, user, draft, role, round, in)
+		if err == nil && published {
+			page, recipients, err = s.publishPageReview(tx, page, user, draft, round.ID, in)
+		}
+	case "discard":
+		err = s.discardReviewDraft(tx, page, user, draft, in)
 	case "comment":
 		if in.Text == "" {
 			return problem{400, "请输入审阅留言"}
@@ -91,11 +101,13 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 		return err
 	}
 	s.draftCollab.publish(draft.ID, revisionNotice{})
-	if in.Action == "publish" {
+	if published {
 		s.collab.publish(page.ID, revisionNotice{Revision: page.Revision, Epoch: page.Epoch})
 		if len(recipients) > 0 {
 			go s.mailPageMentions(page, user, recipients)
 		}
+	}
+	if published || in.Action == "discard" {
 		s.cleanupDeletedSpaceFiles()
 	}
 	return nil
@@ -108,44 +120,130 @@ func submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role review
 	if draft.State != "draft" {
 		return problem{409, "当前草稿已送审"}
 	}
-	reviewer, err := configuredReviewer(tx, p.ID)
+	policy, err := configuredReviewPolicy(tx, p.ID)
 	if err != nil {
 		return err
 	}
-	issue, err := reviewSubmissionIssue(tx, draft, reviewer)
+	eligibility, err := reviewSubmissionEligibility(tx, draft, policy)
 	if err != nil {
 		return err
 	}
-	if issue != "" {
-		return problem{409, issue}
+	if eligibility.SubmitIssue != "" {
+		return problem{409, eligibility.SubmitIssue}
 	}
-	if in.User != 0 && in.User != reviewer.ID {
+	reviewers := eligibility.EligibleReviewers
+	ids := make([]int64, len(reviewers))
+	for i, reviewer := range reviewers {
+		ids[i] = reviewer.ID
+	}
+	slices.Sort(ids)
+	slices.Sort(in.ReviewerIDs)
+	if in.Mode != "" && in.Mode != policy.Mode || in.ReviewerIDs != nil && !slices.Equal(in.ReviewerIDs, ids) ||
+		in.User != 0 && (len(reviewers) != 1 || in.User != reviewers[0].ID) {
 		return problem{409, "页面审阅人已变化，请重新打开提交审阅窗口确认"}
 	}
-	if _, err = tx.Exec(`UPDATE page_review_drafts SET state='pending',reviewer_id=?,note=?,section=?,
-		revision=revision+1,updated=unixepoch() WHERE id=?`, reviewer.ID, in.Note, in.Section, draft.ID); err != nil {
+	draft.ReviewerID = reviewers[0].ID
+	err = tx.QueryRow(`UPDATE page_review_drafts SET state='pending',reviewer_id=?,note=?,section=?,
+		revision=revision+1,updated=unixepoch() WHERE id=? RETURNING revision`, draft.ReviewerID, in.Note, in.Section, draft.ID).Scan(&draft.Revision)
+	if err != nil {
 		return err
 	}
-	draft.Revision++
-	draft.ReviewerID = reviewer.ID
+	var roundID int64
+	err = tx.QueryRow(`INSERT INTO page_review_rounds(draft_id,revision,author_id,mode,state,title,html,body,note,section)
+		SELECT id,revision,author_id,?,'pending',title,html,body,note,section FROM page_review_drafts WHERE id=? RETURNING id`,
+		policy.Mode, draft.ID).Scan(&roundID)
+	if err != nil {
+		return err
+	}
 	if err = addReviewComment(tx, draft, u.ID, "submit", in.Note, in.Section); err != nil {
 		return err
 	}
-	return addPageReviewAlert(tx, draft, reviewer.ID, u.ID, "reviewRequest")
+	for _, person := range reviewers {
+		if _, err = tx.Exec("INSERT INTO page_review_round_votes(round_id,user_id) VALUES(?,?)", roundID, person.ID); err != nil {
+			return err
+		}
+		if err = addPageReviewAlert(tx, draft, person.ID, u.ID, "reviewRequest", roundID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-func reopenPageReview(tx *sql.Tx, u User, draft reviewDraft, role reviewRole, in pageReviewAction) error {
-	if in.Action == "withdraw" && !role.author {
-		return problem{403, "只有草稿发起人可以撤回"}
+func decideReviewRound(tx *sql.Tx, page Page, user User, draft reviewDraft, role reviewRole, round *reviewRound, in pageReviewAction) (bool, error) {
+	if in.Action == "withdraw" {
+		if !role.author {
+			return false, problem{403, "只有草稿发起人可以撤回"}
+		}
+		return false, reopenPageReview(tx, user, draft, round.ID, in)
 	}
-	if in.Action == "return" && !role.reviewer {
-		return problem{403, "只有此稿的审阅人可以退回"}
+	if !role.reviewer {
+		return false, problem{403, "只有本轮指定的审阅人可以处理"}
 	}
-	if draft.State != "pending" {
-		return problem{409, "此稿当前未在审阅中"}
+	if !role.pendingVote || role.author || role.contributor {
+		return false, problem{409, "当前不能再次处理本轮审阅"}
 	}
 	if in.Action == "return" && in.Note == "" {
-		return problem{400, "请输入退回意见"}
+		return false, problem{400, "请输入退回意见"}
+	}
+	if in.Action == "publish" && page.Revision != draft.BaseRevision {
+		return false, problem{409, "正式版本已经变化，无法批准此草稿"}
+	}
+	if err := recordReviewVote(tx, round.ID, user.ID, in); err != nil {
+		return false, err
+	}
+	if in.Action == "return" {
+		return false, reopenPageReview(tx, user, draft, round.ID, in)
+	}
+	if round.Mode == "any" {
+		return true, nil
+	}
+	for _, v := range round.Reviewers {
+		if v.ID != user.ID && v.Decision != "approved" {
+			_, err := tx.Exec("UPDATE page_review_drafts SET updated=unixepoch() WHERE id=?", draft.ID)
+			return false, err
+		}
+	}
+	for _, v := range round.Reviewers {
+		reason, err := reviewerExclusion(tx, draft, v.ID)
+		if err != nil {
+			return false, err
+		}
+		if reason != "" {
+			return false, problem{409, v.Name + "：" + reason + "，请撤回并重新送审。"}
+		}
+	}
+	return true, nil
+}
+
+func recordReviewVote(tx *sql.Tx, roundID, userID int64, in pageReviewAction) error {
+	decision := "approved"
+	if in.Action == "return" {
+		decision = "returned"
+	}
+	result, err := tx.Exec(`UPDATE page_review_round_votes SET decision=?,note=?,section=?,decided=unixepoch()
+		WHERE round_id=? AND user_id=? AND decision='pending'`, decision, in.Note, in.Section, roundID, userID)
+	if err != nil {
+		return err
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if changed != 1 {
+		return problem{409, "你已处理本轮审阅"}
+	}
+	_, err = tx.Exec(`UPDATE page_review_alerts SET seen=1 WHERE kind='reviewRequest' AND user_id=?
+		AND id IN(SELECT alert_id FROM page_review_alert_rounds WHERE round_id=?)`, userID, roundID)
+	return err
+}
+
+func reopenPageReview(tx *sql.Tx, u User, draft reviewDraft, roundID int64, in pageReviewAction) error {
+	state := "withdrawn"
+	if in.Action == "return" {
+		state = "returned"
+	}
+	if _, err := tx.Exec("UPDATE page_review_rounds SET state=?,ended=unixepoch() WHERE id=?", state, roundID); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`UPDATE page_review_drafts SET state='draft',revision=revision+1,epoch=epoch+1,
 		updated=unixepoch() WHERE id=?`, draft.ID); err != nil {
@@ -159,7 +257,7 @@ func reopenPageReview(tx *sql.Tx, u User, draft reviewDraft, role reviewRole, in
 		return err
 	}
 	if in.Action == "return" {
-		return addPageReviewAlert(tx, draft, draft.AuthorID, u.ID, "reviewResult")
+		return addPageReviewAlert(tx, draft, draft.AuthorID, u.ID, "reviewResult", roundID)
 	}
 	return nil
 }
@@ -205,6 +303,9 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 	if _, err = tx.Exec("DELETE FROM page_review_participants WHERE draft_id=? AND user_id=?", draft.ID, recipient.ID); err != nil {
 		return err
 	}
+	if _, err = tx.Exec("UPDATE page_review_rounds SET state='transferred',ended=unixepoch() WHERE draft_id=? AND state='pending'", draft.ID); err != nil {
+		return err
+	}
 	if err = clearPageReviewRequest(tx, draft.ID); err != nil {
 		return err
 	}
@@ -214,7 +315,7 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 		return err
 	}
 	if manager.ID != recipient.ID {
-		if err = addPageReviewAlert(tx, draft, recipient.ID, manager.ID, "reviewInvite"); err != nil {
+		if err = addPageReviewAlert(tx, draft, recipient.ID, manager.ID, "reviewInvite", 0); err != nil {
 			return err
 		}
 	}
@@ -224,11 +325,12 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 	return err
 }
 
-func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDraft, in pageReviewAction) (Page, []int64, error) {
+func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDraft, roundID int64, in pageReviewAction) (Page, []int64, error) {
 	if page.Revision != draft.BaseRevision {
 		return page, nil, problem{409, "正式版本已经变化，无法发布此草稿"}
 	}
-	data, err := readReviewPage(tx, page, u, draft)
+	var data Page
+	err := tx.QueryRow("SELECT title,html,body FROM page_review_rounds WHERE id=? AND draft_id=? AND state='pending'", roundID, draft.ID).Scan(&data.Title, &data.HTML, &data.Body)
 	if err != nil {
 		return page, nil, err
 	}
@@ -270,6 +372,9 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 		html='',body='',yjs='',updated=unixepoch() WHERE id=?`, draft.ID); err != nil {
 		return page, nil, err
 	}
+	if _, err = tx.Exec("UPDATE page_review_rounds SET state='published',ended=unixepoch() WHERE id=?", roundID); err != nil {
+		return page, nil, err
+	}
 	if err = clearPageReviewRequest(tx, draft.ID); err != nil {
 		return page, nil, err
 	}
@@ -277,7 +382,7 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	if err = addReviewComment(tx, draft, u.ID, "publish", in.Note, in.Section); err != nil {
 		return page, nil, err
 	}
-	if err = addPageReviewAlert(tx, draft, draft.AuthorID, u.ID, "reviewResult"); err != nil {
+	if err = addPageReviewAlert(tx, draft, draft.AuthorID, u.ID, "reviewResult", roundID); err != nil {
 		return page, nil, err
 	}
 	return page, recipients, nil
@@ -318,8 +423,7 @@ func promoteReviewFiles(tx *sql.Tx, draft reviewDraft, source string) error {
 			return err
 		}
 	}
-	_, err = tx.Exec("DELETE FROM review_draft_files WHERE draft_id=?", draft.ID)
-	return err
+	return pruneDraftAttachments(tx, draft.ID)
 }
 
 func addReviewComment(tx *sql.Tx, draft reviewDraft, authorID int64, kind, text, section string) error {
@@ -335,14 +439,22 @@ func addReviewComment(tx *sql.Tx, draft reviewDraft, authorID int64, kind, text,
 	return err
 }
 
-func addPageReviewAlert(tx *sql.Tx, draft reviewDraft, userID, actorID int64, kind string) error {
-	_, err := tx.Exec(`INSERT INTO page_review_alerts(user_id,page_id,actor_id,kind,draft_id)
+func addPageReviewAlert(tx *sql.Tx, draft reviewDraft, userID, actorID int64, kind string, roundID int64) error {
+	result, err := tx.Exec(`INSERT INTO page_review_alerts(user_id,page_id,actor_id,kind,draft_id)
 		VALUES(?,?,?,?,?)`, userID, draft.PageID, actorID, kind, draft.ID)
+	if err != nil || roundID == 0 {
+		return err
+	}
+	id, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("INSERT INTO page_review_alert_rounds(alert_id,round_id) VALUES(?,?)", id, roundID)
 	return err
 }
 
 func clearPageReviewRequest(tx *sql.Tx, draftID int64) error {
-	_, err := tx.Exec("DELETE FROM page_review_alerts WHERE draft_id=? AND kind='reviewRequest'", draftID)
+	_, err := tx.Exec("UPDATE page_review_alerts SET seen=1 WHERE draft_id=? AND kind='reviewRequest' AND seen=0", draftID)
 	return err
 }
 
@@ -362,11 +474,20 @@ func canReadPageReviewAlert(q reader, u User, pageID, draftID int64, kind string
 	}
 	switch kind {
 	case "reviewRequest":
-		return draft.State == "pending" && role.reviewer
+		var assigned bool
+		return q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_review_rounds r JOIN page_review_round_votes v ON r.id=v.round_id
+			WHERE r.draft_id=? AND v.user_id=?)`, draft.ID, user.ID).Scan(&assigned) == nil && assigned
 	case "reviewInvite":
-		return draft.State != "published" && (role.author || role.invited)
+		var active bool
+		return draft.State != "published" && (role.author || role.invited) && q.QueryRow("SELECT abandoned_at IS NULL FROM page_review_drafts WHERE id=?", draft.ID).Scan(&active) == nil && active
 	case "reviewResult":
-		return role.author || role.reviewer || role.contributor || role.invited
+		if role.author || role.reviewer || role.contributor || role.invited {
+			return true
+		}
+		var involved bool
+		return q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_review_rounds r WHERE r.draft_id=? AND
+			(r.author_id=? OR EXISTS(SELECT 1 FROM page_review_round_votes v WHERE v.round_id=r.id AND v.user_id=?)))`,
+			draft.ID, user.ID, user.ID).Scan(&involved) == nil && involved
 	default:
 		return false
 	}

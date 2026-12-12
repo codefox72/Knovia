@@ -6,10 +6,12 @@ import (
 	"net/http"
 )
 
-const pageAncestors = `WITH RECURSIVE ancestors(id,parent_id,depth) AS (
- SELECT id,parent_id,0 FROM pages WHERE id=?
+const pageAncestorsByID = `WITH RECURSIVE ancestors(id,parent_id,depth) AS (
+ SELECT id,parent_id,0 FROM pages WHERE id=`
+const followPageAncestors = `
  UNION ALL SELECT p.id,p.parent_id,a.depth+1 FROM pages p JOIN ancestors a ON p.id=a.parent_id
 ) `
+const pageAncestors = pageAncestorsByID + "?" + followPageAncestors
 
 func pageRestricted(q reader, id int64) (bool, error) {
 	var restricted bool
@@ -63,12 +65,16 @@ type permissionGroupSource struct {
 
 // Inherited rules keep the nearest entry for each subject before applying
 // precedence. Legacy rules compare all matching grants at the nearest depth.
-const choosePagePermission = pageAncestors + `, entries(source_id,depth,kind,principal,role) AS (
+var choosePagePermission = choosePagePermissionFor("?")
+
+// pageExpr is a bound placeholder or a column from an enclosing SQL query.
+func choosePagePermissionFor(pageExpr string) string {
+	return pageAncestorsByID + pageExpr + followPageAncestors + `, entries(source_id,depth,kind,principal,role) AS (
 	 SELECT a.id,a.depth,0,g.user_id,g.role FROM ancestors a JOIN page_user_grants g ON g.page_id=a.id WHERE g.user_id=?
 	 UNION ALL SELECT a.id,a.depth,1,g.group_id,g.role FROM ancestors a JOIN page_group_grants g ON g.page_id=a.id
 	  JOIN group_users gu USING(group_id) WHERE gu.user_id=?
 	 UNION ALL SELECT a.id,a.depth,2,0,d.role FROM ancestors a JOIN page_default_permissions d ON d.page_id=a.id
-	 UNION ALL SELECT space_id,9223372036854775807,3,0,? FROM pages WHERE id=?
+	 UNION ALL SELECT space_id,9223372036854775807,3,0,? FROM pages WHERE id=` + pageExpr + `
 	), ranked AS (
 	 SELECT *, row_number() OVER (PARTITION BY kind,principal ORDER BY depth) AS nearest,
 	  CASE role WHEN 'edit' THEN 2 WHEN 'view' THEN 1 ELSE 0 END AS strength
@@ -78,6 +84,7 @@ const choosePagePermission = pageAncestors + `, entries(source_id,depth,kind,pri
 	 WHERE CASE WHEN ? THEN kind<>2 ELSE nearest=1 END
 	 ORDER BY CASE WHEN ? THEN depth ELSE kind END,strength DESC,depth,kind,principal LIMIT 1
 	) `
+}
 
 func effectivePageRole(q reader, userID, pageID int64, spaceRole string, legacy bool) (string, error) {
 	var role string

@@ -256,8 +256,9 @@ func TestPageWatchRecordsReviewPublicationOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.member, "GET", "/api/notifications", 200, nil, &alerts)
-	if len(alerts) != 1 || alerts[0].Kind != "pageWatch" || alerts[0].Draft != 0 {
-		t.Fatalf("approval did not send one official digest and close the review request: %+v", alerts)
+	if len(alerts) != 2 || alerts[0].Kind != "pageWatch" || alerts[0].Draft != 0 || alerts[0].Seen ||
+		alerts[1].Kind != "reviewRequest" || !alerts[1].Seen || alerts[1].Round != status.Draft.Round.ID {
+		t.Fatalf("expected one unread official digest and the resolved original request: %+v", alerts)
 	}
 	var comparison struct{ Versions []Version }
 	path := fmt.Sprintf("%s/history?compare=1&from=%d&to=%d", p.api(), alerts[0].From, alerts[0].To)

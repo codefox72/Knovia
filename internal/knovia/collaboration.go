@@ -98,7 +98,7 @@ func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) 
 			return n, err
 		}
 		err := q.QueryRow(`SELECT revision,epoch,state='draft' FROM page_review_drafts
-			WHERE id=? AND page_id=? AND state<>'published'
+			WHERE id=? AND page_id=? AND state<>'published' AND abandoned_at IS NULL
 			AND page_id IN (SELECT page_id FROM page_review_settings)`, room.id, room.page).
 			Scan(&n.Revision, &n.Epoch, &n.Writable)
 		return n, err

@@ -108,6 +108,12 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	if err == nil {
 		err = upgradePagePermissions(db)
 	}
+	if err == nil {
+		err = upgradeReviewAbandonment(db)
+	}
+	if err == nil {
+		err = upgradePageReviewRounds(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -346,6 +352,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.registerDocumentSearchRoutes()
 	s.registerPageWatchRoutes()
 	s.registerPageReviewRoutes()
+	s.route("GET /api/pages/{id}/review/records", true, s.reviewRecords)
+	s.route("GET /api/pages/{id}/review/records/{draft}", true, s.reviewRecords)
+	s.route("GET /api/spaces/{id}/review-drafts", true, s.reviewDraftOverview)
 	s.route("GET /api/pages/{id}/backlinks", true, s.backlinks)
 	s.route("GET /api/favorites", true, s.favorites)
 	s.route("POST /api/pages/{id}/favorite", true, s.favorite)

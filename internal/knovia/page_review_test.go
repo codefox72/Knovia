@@ -159,8 +159,9 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	f.request(f.admin, "PUT", review, 409, map[string]bool{"enabled": false}, nil)
 	upload := fmt.Sprintf("%s/draft/files?draftId=%d", review, status.Draft.ID)
 	body := uploadBody(t, "审阅附件.txt", []byte("private before approval"))
-	var kept, unused map[string]string
+	var kept, earlier, unused map[string]string
 	f.request(f.admin, "POST", upload, 201, body, &kept)
+	f.request(f.admin, "POST", upload, 201, body, &earlier)
 	f.request(f.admin, "POST", upload, 201, body, &unused)
 	f.request(f.admin, "POST", p.api()+"/files", 409, body, nil)
 	f.request(anonymous, "GET", kept["url"], 404, nil, nil)
@@ -168,6 +169,17 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
 	f.request(f.admin, "GET", kept["url"], 200, nil, nil)
 	var draft reviewDraftPage
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	f.request(f.admin, "PUT", review+"/draft", 200, map[string]any{
+		"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch, "title": p.Title,
+		"html": `<p><a href="` + earlier["url"] + `">第一轮附件</a></p>`, "body": "第一轮附件",
+	}, &draft)
+	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "submit", DraftID: draft.DraftID, Revision: draft.Revision,
+	}, &status)
+	f.request(reviewer.client, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "return", DraftID: status.Draft.ID, Revision: status.Draft.Revision, Note: "请替换附件",
+	}, &status)
 	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
 	f.request(f.admin, "PUT", review+"/draft", 200, map[string]any{
 		"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch, "title": p.Title,
@@ -183,11 +195,14 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 		Action: "publish", DraftID: status.Draft.ID, Revision: status.Draft.Revision,
 	}, &status)
 	f.request(anonymous, "GET", kept["url"], 200, nil, nil)
+	f.request(anonymous, "GET", earlier["url"], 404, nil, nil)
+	f.request(outsider.client, "GET", earlier["url"], 404, nil, nil)
+	f.request(reviewer.client, "GET", earlier["url"], 200, nil, nil)
 	f.request(anonymous, "GET", unused["url"], 404, nil, nil)
 	if _, err := os.Stat(filepath.Join(f.dir, "uploads", unused["id"])); !os.IsNotExist(err) {
 		t.Fatalf("unused draft attachment remains on disk: %v", err)
 	}
-	if status.LastPublished == nil || len(status.LastPublished.Comments) != 2 ||
+	if status.LastPublished == nil || len(status.LastPublished.Comments) != 4 ||
 		status.LastPublished.Comments[0].Reviewer == nil || status.LastPublished.Comments[0].Reviewer.ID != reviewer.id {
 		t.Fatalf("published review dropped its submission records: %+v", status.LastPublished)
 	}
@@ -381,6 +396,40 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	}, nil)
 	f.request(recipient.client, "POST", review+"/actions", 200, pageReviewAction{
 		Action: "submit", User: reviewer.id, DraftID: active.ID, Revision: active.Revision,
+	}, nil)
+}
+
+func TestReviewTransferPreservesInitiatorAndPreventsSelfReview(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	author := addPermissionAccount(f, "initial-author", space.ID)
+	successor := addPermissionAccount(f, "new-owner", space.ID)
+	p := f.page(space.ID, 0, "转交未改动的草稿")
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": author.id}, nil)
+	var status pageReviewStatus
+	f.request(author.client, "POST", review+"/draft", 201, nil, &status)
+	setPermissionRows(f, p, "edit", pageGrant{User: author.id, Role: "view"})
+	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{
+		Action: "transfer", User: successor.id, DraftID: status.Draft.ID, Revision: status.Draft.Revision,
+	}, nil)
+	setPermissionRows(f, p, "inherit")
+	overview := fmt.Sprintf("/api/spaces/%d/review-drafts?scope=mine", space.ID)
+	var list reviewOverview
+	f.request(author.client, "GET", overview, 200, nil, &list)
+	if len(list.Drafts) != 1 || list.Drafts[0].Author.ID != author.id {
+		t.Fatalf("original initiator lost the draft: %+v", list)
+	}
+	f.request(successor.client, "GET", overview, 200, nil, &list)
+	if len(list.Drafts) != 0 {
+		t.Fatalf("transferred draft shown as initiated by the successor: %+v", list)
+	}
+	f.request(successor.client, "GET", review, 200, nil, &status)
+	if len(status.Exclusions) != 1 || status.Exclusions[0].ID != author.id || status.SubmitIssue == "" {
+		t.Fatalf("original initiator became eligible to review after transfer: %+v", status)
+	}
+	f.request(successor.client, "POST", review+"/actions", 409, pageReviewAction{
+		Action: "submit", DraftID: status.Draft.ID, Revision: status.Draft.Revision,
 	}, nil)
 }
 

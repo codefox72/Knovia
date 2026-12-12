@@ -12,9 +12,11 @@ import { mountSource } from './source.js'
 import { showAdminSettings } from './admin-settings.js'
 import { settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
+import { reviewOverview } from './review-overview.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
-import { editReviewPolicy, publishedReviewBanner, showPageReview, showPublishedReview } from './page-review.js'
+import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
+import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
@@ -519,6 +521,13 @@ function renderOverview(host, space) {
         ? button([icon('trash'), '清空回收站'], () => confirmTrashDeletion(space), { class: 'has-icon' })
         : null)),
     space ? e('div', { class: 'overview-grid' },
+      state.trash ? null : reviewOverview(space, async item => {
+        await visit(item.pageId, space.id)
+        const page = state.page
+        if (page?.id === item.pageId) {
+          await showPageReview(page, state.user, { ...pageReviewOptions(page), draftId: item.draftId })
+        }
+      }),
       state.trash ? trashList() : pageList('最近更新', byRecent.slice(0, 12), '这个空间还没有页面。'),
       state.trash ? null : pageList('收藏', state.favorites, '此空间暂无收藏的页面。')) :
       e('p', { class: 'overview-empty' }, '暂无可访问的空间。')))
@@ -959,10 +968,9 @@ function pageMenu(page, trigger, toggleDetails, editPermissions) {
     ]),
     menuGroup('页面管理', [
       editPermissions ? button('页面权限', editPermissions) : null,
-      editPermissions && page.reviewEnabled ? button('设置审阅人',
-        () => editReviewPolicy(page, () => visit(page.id, page.space), true)) : null,
-      editPermissions ? button(page.reviewEnabled ? '关闭审阅发布' : '启用审阅发布',
+      page.canManageReview ? button(page.reviewEnabled ? '审阅设置' : '启用审阅发布',
         () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
+      !page.reviewEnabled && page.hasReviewRecords ? button('审阅记录', () => showReviewRecords(page, content)) : null,
       page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('移动页面', () => { return movePage(page) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('复制页面', async () => {
@@ -1009,10 +1017,20 @@ async function openNotification(alert) {
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return
-  if (['reviewRequest', 'reviewInvite', 'reviewResult'].includes(alert.Kind) && page.reviewEnabled) {
+  if (['reviewRequest', 'reviewInvite', 'reviewResult'].includes(alert.Kind)) {
     const review = await api(pageAPI(page, '/review'))
-    if (review.draft?.id === alert.Draft) return showPageReview(page, state.user, pageReviewOptions(page))
-    if (review.lastPublished?.id === alert.Draft) return showPublishedReview(review.lastPublished)
+    const sameDraft = review.draft?.id === alert.Draft
+    if (sameDraft && alert.Kind === 'reviewResult' && alert.Round && review.draft.canSubmit &&
+        review.draft.round?.id === alert.Round && review.draft.round.state === 'returned') {
+      return showPageReview(page, state.user, {
+        ...pageReviewOptions(page), draftId: alert.Draft, returnedRoundId: alert.Round,
+      })
+    }
+    const sameRound = !alert.Round || (review.draft?.state === 'pending' && review.draft.round?.id === alert.Round)
+    if (sameDraft && sameRound) return showPageReview(page, state.user, {
+      ...pageReviewOptions(page), draftId: alert.Draft, roundId: alert.Round,
+    })
+    return showReviewRecords(page, content, { draftId: alert.Draft, roundId: alert.Round })
   }
   if (alert.Kind === 'pageWatch') return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
 }

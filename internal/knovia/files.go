@@ -136,6 +136,9 @@ func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			if err == nil {
 				_, err = reviewDraftFileAccess(s.db, u, draft, false)
+				if errors.Is(err, sql.ErrNoRows) && u.ID != 0 {
+					err = s.archivedDraftFileAccess(s.db, u, draft)
+				}
 			}
 			return file, err
 		}

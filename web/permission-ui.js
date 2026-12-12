@@ -7,6 +7,7 @@ const roleNames = new Map([...roles, ['inherit', '继承上级']])
 const roleName = role => roleNames.get(role) ?? roleNames.get('none')
 const keyOf = grant => grant.user ? `user:${grant.user}` : `group:${grant.group}`
 const inheritanceLabel = grant => grant?.sourceTitle ? `继承自「${grant.sourceTitle}」` : '继承上级'
+const sourceLabel = text => e('span', { class: 'permission-source-label', title: text }, text)
 const groupOrigin = source => `${source.sourceTitle ? `「${source.sourceTitle}」` : ''} ${source.principalName}`.trim()
 
 function describeChange({ userName, pageTitle, before, after, treeEntry }) {
@@ -146,7 +147,7 @@ export async function showPagePermissions(page, afterSave) {
   ], { 'aria-label': '空间成员默认权限' })
   defaultChoice.value = data.defaultRole ?? 'inherit'
   function updateDefaultSource() {
-    defaultSource.textContent = defaultChoice.value === 'inherit' ? inheritanceLabel(data.inheritedDefault) : '本页设置'
+    defaultSource.replaceChildren(sourceLabel(defaultChoice.value === 'inherit' ? inheritanceLabel(data.inheritedDefault) : '本页设置'))
   }
   defaultChoice.addEventListener('change', updateDefaultSource)
   updateDefaultSource()
@@ -179,7 +180,7 @@ export async function showPagePermissions(page, afterSave) {
       inheritedGrant ? '恢复继承' : '移除授权', () => editGrant(key, 'inherit')) : null
     return e('tr', { 'data-principal': key }, e('td', {}, identity(principal)),
       e('td', { class: 'permission-type' }, principal.type), e('td', {}, choice),
-      modern ? e('td', { class: 'permission-source' }, localRole ? '本页设置' : inheritanceLabel(inheritedGrant)) : null,
+      modern ? e('td', { class: 'permission-source' }, sourceLabel(localRole ? '本页设置' : inheritanceLabel(inheritedGrant))) : null,
       e('td', { class: 'permission-actions' }, remove))
   }
   const columns = modern ? ['授权对象', '类型', '权限', '来源', '操作'] : ['授权对象', '类型', '权限', '操作']
@@ -221,9 +222,8 @@ export async function showPagePermissions(page, afterSave) {
     notice('页面权限已保存')
     await afterSave()
   }, [
-    e('p', { class: 'permission-hint' }, modern ? page.title
-      : data.inherited ? '未单独授权时，继承上级页面授权。授权仅对空间成员生效。'
-        : '未单独授权时，使用页面默认权限。授权仅对空间成员生效。'),
+    modern ? null : e('p', { class: 'permission-hint' }, data.inherited ? '未单独授权时，继承上级页面授权。授权仅对空间成员生效。'
+      : '未单独授权时，使用页面默认权限。授权仅对空间成员生效。'),
     e('div', { class: 'permission-toolbar' }, list.search, add),
     e('div', { class: 'permission-table-frame' }, table),
     list.navigation,
@@ -232,4 +232,9 @@ export async function showPagePermissions(page, afterSave) {
     button('取消', () => modal.close()), editor.lastElementChild))
   const modal = dialog('页面权限', editor)
   modal.classList.add('page-permission-dialog')
+  const header = modal.querySelector('header')
+  const heading = header.querySelector('h2')
+  const pageName = e('span', { id: `${heading.id}-page`, class: 'permission-dialog-page-name', title: page.title }, page.title)
+  header.prepend(e('div', { class: 'permission-dialog-title' }, heading, pageName))
+  modal.setAttribute('aria-describedby', pageName.id)
 }

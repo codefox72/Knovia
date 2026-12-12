@@ -309,15 +309,17 @@ test('page permissions grant inherited read access without enabling public shari
     const added = await request.post('/api/admin', { data: { action: 'spaceMember', space: 1, user: user.id } })
     assert.equal(added.status(), 200, await added.text())
   }
-  const rootResponse = await request.post('/api/pages', { data: { space: 1, title: '授权目录' } })
+  const rootResponse = await request.post('/api/pages', { data: { space: 1, title: '带有长标题用于验证窄屏继承来源显示的授权目录' } })
   assert.equal(rootResponse.status(), 201)
   const root = await rootResponse.json()
   const childResponse = await request.post('/api/pages', { data: { space: 1, parent: root.id, title: '继承页面' } })
   assert.equal(childResponse.status(), 201)
   const child = await childResponse.json()
   await workspace.goto(`/?page=${root.id}`)
-  await workspace.getByRole('button', { name: '更多', exact: true }).click()
-  await workspace.getByRole('menuitem', { name: '页面权限', exact: true }).click()
+  const shortcut = workspace.getByRole('button', { name: '页面权限', exact: true })
+  await shortcut.waitFor()
+  assert.equal(await shortcut.evaluate(node => node.previousElementSibling?.getAttribute('aria-label')), '源码模式')
+  await shortcut.click()
   const dialog = workspace.getByRole('dialog', { name: '页面权限' })
   const table = dialog.getByRole('table', { name: '页面授权' })
   await table.getByRole('columnheader', { name: '授权对象' }).waitFor()
@@ -364,6 +366,19 @@ test('page permissions grant inherited read access without enabling public shari
   assert.equal(seeded.status(), 200, await seeded.text())
   await workspace.getByRole('button', { name: '更多', exact: true }).click()
   await workspace.getByRole('menuitem', { name: '页面权限', exact: true }).click()
+  const frame = dialog.locator('.permission-table-frame')
+  await table.getByRole('row').nth(9).waitFor()
+  assert.equal(Math.round((await dialog.boundingBox()).width), 960)
+  assert.ok((await table.getByRole('columnheader', { name: '来源' }).boundingBox()).width >= 180)
+  const overflow = element => [element.scrollWidth - element.clientWidth, element.scrollHeight - element.clientHeight]
+  assert.deepEqual(await frame.evaluate(overflow), [0, 0])
+  assert.deepEqual(await dialog.evaluate(overflow), [0, 0])
+  const desktop = workspace.viewportSize()
+  for (const width of [390, 320]) {
+    await workspace.setViewportSize({ width, height: 844 })
+    assert.equal((await frame.evaluate(overflow))[0], 0, `permission table at ${width}px`)
+  }
+  await workspace.setViewportSize(desktop)
   await dialog.getByRole('button', { name: '下一页' }).click()
   await dialog.getByRole('status').getByText(/9–10/).waitFor()
   await dialog.getByRole('searchbox', { name: '搜索已授权对象' }).fill('member@example.test')
@@ -372,6 +387,13 @@ test('page permissions grant inherited read access without enabling public shari
   await save(false)
   const saved = await (await request.get(`/api/pages/${root.id}/permissions`)).json()
   assert.equal(saved.grants.length, 10)
+
+  await workspace.goto(`/?page=${child.id}`)
+  await shortcut.click()
+  await table.getByTitle(`继承自「${root.title}」`).first().waitFor()
+  assert.equal((await frame.evaluate(overflow))[0], 0)
+  await workspace.setViewportSize({ width: 320, height: 844 })
+  assert.equal((await frame.evaluate(overflow))[0], 0, 'long inheritance label at 320px')
 })
 
 test('a separately shared child opens at the top of the normal page tree', { timeout: 60000 }, async t => {
@@ -470,6 +492,8 @@ test('a separately shared child opens at the top of the normal page tree', { tim
   assert.deepEqual((await savedPolicy()).grants.map(({ user, role }) => ({ user, role })), [{ user: wang, role: 'edit' }])
 
   await wangPage.goto(`/?page=${statement.id}`)
+  await wangPage.getByRole('button', { name: '源码模式', exact: true }).waitFor()
+  assert.equal(await wangPage.getByRole('button', { name: '页面权限', exact: true }).count(), 0)
   const tree = wangPage.getByRole('navigation', { name: '页面树' })
   const treeRow = (name) => tree.locator('.tree-row').filter({ has: wangPage.getByRole('button', { name, exact: true }) })
   const entry = treeRow('12 月明细')

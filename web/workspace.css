@@ -194,6 +194,7 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
   white-space: nowrap;
 }
 .page-actions { gap: 5px; font-size: 13px; }
+.page-source-actions { display: inline-flex; align-items: center; gap: inherit; }
 .save-status { white-space: nowrap; }
 .save-status::before {
   content: '';
@@ -269,12 +270,22 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
   .page-actions :is(.has-icon, .source-toggle) .ui-icon { display: none; }
 }
 
-.permission-table-inherited { min-width: 540px; }
+.permission-table-inherited { table-layout: fixed; }
 .permission-table-inherited thead { position: sticky; top: 0; z-index: 1; background: var(--panel); }
 .permission-table-inherited th { position: static; }
-.permission-table-inherited td:first-child { min-width: 146px; }
+.permission-table-inherited th:nth-child(2) { width: 11%; }
+.permission-table-inherited th:nth-child(3), .permission-table-inherited th:nth-child(4) { width: 25%; }
+.permission-table-inherited th:last-child { width: 64px; }
+.permission-table-inherited td:first-child { width: auto; max-width: none; }
 .permission-table-inherited .permission-default-row td { border-bottom-color: var(--rule); }
-.permission-table-inherited .permission-source { max-width: 14ch; color: var(--muted); font-size: 12px; white-space: normal; overflow-wrap: anywhere; }
+.permission-table-inherited td.permission-source {
+  max-width: 26ch;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.permission-source-label { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .permission-editor-actions { flex-wrap: wrap; }
 .permission-editor-actions .permission-assess { margin-inline-end: auto; }
 .permission-impact-dialog { width: min(94vw, 560px); }
@@ -286,10 +297,18 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
 .permission-inspection :is(span, ul) { color: var(--muted); }
 .permission-inspection ul { margin: 0; padding-inline-start: 24px; }
 
-@media (max-width: 560px) {
-  .permission-table-inherited { min-width: 360px; }
-  .permission-table-inherited tr > :nth-child(2) { display: none; }
-  .permission-table-inherited td:first-child { min-width: 100px; }
+@media (max-width: 620px) {
+  dialog.page-permission-dialog > .dialog-content { padding-inline: 12px; }
+  .page-permission-dialog .permission-table { min-width: 0; table-layout: fixed; }
+  .permission-table th, .permission-table td { padding-inline: 6px; }
+  .permission-table tr > :nth-child(2) { display: none; }
+  .permission-table th:nth-child(3) { width: 36%; }
+  .permission-table-inherited th:nth-child(4) { width: 24%; }
+  .permission-table th:last-child { width: 44px; }
+  .permission-table td:first-child { width: auto; min-width: 0; max-width: none; }
+  .permission-table .select-trigger { gap: 3px; padding-inline: 5px; font-size: 12px; }
+  .permission-table .select-trigger > .ui-icon { flex: 0 0 12px; width: 12px; height: 12px; }
+  .permission-table .select-value { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: no-preference) {
   @keyframes workspace-appear {

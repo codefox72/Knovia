@@ -743,7 +743,9 @@ function renderPage(host, page, space) {
     state.readOnly = !state.readOnly
     await loadWorkspace(page.id)
   }, { class: 'mode-switch', role: 'switch', 'aria-label': '编辑模式', 'aria-checked': String(!state.readOnly) }) : null
-  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+  const editPermissions = page.managePermissions && !page.deleted
+    ? () => showPagePermissions(page, () => visit(page.id, page.space)) : null
+  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails, editPermissions), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
   const outline = page.deleted ? null : button([icon('list'), '目录'], showOutline, { class: 'has-icon' })
   const info = page.deleted ? null : iconButton('info', '页面详情', toggleDetails, {
     class: 'icon-button page-details-trigger', 'aria-expanded': 'false', 'aria-controls': 'page-details',
@@ -840,7 +842,9 @@ function renderPage(host, page, space) {
     })
     source.toggle.prepend(icon('code'))
     state.source = source
-    more.before(source.toggle)
+    const permissions = editPermissions
+      ? button([icon('key'), '页面权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
+    more.before(e('div', { class: 'page-source-actions' }, source.toggle, permissions))
     doc.append(...[tools, editorHost, selection, source.panel].filter(Boolean))
   } else {
     doc.append(content(page.html))
@@ -888,7 +892,7 @@ function widePage(page) {
   return preference === null ? preferences.fullWidth : preference === '1'
 }
 
-function pageMenu(page, trigger, toggleDetails) {
+function pageMenu(page, trigger, toggleDetails, editPermissions) {
   const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
   const metadata = pageMenuMetadata(page)
@@ -917,7 +921,7 @@ function pageMenu(page, trigger, toggleDetails) {
       !page.deleted ? button('页面详情', toggleDetails) : null,
     ]),
     menuGroup('页面管理', [
-      page.managePermissions && !page.deleted ? button('页面权限', () => showPagePermissions(page, () => visit(page.id, page.space))) : null,
+      editPermissions ? button('页面权限', editPermissions) : null,
       page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('移动页面', () => { return movePage(page) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('复制页面', async () => {

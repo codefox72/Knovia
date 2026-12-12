@@ -13,7 +13,7 @@ export function editReviewPolicy(page, afterChange) {
   const enabled = !page.reviewEnabled
   const label = enabled ? '启用审阅发布' : '关闭审阅发布'
   const modal = dialog(label, [
-    e('p', {}, enabled ? '当前页面将作为正式版，后续内容通过共享草稿提交审阅。' : '此页面将恢复直接编辑。'),
+    e('p', {}, enabled ? '当前页面将作为正式版，有本页编辑权限的成员都可以打开共享草稿协作，送审通过后发布。' : '此页面将恢复直接编辑。'),
     e('div', { class: 'actions end-actions' }, button('取消', () => modal.close()), button(label, async () => {
       await api(reviewPath(page), { method: 'PUT', body: { enabled } })
       modal.close()
@@ -35,13 +35,8 @@ export function publishedReviewBanner(page, user, options) {
   function update(state) {
     lastPublished = state.lastPublished
     record.hidden = !lastPublished
-    open.disabled = state.hasDraft && !state.draft && !state.transfer
     if (state.transfer) {
       open.textContent = '转交草稿'
-      return
-    }
-    if (open.disabled) {
-      open.textContent = '草稿协作中'
       return
     }
     open.textContent = state.draft?.canReview ? '开始审阅' : state.hasDraft ? '打开草稿' : '创建草稿'
@@ -68,7 +63,7 @@ function reviewForm(action, fields, submit) {
   }, [...fields, error], submit)
 }
 
-function personForm(label, loadPeople, action, { note = false, memberLabel = '协作者', emptyMessage }) {
+function personForm(label, loadPeople, action, { note = false, memberLabel = '成员', emptyMessage }) {
   const body = e('div')
   const modal = dialog(label, body)
   const reload = button('刷新名单', load)
@@ -138,7 +133,14 @@ export async function showPageReview(page, user, { create = false, afterChange, 
   const draftPath = `${path}/draft`
   let state = await api(path)
   if (!state.enabled) throw new Error('此页面已关闭审阅发布')
-  if (!state.hasDraft && state.canCreate && create) state = await api(draftPath, { method: 'POST' })
+  if (!state.hasDraft && state.canCreate && create) {
+    try { state = await api(draftPath, { method: 'POST' }) }
+    catch (error) {
+      if (error.status !== 409) throw error
+      state = await api(path)
+      if (!state.draft) throw error
+    }
+  }
   onState(state)
   const surface = e('div', { class: 'review-workflow' }, e('p', {}, '正在加载草稿…'))
   const modal = dialog('页面审阅', surface)
@@ -148,7 +150,9 @@ export async function showPageReview(page, user, { create = false, afterChange, 
     class: 'review-back', 'aria-label': '返回正式页', title: '返回正式页',
   })
   const documentName = e('span', { class: 'review-document-name', title: page.title }, page.title)
-  const headerTitle = e('div', { class: 'review-document-heading' }, header.querySelector('h2'), documentName)
+  const presence = e('span', { class: 'draft-presence', 'aria-label': '草稿在线成员', hidden: true })
+  const headerTitle = e('div', { class: 'review-document-heading' }, header.querySelector('h2'),
+    e('div', { class: 'review-document-info' }, documentName, presence))
   const stateLabel = e('strong', { class: 'review-state-label' })
   const saveStatus = e('span', { class: 'review-save-status', role: 'status' })
   const controls = e('div', { class: 'actions review-controls' })
@@ -224,6 +228,7 @@ export async function showPageReview(page, user, { create = false, afterChange, 
     const previousEpoch = version?.epoch
     controller?.close()
     controller = undefined
+    presence.hidden = true
     const draft = state.draft
     const transfer = state.transfer
     const transferAction = transfer ? button('转交草稿', () => personForm('转交草稿', async () => {
@@ -242,7 +247,7 @@ export async function showPageReview(page, user, { create = false, afterChange, 
       saveStatus.hidden = true
       controls.replaceChildren()
       surface.replaceChildren(e('div', { class: 'review-empty' },
-        e('p', {}, transfer ? '原作者已无本页编辑权限，请选择一位有编辑权限的成员接手草稿。' : state.hasDraft ? '当前草稿开放给已加入协作的成员和指定审阅人。' : '当前没有待审阅的草稿。'),
+        e('p', {}, transfer ? '原作者已无本页编辑权限，请选择一位有编辑权限的成员接手草稿。' : '当前没有待审阅的草稿。'),
         transferAction))
       return
     }
@@ -253,10 +258,10 @@ export async function showPageReview(page, user, { create = false, afterChange, 
       : await api(`${path}/compare?draftId=${draft.id}`)
     if (!modal.open || pending !== token) return
     version = isEditing ? view : view.after
-    async function availablePeople(permission) {
+    async function availableReviewers() {
       const latest = await api(path)
       const current = latest.draft
-      if (current?.id !== draft.id || !current[permission]) {
+      if (current?.id !== draft.id || !current.canSubmit) {
         throw new Error('草稿状态或权限已变更，请关闭窗口并刷新草稿状态。')
       }
       const participants = new Set([current.author.id, ...current.participants.map(person => person.id)])
@@ -272,11 +277,8 @@ export async function showPageReview(page, user, { create = false, afterChange, 
     saveStatus.textContent = isEditing ? '已保存' : ''
     controls.replaceChildren(...[
       transferAction,
-      draft.canInvite ? button('邀请协作', () => personForm('邀请协作', () => availablePeople('canInvite'), details => perform('invite', details), {
-        emptyMessage: '暂无可邀请的协作者。可邀请有本页编辑权限、尚未加入草稿的成员。管理员为其他空间成员授权后，点「刷新名单」。',
-      })) : null,
       draft.canWithdraw ? button('撤回送审', () => perform('withdraw')) : null,
-      draft.canSubmit ? button('提交审阅', () => personForm('提交审阅', () => availablePeople('canSubmit'), details => perform('submit', details), {
+      draft.canSubmit ? button('提交审阅', () => personForm('提交审阅', availableReviewers, details => perform('submit', details), {
         note: true, memberLabel: '审阅人',
         emptyMessage: '暂无可选的审阅人。请由管理员为一位未参与本稿编写的成员授予本页编辑权限，再刷新名单。',
       }), { class: 'primary' }) : null,
@@ -286,7 +288,7 @@ export async function showPageReview(page, user, { create = false, afterChange, 
     const meta = e('dl', { class: 'review-meta' })
     for (const [label, value] of [
       ['基于版本', `正式版 V${draft.baseRevision}`], ['作者', draft.author.name], ['审阅人', draft.reviewer?.name],
-      ['协作者', draft.participants?.map(person => person.name).join('、')], ['修改说明', draft.note],
+      ['参与编写', draft.participants?.map(person => person.name).join('、')], ['修改说明', draft.note],
     ]) if (value) meta.append(e('dt', {}, label), e('dd', {}, value))
     const toggle = button([icon('comment'), e('span', {}, '记录')], () => setRecords(!recordsOpen), {
       class: 'review-record-toggle', 'aria-label': '审阅记录', 'aria-controls': 'draft-review-records',
@@ -331,10 +333,21 @@ export async function showPageReview(page, user, { create = false, afterChange, 
       const editorHost = e('div', { class: 'review-editor-host', 'data-page': page.id })
       canvas.append(e('section', { class: 'review-editor', 'aria-label': '草稿编辑器' }, title, editorHost))
       controller = mountEditor({ host: editorHost, title, page: version, user,
-        draft: { id: draft.id, path: `${draftPath}?draftId=${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}` },
+        draft: { id: draft.id, path: `${draftPath}?draftId=${draft.id}`, room: `${draftPath}/${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}` },
         status: text => { if (saveStatus.textContent !== text) saveStatus.textContent = text },
+        onPresence: names => {
+          presence.textContent = names.length ? '在线：' + names.join('、') : ''
+          presence.title = names.join('、')
+          presence.hidden = names.length === 0
+        },
+        onAccessLost: () => {
+          if (busy || !modal.open) return
+          modal.close()
+          notice('草稿已结束或访问权限已变更')
+          void api(path).then(onState).catch(() => {})
+        },
         onPage: remote => {
-          if (!remote.writable && version.writable) queueMicrotask(() => refresh().catch(error => notice(error.message)))
+          if (!busy && !remote.writable && version.writable) queueMicrotask(() => refresh().catch(error => notice(error.message)))
           version = remote
         },
         onRestore: () => queueMicrotask(() => refresh().catch(error => notice(error.message))),

@@ -51,6 +51,8 @@ dialog.review-dialog {
   border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; font-size: clamp(25px, 2.6vw, 38px); font-weight: 700;
 }
 .review-editor .tiptap { min-height: 0; }
+.review-document-info { min-width: 0; display: grid; }
+.draft-presence { font-size: 12px; color: var(--tone); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .review-preview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); min-height: 100%; }
 .review-preview > section { min-width: 0; overflow-wrap: anywhere; padding: clamp(16px, 2.5vw, 44px); }
 .review-preview > section + section { border-left: 1px solid var(--rule); }

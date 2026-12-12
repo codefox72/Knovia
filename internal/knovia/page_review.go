@@ -41,6 +41,14 @@ CREATE TABLE IF NOT EXISTS page_review_editors (
 	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 	PRIMARY KEY (draft_id,user_id)
 );
+CREATE TABLE IF NOT EXISTS review_draft_cursors (
+	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
+	user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+	anchor TEXT NOT NULL,
+	epoch INTEGER NOT NULL,
+	expires INTEGER NOT NULL,
+	PRIMARY KEY (draft_id,user_id)
+);
 CREATE TABLE IF NOT EXISTS page_review_comments (
 	id INTEGER PRIMARY KEY,
 	draft_id INTEGER NOT NULL REFERENCES page_review_drafts(id) ON DELETE CASCADE,
@@ -79,6 +87,8 @@ func (s *Server) registerPageReviewRoutes() {
 	s.route("POST /api/pages/{id}/review/draft", true, s.createPageReviewDraft)
 	s.route("GET /api/pages/{id}/review/draft", true, s.getPageReviewDraft)
 	s.route("PUT /api/pages/{id}/review/draft", true, s.savePageReviewDraft)
+	s.route("GET /api/pages/{id}/review/draft/{draft}/collaboration", true, s.collaboration)
+	s.route("POST /api/pages/{id}/review/draft/{draft}/presence", true, s.presence)
 	s.route("GET /api/pages/{id}/review/compare", true, s.comparePageReviewDraft)
 	s.route("POST /api/pages/{id}/review/actions", true, s.actOnPageReview)
 }
@@ -121,21 +131,14 @@ func activePageReviewDraft(q reader, pageID int64) (reviewDraft, error) {
 }
 
 type reviewRole struct {
-	author, collaborator, reviewer bool
-}
-
-func (role reviewRole) canRead() bool {
-	return role.author || role.collaborator || role.reviewer
-}
-
-func (role reviewRole) canEdit(draft reviewDraft) bool {
-	return draft.State == "draft" && (role.author || role.collaborator)
+	author, invited, contributor, reviewer bool
 }
 
 func pageReviewRole(q reader, u User, draft reviewDraft) (reviewRole, error) {
 	role := reviewRole{author: draft.AuthorID == u.ID, reviewer: draft.ReviewerID == u.ID}
-	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_review_participants WHERE draft_id=? AND user_id=?)",
-		draft.ID, u.ID).Scan(&role.collaborator)
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_review_participants WHERE draft_id=? AND user_id=?),
+		EXISTS(SELECT 1 FROM page_review_editors WHERE draft_id=? AND user_id=?)`,
+		draft.ID, u.ID, draft.ID, u.ID).Scan(&role.invited, &role.contributor)
 	return role, err
 }
 
@@ -167,18 +170,10 @@ func reviewDraftFileAccess(q reader, u User, draftID int64, edit bool) (int64, e
 	if err != nil {
 		return 0, err
 	}
-	user, err := currentReviewEditor(q, draft.PageID, u.ID)
-	if err != nil {
+	if _, err = currentReviewEditor(q, draft.PageID, u.ID); err != nil {
 		return 0, err
 	}
-	role, err := pageReviewRole(q, user, draft)
-	if err != nil {
-		return 0, err
-	}
-	if !role.canRead() {
-		return 0, sql.ErrNoRows
-	}
-	if edit && !role.canEdit(draft) {
+	if edit && draft.State != "draft" {
 		return 0, problem{409, "当前审阅草稿不可编辑"}
 	}
 	return draft.PageID, nil
@@ -213,7 +208,6 @@ type reviewDraftStatus struct {
 	Reviewer     *reviewPerson   `json:"reviewer,omitempty"`
 	Participants []reviewPerson  `json:"participants"`
 	CanEdit      bool            `json:"canEdit"`
-	CanInvite    bool            `json:"canInvite"`
 	CanSubmit    bool            `json:"canSubmit"`
 	CanReview    bool            `json:"canReview"`
 	CanWithdraw  bool            `json:"canWithdraw"`
@@ -268,7 +262,7 @@ func reviewComments(q reader, draftID int64) ([]reviewComment, error) {
 }
 
 func reviewParticipants(q reader, draftID int64) ([]reviewPerson, error) {
-	rows, err := q.Query(`SELECT u.id,u.name FROM page_review_participants p JOIN users u ON u.id=p.user_id
+	rows, err := q.Query(`SELECT u.id,u.name FROM page_review_editors p JOIN users u ON u.id=p.user_id
 		WHERE p.draft_id=? ORDER BY u.name,u.id`, draftID)
 	if err != nil {
 		return nil, err
@@ -288,7 +282,7 @@ func reviewParticipants(q reader, draftID int64) ([]reviewPerson, error) {
 func describeReviewDraft(q reader, draft reviewDraft, role reviewRole) (*reviewDraftStatus, error) {
 	status := &reviewDraftStatus{
 		ID: draft.ID, Revision: draft.Revision, BaseRevision: draft.BaseRevision, State: draft.State,
-		CanEdit: role.canEdit(draft), CanInvite: role.author && draft.State == "draft",
+		CanEdit:   draft.State == "draft",
 		CanSubmit: role.author && draft.State == "draft", CanReview: role.reviewer && draft.State == "pending",
 		CanWithdraw: role.author && draft.State == "pending", CanComment: draft.State != "published",
 		Note: draft.Note, Section: draft.Section, Author: reviewPerson{ID: draft.AuthorID},
@@ -360,10 +354,8 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 			if err != nil {
 				return status, err
 			}
-			if role.canRead() {
-				if status.Draft, err = describeReviewDraft(q, draft, role); err != nil {
-					return status, err
-				}
+			if status.Draft, err = describeReviewDraft(q, draft, role); err != nil {
+				return status, err
 			}
 			if status.CanManage {
 				_, err = currentReviewEditor(q, page.ID, draft.AuthorID)
@@ -374,7 +366,7 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 				}
 			}
 		}
-		if (status.Draft != nil && status.Draft.CanInvite) || status.CanManage {
+		if (status.Draft != nil && status.Draft.CanSubmit) || status.Transfer != nil {
 			if status.Candidates, err = pageReviewCandidates(q, page, u); err != nil {
 				return status, err
 			}
@@ -385,8 +377,9 @@ func getReviewStatus(q reader, page Page, u User) (pageReviewStatus, error) {
 	}
 	latest, err := scanReviewDraft(q.QueryRow(`SELECT `+reviewDraftFields+` FROM page_review_drafts d
 		WHERE page_id=? AND state='published' AND (author_id=? OR reviewer_id=? OR EXISTS (
-			SELECT 1 FROM page_review_participants p WHERE p.draft_id=d.id AND p.user_id=?))
-		ORDER BY id DESC LIMIT 1`, page.ID, u.ID, u.ID, u.ID))
+			SELECT 1 FROM page_review_participants p WHERE p.draft_id=d.id AND p.user_id=?) OR EXISTS (
+			SELECT 1 FROM page_review_editors e WHERE e.draft_id=d.id AND e.user_id=?))
+		ORDER BY id DESC LIMIT 1`, page.ID, u.ID, u.ID, u.ID, u.ID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return status, nil
 	}
@@ -546,27 +539,20 @@ type reviewDraftPage struct {
 	DraftID int64 `json:"draftId"`
 }
 
-func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Page, User, reviewDraft, reviewRole, error) {
+func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Page, User, reviewDraft, error) {
 	page, user, err := s.reviewPage(tx, r, u, true)
 	if err != nil {
-		return page, user, reviewDraft{}, reviewRole{}, err
+		return page, user, reviewDraft{}, err
 	}
 	if !page.ReviewEnabled {
-		return page, user, reviewDraft{}, reviewRole{}, sql.ErrNoRows
+		return page, user, reviewDraft{}, sql.ErrNoRows
 	}
 	draft, err := activePageReviewDraft(tx, page.ID)
-	if err != nil {
-		return page, user, draft, reviewRole{}, err
-	}
-	role, err := pageReviewRole(tx, user, draft)
-	if err == nil && !role.canRead() {
-		err = sql.ErrNoRows
-	}
-	return page, user, draft, role, err
+	return page, user, draft, err
 }
 
-func readReviewPage(q reader, p Page, u User, draft reviewDraft, role reviewRole) (reviewDraftPage, error) {
-	p.Writable = role.canEdit(draft)
+func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPage, error) {
+	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
 	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated
 	p.Public, p.Descendants, p.Indexable, p.ShareID = false, false, false, ""
@@ -583,14 +569,14 @@ func (s *Server) getPageReviewDraft(w http.ResponseWriter, r *http.Request, u Us
 		return err
 	}
 	defer tx.Rollback()
-	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	page, user, draft, err := s.accessPageReviewDraft(tx, r, u)
 	if err != nil {
 		return err
 	}
 	if id := r.URL.Query().Get("draftId"); id != "" && parseID(id) != draft.ID {
 		return sql.ErrNoRows
 	}
-	data, err := readReviewPage(tx, page, user, draft, role)
+	data, err := readReviewPage(tx, page, user, draft)
 	if err != nil {
 		return err
 	}
@@ -628,15 +614,15 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	defer tx.Rollback()
-	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	page, user, draft, err := s.accessPageReviewDraft(tx, r, u)
 	if err != nil {
 		return err
 	}
-	data, err := readReviewPage(tx, page, user, draft, role)
+	data, err := readReviewPage(tx, page, user, draft)
 	if err != nil {
 		return err
 	}
-	if draft.ID != in.DraftID || draft.Revision != in.Revision || draft.Epoch != in.Epoch || !role.canEdit(draft) {
+	if draft.ID != in.DraftID || draft.Revision != in.Revision || draft.Epoch != in.Epoch || draft.State != "draft" {
 		write(w, 409, data)
 		return nil
 	}
@@ -664,6 +650,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 	}
 	data.Title, data.HTML, data.Body, data.State = in.Title, in.HTML, in.Body, in.State
 	data.Epoch, data.Revision, data.Updated = draft.Epoch, draft.Revision, draft.Updated
+	s.draftCollab.publish(draft.ID, savedRevisionNotice(data.Page, in.saveInput))
 	write(w, 200, data)
 	return nil
 }
@@ -676,14 +663,14 @@ func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	defer tx.Rollback()
-	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	page, user, draft, err := s.accessPageReviewDraft(tx, r, u)
 	if err != nil {
 		return err
 	}
 	if id := r.URL.Query().Get("draftId"); id != "" && parseID(id) != draft.ID {
 		return sql.ErrNoRows
 	}
-	after, err := readReviewPage(tx, page, user, draft, role)
+	after, err := readReviewPage(tx, page, user, draft)
 	if err != nil {
 		return err
 	}

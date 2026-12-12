@@ -197,7 +197,7 @@ function attachmentEndpoint(editor, pageID) {
 }
 
 export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
-  onPresence, onComment, onSourceComments, draft = null }) {
+  onPresence, onComment, onSourceComments, onAccessLost, draft = null }) {
   let activeComment = 0
   const canWrite = () => page.writable && (draft !== null || !page.reviewEnabled)
   const editable = () => !readOnly && canWrite()
@@ -215,6 +215,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const draftKey = () => `knovia-draft${basePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}`
   const doc = initialDocument(page)
   const path = draft?.path ?? `/api/pages/${page.id}`
+  const collaborationPath = draft?.room ?? path
 
   function keepDraft() {
     if (!dirty || !editable()) return
@@ -318,6 +319,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   title.addEventListener('input', changeTitle)
 
   function merge(remote) {
+    if (draft && remote.draftId !== draft.id) {
+      keepDraft()
+      onAccessLost?.()
+      return false
+    }
     if (remote.epoch !== epoch) {
       if (dirty) notice('页面已被替换，未提交草稿已保留，可从账户面板导出')
       closed = true
@@ -330,7 +336,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     revision = remote.revision
     page = remote
     onPage(remote)
-    if (!draft) renderCursors(cursors)
+    renderCursors(cursors)
     renderComments()
     if (dirty) keepDraft()
     return true
@@ -391,6 +397,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           editor.setEditable(false)
           title.readOnly = true
           status('访问权限已变更')
+          onAccessLost?.()
         } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
       }).finally(() => { running = undefined })
     }
@@ -427,7 +434,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let lastNotice = 0
   function connect() {
     if (closed) return
-    const endpoint = new URL(appPath(`${path}/collaboration`), location.href)
+    const endpoint = new URL(appPath(`${collaborationPath}/collaboration`), location.href)
     endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     socket = new WebSocket(endpoint)
     socket.addEventListener('open', sendPresence)
@@ -472,6 +479,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let cursorTimer
   async function sendPresence() {
     if (closed || readOnly || presencePending) return
+    if (!draft && page.reviewEnabled && document.querySelector('dialog.review-dialog[open]')) return
     const binding = ySyncPluginKey.getState(editor.state)?.binding
     if (!binding) return
     presencePending = true
@@ -479,26 +487,24 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const pos = absolutePositionToRelativePosition(editor.state.selection.head, doc.getXmlFragment('content'), binding.mapping)
       const body = { anchor: encode(Y.encodeRelativePosition(pos)), epoch }
       if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(body))
-      else renderCursors(await api(`${path}/presence`, { method: 'POST', body }))
+      else renderCursors(await api(`${collaborationPath}/presence`, { method: 'POST', body }))
     } catch {
       // A disconnected client resumes presence on its next successful heartbeat.
     } finally {
       presencePending = false
     }
   }
-  if (!draft) {
-    editor.on('selectionUpdate', () => {
-      if (!cursorTimer) cursorTimer = setTimeout(() => {
-        cursorTimer = undefined
-        sendPresence()
-      }, 160)
-    })
-    connect()
-  }
+  editor.on('selectionUpdate', () => {
+    if (!cursorTimer) cursorTimer = setTimeout(() => {
+      cursorTimer = undefined
+      sendPresence()
+    }, 160)
+  })
+  connect()
   const timer = setInterval(() => {
     if (Date.now() - lastNotice > 12000 || (dirty && editable()) || checkPermission) sync()
   }, 1100)
-  const presence = draft ? undefined : setInterval(sendPresence, 2500)
+  const presence = setInterval(sendPresence, 2500)
   function selectedRange() {
     if (editor.isEditable) {
       const { from, to } = editor.state.selection

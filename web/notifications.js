@@ -40,7 +40,7 @@ function notificationLabel(alert) {
   switch (alert.Kind) {
     case 'spaceDeletion': return `${alert.Actor} 申请删除空间「${alert.Title}」`
     case 'pageWatch': return `「${alert.Title}」的更新摘要（${alert.Day}）`
-    case 'reviewInvite': return `${alert.Actor} 邀请你协作编辑「${alert.Title}」的草稿`
+    case 'reviewInvite': return `${alert.Actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return `${alert.Actor} 请你审阅「${alert.Title}」`
     case 'reviewResult': return `${alert.Actor} 更新了「${alert.Title}」的审阅结果`
     default: return `${alert.Actor} 在「${alert.Title}」中提及你`

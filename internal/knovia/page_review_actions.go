@@ -45,7 +45,7 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	if in.Action == "transfer" {
 		return s.transferPageReview(w, r, tx, u, in)
 	}
-	page, user, draft, role, err := s.accessPageReviewDraft(tx, r, u)
+	page, user, draft, err := s.accessPageReviewDraft(tx, r, u)
 	if errors.Is(err, sql.ErrNoRows) && page.Writable {
 		if canReadPageReviewAlert(tx, user, page.ID, in.DraftID, "reviewResult") {
 			return problem{409, "该审阅草稿已处理，请刷新页面"}
@@ -58,10 +58,12 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 		return problem{409, "审阅草稿已变化，请刷新后重试"}
 	}
 
+	role, err := pageReviewRole(tx, user, draft)
+	if err != nil {
+		return err
+	}
 	var recipients []int64
 	switch in.Action {
-	case "invite":
-		err = inviteReviewParticipant(tx, page, user, draft, role, in.User)
 	case "submit":
 		err = submitPageReview(tx, page, user, draft, role, in)
 	case "withdraw", "return":
@@ -70,10 +72,10 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 		if !role.reviewer {
 			return problem{403, "只有此稿的审阅人可以批准发布"}
 		}
-		if draft.State != "pending" || role.author || role.collaborator {
+		if draft.State != "pending" || role.author || role.contributor {
 			return problem{409, "此稿当前不可批准发布"}
 		}
-		page, recipients, err = s.publishPageReview(tx, page, user, draft, role, in)
+		page, recipients, err = s.publishPageReview(tx, page, user, draft, in)
 	case "comment":
 		if in.Text == "" {
 			return problem{400, "请输入审阅留言"}
@@ -88,6 +90,7 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	if err = writePageReviewStatus(w, tx, page, user, 200); err != nil {
 		return err
 	}
+	s.draftCollab.publish(draft.ID, revisionNotice{})
 	if in.Action == "publish" {
 		s.collab.publish(page.ID, revisionNotice{Revision: page.Revision, Epoch: page.Epoch})
 		if len(recipients) > 0 {
@@ -96,31 +99,6 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 		s.cleanupDeletedSpaceFiles()
 	}
 	return nil
-}
-
-func inviteReviewParticipant(tx *sql.Tx, p Page, u User, draft reviewDraft, role reviewRole, id int64) error {
-	if !role.author {
-		return problem{403, "只有草稿发起人可以邀请协作者"}
-	}
-	if draft.State != "draft" {
-		return problem{409, "待审草稿暂不可邀请协作者"}
-	}
-	if id == draft.AuthorID {
-		return problem{400, "当前发起人已经可以编辑草稿"}
-	}
-	if _, err := currentReviewEditor(tx, p.ID, id); errors.Is(err, sql.ErrNoRows) {
-		return problem{400, "请选择当前可以编辑此页面的成员"}
-	} else if err != nil {
-		return err
-	}
-	result, err := tx.Exec("INSERT OR IGNORE INTO page_review_participants VALUES(?,?)", draft.ID, id)
-	if err != nil {
-		return err
-	}
-	if count, err := result.RowsAffected(); err != nil || count == 0 {
-		return err
-	}
-	return addPageReviewAlert(tx, draft, id, u.ID, "reviewInvite")
 }
 
 func submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role reviewRole, in pageReviewAction) error {
@@ -141,13 +119,8 @@ func submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role review
 	if err != nil {
 		return err
 	}
-	var contributed bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM page_review_editors WHERE draft_id=? AND user_id=?)",
-		draft.ID, reviewer.ID).Scan(&contributed); err != nil {
-		return err
-	}
-	if reviewerRole.author || reviewerRole.collaborator || contributed {
-		return problem{400, "审阅人须独立于草稿发起人和协作者"}
+	if reviewerRole.author || reviewerRole.contributor {
+		return problem{400, "请选择草稿发起人和实际编写人以外的成员审阅"}
 	}
 	if _, err = tx.Exec(`UPDATE page_review_drafts SET state='pending',reviewer_id=?,note=?,section=?,
 		revision=revision+1,updated=unixepoch() WHERE id=?`, reviewer.ID, in.Note, in.Section, draft.ID); err != nil {
@@ -245,14 +218,17 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 			return err
 		}
 	}
-	return writePageReviewStatus(w, tx, page, manager, 200)
+	if err = writePageReviewStatus(w, tx, page, manager, 200); err == nil {
+		s.draftCollab.publish(draft.ID, revisionNotice{})
+	}
+	return err
 }
 
-func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDraft, role reviewRole, in pageReviewAction) (Page, []int64, error) {
+func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDraft, in pageReviewAction) (Page, []int64, error) {
 	if page.Revision != draft.BaseRevision {
 		return page, nil, problem{409, "正式版本已经变化，无法发布此草稿"}
 	}
-	data, err := readReviewPage(tx, page, u, draft, role)
+	data, err := readReviewPage(tx, page, u, draft)
 	if err != nil {
 		return page, nil, err
 	}
@@ -388,9 +364,9 @@ func canReadPageReviewAlert(q reader, u User, pageID, draftID int64, kind string
 	case "reviewRequest":
 		return draft.State == "pending" && role.reviewer
 	case "reviewInvite":
-		return draft.State != "published" && (role.author || role.collaborator)
+		return draft.State != "published" && (role.author || role.invited)
 	case "reviewResult":
-		return role.canRead()
+		return role.author || role.reviewer || role.contributor || role.invited
 	default:
 		return false
 	}

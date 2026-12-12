@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
-import { chooseOption } from './select-controls.js'
+import { chooseOption, selectOptions } from './select-controls.js'
 import { memberInviter } from './smtp-inbox.js'
 
 test('a shared draft goes through return and approval while the formal link stays readable', { timeout: 90000 }, async t => {
@@ -77,6 +77,13 @@ test('a shared draft goes through return and approval while the formal link stay
   await author.page.getByRole('button', { name: '创建草稿', exact: true }).click()
   const draft = tab => tab.getByRole('dialog', { name: '页面审阅', exact: true })
   const edit = tab => draft(tab).locator('.review-editor .tiptap')
+  async function waitForDraftBody(tab, text) {
+    await tab.waitForFunction(text => {
+      const copy = document.querySelector('.review-editor .tiptap')?.cloneNode(true)
+      copy?.querySelectorAll('.remote-cursor').forEach(cursor => cursor.remove())
+      return copy?.textContent.includes(text)
+    }, text)
+  }
   const authorDraft = draft(author.page)
   await edit(author.page).waitFor()
   const viewSize = author.page.viewportSize()
@@ -110,23 +117,42 @@ test('a shared draft goes through return and approval while the formal link stay
   assert.match(await edit(author.page).innerText(), /接口说明第 80 段/)
   assert.ok(await canvas.evaluate(el => el.scrollTop > 100))
   await edit(author.page).fill('超时 30 秒')
-  await authorDraft.getByRole('button', { name: '邀请协作', exact: true }).click()
-  const invite = author.page.getByRole('dialog', { name: '邀请协作', exact: true })
-  await chooseOption(invite.getByRole('combobox'), collaborator.id)
-  await invite.getByRole('button', { name: '邀请协作', exact: true }).click()
-  await invite.waitFor({ state: 'hidden' })
+  assert.equal(await authorDraft.getByRole('button', { name: '邀请协作' }).count(), 0)
+  const channel = collaborator.page.waitForEvent('websocket', { predicate: socket => /\/review\/draft\/\d+\/collaboration$/.test(socket.url()) })
   await collaborator.page.goto(address)
   await collaborator.page.getByRole('button', { name: '打开草稿', exact: true }).click()
-  await edit(collaborator.page).getByText('超时 30 秒', { exact: true }).waitFor()
+  const socket = await channel
+  const online = tab => draft(tab).getByLabel('草稿在线成员')
+  await online(author.page).filter({ hasText: '小陈' }).waitFor()
+  await online(collaborator.page).filter({ hasText: '小李' }).waitFor()
+  await edit(collaborator.page).locator('.remote-cursor').filter({ hasText: '小李' }).waitFor({ state: 'attached' })
+  await edit(author.page).locator('.remote-cursor').filter({ hasText: '小陈' }).waitFor({ state: 'attached' })
+  await edit(author.page).fill('超时 30 秒，等待重试')
+  await waitForDraftBody(collaborator.page, '等待重试')
+  const pushed = socket.waitForEvent('framereceived', { predicate: ({ payload }) => Boolean(JSON.parse(payload).delta) })
   await edit(collaborator.page).fill('超时 30 秒，保留重试一次')
-  await edit(author.page).getByText('超时 30 秒，保留重试一次', { exact: true }).waitFor()
+  await pushed
+  await waitForDraftBody(author.page, '保留重试一次')
+  // Both editors type before the autosave debounce expires.
+  await Promise.all([author, collaborator].map(person => edit(person.page).press('ControlOrMeta+End')))
+  await Promise.all([author.page.keyboard.insertText('甲'), collaborator.page.keyboard.insertText('乙')])
+  for (const person of [author, collaborator]) {
+    await person.page.waitForFunction(() => {
+      const value = document.querySelector('.review-editor .tiptap').textContent
+      return value.includes('甲') && value.includes('乙')
+    })
+  }
+  await reviewer.page.goto(address)
+  await reviewer.page.getByRole('button', { name: '打开草稿' }).click()
+  await online(author.page).filter({ hasText: '小王' }).waitFor()
+  await draft(reviewer.page).getByRole('button', { name: '返回正式页' }).click()
   await authorDraft.locator('input[type=file]').setInputFiles({ name: '联调补充.txt', mimeType: 'text/plain', buffer: Buffer.from('draft attachment') })
   const attachment = edit(author.page).getByRole('link', { name: '联调补充.txt' })
   await attachment.waitFor()
   const file = await attachment.getAttribute('href')
-  assert.equal((await reader.page.request.get(file)).status(), 404)
+  assert.equal((await reader.page.request.get(file)).status(), 200)
   assert.equal((await anonymous.request.get(file)).status(), 404)
-  assert.equal((await outsider.page.request.get(`${path}/review/draft`)).status(), 404)
+  assert.equal((await outsider.page.request.get(`${path}/review/draft`)).status(), 200)
   assert.deepEqual(await succeeded(reader.page.request.get('/api/search', { params: { q: '保留重试一次' } })), [])
   assert.match((await succeeded(reader.page.request.get(path))).body, /15 秒/)
   assert.match((await succeeded(anonymous.request.get(publicPath))).page.html, /15 秒/)
@@ -134,7 +160,9 @@ test('a shared draft goes through return and approval while the formal link stay
   async function submit() {
     await authorDraft.getByRole('button', { name: '提交审阅', exact: true }).click()
     const form = author.page.getByRole('dialog', { name: '提交审阅', exact: true })
-    await chooseOption(form.getByRole('combobox'), reviewer.id)
+    const options = await selectOptions(form.getByRole('combobox'))
+    assert.equal(await options.getByRole('option', { name: '小陈', exact: true }).count(), 0)
+    await options.getByRole('option', { name: '小王', exact: true }).click()
     await form.getByLabel('修改说明').fill('确认联调参数')
     await form.getByRole('button', { name: '提交审阅', exact: true }).click()
     await form.waitFor({ state: 'hidden' })
@@ -227,7 +255,7 @@ test('a shared draft goes through return and approval while the formal link stay
   await handover.waitFor({ state: 'hidden' })
   await collaborator.page.goto(address)
   await collaborator.page.getByRole('button', { name: '打开草稿' }).click()
-  await edit(collaborator.page).getByText('待交接的第二稿', { exact: true }).waitFor()
+  await waitForDraftBody(collaborator.page, '待交接的第二稿')
   assert.equal((await author.page.request.get(`${path}/review/draft`)).status(), 404)
 
   // Only the workspace admin can edit this page until another member is granted access.
@@ -241,28 +269,34 @@ test('a shared draft goes through return and approval while the formal link stay
   await admin.goto(`/?page=${limited.id}`)
   await admin.getByRole('button', { name: '创建草稿', exact: true }).click()
   const solo = draft(admin)
-  await solo.getByRole('button', { name: '邀请协作', exact: true }).click()
-  const invitePicker = admin.getByRole('dialog', { name: '邀请协作', exact: true })
-  await invitePicker.getByText(/暂无可邀请的协作者/).waitFor({ timeout: 4000 })
-  assert.equal(await invitePicker.getByRole('combobox').count(), 0)
-  await grantEditors([collaborator])
-  await admin.route(`**${limitedPath}/review`, route => route.fulfill({
-    status: 503, json: { error: '成员名单暂时不可用' },
-  }), { times: 1 })
-  await invitePicker.getByRole('button', { name: '刷新名单' }).click()
-  await invitePicker.getByRole('alert').filter({ hasText: '成员名单暂时不可用' }).waitFor()
-  await invitePicker.getByRole('button', { name: '刷新名单' }).click()
-  await chooseOption(invitePicker.getByRole('combobox'), collaborator.id)
-  await invitePicker.getByRole('button', { name: '邀请协作', exact: true }).click()
-  await invitePicker.waitFor({ state: 'hidden' })
+  await edit(admin).waitFor()
+  const limitedDraft = (await succeeded(request.get(`${limitedPath}/review`))).draft
+  assert.equal((await reader.page.request.get(`${limitedPath}/review/draft`)).status(), 404)
+  assert.equal((await reader.page.request.post(`${limitedPath}/review/draft/${limitedDraft.id}/presence`, {
+    data: { anchor: '', epoch: limitedDraft.id },
+  })).status(), 404)
+  assert.equal((await succeeded(reader.page.request.get(`${limitedPath}/review`))).draft, undefined)
   await solo.getByRole('button', { name: '提交审阅', exact: true }).click()
   const reviewPicker = admin.getByRole('dialog', { name: '提交审阅', exact: true })
   await reviewPicker.getByText(/暂无可选的审阅人/).waitFor()
   assert.equal(await reviewPicker.getByRole('combobox').count(), 0)
-  await reviewPicker.getByRole('button', { name: '关闭', exact: true }).click()
+  await admin.route(`**${limitedPath}/review`, route => route.fulfill({
+    status: 503, json: { error: '成员名单暂时不可用' },
+  }), { times: 1 })
+  await reviewPicker.getByRole('button', { name: '刷新名单' }).click()
+  await reviewPicker.getByRole('alert').filter({ hasText: '成员名单暂时不可用' }).waitFor()
   assert.equal((await succeeded(request.get(`${limitedPath}/review`))).draft.state, 'draft')
-  await grantEditors([collaborator, reviewer])
-  await solo.getByRole('button', { name: '提交审阅', exact: true }).click()
+  await grantEditors([collaborator])
+  await collaborator.page.goto(`/?page=${limited.id}`)
+  const live = collaborator.page.waitForEvent('websocket', { predicate: socket => socket.url().endsWith(`/${limitedDraft.id}/collaboration`) })
+  await collaborator.page.getByRole('button', { name: '打开草稿' }).click()
+  const disconnected = (await live).waitForEvent('close')
+  await online(admin).filter({ hasText: '小陈' }).waitFor()
+  await grantEditors([reviewer])
+  await disconnected
+  await draft(collaborator.page).waitFor({ state: 'hidden' })
+  assert.equal((await collaborator.page.request.get(`${limitedPath}/review/draft`)).status(), 404)
+  await reviewPicker.getByRole('button', { name: '刷新名单' }).click()
   await chooseOption(reviewPicker.getByRole('combobox'), reviewer.id)
   await reviewPicker.getByRole('button', { name: '提交审阅', exact: true }).click()
   await solo.getByText('待审阅', { exact: true }).waitFor()

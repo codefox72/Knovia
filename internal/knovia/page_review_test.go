@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-func TestPageReviewDraftRequiresMembershipAndPublishesInPlace(t *testing.T) {
+func TestPageReviewDraftUsesPageEditPermissionAndPublishesInPlace(t *testing.T) {
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "edit")
 	collaborator := addPermissionAccount(f, "collaborator", space.ID)
@@ -29,10 +29,10 @@ func TestPageReviewDraftRequiresMembershipAndPublishesInPlace(t *testing.T) {
 	f.request(f.admin, "PATCH", p.api(), 409, map[string]string{"title": "绕过审阅"}, nil)
 	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
 	f.request(outsider.client, "POST", review+"/draft", 409, nil, nil)
-	f.request(outsider.client, "GET", review+"/draft", 404, nil, nil)
-	f.request(outsider.client, "GET", review+"/compare", 404, nil, nil)
-	if data := f.request(outsider.client, "GET", review, 200, nil, nil); strings.Contains(string(data), `"draft":`) {
-		t.Fatalf("uninvited editor received draft metadata: %s", data)
+	f.request(outsider.client, "GET", review+"/draft", 200, nil, nil)
+	f.request(outsider.client, "GET", review+"/compare", 200, nil, nil)
+	if data := f.request(outsider.client, "GET", review, 200, nil, nil); !strings.Contains(string(data), `"draft":`) {
+		t.Fatalf("page editor could not open shared draft: %s", data)
 	}
 
 	type draftPage struct {
@@ -47,7 +47,7 @@ func TestPageReviewDraftRequiresMembershipAndPublishesInPlace(t *testing.T) {
 			"note": note, "section": section, "text": note,
 		}, nil)
 	}
-	act(f.admin, 200, "invite", collaborator.id, "", "")
+	f.request(reviewer.client, "GET", review+"/draft", 200, nil, nil)
 	f.request(collaborator.client, "GET", review+"/draft", 200, nil, &draft)
 	save := map[string]any{"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch,
 		"title": "草稿标题", "html": "<p>秘密草稿</p><script>unsafe()</script>", "body": "正文中未审阅的内容", "state": "AQ=="}
@@ -160,8 +160,8 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	f.request(f.admin, "POST", upload, 201, body, &unused)
 	f.request(f.admin, "POST", p.api()+"/files", 409, body, nil)
 	f.request(anonymous, "GET", kept["url"], 404, nil, nil)
-	f.request(outsider.client, "GET", kept["url"], 404, nil, nil)
-	f.request(reviewer.client, "GET", kept["url"], 404, nil, nil)
+	f.request(outsider.client, "GET", kept["url"], 200, nil, nil)
+	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
 	f.request(f.admin, "GET", kept["url"], 200, nil, nil)
 	var draft reviewDraftPage
 	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
@@ -199,6 +199,48 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	if current.DraftID != status.Draft.ID || current.Title == "stale update" {
 		t.Fatalf("old draft request reached the new draft: %+v", current)
 	}
+}
+
+func TestSharedDraftPresenceIsScopedToPageAndDraft(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	editor := addPermissionAccount(f, "draft-peer", space.ID)
+	p := f.page(space.ID, 0, "共享草稿")
+	other := f.page(space.ID, 0, "另一个页面")
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
+	var state pageReviewStatus
+	f.request(f.admin, "POST", review+"/draft", 201, nil, &state)
+	id := state.Draft.ID
+	room := fmt.Sprintf("/review/draft/%d/presence", id)
+	position := cursorInput{Anchor: "peer-position", Epoch: id}
+	f.request(editor.client, "POST", p.api()+room, 200, position, nil)
+	var peers []cursor
+	f.request(f.admin, "POST", p.api()+room, 200, cursorInput{Epoch: id}, &peers)
+	if len(peers) != 1 || peers[0].ID != editor.id || peers[0].Anchor != position.Anchor {
+		t.Fatalf("missing draft peer: %+v", peers)
+	}
+	f.request(f.admin, "POST", p.api()+"/presence", 200, cursorInput{Epoch: p.Epoch}, &peers)
+	if len(peers) != 0 {
+		t.Fatalf("draft cursor visible on the formal page: %+v", peers)
+	}
+	f.request(f.admin, "POST", other.api()+room, 404, position, nil)
+	setPermissionRows(f, p, "edit", pageGrant{User: editor.id, Role: "view"})
+	f.request(editor.client, "POST", p.api()+room, 404, position, nil)
+	f.request(editor.client, "GET", review+"/compare", 404, nil, nil)
+	f.request(editor.client, "POST", review+"/draft/files?draftId="+fmt.Sprint(id), 404, uploadBody(t, "限阅.txt", []byte("text")), nil)
+	var file map[string]string
+	f.request(f.admin, "POST", review+"/draft/files?draftId="+fmt.Sprint(id), 201, uploadBody(t, "限阅.txt", []byte("text")), &file)
+	f.request(editor.client, "GET", file["url"], 404, nil, nil)
+	setPermissionRows(f, p, "inherit")
+	// An invitation from an earlier installation is not evidence of a content edit.
+	if _, err := f.app.db.Exec("INSERT INTO page_review_participants VALUES(?,?)", id, editor.id); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{Action: "submit", User: editor.id, DraftID: id, Revision: state.Draft.Revision}, &state)
+	f.request(editor.client, "POST", review+"/actions", 200, pageReviewAction{Action: "publish", DraftID: id, Revision: state.Draft.Revision}, nil)
+	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
+	f.request(f.admin, "POST", p.api()+room, 404, position, nil)
 }
 
 func TestPageReviewDraftRejectsConcurrentRevisionAndPinsOfficialBase(t *testing.T) {
@@ -270,11 +312,6 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": true}, nil)
 	var state pageReviewStatus
 	f.request(author.client, "POST", review+"/draft", 201, nil, &state)
-	for _, account := range []permissionAccount{collaborator, recipient} {
-		f.request(author.client, "POST", review+"/actions", 200, pageReviewAction{
-			Action: "invite", User: account.id, DraftID: state.Draft.ID, Revision: state.Draft.Revision,
-		}, nil)
-	}
 	var draft reviewDraftPage
 	f.request(author.client, "GET", review+"/draft", 200, nil, &draft)
 	f.request(author.client, "PUT", review+"/draft", 200, map[string]any{
@@ -292,8 +329,8 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 
 	var manager pageReviewStatus
 	f.request(f.admin, "GET", review, 200, nil, &manager)
-	f.request(f.admin, "GET", review+"/draft", 404, nil, nil)
-	if manager.Draft != nil || manager.Transfer == nil || manager.Transfer.DraftID != draft.DraftID ||
+	f.request(f.admin, "GET", review+"/draft", 200, nil, nil)
+	if manager.Draft == nil || manager.Transfer == nil || manager.Transfer.DraftID != draft.DraftID ||
 		manager.Transfer.Revision != transfer.Revision || len(manager.Transfer.Candidates) != 4 {
 		t.Fatalf("manager did not get the restricted transfer controls: %+v", manager)
 	}
@@ -310,8 +347,8 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	f.request(f.admin, "POST", review+"/actions", 409, invalid, nil)
 	f.request(f.admin, "POST", review+"/actions", 200, transfer, nil)
 	f.request(f.admin, "POST", review+"/actions", 409, transfer, nil)
-	f.request(reviewer.client, "GET", review+"/draft", 404, nil, nil)
-	f.request(reviewer.client, "POST", review+"/actions", 404, pageReviewAction{
+	f.request(reviewer.client, "GET", review+"/draft", 200, nil, nil)
+	f.request(reviewer.client, "POST", review+"/actions", 409, pageReviewAction{
 		Action: "publish", DraftID: transfer.DraftID, Revision: transfer.Revision,
 	}, nil)
 	f.request(collaborator.client, "GET", review+"/draft", 200, nil, nil)
@@ -321,7 +358,7 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	active := recovered.Draft
 	if active == nil || active.State != "draft" || active.Author.ID != recipient.id || !active.CanSubmit ||
 		active.Reviewer != nil || active.Note != "" || active.Section != "" || len(active.Participants) != 1 ||
-		active.Participants[0].ID != collaborator.id || len(active.Comments) != 2 {
+		active.Participants[0].ID != author.id || len(active.Comments) != 2 {
 		t.Fatalf("transfer did not reset approval and preserve collaboration: %+v", active)
 	}
 	if event := active.Comments[1]; event.Kind != "transfer" || event.Recipient == nil || event.Recipient.ID != recipient.id {
@@ -334,7 +371,7 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	}
 
 	setPermissionRows(f, p, "inherit")
-	f.request(author.client, "GET", review+"/draft", 404, nil, nil)
+	f.request(author.client, "GET", review+"/draft", 200, nil, nil)
 	f.request(recipient.client, "POST", review+"/actions", 400, pageReviewAction{
 		Action: "submit", User: author.id, DraftID: active.ID, Revision: active.Revision,
 	}, nil)

@@ -39,6 +39,7 @@ type Server struct {
 	documents      string
 	documentWrites sync.RWMutex
 	collab         collaborationHub
+	draftCollab    collaborationHub
 	closed         chan struct{}
 	closeOnce      sync.Once
 	historyWake    chan struct{}

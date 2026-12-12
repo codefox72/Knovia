@@ -67,30 +67,132 @@ func (h *collaborationHub) publish(page int64, notice revisionNotice) {
 	}
 }
 
+type cursor struct {
+	ID           int64
+	Name, Anchor string
+}
+
+type cursorInput struct {
+	Anchor string
+	Epoch  int64
+}
+
+type collaborationRoom struct {
+	page, id int64
+	draft    bool
+	hub      *collaborationHub
+}
+
+func (s *Server) room(r *http.Request) collaborationRoom {
+	page := pageID(r)
+	if draft := r.PathValue("draft"); draft != "" {
+		return collaborationRoom{page: page, id: parseID(draft), draft: true, hub: &s.draftCollab}
+	}
+	return collaborationRoom{page: page, id: page, hub: &s.collab}
+}
+
+func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) {
+	var n revisionNotice
+	if room.draft {
+		if _, err := currentReviewEditor(q, room.page, u.ID); err != nil {
+			return n, err
+		}
+		err := q.QueryRow(`SELECT revision,epoch,state='draft' FROM page_review_drafts
+			WHERE id=? AND page_id=? AND state<>'published'
+			AND page_id IN (SELECT page_id FROM page_review_settings)`, room.id, room.page).
+			Scan(&n.Revision, &n.Epoch, &n.Writable)
+		return n, err
+	}
+	var space int64
+	var formal bool
+	err := q.QueryRow(`SELECT space_id,revision,epoch,EXISTS(SELECT 1 FROM page_review_settings WHERE page_id=pages.id)
+		FROM pages WHERE id=? AND deleted=0`, room.page).Scan(&space, &n.Revision, &n.Epoch, &formal)
+	if err != nil {
+		return n, err
+	}
+	view, edit := pageRights(q, u, room.page, space)
+	if !view {
+		return n, sql.ErrNoRows
+	}
+	n.Writable = edit && !formal
+	return n, nil
+}
+
+// Check access, record movement and read peers against the same permission snapshot.
+func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, position *cursorInput) (revisionNotice, error) {
+	var n revisionNotice
+	if position != nil && (u.ID == 0 || len(position.Anchor) > 1024) {
+		return n, problem{400, "光标信息无效"}
+	}
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: position == nil})
+	if err != nil {
+		return n, err
+	}
+	defer tx.Rollback()
+	if room.draft {
+		if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+			return n, err
+		}
+	}
+	n, err = room.current(tx, u)
+	if err != nil {
+		return n, err
+	}
+	table, key := "cursors", "page_id"
+	if room.draft {
+		table, key = "review_draft_cursors", "draft_id"
+	}
+	moved := position != nil && position.Epoch == n.Epoch && (!room.draft || n.Writable)
+	if moved {
+		_, err = tx.Exec("INSERT INTO "+table+"("+key+`,user_id,anchor,epoch,expires) VALUES (?,?,?,?,unixepoch()+12)
+			ON CONFLICT DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
+			room.id, u.ID, position.Anchor, n.Epoch)
+		if err != nil {
+			return n, err
+		}
+	}
+	rows, err := tx.Query("SELECT u.id,u.name,c.anchor FROM users u JOIN "+table+" c ON c.user_id=u.id WHERE c."+key+
+		"=? AND c.expires>unixepoch() AND u.id<>? AND c.epoch=? ORDER BY u.name,u.id", room.id, u.ID, n.Epoch)
+	if err != nil {
+		return n, err
+	}
+	defer rows.Close()
+	n.Cursors = []cursor{}
+	for rows.Next() {
+		var c cursor
+		if err = rows.Scan(&c.ID, &c.Name, &c.Anchor); err != nil {
+			return n, err
+		}
+		n.Cursors = append(n.Cursors, c)
+	}
+	if err = rows.Err(); err != nil {
+		return n, err
+	}
+	if err = tx.Commit(); err == nil && moved {
+		room.hub.publish(room.id, revisionNotice{})
+	}
+	return n, err
+}
+
+func (s *Server) presence(w http.ResponseWriter, r *http.Request, u User) error {
+	var position cursorInput
+	if err := read(w, r, &position); err != nil {
+		return err
+	}
+	n, err := s.roomPresence(r, s.room(r), u, &position)
+	if err == nil {
+		write(w, 200, n.Cursors)
+	}
+	return err
+}
+
 func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User) error {
 	origin, err := url.Parse(r.Header.Get("Origin"))
 	if err != nil || (origin.Scheme != "http" && origin.Scheme != "https") || origin.Host != r.Host {
 		return problem{403, "请求来源不匹配"}
 	}
-	id := pageID(r)
-	current := func(user User) (revisionNotice, error) {
-		var notice revisionNotice
-		var space int64
-		err := s.db.QueryRow("SELECT space_id,revision,epoch FROM pages WHERE id=? AND deleted=0", id).
-			Scan(&space, &notice.Revision, &notice.Epoch)
-		if err == nil {
-			view, edit := pageRights(s.db, user, id, space)
-			if !view {
-				err = sql.ErrNoRows
-			} else {
-				var formal bool
-				formal, err = pageReviewEnabled(s.db, id)
-				notice.Writable = edit && !formal
-			}
-		}
-		return notice, err
-	}
-	if _, err := current(user); err != nil {
+	room := s.room(r)
+	if _, err := s.roomPresence(r, room, user, nil); err != nil {
 		return err
 	}
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
@@ -100,7 +202,7 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 		return errors.New("WebSocket transport does not support HTTP hijacking")
 	}
 	socket := websocket.Server{Handler: func(conn *websocket.Conn) {
-		updates, unsubscribe := s.collab.subscribe(id)
+		updates, unsubscribe := room.hub.subscribe(room.id)
 		defer unsubscribe()
 		disconnected := make(chan struct{})
 		conn.MaxPayloadBytes = 2048
@@ -112,7 +214,7 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 				if err := websocket.JSON.Receive(conn, &position); err != nil {
 					return
 				}
-				if _, err := s.updateCursor(id, s.user(r), position); err != nil {
+				if _, err := s.roomPresence(r, room, s.user(r), &position); err != nil {
 					return
 				}
 			}
@@ -122,11 +224,7 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 		var change revisionNotice
 		for {
 			user := s.user(r)
-			notice, err := current(user)
-			if err != nil {
-				return
-			}
-			notice.Cursors, err = s.pageCursors(id, user.ID, notice.Epoch)
+			notice, err := s.roomPresence(r, room, user, nil)
 			if err != nil {
 				return
 			}

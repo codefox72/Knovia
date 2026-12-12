@@ -695,16 +695,20 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if contentChanged || in.Source {
 		s.wakeHistory()
 	}
+	s.collab.publish(p.ID, savedRevisionNotice(p, in))
+	projectPageParent(s.db, u, &p)
+	write(w, 200, p)
+	return nil
+}
+
+func savedRevisionNotice(p Page, in saveInput) revisionNotice {
 	notice := revisionNotice{Revision: p.Revision, Epoch: p.Epoch}
 	if in.Delta != "" && len(in.Delta) < len(in.State) && len(in.Delta) <= 64<<10 {
 		if _, err := base64.StdEncoding.DecodeString(in.Delta); err == nil {
 			notice.Delta, notice.StateHash, notice.Title = in.Delta, digest(in.State), p.Title
 		}
 	}
-	s.collab.publish(p.ID, notice)
-	projectPageParent(s.db, u, &p)
-	write(w, 200, p)
-	return nil
+	return notice
 }
 
 func preserveSourceAnchors(tx *sql.Tx, page Page, preserved map[int64]string) error {
@@ -807,72 +811,6 @@ func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error
 		}
 	}
 	write(w, 200, result)
-	return nil
-}
-
-type cursor struct {
-	ID           int64
-	Name, Anchor string
-}
-
-func (s *Server) pageCursors(page, user, epoch int64) ([]cursor, error) {
-	rows, err := s.db.Query(`SELECT u.id,u.name,c.anchor FROM users u JOIN cursors c ON c.user_id=u.id
- WHERE c.page_id=? AND c.expires>unixepoch() AND u.id<>? AND c.epoch=? ORDER BY u.name`, page, user, epoch)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	all := []cursor{}
-	for rows.Next() {
-		var c cursor
-		if err = rows.Scan(&c.ID, &c.Name, &c.Anchor); err != nil {
-			return nil, err
-		}
-		all = append(all, c)
-	}
-	return all, rows.Err()
-}
-
-type cursorInput struct {
-	Anchor string
-	Epoch  int64
-}
-
-func (s *Server) updateCursor(page int64, u User, in cursorInput) (Page, error) {
-	if len(in.Anchor) > 1024 {
-		return Page{}, problem{400, "光标数据过长"}
-	}
-	p, err := s.live(s.db, u, page, false)
-	if err != nil {
-		return p, err
-	}
-	result, err := s.db.Exec(`INSERT INTO cursors SELECT id,?,?,?,unixepoch()+12
- FROM pages WHERE id=? AND epoch=? AND deleted=0
- ON CONFLICT(page_id,user_id) DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
-		u.ID, in.Anchor, in.Epoch, p.ID, in.Epoch)
-	if err != nil {
-		return p, err
-	}
-	if changed, err := result.RowsAffected(); err == nil && changed > 0 {
-		s.collab.publish(p.ID, revisionNotice{})
-	}
-	return p, nil
-}
-
-func (s *Server) presence(w http.ResponseWriter, r *http.Request, u User) error {
-	var in cursorInput
-	if err := read(w, r, &in); err != nil {
-		return err
-	}
-	p, err := s.updateCursor(pageID(r), u, in)
-	if err != nil {
-		return err
-	}
-	all, err := s.pageCursors(p.ID, u.ID, p.Epoch)
-	if err != nil {
-		return err
-	}
-	write(w, 200, all)
 	return nil
 }
 

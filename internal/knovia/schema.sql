@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS history_pending_editors(page_id INTEGER REFERENCES hi
 CREATE TABLE IF NOT EXISTS history_attribution(history_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,complete INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS history_editors(history_id INTEGER REFERENCES history(id) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id),PRIMARY KEY(history_id,user_id));
 CREATE TABLE IF NOT EXISTS page_restrictions(page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS page_default_permissions(page_id INTEGER PRIMARY KEY REFERENCES page_restrictions(page_id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')));
 CREATE TABLE IF NOT EXISTS page_user_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')),PRIMARY KEY(page_id,user_id));
 CREATE TABLE IF NOT EXISTS page_group_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')),PRIMARY KEY(page_id,group_id));
 CREATE TABLE IF NOT EXISTS member_invitations (

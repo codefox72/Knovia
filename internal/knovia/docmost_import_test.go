@@ -29,11 +29,13 @@ func TestDocmostImport(t *testing.T) {
 ["groups",{"id":"g","name":"Reviewers"}]
 ["group_users",{"group_id":"g","user_id":"v"}]
 ["space_members",{"space_id":"s","group_id":"g","role":"writer"}]
+	["space_members",{"space_id":"s","user_id":"v","role":"reader"}]
 ["page_access",{"id":"pa","page_id":"p","access_level":"restricted"}]
 ["page_permissions",{"page_access_id":"pa","user_id":"u","role":"writer"}]
 ["page_permissions",{"page_access_id":"pa","group_id":"g","role":"reader"}]
 ["page_permissions",{"page_access_id":"pa","user_id":"w","role":"writer"}]
 ["pages",{"id":"p","space_id":"s","slug_id":"slug","title":"Page","creator_id":"u","created_at":"2020-01-01T00:00:00Z","content":{"type":"doc","content":[{"type":"image","attrs":{"src":"/api/files/a/image.png"}},{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}}]
+	["pages",{"id":"open","space_id":"s","slug_id":"open","title":"Open","creator_id":"u","content":{"type":"doc"}}]
 ["attachments",{"id":"a","page_id":"p","file_path":"image.png","file_name":"image.png","mime_type":"image/png","file_size":5}]
 ["_end",{}]`, "PASSWORD_HASH", string(hash)))
 	output := filepath.Join(root, "out")
@@ -46,7 +48,7 @@ func TestDocmostImport(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.Close()
-	p, err := scanPage(s.db.QueryRow("SELECT " + pageFields + " FROM pages"))
+	p, err := scanPage(s.db.QueryRow("SELECT " + pageFields + " FROM pages WHERE title='Page'"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +61,7 @@ func TestDocmostImport(t *testing.T) {
 	if p.Creator != "Eric" || p.Created != 1577836800 {
 		t.Fatalf("unexpected imported page creation metadata: %q %d", p.Creator, p.Created)
 	}
-	if report.RestrictedPages != 1 || report.PageGrants != 3 {
+	if report.RestrictedPages != 1 || report.PageGrants != 5 {
 		t.Fatalf("unexpected import report: %+v", report)
 	}
 	var member int64
@@ -68,6 +70,13 @@ func TestDocmostImport(t *testing.T) {
 	}
 	if view, edit := pageRights(s.db, User{ID: member}, p.ID, p.Space); !view || edit {
 		t.Fatalf("member view=%v edit=%v", view, edit)
+	}
+	var openPage int64
+	if err := s.db.QueryRow("SELECT id FROM pages WHERE title='Open'").Scan(&openPage); err != nil {
+		t.Fatal(err)
+	}
+	if view, edit := pageRights(s.db, User{ID: member}, openPage, p.Space); !view || !edit {
+		t.Fatalf("Docmost grants group editing even with a personal read role: view=%v edit=%v", view, edit)
 	}
 	var outsider int64
 	if err := s.db.QueryRow("SELECT id FROM users WHERE email='outsider@example.test'").Scan(&outsider); err != nil {

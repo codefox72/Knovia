@@ -2,6 +2,7 @@ import { api, button, element as e, field, form, iconButton, input, notice } fro
 import { select } from './select.js'
 import { icon } from './icons.js'
 import { settingsPanel } from './settings.js'
+import { saveWithPermissionPreview } from './permission-ui.js'
 import './admin-settings.css'
 
 const personColumns = [['姓名'], ['邮箱', 'email']]
@@ -148,7 +149,17 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     saving = true
     showError(host)
     try {
-      data = await api(endpoint, { method: 'POST', body })
+      const previous = body.action === 'space' ? data.spaces.find(item => item.id === body.space) : null
+      const request = previous && previous.defaultRole === body.defaultRole
+        ? { action: 'space', space: body.space, name: body.name, nameOnly: true }
+        : body
+      const saved = previous && !request.nameOnly
+        ? await saveWithPermissionPreview(`/api/spaces/${body.space}/settings/preview`, { defaultRole: body.defaultRole },
+          preview => api(endpoint, { method: 'POST', body: { ...body, preview } }),
+          { title: `保存空间设置 · ${previous.name}`, confirm: '确认保存' })
+        : await api(endpoint, { method: 'POST', body: request })
+      if (!saved) return false
+      data = saved
       requests = deletionApplications(data)
       if (body.action === 'space' && onUpdateSpace) {
         const updated = data.spaces.find(space => space.id === body.space)
@@ -394,6 +405,9 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       [picker ? field('空间', picker) : null, field('名称', name), field('页面默认权限', permission)], '更新空间')
     settings.classList.add('workspace-settings-space-form')
     settings.classList.toggle('is-scoped', scoped)
+    const migration = e('section', { class: 'settings-card', 'aria-label': '页面权限规则', hidden: true },
+      e('h2', {}, '页面权限规则'), e('p', {}, '此空间正在使用原有的页面授权规则。'), button('预览新规则', previewNewRules))
+    let policyRequest = 0
     const administrator = scoped ? null : spaceAdministrator(selected)
     const membership = spaceMembership(selected)
     const deletion = scoped ? spaceDeletionApplication(selected) : spaceDeletionQueue(viewDeletion)
@@ -403,7 +417,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       picker?.setChoices(data.spaces.map(space => [space.id, space.name]), selectedSpace)
       name.value = space.name
       permission.value = space.defaultRole
-      policy.textContent = '页面默认权限只对空间成员生效。页面可另行授权，工作区管理员和空间管理员始终可编辑。'
+      policy.textContent = '只有加入空间的成员才能在工作区看到它。页面默认权限可继承，也可逐页设置。'
       if (trash) {
         trash.setAttribute('aria-label', `删除空间 ${space.name}`)
         trash.title = `删除空间 ${space.name}`
@@ -411,6 +425,40 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       }
       administrator?.sync()
       membership.sync()
+      void refreshPermissionPolicy(space.id)
+    }
+
+    async function refreshPermissionPolicy(spaceID) {
+      const request = ++policyRequest
+      migration.hidden = true
+      try {
+        const { legacy } = await api(`/api/spaces/${spaceID}/permission-policy`)
+        if (request === policyRequest && selectedSpace === spaceID) migration.hidden = !legacy
+      } catch (error) {
+        if (request === policyRequest && modal.isConnected && selectedSpace === spaceID) showError(modal, error.message)
+      }
+    }
+
+    async function previewNewRules() {
+      if (saving) return
+      const space = selected()
+      const path = `/api/spaces/${space.id}/permission-policy`
+      saving = true
+      showError(modal)
+      try {
+        const saved = await saveWithPermissionPreview(`${path}/preview`, {},
+          preview => api(path, { method: 'POST', body: { preview } }),
+          { title: `预览新规则 · ${space.name}`, confirm: '确认切换', force: true })
+        if (saved && selectedSpace === space.id) {
+          policyRequest++
+          migration.hidden = true
+          notice('已切换到新的页面权限规则')
+        }
+      } catch (error) {
+        showError(modal, error.message)
+      } finally {
+        saving = false
+      }
     }
 
     function viewDeletion(space, request = null) {
@@ -439,7 +487,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       syncSpaceFields()
     })
     syncSpaceFields()
-    content.replaceChildren(heading('空间', trash), settings, policy,
+    content.replaceChildren(heading('空间', trash), settings, policy, migration,
       ...(administrator ? [administrator.node] : []), membership.node, deletion.node)
     deletion.sync()
     refresh = action => {

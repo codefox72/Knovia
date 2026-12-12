@@ -152,6 +152,7 @@ func (s *Server) favorites(w http.ResponseWriter, r *http.Request, u User) error
 	visible := []Page{}
 	for _, page := range pages {
 		if allowed, _ := pageRights(s.db, u, page.ID, page.Space); allowed {
+			projectPageParent(s.db, u, &page)
 			visible = append(visible, page)
 		}
 	}

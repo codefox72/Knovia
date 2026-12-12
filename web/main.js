@@ -13,6 +13,7 @@ import { showAdminSettings } from './admin-settings.js'
 import { settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
+import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { isLocalDraftKey, migrateBrowserStorage } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
@@ -251,7 +252,8 @@ async function visit(id, space = 0, trash = false) {
 function ancestors(page, pages = state.pages) {
   const byID = new Map(pages.map(item => [item.id, item]))
   const chain = []
-  for (let parent = byID.get(page?.parent); parent; parent = byID.get(parent.parent)) {
+  const visiblePage = byID.get(page?.id)
+  for (let parent = byID.get(visiblePage?.parent); parent; parent = byID.get(parent.parent)) {
     chain.unshift(parent)
   }
   return chain
@@ -316,7 +318,7 @@ function pageTree() {
         children.hidden = !expanded
       }, { class: 'tree-toggle', 'aria-label': `${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
         : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
-      const add = writable ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': `在${page.title}下新建子页面` }) : null
+      const add = !state.trash && page.writable ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': `在${page.title}下新建子页面` }) : null
       const actions = !state.trash ? iconButton('more', `${page.title}的页面操作`, () => {
         popoverMenu(actions, '侧栏页面操作', [button('导出页面', () => exportMenu(page, true))])
       }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
@@ -353,9 +355,13 @@ function pageTree() {
         event.preventDefault()
         if (event.dataTransfer.getData(dragType) !== String(source.id)) return
         const { placement, parent } = target
-        const values = placement === 'inside' ? { parent, sort: Date.now() } : { parent, [placement]: page.id }
+        const values = placement === 'inside' ? { sort: Date.now() } : { [placement]: page.id }
         run(async () => {
-          await patch(source, values)
+          if (source.parent === parent) await patch(source, values)
+          else {
+            const destination = parent ? pagesByID.get(parent)?.title : state.spaces.find(space => space.id === state.space)?.name
+            if (!await moveWithPermissionPreview(source, { ...values, parent }, destination)) return
+          }
           if (parent) expandedPages.add(parent)
           await loadWorkspace(state.page?.id)
         })
@@ -737,7 +743,9 @@ function renderPage(host, page, space) {
     state.readOnly = !state.readOnly
     await loadWorkspace(page.id)
   }, { class: 'mode-switch', role: 'switch', 'aria-label': '编辑模式', 'aria-checked': String(!state.readOnly) }) : null
-  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+  const editPermissions = page.managePermissions && !page.deleted
+    ? () => showPagePermissions(page, () => visit(page.id, page.space)) : null
+  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails, editPermissions), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
   const outline = page.deleted ? null : button([icon('list'), '目录'], showOutline, { class: 'has-icon' })
   const info = page.deleted ? null : iconButton('info', '页面详情', toggleDetails, {
     class: 'icon-button page-details-trigger', 'aria-expanded': 'false', 'aria-controls': 'page-details',
@@ -745,6 +753,7 @@ function renderPage(host, page, space) {
   const author = page.creator ? e('span', { class: 'page-byline-author' }, '作者',
     pagePerson({ name: page.creator, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
   const byline = info ? e('div', { class: 'page-byline' }, author, info) : null
+  const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
   let detailsPanel
   function toggleDetails() {
     if (detailsPanel?.panel.open) {
@@ -759,7 +768,8 @@ function renderPage(host, page, space) {
   const header = e('header', { class: 'topbar' },
     e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' }, button([icon('folder'), space?.name || '空间'],
       () => visit(0, page.space), { class: 'has-icon' }),
-    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id))])),
+    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id))]),
+    e('span', { 'aria-hidden': 'true' }, '/'), currentCrumb),
     e('div', { class: 'page-actions' }, presence, status,
       mode,
       !page.deleted ? button([icon('comment'), '评论'], () => showComments(page), { class: 'has-icon' }) : null,
@@ -781,6 +791,8 @@ function renderPage(host, page, space) {
         if (state.page?.id === remote.id) {
           const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable
           state.page = remote
+          currentCrumb.textContent = remote.title
+          currentCrumb.title = remote.title
           state.source?.refresh()
           if (changed && detailsPanel?.panel.open) void detailsPanel.refresh()
         }
@@ -830,7 +842,9 @@ function renderPage(host, page, space) {
     })
     source.toggle.prepend(icon('code'))
     state.source = source
-    more.before(source.toggle)
+    const permissions = editPermissions
+      ? button([icon('key'), '权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
+    more.before(e('div', { class: 'page-source-actions' }, source.toggle, permissions))
     doc.append(...[tools, editorHost, selection, source.panel].filter(Boolean))
   } else {
     doc.append(content(page.html))
@@ -878,7 +892,7 @@ function widePage(page) {
   return preference === null ? preferences.fullWidth : preference === '1'
 }
 
-function pageMenu(page, trigger, toggleDetails) {
+function pageMenu(page, trigger, toggleDetails, editPermissions) {
   const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
   const metadata = pageMenuMetadata(page)
@@ -907,7 +921,7 @@ function pageMenu(page, trigger, toggleDetails) {
       !page.deleted ? button('页面详情', toggleDetails) : null,
     ]),
     menuGroup('页面管理', [
-      page.managePermissions && !page.deleted ? button('页面权限', () => editPagePermissions(page)) : null,
+      editPermissions ? button('页面权限', editPermissions) : null,
       page.writable && !page.deleted ? button('创建子页面', () => { return createPage(page.id) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('移动页面', () => { return movePage(page) }) : null,
       page.writable && !page.deleted && !page.restricted ? button('复制页面', async () => {
@@ -944,113 +958,6 @@ function pageMenuMetadata(page) {
     e('div', {}, e('dt', {}, '创建时间'), e('dd', {}, created)))
 }
 
-async function editPagePermissions(page) {
-  const endpoint = pageAPI(page, '/permissions')
-  const data = await api(endpoint)
-  const principals = new Map([
-    ...data.users.map(user => [`user:${user.id}`, { ...user, type: '用户' }]),
-    ...data.groups.map(group => [`group:${group.id}`, { ...group, type: '用户组' }]),
-  ])
-  const roles = [['view', '可查看'], ['edit', '可编辑'], ['none', '不可查看']]
-  const grants = new Map(data.grants.map(grant => [
-    grant.user ? `user:${grant.user}` : `group:${grant.group}`, grant.role,
-  ]))
-  const matches = (principal, query) => [principal.name, principal.email, principal.type]
-    .some(value => value?.toLowerCase().includes(query))
-  const identity = principal => e('div', { class: 'permission-principal' },
-    e('strong', {}, principal.name), principal.email ? e('span', {}, principal.email) : null)
-
-  function paginatedList(searchLabel, entries, render) {
-    const search = input('query', { type: 'search', placeholder: searchLabel, 'aria-label': searchLabel })
-    const count = e('span', { role: 'status' })
-    const previous = button('上一页', () => { pageIndex--; refresh() })
-    const next = button('下一页', () => { pageIndex++; refresh() })
-    const navigation = e('div', { class: 'permission-pagination' }, count, previous, next)
-    const pageSize = 8
-    let pageIndex = 0
-    function refresh(reset = false) {
-      if (reset) pageIndex = 0
-      const query = search.value.trim().toLowerCase()
-      const filtered = entries().filter(([, principal]) => matches(principal, query))
-      const start = Math.min(pageIndex, Math.max(0, Math.ceil(filtered.length / pageSize) - 1)) * pageSize
-      pageIndex = start / pageSize
-      const items = filtered.slice(start, start + pageSize)
-      count.textContent = filtered.length ? `${start + 1}–${start + items.length} / ${filtered.length}` : '0 项'
-      previous.disabled = start === 0
-      next.disabled = start + items.length >= filtered.length
-      previous.hidden = next.hidden = filtered.length <= pageSize
-      render(items)
-    }
-    search.addEventListener('input', () => refresh(true))
-    search.addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault() })
-    function show(key) {
-      search.value = ''
-      pageIndex = Math.max(0, Math.floor(entries().findIndex(([value]) => value === key) / pageSize))
-      refresh()
-    }
-    return { search, navigation, refresh, show }
-  }
-
-  const rows = e('tbody')
-  const add = button([icon('plus'), '添加授权'], pickPrincipal, { class: 'permission-add' })
-  const list = paginatedList('搜索已授权对象', () => [...grants.keys()].map(key => [key, principals.get(key)]), items => {
-    add.disabled = grants.size >= principals.size
-    rows.replaceChildren(...items.map(([key, principal]) => {
-      const choice = select('role', roles, { 'aria-label': `${principal.name}的权限` })
-      choice.value = grants.get(key)
-      choice.addEventListener('change', () => grants.set(key, choice.value))
-      const remove = iconButton('trash', '移除授权', () => {
-        grants.delete(key)
-        list.refresh()
-        add.focus()
-      })
-      return e('tr', {}, e('td', {}, identity(principal)),
-        e('td', { class: 'permission-type' }, principal.type), e('td', {}, choice),
-        e('td', { class: 'permission-actions' }, remove))
-    }))
-    if (!items.length) rows.append(e('tr', { class: 'permission-empty' },
-      e('td', { colspan: 4 }, grants.size ? '没有匹配的授权' : '暂无单独授权')))
-  })
-
-  function pickPrincipal() {
-    const results = e('div', { class: 'permission-picker-results' })
-    const picker = paginatedList('搜索用户或用户组', () => [...principals].filter(([key]) => !grants.has(key)), items => {
-      results.replaceChildren(...items.map(([key, principal]) => button(
-        [identity(principal), e('span', { class: 'permission-type' }, principal.type)], () => {
-          grants.set(key, 'view')
-          modal.close()
-          list.show(key)
-        }, { class: 'permission-picker-option' })))
-      if (!items.length) results.append(e('p', { class: 'permission-picker-empty' }, '没有匹配的对象'))
-    })
-    const modal = dialog('添加授权', [picker.search, results, picker.navigation])
-    modal.classList.add('permission-picker-dialog')
-    picker.refresh()
-    picker.search.focus()
-  }
-
-  list.refresh()
-  const table = e('table', { 'aria-label': '页面授权', class: 'permission-table' },
-    e('thead', {}, e('tr', {}, ['授权对象', '类型', '权限', '操作'].map(text => e('th', { scope: 'col' }, text)))), rows)
-  const modal = dialog('页面权限', form(async () => {
-    const changes = [...grants].map(([key, role]) => {
-      const [kind, id] = key.split(':')
-      return { [kind]: Number(id), role }
-    })
-    await put(endpoint, { restricted: changes.length > 0, grants: changes }, 'PUT')
-    modal.close()
-    notice('页面权限已保存')
-    await visit(page.id, page.space)
-  }, [
-    e('p', { class: 'permission-hint' }, data.inherited ? '未单独授权时，继承上级页面授权。授权仅对空间成员生效。'
-      : '未单独授权时，使用页面默认权限。授权仅对空间成员生效。'),
-    e('div', { class: 'permission-toolbar' }, list.search, add),
-    e('div', { class: 'permission-table-frame' }, table),
-    list.navigation,
-  ], '保存权限'))
-  modal.classList.add('page-permission-dialog')
-}
-
 function share(page) {
   const current = state.page?.id === page.id ? state.page : page
   const url = `${location.origin}${appPath(`/share/${current.shareId}`)}`
@@ -1072,6 +979,12 @@ function share(page) {
   ])
 }
 
+function moveWithPermissionPreview(page, draft, destination) {
+  return saveWithPermissionPreview(pageAPI(page, '/move/preview'), draft,
+    preview => patch(page, { ...draft, preview }),
+    { title: '移动确认', confirm: '确认移动', target: destination ? `目标「${destination}」` : '' })
+}
+
 function movePage(page) {
   const spaces = state.spaces.filter(item => item.writable)
   const picker = select('space', spaces.map(item => [item.id, item.name]))
@@ -1087,7 +1000,10 @@ function movePage(page) {
   run(children)
   const modal = dialog('移动页面', form(async values => {
     if (!(await flushEditor())) return
-    await patch(page, { space: Number(values.space), parent: Number(values.parent) })
+    const space = Number(values.space)
+    const parentID = Number(values.parent)
+    const destination = parentID ? parent.querySelector('.select-value').textContent : spaces.find(item => item.id === space)?.name
+    if (!await moveWithPermissionPreview(page, { space, parent: parentID }, destination)) return
     modal.close()
     await visit(page.id)
   }, [field('目标空间', picker), field('上级页面', parent)], '移动'))

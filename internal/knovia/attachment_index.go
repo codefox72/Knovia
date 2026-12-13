@@ -3,6 +3,11 @@ package knovia
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
+	"net/url"
+	"strings"
+
+	"golang.org/x/net/html"
 	"log"
 )
 
@@ -12,16 +17,50 @@ const liveDocuments = `SELECT page_id,version FROM page_documents
 const unindexedDocuments = `SELECT l.page_id,l.version FROM (` + liveDocuments + `) l
 	LEFT JOIN document_attachment_versions v USING(page_id,version) WHERE v.version IS NULL`
 
-func attachmentIDs(html string) []string {
+func attachmentIDs(source string) []string {
+	if !strings.Contains(source, "files") && !strings.ContainsAny(source, `%&\`) {
+		return nil
+	}
 	seen := map[string]bool{}
 	var ids []string
-	for _, match := range attachmentPath.FindAllStringSubmatch(html, -1) {
-		if !seen[match[1]] {
-			seen[match[1]] = true
-			ids = append(ids, match[1])
+	add := func(id string) {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
 		}
 	}
-	return ids
+	// Preserve the original conservative treatment of literal references anywhere
+	// in stored HTML, including older custom blocks.
+	for _, m := range attachmentPath.FindAllStringSubmatch(source, -1) {
+		add(m[1])
+	}
+	addURL := func(raw string) {
+		if u, err := url.Parse(strings.TrimSpace(raw)); err == nil {
+			add(attachmentReference(u))
+		}
+	}
+	// The HTML tokenizer resolves character entities; URL parsing resolves
+	// percent-encoded paths in exactly the form used by attachment downloads.
+	tokens := html.NewTokenizer(strings.NewReader(source))
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			return ids
+		case html.StartTagToken, html.SelfClosingTagToken:
+			for _, attr := range tokens.Token().Attr {
+				switch attr.Key {
+				case "src", "href", "data-local-url":
+					addURL(attr.Val)
+				case "data-source":
+					var drawing struct{ File, Preview string }
+					if json.Unmarshal([]byte(attr.Val), &drawing) == nil {
+						addURL(drawing.File)
+						addURL(drawing.Preview)
+					}
+				}
+			}
+		}
+	}
 }
 
 func indexDocumentAttachments(tx *sql.Tx, page int64, version string, refs []string) error {

@@ -344,8 +344,8 @@ func (s *Server) dropUnreferencedFiles(tx *sql.Tx) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, match := range attachmentPath.FindAllStringSubmatch(content.HTML, -1) {
-			delete(unused, match[1])
+		for _, id := range attachmentIDs(content.HTML) {
+			delete(unused, id)
 		}
 	}
 	err = rows.Err()

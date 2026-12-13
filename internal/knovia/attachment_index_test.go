@@ -2,6 +2,8 @@ package knovia
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -12,7 +14,10 @@ func TestPartialAttachmentIndexRetainsHistory(t *testing.T) {
 	var used, unused map[string]string
 	f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, "record.txt", []byte("record")), &used)
 	f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, "unused.txt", []byte("unused")), &unused)
-	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<a href="` + used["url"] + `">record</a>`}, &p)
+	id := used["id"]
+	encoded := strings.Replace(used["url"], id, fmt.Sprintf("%%%02X%s", id[0], id[1:]), 1)
+	f.request(f.admin, "GET", encoded, 200, nil, nil)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<a href="` + encoded + `">record</a>`}, &p)
 	f.request(f.admin, "PUT", p.api(), 200, saveInput{Revision: p.Revision, Title: p.Title, HTML: "<p>new</p>"}, &p)
 	var snapshot string
 	if err := f.app.db.QueryRow("SELECT version FROM document_attachment_refs WHERE page_id=? AND file_id=?", p.ID, used["id"]).Scan(&snapshot); err != nil {

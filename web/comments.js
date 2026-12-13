@@ -1,3 +1,4 @@
+import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { api, button, dialog, element as e, field, form, run } from './dom.js'
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
@@ -28,11 +29,11 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
     render()
   }))
   const threads = e('div', { class: 'comment-threads', role: 'region', 'aria-label': '评论列表', tabindex: 0 })
-  const attachment = quote ? e('blockquote', { class: 'comment-quote comment-attachment' }, quote) : null
+  const attachment = e('blockquote', { class: 'comment-quote comment-attachment', hidden: !quote }, quote)
   const composer = form(async ({ body }) => {
     await mutate({ body, quote, anchor })
     composer.reset()
-    attachment?.remove()
+    attachment.hidden = true
     anchor = ''
     quote = ''
     showResolved = false
@@ -42,17 +43,23 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
   }))], '发送评论')
   composer.classList.add('comment-composer')
 
-  const modal = dialog('评论', e('div', { class: 'comment-panel-body' },
+  const modal = openDrawerPane(host, 'page-comments', '评论', e('div', { class: 'comment-panel-body' },
     e('div', { class: 'comment-filters', role: 'group', 'aria-label': '评论状态' }, filters),
-    threads, composer), host)
+    threads, composer))
   modal.classList.add('comment-panel')
   modal.querySelector('.dialog-content').removeAttribute('tabindex')
   modal.focusThread = focusThread
+  modal.setSelection = selection => {
+    anchor = selection.anchor
+    quote = selection.quote
+    attachment.textContent = quote
+    attachment.hidden = !quote
+  }
   render()
   if (selectedID) revealThread()
   if (refresh) run(async () => {
     const latest = await refresh()
-    if (updatedByMutation || !modal.open) return
+    if (updatedByMutation || !modal.isConnected) return
     all = latest
     onComments(all)
     if (selectedID && !threads.querySelector(`[data-comment-id="${selectedID}"]`)) focusThread(selectedID)
@@ -92,7 +99,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
 
   function threadView(comment, replies) {
     const jump = comment.Anchor && locate ? button('定位', async () => {
-      if (await locate(comment)) modal.close()
+      if (await locate(comment)) closeDrawerPane(modal)
     }, { class: 'comment-locate', 'data-comment-action': 'locate' }) : null
     const canResolve = page.writable || comment.User === user.id
     return e('article', {

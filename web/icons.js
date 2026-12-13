@@ -10,6 +10,10 @@ const paths = {
   close: 'm6 6 12 12M18 6 6 18',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   plus: 'M12 5v14M5 12h14',
+  minus: 'M5 12h14',
+  image: 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm-1 14 5-5 4 4 4-6 5 6M8 7h.01',
+  video: 'M4 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Zm12 5 5-3v10l-5-3',
+  audio: 'M10 17V6l10-2v11M10 17a3 3 0 1 1-6 0 3 3 0 0 1 6 0Zm10-2a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z',
   search: 'M16 16l4 4M18 11a7 7 0 1 1-14 0 7 7 0 0 1 14 0Z',
   file: 'M7 3h7l5 5v13H5V3h2m6 0v6h6M8 13h8m-8 4h6',
   folder: 'M3 7V5h6l2 2h10v13H3V7Z',
@@ -60,7 +64,7 @@ export function icon(name) {
 
 const itemIcons = [
   [/删除|回收站$/, 'trash'], [/宽度|全宽/, 'resize'], [/还原|恢复|历史|最近/, 'clock'], [/表格|单元格|表头|整行|整列|插入行|插入列/, 'table'],
-  [/分享到|链接|引用页面/, 'link'], [/复制/, 'copy'], [/导出|下载|打印/, 'download'], [/导入|上传/, 'upload'],
+  [/分享|链接|引用页面/, 'link'], [/复制/, 'copy'], [/导出|下载|打印/, 'download'], [/导入|上传/, 'upload'],
   [/收藏/, 'star'], [/移动/, 'move'], [/列表|目录/, 'list'],
   [/待办|完成/, 'check'], [/引用/, 'quote'], [/代码|源码|语言/, 'code'],
   [/绘|Draw|Excalidraw|图表|Mermaid/i, 'diagram'], [/成员|账号/, 'person'], [/附件/, 'clip'],

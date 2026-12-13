@@ -1,4 +1,5 @@
-import { api, appPath, button, dialog, documentPath, element as e } from './dom.js'
+import { api, appPath, button, dialog, documentPath, element as e, iconButton } from './dom.js'
+import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { icon } from './icons.js'
 import './attachments.css'
 
@@ -53,10 +54,13 @@ async function metadata(ids, signal) {
   return files
 }
 
-function fileDetails(file) {
-  const size = file.size < 1024 ? `${file.size} B` : file.size < 1024 ** 2
+function fileSize(file) {
+  return file.size < 1024 ? `${file.size} B` : file.size < 1024 ** 2
     ? `${(file.size / 1024).toFixed(1)} KiB` : `${(file.size / 1024 ** 2).toFixed(1)} MiB`
-  return `${file.mime.split(';')[0]} · ${size}`
+}
+
+function fileDetails(file) {
+  return `${file.mime.split(';')[0]} · ${fileSize(file)}`
 }
 
 function downloadLink(file, compact = false) {
@@ -64,33 +68,88 @@ function downloadLink(file, compact = false) {
     'aria-label': compact ? `下载 ${file.name}` : null }, icon('download'), compact ? '下载' : '下载原文件')
 }
 
+function imagePreview(image, stage, modal) {
+  const surface = e('div', { class: 'preview-image-surface', tabindex: 0, 'aria-label': '图片查看区' }, image)
+  const scale = e('output', { 'aria-label': '图片缩放比例' })
+  const steps = [0.125, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
+  let ratio
+  const smaller = iconButton('minus', '缩小图片', () => zoom(-1))
+  const larger = iconButton('plus', '放大图片', () => zoom(1))
+  const fit = button([icon('resize'), '适应窗口'], () => { ratio = undefined; layout() })
+  const controls = e('div', { class: 'preview-zoom', role: 'group', 'aria-label': '图片缩放', hidden: true },
+    smaller, scale, larger, fit)
+  function fitRatio() {
+    return Math.min(surface.clientWidth / image.naturalWidth, surface.clientHeight / image.naturalHeight, 1)
+  }
+  function layout() {
+    if (!image.naturalWidth || !surface.clientWidth) return
+    const value = ratio ?? fitRatio()
+    image.style.width = `${image.naturalWidth * value}px`
+    scale.value = Math.round(value * 100) + '%'
+    smaller.disabled = value <= steps[0]
+    larger.disabled = value >= steps.at(-1)
+    controls.hidden = false
+  }
+  function zoom(direction) {
+    const value = ratio ?? fitRatio()
+    ratio = direction > 0 ? steps.find(step => step > value) : steps.findLast(step => step < value)
+    layout()
+  }
+  stage.append(surface, controls)
+  image.addEventListener('load', layout, { once: true })
+  const observer = new ResizeObserver(layout)
+  observer.observe(surface)
+  modal.addEventListener('close', () => observer.disconnect(), { once: true })
+}
+
 function previewAttachment(id) {
-  const body = e('div', { class: 'attachment-preview' }, e('p', { role: 'status' }, '正在读取附件…'))
-  const modal = dialog('附件预览', body)
-  modal.classList.add('attachment-preview-dialog')
+  const title = e('h2', {}, '附件预览')
+  const details = e('small')
+  const mark = e('span', { class: 'preview-file-icon', 'aria-hidden': 'true' }, icon('file'))
+  const close = iconButton('close', '关闭', () => modal.close(), { autofocus: true })
+  const actions = e('div', { class: 'preview-actions' }, close)
+  const stage = e('div', { class: 'attachment-preview' },
+    e('p', { class: 'preview-status', role: 'status' }, '正在读取附件…'))
+  const modal = e('dialog', { class: 'attachment-preview-dialog', 'aria-label': '附件预览' },
+    e('header', {}, mark, e('div', { class: 'preview-title' }, title, details), actions), stage)
   const request = new AbortController()
-  modal.addEventListener('close', () => request.abort(), { once: true })
+  modal.addEventListener('close', () => { request.abort(); modal.remove() }, { once: true })
+  document.body.append(modal)
+  modal.showModal()
+
+  function showMessage(message) {
+    stage.dataset.kind = 'message'
+    stage.replaceChildren(e('div', { class: 'preview-message', role: 'status' },
+      e('span', { class: 'preview-message-icon' }, icon('file')), e('p', {}, message)))
+  }
   metadata([id], request.signal).then(([file]) => {
     if (!modal.open) return
-    if (!file) { body.replaceChildren(e('p', { role: 'alert' }, '附件不存在或无权访问。')); return }
-    const src = appPath(`/files/${id}?preview=1`)
-    const fallback = e('p', { class: 'attachment-fallback' }, '此浏览器暂时无法预览该文件，可下载原文件查看。')
+    if (!file) { showMessage('附件不存在或无权访问。'); return }
+    const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
+    const kind = file.preview
+    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频' }[kind]
+    title.textContent = title.title = file.name
+    details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
+    mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio' })[kind] || 'file'))
+    actions.prepend(downloadLink(file))
+
     let media
-    if (file.preview === 'image') media = e('img', { alt: file.name })
-    if (file.preview === 'pdf' && navigator.pdfViewerEnabled !== false) media = e('iframe', { title: file.name })
-    if (file.preview === 'video' || file.preview === 'audio') {
-      const player = e(file.preview, { controls: true, preload: 'metadata', playsinline: true })
+    if (kind === 'image') media = e('img', { alt: file.name })
+    if (kind === 'pdf' && navigator.pdfViewerEnabled !== false) media = e('iframe', { title: file.name })
+    if (kind === 'video' || kind === 'audio') {
+      const player = e(kind, { controls: true, preload: 'metadata', playsinline: true })
       if (player.canPlayType(file.mime)) media = player
     }
-    body.replaceChildren(e('div', { class: 'attachment-summary' },
-      e('div', {}, e('strong', {}, file.name), e('small', {}, fileDetails(file))), downloadLink(file)), media || fallback)
-    if (media) {
-      media.addEventListener('error', () => media.replaceWith(fallback), { once: true })
-      media.src = src
-    }
-  }).catch(error => {
-    if (modal.open) body.replaceChildren(e('p', { role: 'alert' }, error.message))
-  })
+    if (!media) { showMessage('此浏览器无法预览该格式，可下载原文件查看。'); return }
+    stage.replaceChildren()
+    stage.dataset.kind = kind
+    if (kind === 'image') imagePreview(media, stage, modal)
+    else if (kind === 'audio') stage.append(e('div', { class: 'preview-audio' },
+      e('span', { class: 'preview-message-icon' }, icon('audio')), media))
+    else stage.append(media)
+    media.addEventListener('error', () => showMessage('附件未能载入，可下载原文件查看。'), { once: true })
+    media.src = appPath(`/files/${id}?preview=1`)
+  }).catch(error => { if (modal.open) showMessage(error.message) })
 }
 
 export function handleAttachmentClick(event) {
@@ -107,12 +166,12 @@ export function handleAttachmentClick(event) {
 // The saved markup determines membership. Each metadata lookup rechecks file access.
 export function showAttachments({ html, editor, host }) {
   const list = e('div', { class: 'attachment-list', 'aria-live': 'polite' })
-  const panel = dialog('附件', list, host)
+  const panel = host ? openDrawerPane(host, 'page-attachments', '附件', list) : dialog('附件', list)
   panel.classList.add('attachment-panel')
   let request
   let previous
   function refresh() {
-    if (!panel.open) return
+    if (!panel.isConnected) return
     const ids = documentAttachments(editor && !editor.isDestroyed ? editor.getHTML() : html)
     const fingerprint = ids.join('/')
     if (fingerprint === previous) return
@@ -123,18 +182,21 @@ export function showAttachments({ html, editor, host }) {
     if (!ids.length) { list.replaceChildren(e('p', {}, '正文中暂无附件。')); return }
     list.replaceChildren(e('p', {}, '正在读取附件…'))
     metadata(ids, current.signal).then(files => {
-      if (current.signal.aborted || !panel.open) return
+      if (current.signal.aborted || !panel.isConnected) return
       if (!files.length) { list.replaceChildren(e('p', {}, '暂无可访问的附件。')); return }
       list.replaceChildren(e('ul', {}, files.map(file => e('li', {},
         e('div', {}, button(file.name, () => previewAttachment(file.id)), e('small', {}, fileDetails(file))),
         downloadLink(file, true)))))
     }).catch(error => {
-      if (!current.signal.aborted && panel.open) {
+      if (!current.signal.aborted && panel.isConnected) {
         list.replaceChildren(e('p', { role: 'alert' }, error.message), button('重试', () => { previous = null; refresh() }))
       }
     })
   }
-  function close() { if (panel.open) panel.close() }
+  function close() {
+    if (host) closeDrawerPane(panel)
+    else if (panel.open) panel.close()
+  }
   refresh()
   editor?.on('destroy', close)
   editor?.on('update', refresh)

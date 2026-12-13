@@ -913,7 +913,7 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   const page = await (await account.post('/api/pages', { data: { space: 1, title: '对外手册' } })).json()
   const path = '/?page=' + page.id
   const html = '<h2><a href="https://example.org/guide">文档说明</a></h2><p>参考<a href="https://example.org/guide">使用指南</a>。</p>' +
-    Array.from({ length: 9 }, (_, i) => `<p><a href="https://example.org/section/${i}">参考 ${i + 1}</a></p>`).join('')
+    Array.from({ length: 9 }, (_, i) => `<p><a href="https://example.org/section/${i}">参考 ${i + 1}</a></p>`).join('') + '<p>操作说明</p>'.repeat(40)
   const saved = await account.put('/api/pages/' + page.id, { data: { title: page.title, epoch: page.epoch, revision: page.revision, html } })
   assert.equal(saved.status(), 200)
   let previews = 0
@@ -932,6 +932,7 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   assert.equal(await reader.getByRole('dialog', { name: '页面目录' }).count(), 0)
   assert.equal(previews, 0)
   await reader.goto('/?settings=preferences')
+  await reader.getByLabel('编辑时固定工具栏').check()
   await reader.getByLabel('阅读时显示外部链接预览').check()
   await reader.getByLabel('打开页面时自动展开右侧目录').check()
   await reader.getByRole('button', { name: '保存偏好' }).click()
@@ -945,8 +946,16 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   await reader.getByRole('dialog', { name: '附件', exact: true }).getByRole('button', { name: '关闭', exact: true }).click()
   const outline = reader.getByRole('dialog', { name: '页面目录' })
   await outline.getByRole('button', { name: '文档说明', exact: true }).waitFor()
+  const formatBar = reader.getByRole('toolbar', { name: '常用格式' })
+  assert.equal(await formatBar.count(), 0)
   await reader.getByRole('switch', { name: '编辑模式' }).click()
   await outline.getByRole('button', { name: '文档说明', exact: true }).waitFor()
+  await formatBar.waitFor()
+  await reader.evaluate(() => window.scrollTo(0, 650))
+  await reader.waitForFunction(() => scrollY > 500 && Math.abs(document.querySelector('.pinned-format-bar').getBoundingClientRect().top) <= 1)
+  await formatBar.getByRole('button', { name: '加粗' }).click()
+  assert.equal(await formatBar.getByRole('button', { name: '加粗' }).getAttribute('aria-pressed'), 'true')
+  await reader.evaluate(() => window.scrollTo(0, 0))
   const stored = await (await account.get('/api/pages/' + page.id)).json()
   assert.ok(!stored.html.includes('示例站点指南'))
   await reader.getByRole('button', { name: '分享', exact: true }).click()

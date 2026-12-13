@@ -40,6 +40,10 @@ async function confirmRevoke(space, recordID, after) {
 export async function managePageShare(page) {
   const box = e('div', { class: 'page-share-settings' }, '正在读取分享设置…')
   const modal = dialog('页面分享', box)
+  if (page.restricted || !page.writable) {
+    box.textContent = page.restricted ? '此页面或其上级页面设置了访问限制，无法生成站外分享链接。' : '需要此页面的编辑权限才能生成站外分享链接。'
+    return
+  }
   const path = `/api/pages/${page.id}/share`
   function show(record) {
     if (!modal.open) return
@@ -54,7 +58,7 @@ export async function managePageShare(page) {
       e('small', { id: 'share-children-help' }, '开启后，新增或移入的子页面也会自动分享。受限页面不会公开。'),
       field('允许搜索引擎索引', indexable),
     ], record ? '保存分享设置' : '生成分享链接')
-    box.replaceChildren(settings)
+    box.replaceChildren(e('p', {}, '持有链接的人无需登录，即可查看最新正式内容。'), settings)
     if (!record) return
     const actions = e('div', { class: 'actions' })
     if (record.token && !record.paused) {

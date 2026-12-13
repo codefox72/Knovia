@@ -91,25 +91,15 @@ export function form(action, fields, submit) {
   return node
 }
 
-export function dialog(title, content, sideHost) {
+export function dialog(title, content) {
   const headingID = `dialog-title-${Date.now()}-${Math.random().toString(36).slice(2)}`
-  const heading = element('h2', { id: headingID, tabindex: sideHost ? -1 : null, autofocus: Boolean(sideHost) }, title)
-  const node = element('dialog', { 'aria-labelledby': headingID, class: sideHost ? 'side-panel' : null },
-    element('header', {}, heading, iconButton('close', '关闭', () => node.close())),
-    element('div', { class: 'dialog-content', tabindex: sideHost ? 0 : null }, content))
+  const node = element('dialog', { 'aria-labelledby': headingID },
+    element('header', {}, element('h2', { id: headingID }, title), iconButton('close', '关闭', () => node.close())),
+    element('div', { class: 'dialog-content' }, content))
   node.addEventListener('close', () => node.remove())
   decorateMenu(node.querySelectorAll('.menu > :is(button,a)'))
-  if (sideHost) {
-    sideHost.querySelector('dialog.side-panel[open]')?.close('replaced')
-    sideHost.append(node)
-    node.show()
-    node.addEventListener('keydown', event => {
-      if (event.key === 'Escape') node.close()
-    })
-  } else {
-    document.body.append(node)
-    node.showModal()
-  }
+  document.body.append(node)
+  node.showModal()
   return node
 }
 

@@ -1,19 +1,79 @@
 .attachment-list ul { margin: 0; padding: 0; list-style: none; }
-.attachment-list li, .attachment-summary {
+.attachment-list li {
   display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
   min-width: 0; padding-block: 12px; border-bottom: 1px solid var(--rule);
 }
-.attachment-list li > div, .attachment-summary > div { min-width: 0; overflow-wrap: anywhere; }
+.attachment-list li > div { min-width: 0; overflow-wrap: anywhere; }
 .attachment-list li button { padding: 0; text-align: start; color: var(--tone); overflow-wrap: anywhere; }
-.attachment-list small, .attachment-summary small { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+.attachment-list small { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
 .attachment-save { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 13px; color: var(--tone); }
-dialog.attachment-preview-dialog[open] { width: min(850px, calc(100vw - 24px)); }
-.attachment-summary { padding-top: 0; }
-.attachment-preview img, .attachment-preview video, .attachment-preview audio, .attachment-preview iframe {
-  display: block; margin: 14px auto 0; max-width: 100%; max-height: 68dvh;
+dialog.attachment-preview-dialog[open] {
+  display: flex; flex-direction: column; overflow: hidden;
+  width: calc(100% - 32px); max-width: none; height: calc(100dvh - 32px); max-height: none;
+  border: 1px solid var(--rule); border-radius: 14px; box-shadow: 0 20px 80px #10171260;
 }
-.attachment-preview iframe { width: 100%; height: 65dvh; border: 1px solid var(--rule); }
-.attachment-fallback { color: var(--muted); }
+.attachment-preview-dialog::backdrop { background: #121917bd; }
+dialog.attachment-preview-dialog > header {
+  position: static; display: flex; flex: none; justify-content: flex-start;
+  align-items: center; gap: 12px; padding: 12px 18px; background: var(--layer);
+}
+.preview-file-icon, .preview-message-icon {
+  display: grid; place-items: center; flex: none; color: var(--tone); background: var(--accent);
+}
+.preview-file-icon { width: 38px; height: 42px; border-radius: 9px; }
+.preview-file-icon .ui-icon { width: 21px; height: 21px; }
+.preview-title { flex: 1; min-width: 0; }
+.preview-title h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.preview-title small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.preview-actions { display: flex; flex: none; gap: 12px; align-items: center; }
+.preview-actions .attachment-save {
+  min-height: 36px; padding: 6px 12px; gap: 7px; border-radius: 7px; background: var(--button);
+  color: var(--button-text); text-decoration: none; font-weight: 600;
+}
+.preview-actions .attachment-save:hover { filter: brightness(1.12); }
+.preview-actions .icon-button { width: 36px; height: 36px; border: 1px solid var(--rule); }
+.attachment-preview {
+  position: relative; display: grid; place-items: center; flex: 1;
+  min-width: 0; min-height: 0; overflow: hidden; background: var(--panel);
+}
+.attachment-preview[data-kind="video"], .attachment-preview[data-kind="image"] { background: #202524; }
+.attachment-preview :is(iframe, video) { width: 100%; height: 100%; min-height: 0; border: 0; object-fit: contain; }
+.attachment-preview[data-kind="image"] { grid-template: minmax(0, 1fr) auto / minmax(0, 1fr); gap: 8px; padding: 16px; }
+.preview-image-surface {
+  display: flex; align-self: stretch; justify-self: stretch; align-items: flex-start;
+  overflow: auto; overscroll-behavior: contain; min-width: 0; min-height: 0;
+}
+.preview-image-surface img { display: block; flex: none; margin: auto; height: auto; }
+.preview-zoom:not([hidden]) {
+  display: flex; align-items: center; gap: 2px; padding: 3px; border: 1px solid #596360;
+  border-radius: 10px; background: #303735; color: #f2f6f3;
+}
+.preview-zoom .icon-button { color: inherit; }
+.preview-zoom output { min-width: 4ch; text-align: center; font: 12px/1.4 ui-monospace, monospace; }
+.preview-zoom button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 32px; font-size: 12px; }
+.preview-zoom button:last-child { margin-inline-start: 3px; border-inline-start: 1px solid #56605c; border-start-start-radius: 0; border-end-start-radius: 0; }
+.preview-zoom button:hover { background: #434d49; }
+.preview-zoom button:disabled { opacity: .45; }
+.preview-status { margin: 0; color: var(--muted); }
+.preview-message, .preview-audio {
+  display: grid; justify-items: center; gap: 20px; width: min(380px, calc(100% - 32px));
+  padding: 32px 22px; border: 1px solid var(--rule); border-radius: 14px; background: var(--layer);
+}
+.preview-message-icon { width: 54px; height: 54px; border-radius: 14px; }
+.preview-message-icon .ui-icon { width: 26px; height: 26px; }
+.preview-message p { margin: 0; text-align: center; text-wrap: balance; color: var(--muted); }
+.preview-audio audio { width: 100%; }
+@media (max-width: 600px) {
+  dialog.attachment-preview-dialog[open] {
+    width: 100%; height: 100dvh; margin: 0; border: 0; border-radius: 0;
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+  dialog.attachment-preview-dialog > header { gap: 8px; padding: 10px; }
+  .preview-actions { gap: 6px; }
+  .preview-actions .attachment-save { padding-inline: 8px; }
+  .preview-file-icon { width: 32px; height: 36px; }
+  .attachment-preview[data-kind="image"] { padding: 8px; }
+}
 dialog.attachment-panel:not(.side-panel)[open] {
   inset: 0 0 0 auto; margin: 0; width: min(360px, 91vw); height: 100dvh; max-height: 100dvh; border-radius: 0;
 }

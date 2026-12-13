@@ -1,5 +1,5 @@
 import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu } from './dom.js'
-import { editorToolbar, mountEditor } from './editor.js'
+import { editorToolbar, mountEditor, pinnedFormatBar } from './editor.js'
 import { renderReviewDiff } from './history.js'
 import { icon } from './icons.js'
 import { showReviewRecords } from './review-records.js'
@@ -235,7 +235,7 @@ function reviewFeedback(draft, version, comment, locate) {
 }
 
 export async function showPageReview(page, user, {
-  create = false, afterChange, renderContent, onState = () => {}, draftId, roundId, returnedRoundId,
+  create = false, fixedToolbar = false, afterChange, renderContent, onState = () => {}, draftId, roundId, returnedRoundId,
 } = {}) {
   const path = reviewPath(page)
   const draftPath = `${path}/draft`
@@ -610,6 +610,7 @@ export async function showPageReview(page, user, {
         },
         onRestore: () => queueMicrotask(() => refresh().catch(error => notice(error.message))),
       })
+      if (fixedToolbar) tools.before(pinnedFormatBar(controller.editor))
       const toolbar = editorToolbar(controller, page.id)
       toolbar.querySelector('.editor-insert').replaceChildren(icon('plus'), e('span', {}, '插入'))
       const more = iconButton('more', '更多', () => {

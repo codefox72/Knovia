@@ -1,3 +1,4 @@
+import { openDrawerPane } from './page-drawer.js'
 import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
@@ -74,10 +75,9 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     aliasesDialog = showSearchAliases(path, page.title)
   }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog' })
   const aliasesSection = section('搜索别名', e('div', { class: 'page-details-links' }, manageAliases))
-  const panel = dialog('页面详情', [
+  const panel = openDrawerPane(host, 'page-details', '页面详情', [
     people, section('统计', stats), section('反向链接', links), tagsSection, aliasesSection, error,
-  ], host)
-  panel.id = 'page-details'
+  ], '详情')
   panel.classList.add('page-details')
   trigger.setAttribute('aria-expanded', 'true')
 
@@ -130,21 +130,21 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   }
 
   async function refresh() {
-    if (!panel.open) return
+    if (!panel.isConnected) return
     refreshRequest?.abort()
     const request = new AbortController()
     refreshRequest = request
     const version = writing ? null : tagVersion
     try {
       const latest = await api(`${path}/details`, { signal: request.signal })
-      if (request.signal.aborted || !panel.open || !panel.isConnected) return
+      if (request.signal.aborted || !panel.isConnected) return
       data = latest
       if (!writing && version === tagVersion) tags = latest.tags
       error.hidden = true
       render()
       return latest
     } catch (failure) {
-      if (request.signal.aborted || !panel.open || !panel.isConnected) return
+      if (request.signal.aborted || !panel.isConnected) return
       if (failure.status === 401 || failure.status === 404) {
         data = {}
         tags = []
@@ -163,7 +163,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     const focused = remove && pills.contains(document.activeElement) ? document.activeElement : null
     try {
       tags = await api(`${path}/tags`, { method: 'PATCH', body: { name, remove } })
-      if (panel.open) {
+      if (panel.isConnected) {
         const restoreFocus = focused === document.activeElement
         renderTags()
         if (restoreFocus) add.focus({ preventScroll: true })

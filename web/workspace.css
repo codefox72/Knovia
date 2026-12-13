@@ -343,13 +343,17 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
 }
 .profile-settings strong { overflow-wrap: anywhere; }
 .profile-settings span { color: var(--muted); }
-.fixed-editor-toolbar .editor-actions {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  padding-block: 5px;
-  background: var(--paper);
-  border-bottom: 1px solid var(--rule);
+.pinned-format-bar:not([hidden]) {
+  position: sticky; top: 0; z-index: 3; display: flex; flex: none; align-items: center; gap: 3px;
+  margin-block-end: 12px; padding: 5px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--layer); box-shadow: 0 2px 6px #17241b0c;
+}
+.pinned-format-bar button { display: inline-flex; align-items: center; gap: 5px; padding: 5px 9px; font-size: 14px; }
+.pinned-format-bar button[aria-pressed=true] { background: var(--accent); color: var(--tone); }
+.format-bold { font-weight: 700; }
+.format-italic { font-style: italic; }
+@media print {
+  .pinned-format-bar:not([hidden]) { display: none; }
 }
 
 :is(.account-avatar, .sidebar-avatar) { overflow: hidden; }

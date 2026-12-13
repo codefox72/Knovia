@@ -11,6 +11,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { absolutePositionToRelativePosition, initProseMirrorDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
+import { icon } from './icons.js'
 import { internalPageLink } from './page-link-routes.js'
 import { PageReference, configurePageLinks, insertPageLink, pageLinkBookmark, pageLinkShortcut, pageLinkView } from './page-links.js'
 import { markdownSlice } from './markdown-paste.js'
@@ -947,6 +948,25 @@ function insertLink(editor) {
     } else editor.chain().focus().setLink({ href: url }).run()
     modal.close()
   }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
+}
+
+export function pinnedFormatBar(editor) {
+  const bold = button('加粗', () => editor.chain().focus().toggleBold().run(), { class: 'format-bold' })
+  const italic = button('斜体', () => editor.chain().focus().toggleItalic().run(), { class: 'format-italic' })
+  const list = button([icon('list'), '列表'], () => editor.chain().focus().toggleBulletList().run())
+  const link = button([icon('link'), '链接'], () => insertLink(editor), { 'aria-haspopup': 'dialog' })
+  const bar = element('div', { class: 'pinned-format-bar', role: 'toolbar', 'aria-label': '常用格式',
+    onmousedown: event => { if (event.target.closest('button')) event.preventDefault() },
+  }, bold, italic, list, link)
+  function update() {
+    bold.setAttribute('aria-pressed', String(editor.isActive('bold')))
+    italic.setAttribute('aria-pressed', String(editor.isActive('italic')))
+    list.setAttribute('aria-pressed', String(editor.isActive('bulletList')))
+  }
+  editor.on('transaction', update)
+  editor.on('destroy', () => editor.off('transaction', update))
+  update()
+  return bar
 }
 
 export function editorToolbar(controller, pageID) {

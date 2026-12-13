@@ -53,6 +53,9 @@ dialog.review-dialog {
   display: flex; flex: none; align-items: center; justify-content: space-between; gap: 6px;
   padding: 0 clamp(12px, 2vw, 32px); background: var(--layer); border-bottom: 1px solid var(--rule);
 }
+.review-view-bar > .pinned-format-bar:not([hidden]) {
+  position: static; margin: 0; padding: 2px 0; border: 0; box-shadow: none;
+}
 .review-tabs, .review-tools { display: flex; align-items: center; gap: 4px; }
 .review-tabs button { min-height: 44px; border: 0; border-radius: 0; color: var(--muted); white-space: nowrap; }
 .review-tabs button[aria-pressed=true] { color: var(--tone); font-weight: 650; box-shadow: inset 0 -2px var(--tone); }
@@ -111,6 +114,7 @@ dialog.review-dialog {
   .review-save-status { grid-area: save; max-width: 48vw; font-size: 12px; }
   .review-controls { grid-area: controls; justify-self: end; flex-wrap: wrap; justify-content: flex-end; }
   .review-view-bar { padding: 0 8px; flex-wrap: wrap; }
+  .review-view-bar > .pinned-format-bar:not([hidden]) { order: 1; width: 100%; border-top: 1px solid var(--rule); border-radius: 0; }
   .review-tabs, .review-tools { gap: 1px; }
   .review-tabs button, .review-record-toggle { padding-inline: 5px; font-size: 13px; }
   .review-tools .editor-actions { margin: 0; }

@@ -1,8 +1,9 @@
 import './style.css'
 import 'katex/dist/katex.min.css'
 import { $, api, appPath, basePath, button, closeFloatingPanel, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run } from './dom.js'
+import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
-import { editorToolbar, mountEditor, renderBlocks } from './editor.js'
+import { editorToolbar, mountEditor, pinnedFormatBar, renderBlocks } from './editor.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
 import { showCommentsPanel } from './comments.js'
@@ -444,7 +445,7 @@ function renderWorkspace() {
       button([avatar('sidebar-avatar'),
         e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
       () => showSettings('profile'), { class: 'account', title: '个人资料' })))
-  const body = e('main', { class: preferences.toolbar ? 'workspace-main fixed-editor-toolbar' : 'workspace-main' })
+  const body = e('main', { class: 'workspace-main' })
   const toggle = iconButton('panelOpen', '导航', () => toggleSidebar(!workspace.classList.contains('mobile-nav-open')),
     { class: 'mobile-nav-toggle icon-button', 'aria-expanded': 'false', 'aria-controls': side.id })
   const desktopToggle = iconButton(state.sidebarCollapsed ? 'panelOpen' : 'panelClose', state.sidebarCollapsed ? '展开导航' : '收起导航', () => {
@@ -719,7 +720,7 @@ function renderPreferences(host) {
   const theme = select('theme', [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])
   const width = select('width', [['full', '全宽'], ['center', '居中']])
   const mode = select('mode', [['read', '阅读'], ['edit', '编辑']])
-  const toolbar = input('toolbar', { type: 'checkbox', checked: preferences.toolbar })
+  const toolbar = input('toolbar', { type: 'checkbox', checked: preferences.toolbar, 'aria-describedby': 'toolbar-preference-hint' })
   const outline = input('outline', { type: 'checkbox', checked: preferences.outline })
   const previews = input('linkPreviews', { type: 'checkbox', checked: preferences.linkPreviews, 'aria-describedby': 'preview-preference-hint' })
   theme.value = preferences.theme
@@ -739,6 +740,7 @@ function renderPreferences(host) {
     status.textContent = '偏好设置已保存'
   }, [field('外观主题', theme), field('默认页面宽度', width), field('默认打开模式', mode),
     e('label', { class: 'check-line' }, toolbar, '编辑时固定工具栏'),
+    e('small', { id: 'toolbar-preference-hint' }, '编辑正文或审阅草稿时，在正文上方显示加粗、斜体、列表和链接。向下滚动时仍可使用。'),
     e('label', { class: 'check-line' }, outline, '打开页面时自动展开右侧目录'),
     e('label', { class: 'check-line' }, previews, '阅读时显示外部链接预览'),
     e('small', { id: 'preview-preference-hint' }, '开启后，在正文链接下方显示网站标题、摘要和缩略图。此设置仅对你生效。'), status], '保存偏好')
@@ -808,20 +810,21 @@ function renderPage(host, page, space) {
     class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
   })
   function toggleAttachments() {
-    const existing = $('.attachment-panel[open]', host)
-    if (existing) { existing.close(); return }
-    const restoreOutline = Boolean($('.outline-panel[open]', host))
+    const existing = $('.attachment-panel', host)
+    if (existing) {
+      if (existing.hidden) activateDrawerPane(existing)
+      else closeDrawerPane(existing)
+      return
+    }
     const panel = showAttachments({ host, editor: state.controller?.editor, html: page.html })
     attachments.setAttribute('aria-expanded', 'true')
-    panel.addEventListener('close', () => {
-      attachments.setAttribute('aria-expanded', 'false')
-      if (restoreOutline && host.isConnected && !$('.side-panel[open]', host) && !outline?.disabled) showOutline(true)
-    }, { once: true })
+    panel.addEventListener('close', () => attachments.setAttribute('aria-expanded', 'false'), { once: true })
   }
   let detailsPanel
   function toggleDetails() {
-    if (detailsPanel?.panel.open) {
-      detailsPanel.panel.close()
+    if (detailsPanel?.panel.isConnected) {
+      if (detailsPanel.panel.hidden) activateDrawerPane(detailsPanel.panel)
+      else closeDrawerPane(detailsPanel.panel)
       return
     }
     detailsPanel = showPageDetails({
@@ -838,7 +841,7 @@ function renderPage(host, page, space) {
       mode,
       !page.deleted ? button([icon('comment'), '评论'], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
-      page.writable && !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => managePageShare(page), { class: 'has-icon share-action' }) : null,
+      !page.deleted ? button([icon('link'), '分享'], () => managePageShare(state.page), { class: 'has-icon share-action', title: '站外分享', 'aria-haspopup': 'dialog' }) : null,
       more))
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, title, byline)
@@ -868,7 +871,7 @@ function renderPage(host, page, space) {
             state.controller = null
             renderWorkspace()
           })
-          if (changed && detailsPanel?.panel.open) void detailsPanel.refresh()
+          if (changed && detailsPanel?.panel.isConnected) void detailsPanel.refresh()
         }
         const link = $('.tree-row .active')
         if (link && link.textContent !== remote.title) {
@@ -901,6 +904,7 @@ function renderPage(host, page, space) {
     })
     state.controller = controller
     const tools = writable ? editorToolbar(controller, page.id) : null
+    const pinned = writable && preferences.toolbar ? pinnedFormatBar(controller.editor) : null
     const selection = selectionToolbar(controller, page)
     const source = mountSource({
       path: pageAPI(page), controller, onReload: () => loadWorkspace(page.id),
@@ -908,6 +912,7 @@ function renderPage(host, page, space) {
         editorHost.hidden = active
         status.hidden = active
         if (tools) tools.hidden = active
+        if (pinned) pinned.hidden = active
         selection.hidden = true
         if (outline) outline.disabled = active
         title.disabled = active
@@ -919,7 +924,7 @@ function renderPage(host, page, space) {
     const permissions = editPermissions
       ? button([icon('key'), '权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
     more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
-    doc.append(...[tools, editorHost, selection, source.panel].filter(Boolean))
+    doc.append(...[tools, pinned, editorHost, selection, source.panel].filter(Boolean))
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(content(page.html))
@@ -935,7 +940,7 @@ function selectionToolbar(controller, page) {
   const bold = button('加粗', () => editor.chain().focus().toggleBold().run())
   const italic = button('斜体', () => editor.chain().focus().toggleItalic().run())
   const toolbar = e('div', { class: 'selection-tools', role: 'toolbar', 'aria-label': '选区操作', hidden: true },
-    bold, italic, button('添加评论', () => showComments(page)))
+    bold, italic, button('添加评论', () => showComments(page, undefined, controller.commentSelection())))
   toolbar.addEventListener('mousedown', event => event.preventDefault())
   function update() {
     const range = controller.selectedRange()
@@ -973,6 +978,7 @@ function pageMenu(page, trigger, toggleDetails, editPermissions, toggleAttachmen
   const metadata = pageMenuMetadata(page)
   const menu = popoverMenu(trigger, '页面操作', [
     menuGroup('查看与收藏', [
+      !page.deleted ? button('站外分享', () => managePageShare(state.page)) : null,
       !page.deleted ? button('复制链接', async () => {
         const link = new URL(pageURL(page.id), location.origin).href
         try {
@@ -1031,7 +1037,7 @@ function pageMenu(page, trigger, toggleDetails, editPermissions, toggleAttachmen
 }
 
 function pageReviewOptions(page) {
-  return { renderContent: content, afterChange: () => visit(page.id, page.space),
+  return { renderContent: content, fixedToolbar: preferences.toolbar, afterChange: () => visit(page.id, page.space),
     onState: review => { if (state.page?.id === page.id) state.reviewBanner?.update(review) },
   }
 }
@@ -1115,10 +1121,12 @@ function showOutline(automatic = false) {
   const editor = state.controller?.editor
   const host = $('.workspace-main')
   if (!editor || !host) return
+  const existing = $('.outline-panel', host)
+  if (existing) return activateDrawerPane(existing)
   dismissedOutline = 0
   const previousFocus = document.activeElement
   const body = e('div')
-  const panel = dialog('页面目录', body, host)
+  const panel = openDrawerPane(host, 'page-outline', '页面目录', body, '目录')
   panel.classList.add('outline-panel')
   const refresh = () => {
     const headings = [...editor.view.dom.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(heading => {
@@ -1129,7 +1137,7 @@ function showOutline(automatic = false) {
     const firstLevel = Math.min(...headings.map(item => item.level))
     body.replaceChildren(headings.length ? e('ul', { class: 'page-outline' }, headings.map(({ heading, level, label }) =>
       e('li', { style: `--outline-depth: ${level - firstLevel}` }, button(label, () => {
-        if (getComputedStyle(panel).position === 'fixed') panel.close()
+        if (getComputedStyle(panel.closest('.side-panel')).position === 'fixed') closeDrawerPane(panel)
         heading.scrollIntoView({ block: 'center' })
       })))) : e('p', {}, '此页暂无标题'))
   }
@@ -1137,7 +1145,7 @@ function showOutline(automatic = false) {
   editor.on('update', refresh)
   panel.addEventListener('close', () => {
     editor.off('update', refresh)
-    if (panel.returnValue !== 'replaced' && state.page?.id === pageID && host.isConnected) dismissedOutline = pageID
+    if (state.page?.id === pageID && host.isConnected) dismissedOutline = pageID
   }, { once: true })
   if (automatic && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
   return panel
@@ -1212,10 +1220,12 @@ async function showHistory(page, range = {}) {
   })
 }
 
-function showComments(page, commentID) {
-  const existing = $('.comment-panel[open]')
-  if (commentID && existing?.focusThread) {
-    existing.focusThread(commentID)
+function showComments(page, commentID, selection) {
+  const existing = $('.workspace-main .comment-panel')
+  if (existing) {
+    activateDrawerPane(existing)
+    if (commentID) existing.focusThread(commentID)
+    if (selection) existing.setSelection(selection)
     return existing
   }
   const sourceActive = state.source && !state.source.panel.hidden

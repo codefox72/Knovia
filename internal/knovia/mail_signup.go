@@ -173,7 +173,7 @@ func (s *Server) testSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	r.Body = maxRequestBody(w, r.Body, 4<<10)
 	var in struct {
 		Email *string `json:"email"`
 	}
@@ -286,7 +286,7 @@ const activeSignupCode = `signup_requests.issued>unixepoch()-600 AND
 var errInvalidSignupVerification = problem{400, "验证码或验证链接无效、已过期或已使用"}
 
 func (s *Server) requestSignup(w http.ResponseWriter, r *http.Request, _ User) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	r.Body = maxRequestBody(w, r.Body, 4<<10)
 	var in struct{ Email string }
 	if err := read(w, r, &in); err != nil {
 		return err
@@ -397,7 +397,7 @@ func (s *Server) verifySignupCode(ctx context.Context, email, code string) (stri
 }
 
 func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 8<<10)
+	r.Body = maxRequestBody(w, r.Body, 8<<10)
 	var in struct {
 		credentials
 		Token, Code string

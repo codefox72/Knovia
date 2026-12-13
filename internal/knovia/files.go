@@ -3,6 +3,7 @@ package knovia
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -68,7 +69,7 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, autho
 	if err := authorize(s.db); err != nil {
 		return err
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFile+65536)
+	r.Body = maxRequestBody(w, r.Body, maxFile+65536)
 	reader, err := r.MultipartReader()
 	if err != nil {
 		return problem{400, "请选择一个文件"}
@@ -127,32 +128,32 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, autho
 	write(w, 201, map[string]string{"id": id, "url": "/files/" + id, "name": part.FileName(), "mime": kind})
 	return nil
 }
-func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
+func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, error) {
 	if u.ID == 0 {
 		return attachment{}, sql.ErrNoRows
 	}
 	file := attachment{id: id}
 	var page int64
-	err := s.db.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
+	err := q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
 	if errors.Is(err, sql.ErrNoRows) {
 		var draft int64
-		err = s.db.QueryRow("SELECT draft_id,name,mime FROM review_draft_files WHERE id=?", id).Scan(&draft, &file.name, &file.mime)
+		err = q.QueryRow("SELECT draft_id,name,mime FROM review_draft_files WHERE id=?", id).Scan(&draft, &file.name, &file.mime)
 		if !errors.Is(err, sql.ErrNoRows) {
 			if err == nil {
-				_, err = reviewDraftFileAccess(s.db, u, draft, false)
+				_, err = reviewDraftFileAccess(q, u, draft, false)
 				if errors.Is(err, sql.ErrNoRows) {
-					err = s.archivedDraftFileAccess(s.db, u, draft)
+					err = s.archivedDraftFileAccess(q, u, draft)
 				}
 			}
 			return file, err
 		}
 		var space int64
-		err = s.db.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
+		err = q.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
 		if errors.Is(err, sql.ErrNoRows) && u.Admin {
-			err = s.db.QueryRow("SELECT name,mime FROM detached_files WHERE id=?", id).Scan(&file.name, &file.mime)
+			err = q.QueryRow("SELECT name,mime FROM detached_files WHERE id=?", id).Scan(&file.name, &file.mime)
 			return file, err
 		}
-		if err == nil && !can(s.db, u, space, false) {
+		if err == nil && !can(q, u, space, false) {
 			err = sql.ErrNoRows
 		}
 		return file, err
@@ -160,12 +161,12 @@ func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
 	if err != nil {
 		return file, err
 	}
-	_, err = s.live(s.db, u, page, false)
+	_, err = s.live(q, u, page, false)
 	return file, err
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error {
-	metadata, err := s.attachmentAccess(r.PathValue("id"), u)
+	metadata, err := s.attachmentAccess(s.db, r.PathValue("id"), u)
 	if err != nil {
 		return err
 	}
@@ -270,7 +271,7 @@ func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fil
 
 func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) error {
 	var ids []string
-	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	r.Body = maxRequestBody(w, r.Body, 16<<10)
 	if err := read(w, r, &ids); err != nil {
 		return err
 	}
@@ -284,7 +285,7 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 			continue
 		}
 		seen[id] = true
-		metadata, err := s.attachmentAccess(id, u)
+		metadata, err := s.attachmentAccess(s.db, id, u)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -329,15 +330,33 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadat
 	http.ServeContent(w, r, item.Name, info.ModTime(), file)
 	return nil
 }
+
+// Export queries can wait for the shared database connection while source
+// files are locked. Stop those waits when the downloading client disconnects.
+type exportQueries struct {
+	ctx context.Context
+	db  *sql.DB
+}
+
+func (q exportQueries) QueryRow(query string, args ...any) *sql.Row {
+	return q.db.QueryRowContext(q.ctx, query, args...)
+}
+
+func (q exportQueries) Query(query string, args ...any) (*sql.Rows, error) {
+	return q.db.QueryContext(q.ctx, query, args...)
+}
+
 func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) error {
 	s.documentWrites.RLock()
 	releaseDocuments := sync.OnceFunc(s.documentWrites.RUnlock)
 	defer releaseDocuments()
-	p, err := s.live(s.db, u, pageID(r), false)
+	ctx := r.Context()
+	q := exportQueries{ctx, s.db}
+	p, err := s.live(q, u, pageID(r), false)
 	if err != nil {
 		return err
 	}
-	site, err := s.pageLinkSite(s.db, r)
+	site, err := s.pageLinkSite(q, r)
 	if err != nil {
 		return err
 	}
@@ -348,7 +367,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 		if !(markdown && options.Get("source") == "1") {
-			p.HTML, err = newPageTitleLookup(s.db, u, site).project(p.HTML)
+			p.HTML, err = newPageTitleLookup(q, u, site).project(p.HTML)
 			if err != nil {
 				return err
 			}
@@ -367,6 +386,9 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			ext, kind = ".md", "text/markdown; charset=utf-8"
 		}
 		releaseDocuments()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": p.Title + ext}))
 		_, err = io.WriteString(w, document)
@@ -379,35 +401,37 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 		}
 		pages = []Page{p}
 	} else {
-		pages, err = s.list(s.db, subtree+"SELECT "+pageFields+" FROM pages WHERE deleted=0 AND id IN (SELECT id FROM tree)", p.ID)
+		pages, err = s.list(q, subtree+"SELECT "+pageFields+" FROM pages WHERE deleted=0 AND id IN (SELECT id FROM tree)", p.ID)
 		if err != nil {
 			return err
 		}
 	}
-	return s.exportArchive(w, releaseDocuments, p.Title, permittedPages(s.db, u, pages), markdown, options.Get("attachments") != "0", u, site)
+	return s.exportArchive(ctx, w, releaseDocuments, p.Title, permittedPages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
 	s.documentWrites.RLock()
 	releaseDocuments := sync.OnceFunc(s.documentWrites.RUnlock)
 	defer releaseDocuments()
+	ctx := r.Context()
+	q := exportQueries{ctx, s.db}
 	id := pageID(r)
-	if !canEnterSpace(s.db, u, id) {
+	if !canEnterSpace(q, u, id) {
 		return sql.ErrNoRows
 	}
 	var name string
-	if err := s.db.QueryRow("SELECT name FROM spaces WHERE id=?", id).Scan(&name); err != nil {
+	if err := q.QueryRow("SELECT name FROM spaces WHERE id=?", id).Scan(&name); err != nil {
 		return err
 	}
-	pages, err := s.list(s.db, "SELECT "+pageFields+" FROM pages WHERE deleted=0 AND space_id=?", id)
+	pages, err := s.list(q, "SELECT "+pageFields+" FROM pages WHERE deleted=0 AND space_id=?", id)
 	if err != nil {
 		return err
 	}
-	site, err := s.pageLinkSite(s.db, r)
+	site, err := s.pageLinkSite(q, r)
 	if err != nil {
 		return err
 	}
-	return s.exportArchive(w, releaseDocuments, name, permittedPages(s.db, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
+	return s.exportArchive(ctx, w, releaseDocuments, name, permittedPages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
 }
 
 func exportHTML(title, document string) string {
@@ -481,7 +505,7 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 	return converter.RenderSuccess
 }
 
-func (s *Server) exportArchive(w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	file, err := os.CreateTemp("", "knovia-export-*.zip")
 	if err != nil {
 		return err
@@ -489,7 +513,7 @@ func (s *Server) exportArchive(w http.ResponseWriter, releaseDocuments func(), n
 	defer os.Remove(file.Name())
 	defer file.Close()
 	archive := zip.NewWriter(file)
-	if err = s.writeReadingArchive(archive, "", pages, markdown, includeAttachments, u, site); err != nil {
+	if err = s.writeReadingArchive(ctx, archive, "", pages, markdown, includeAttachments, u, site); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {
@@ -501,20 +525,24 @@ func (s *Server) exportArchive(w http.ResponseWriter, releaseDocuments func(), n
 	releaseDocuments()
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
-	_, err = io.Copy(w, file)
+	_, err = io.Copy(w, cancelableReader{ctx, file})
 	return err
 }
 
-func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+	q := exportQueries{ctx, s.db}
 	byID := make(map[int64]Page, len(pages))
 	attachmentNames := map[string]string{}
 	var allFiles []attachment
 	for _, page := range pages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		byID[page.ID] = page
 		if !includeAttachments {
 			continue
 		}
-		files, err := attachments(s.db, page.ID)
+		files, err := attachments(q, page.ID)
 		if err != nil {
 			return err
 		}
@@ -555,11 +583,14 @@ func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []P
 			}
 		}
 	}
-	lookup := newPageTitleLookup(s.db, u, site)
+	lookup := newPageTitleLookup(q, u, site)
 	for _, item := range pages {
 		lookup.titles[item.ID] = item.Title
 	}
 	for _, item := range pages {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		filename := location(item)
 		entry, err := archive.Create(root + filename)
 		if err != nil {
@@ -583,7 +614,7 @@ func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []P
 			if id := attachmentReference(parsed); includeAttachments && id != "" {
 				name, ok := attachmentNames[id]
 				if !ok {
-					file, err := s.attachmentAccess(id, u)
+					file, err := s.attachmentAccess(q, id, u)
 					if errors.Is(err, sql.ErrNoRows) {
 						attachmentNames[id] = ""
 						return ref, nil
@@ -618,7 +649,7 @@ func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []P
 	}
 	for _, file := range allFiles {
 		name := root + "files/" + file.id + "/" + safeFilename(file.name)
-		if err := addArchiveFile(archive, name, filepath.Join(s.uploads, file.id)); err != nil {
+		if err := addArchiveFile(ctx, archive, name, filepath.Join(s.uploads, file.id)); err != nil {
 			return err
 		}
 	}
@@ -632,7 +663,19 @@ func preserveFragment(u *url.URL) string {
 	return "#" + u.EscapedFragment()
 }
 
-func addArchiveFile(archive *zip.Writer, name, source string) error {
+type cancelableReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (r cancelableReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.reader.Read(p)
+}
+
+func addArchiveFile(ctx context.Context, archive *zip.Writer, name, source string) error {
 	in, err := os.Open(source)
 	if err != nil {
 		return err
@@ -642,7 +685,7 @@ func addArchiveFile(archive *zip.Writer, name, source string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(entry, in)
+	_, err = io.Copy(entry, cancelableReader{ctx, in})
 	return err
 }
 
@@ -702,7 +745,7 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 	if !can(s.db, u, space, true) {
 		return sql.ErrNoRows
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxFile+65536)
+	r.Body = maxRequestBody(w, r.Body, maxFile+65536)
 	multipart, err := r.MultipartReader()
 	if err != nil {
 		return problem{400, "请选择导入文件"}

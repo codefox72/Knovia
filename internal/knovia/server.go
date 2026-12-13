@@ -255,8 +255,17 @@ func write(w http.ResponseWriter, status int, v any) {
 	}
 }
 
+// net/http uses its original writer to close an HTTP/1 connection after an
+// oversized request, before draining any more of the request body.
+func maxRequestBody(w http.ResponseWriter, body io.ReadCloser, limit int64) io.ReadCloser {
+	if response, ok := w.(*jsonResponse); ok {
+		w = response.ResponseWriter
+	}
+	return http.MaxBytesReader(w, body, limit)
+}
+
 func read(w http.ResponseWriter, r *http.Request, v any) error {
-	decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 24<<20))
+	decoder := json.NewDecoder(maxRequestBody(w, r.Body, 24<<20))
 	if err := decoder.Decode(v); err != nil {
 		return problem{400, "请求格式无效"}
 	}

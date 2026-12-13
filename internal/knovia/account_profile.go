@@ -116,7 +116,7 @@ func (s *Server) saveAccountAvatar(w http.ResponseWriter, r *http.Request, user 
 	var mime string
 	if r.Method == http.MethodPut {
 		var err error
-		data, err = io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		data, err = io.ReadAll(maxRequestBody(w, r.Body, 1<<20))
 		if err != nil {
 			return problem{400, "头像文件大小不能超过 1 MB"}
 		}

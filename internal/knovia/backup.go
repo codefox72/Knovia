@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"archive/zip"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -49,7 +50,7 @@ func (s *Server) Backup(destination string) error {
 	defer os.Remove(output.Name())
 	defer output.Close()
 	archive := zip.NewWriter(output)
-	if err = addArchiveFile(archive, "data/"+databaseName, snapshot); err != nil {
+	if err = addArchiveFile(context.Background(), archive, "data/"+databaseName, snapshot); err != nil {
 		return err
 	}
 	for _, source := range []string{s.documents, s.uploads} {
@@ -70,7 +71,7 @@ func (s *Server) Backup(destination string) error {
 			if err != nil {
 				return err
 			}
-			return addArchiveFile(archive, "data/"+filepath.ToSlash(relative), filename)
+			return addArchiveFile(context.Background(), archive, "data/"+filepath.ToSlash(relative), filename)
 		})
 		if err != nil {
 			return err
@@ -84,7 +85,7 @@ func (s *Server) Backup(destination string) error {
 	if err != nil {
 		return err
 	}
-	if err = s.writeReadingArchive(archive, "reading/", pages, true, true, User{Admin: true}, site); err != nil {
+	if err = s.writeReadingArchive(context.Background(), archive, "reading/", pages, true, true, User{Admin: true}, site); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {

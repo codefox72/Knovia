@@ -345,11 +345,21 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	return nil
 }
 func (s *Server) getPage(w http.ResponseWriter, r *http.Request, u User) error {
-	p, err := s.access(s.db, u, pageID(r), false)
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	return s.writePage(w, r, 200, s.db, u, p)
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	p, err := s.access(tx, u, pageID(r), false)
+	if err != nil {
+		return err
+	}
+	return s.writePage(w, r, 200, tx, u, p)
 }
 
 func projectPageParent(q reader, u User, p *Page) {

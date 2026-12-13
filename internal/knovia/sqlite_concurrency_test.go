@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"database/sql"
@@ -8,15 +9,17 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"modernc.org/sqlite"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 func workspaceRequest(f *fixture, client *http.Client, method, path string, body io.Reader) *http.Request {
@@ -57,31 +60,60 @@ type pausedReader struct {
 func (r *pausedReader) Read(p []byte) (int, error) { r.once.Do(r.pause); return r.Reader.Read(p) }
 
 func TestSlowClientDoesNotBlockSave(t *testing.T) {
-	for _, scenario := range []string{"permissions request", "review response", "conflict response", "zip download"} {
+	for _, scenario := range []string{"permissions request", "page response", "review response", "conflict response", "zip download"} {
 		t.Run(scenario, func(t *testing.T) {
 			f := setupFixture(t)
-			p := f.page(1, 0, "Slow")
-			other := f.page(1, 0, "Independent")
+			space := permissionScenarioSpace(f, "edit")
+			editor := addPermissionAccount(f, "independent-editor", space.ID)
+			p := f.page(space.ID, 0, "Slow")
+			other := f.page(space.ID, 0, "Independent")
 			waiting, resume := make(chan struct{}), make(chan struct{})
 			pause := func() { close(waiting); <-resume }
-			var w http.ResponseWriter = httptest.NewRecorder()
+			recorder := httptest.NewRecorder()
+			var w http.ResponseWriter = recorder
+			wantStatus := http.StatusOK
 			var req *http.Request
 			switch scenario {
 			case "permissions request":
 				req = workspaceRequest(f, f.admin, "PUT", p.api()+"/permissions", &pausedReader{Reader: strings.NewReader(`{"defaultRole":"inherit"}`), pause: pause})
+			case "page response":
+				req = workspaceRequest(f, f.admin, "GET", p.api(), nil)
 			case "review response":
-				req = workspaceRequest(f, f.admin, "GET", p.api()+"/review/settings", nil)
+				f.request(f.admin, "PUT", p.api()+"/review", 200, map[string]any{"enabled": true, "expectedSettingsRevision": 0, "reviewer": editor.id}, nil)
+				f.request(f.admin, "POST", p.api()+"/review/draft", 201, nil, nil)
+				req = workspaceRequest(f, f.admin, "GET", p.api()+"/review/draft", nil)
 			case "conflict response":
+				wantStatus = http.StatusConflict
 				req = workspaceRequest(f, f.admin, "PUT", p.api(), strings.NewReader(`{"revision":-1}`))
 			case "zip download":
-				req = workspaceRequest(f, f.admin, "GET", p.api()+"/export?zip=1", nil)
+				req = workspaceRequest(f, editor.client, "GET", p.api()+"/export?zip=1", nil)
 			}
 			if scenario != "permissions request" {
-				w = &pausedResponse{ResponseRecorder: httptest.NewRecorder(), pause: pause}
+				w = &pausedResponse{ResponseRecorder: recorder, pause: pause}
 			}
 			done := make(chan struct{})
 			go func() { defer close(done); f.app.ServeHTTP(w, req) }()
-			defer func() { close(resume); <-done }()
+			defer func() {
+				close(resume)
+				<-done
+				if recorder.Code != wantStatus {
+					t.Errorf("paused request returned %d, want %d: %s", recorder.Code, wantStatus, recorder.Body)
+					return
+				}
+				switch scenario {
+				case "page response", "conflict response", "review response":
+					var data reviewDraftPage
+					err := json.Unmarshal(recorder.Body.Bytes(), &data)
+					if err != nil || data.ID != p.ID || data.Title != p.Title || (scenario == "review response" && data.DraftID == 0) {
+						t.Errorf("unexpected page response: %s (%v)", recorder.Body, err)
+					}
+				case "zip download":
+					archive, err := zip.NewReader(bytes.NewReader(recorder.Body.Bytes()), int64(recorder.Body.Len()))
+					if err != nil || len(archive.File) == 0 {
+						t.Errorf("missing ZIP contents: %v", err)
+					}
+				}
+			}()
 			select {
 			case <-waiting:
 			case <-time.After(4 * time.Second):
@@ -89,11 +121,16 @@ func TestSlowClientDoesNotBlockSave(t *testing.T) {
 			}
 			result := make(chan int, 1)
 			go func() {
-				if scenario == "zip download" || scenario == "conflict response" {
-					result <- workspaceStatus(f, f.admin, "PUT", other.api()+"/permissions", map[string]any{"defaultRole": "inherit"})
-					return
+				if scenario != "zip download" {
+					code := workspaceStatus(f, editor.client, "PUT", other.api(), saveInput{Title: "saved", Body: "saved"})
+					if code != http.StatusOK || scenario == "permissions request" || scenario == "review response" {
+						result <- code
+						return
+					}
 				}
-				result <- workspaceStatus(f, f.admin, "PUT", other.api(), saveInput{Title: "saved", Body: "saved"})
+				// Both page saves take a shared document lock. A permission update also
+				// verifies that a paused response has released that shared lock.
+				result <- workspaceStatus(f, f.admin, "PUT", other.api()+"/permissions", map[string]any{"defaultRole": "inherit"})
 			}()
 			select {
 			case code := <-result:
@@ -120,41 +157,65 @@ func TestConcurrentWorkspaceOperations(t *testing.T) {
 	}
 	start := make(chan struct{})
 	var wg sync.WaitGroup
-	saveLatency := make([]time.Duration, users*rounds)
+	operations := []string{"save", "presence", "tags", "comments", "search", "share status"}
+	latency := make(map[string][]time.Duration, len(operations))
+	for _, operation := range operations {
+		latency[operation] = make([]time.Duration, users*rounds)
+	}
 	before := f.app.db.Stats()
 	for i := range users {
 		wg.Go(func() {
 			<-start
-			call := func(method, path string, body any) {
-				if code := workspaceStatus(f, members[i].client, method, path, body); code != 200 {
-					t.Errorf("%s %s: %d", method, path, code)
-				}
-			}
 			for j := range rounds {
+				call := func(operation, method, path string, body any) {
+					start := time.Now()
+					if code := workspaceStatus(f, members[i].client, method, path, body); code != 200 {
+						t.Errorf("%s %s: %d", method, path, code)
+					}
+					latency[operation][i*rounds+j] = time.Since(start)
+				}
 				note := fmt.Sprintf("note-%d-%d", i, j)
-				now := time.Now()
-				call("PUT", pages[i].api(), saveInput{Revision: int64(j), Title: pages[i].Title, HTML: "<p>" + note + "</p>", Body: note})
-				saveLatency[i*rounds+j] = time.Since(now)
-				call("POST", shared.api()+"/presence", cursorInput{Anchor: fmt.Sprint(i)})
-				call("PATCH", shared.api()+"/tags", map[string]string{"name": note})
-				call("POST", shared.api()+"/comments", Comment{Body: note})
-				call("GET", fmt.Sprintf("/api/search?q=note&space=%d", space.ID), nil)
-				call("GET", shared.api()+"/share-status", nil)
+				call("save", "PUT", pages[i].api(), saveInput{Revision: int64(j), Title: pages[i].Title, HTML: "<p>" + note + "</p>", Body: note})
+				call("presence", "POST", shared.api()+"/presence", cursorInput{Anchor: fmt.Sprint(i)})
+				call("tags", "PATCH", shared.api()+"/tags", map[string]string{"name": note})
+				call("comments", "POST", shared.api()+"/comments", Comment{Body: note})
+				call("search", "GET", fmt.Sprintf("/api/search?q=note&space=%d", space.ID), nil)
+				call("share status", "GET", shared.api()+"/share-status", nil)
 			}
 		})
 	}
 	close(start)
 	wg.Wait()
 	after := f.app.db.Stats()
-	slices.Sort(saveLatency)
-	t.Logf("576 requests, save p95=%v p99=%v writer waits=%d wait=%s", saveLatency[len(saveLatency)*95/100], saveLatency[len(saveLatency)*99/100], after.WaitCount-before.WaitCount, after.WaitDuration-before.WaitDuration)
-	var comments, published int
+	for _, operation := range operations {
+		samples := latency[operation]
+		slices.Sort(samples)
+		t.Logf("%s: %d requests, p95=%s p99=%s", operation, len(samples), samples[len(samples)*95/100], samples[len(samples)*99/100])
+	}
+	t.Logf("%d requests, writer waits=%d wait=%s", users*rounds*len(operations), after.WaitCount-before.WaitCount, after.WaitDuration-before.WaitDuration)
+	var comments int
 	var tags string
-	if err := f.app.db.QueryRow("SELECT (SELECT count(*) FROM comments WHERE page_id=?),tags,(SELECT count(*) FROM pages WHERE revision=?) FROM pages WHERE id=?", shared.ID, rounds, shared.ID).Scan(&comments, &tags, &published); err != nil {
+	if err := f.app.db.QueryRow("SELECT (SELECT count(*) FROM comments WHERE page_id=?),tags FROM pages WHERE id=?", shared.ID, shared.ID).Scan(&comments, &tags); err != nil {
 		t.Fatal(err)
 	}
-	if comments != users*rounds || len(pageTags(tags)) != users*rounds || published != users {
-		t.Fatalf("comments=%d tags=%d saved pages=%d", comments, len(pageTags(tags)), published)
+	if comments != users*rounds || len(pageTags(tags)) != users*rounds {
+		t.Fatalf("comments=%d tags=%d", comments, len(pageTags(tags)))
+	}
+	tagSet := make(map[string]bool)
+	for _, tag := range pageTags(tags) {
+		tagSet[tag] = true
+	}
+	for i, page := range pages {
+		var revision int64
+		if err := f.app.db.QueryRow("SELECT revision FROM pages WHERE id=?", page.ID).Scan(&revision); err != nil || revision != rounds {
+			t.Errorf("page %d revision=%d: %v", page.ID, revision, err)
+		}
+		for j := range rounds {
+			tag := fmt.Sprintf("note-%d-%d", i, j)
+			if !tagSet[tag] {
+				t.Errorf("missing tag %q", tag)
+			}
+		}
 	}
 }
 
@@ -181,6 +242,82 @@ func TestCommentUsesCurrentPermissions(t *testing.T) {
 	f.request(member.client, "POST", p.api()+"/comments", 200, Comment{ID: own, Resolved: true}, &comments)
 	if comments[0].Resolved || !comments[1].Resolved {
 		t.Fatal("unexpected resolution")
+	}
+}
+
+func TestOversizedSignupClosesHTTPConnection(t *testing.T) {
+	f := setupFixture(t)
+	server := httptest.NewServer(f.app)
+	defer server.Close()
+	body := strings.NewReader(`{"email":"` + strings.Repeat("x", 5<<10) + `"}`)
+	resp, err := server.Client().Post(server.URL+"/api/signup", "application/json", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !resp.Close {
+		t.Fatalf("oversized HTTP/1 request: status=%d close=%v", resp.StatusCode, resp.Close)
+	}
+}
+
+func TestCanceledExportReleasesDocumentLock(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "canceled export")
+	conn, err := f.app.db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	before := f.app.db.Stats().WaitCount
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := workspaceRequest(f, f.admin, "GET", p.api()+"/export?zip=1", nil).WithContext(ctx)
+	req.SetPathValue("id", fmt.Sprint(p.ID))
+	done := make(chan error, 1)
+	go func() { done <- f.app.exportPage(httptest.NewRecorder(), req, User{ID: 1, Admin: true}) }()
+	deadline := time.NewTimer(2 * time.Second)
+	defer deadline.Stop()
+	for f.app.db.Stats().WaitCount == before {
+		select {
+		case <-deadline.C:
+			t.Fatal("export did not reach the database")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled export: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled export kept waiting for the database with the document lock held")
+	}
+	if !f.app.documentWrites.TryLock() {
+		t.Fatal("canceled export retained document lock")
+	}
+	f.app.documentWrites.Unlock()
+}
+
+type interruptedDownload struct{ *httptest.ResponseRecorder }
+
+func (w interruptedDownload) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+func TestInterruptedZIPRemovesTemporaryArchive(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "interrupted export")
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	t.Setenv("TMP", tmp)
+	req := workspaceRequest(f, f.admin, "GET", p.api()+"/export?zip=1", nil)
+	req.SetPathValue("id", fmt.Sprint(p.ID))
+	err := f.app.exportPage(interruptedDownload{httptest.NewRecorder()}, req, User{ID: 1, Admin: true})
+	if !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("interrupted transfer: %v", err)
+	}
+	entries, err := os.ReadDir(tmp)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("temporary archives after disconnect: %v (%v)", entries, err)
 	}
 }
 

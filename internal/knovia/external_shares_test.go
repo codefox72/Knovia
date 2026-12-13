@@ -31,6 +31,44 @@ func shareTestPage(f *fixture, author *http.Client, space, parent int64, title s
 	return page
 }
 
+func TestPageShareStatusFollowsAnyPublicLink(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "edit")
+	root := shareTestPage(f, f.member, 1, 0, "手册")
+	own := shareTestPage(f, f.member, 1, root.ID, "附录")
+	foreign := shareTestPage(f, f.admin, 1, root.ID, "反馈")
+	check := func(page Page, shared bool) {
+		t.Helper()
+		var reply map[string]bool
+		f.request(f.admin, "GET", page.api()+"/share-status", 200, nil, &reply)
+		if value, ok := reply["shared"]; len(reply) != 1 || !ok || value != shared {
+			t.Fatalf("share status for %s: got %v, want %v", page.Title, reply, shared)
+		}
+	}
+	check(root, false)
+	main := testShare(f, f.member, root, true, false)
+	check(root, true)
+	check(own, true)
+	check(foreign, false)
+	second := testShare(f, f.member, own, false, false)
+	revoke := func(share shareRecord) {
+		f.request(f.member, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", share.ID), 200, nil, nil)
+	}
+	revoke(second)
+	check(own, true)
+	setPermissionRows(f, root, "none")
+	check(own, false)
+	check(root, false)
+	f.request(f.member, "GET", own.api()+"/share-status", 404, nil, nil)
+	f.request(browser(t), "GET", root.api()+"/share-status", 401, nil, nil)
+	setPermissionRows(f, root, "edit")
+	check(own, true)
+	revoke(main)
+	check(root, false)
+	check(own, false)
+}
+
 func TestAttributedSharesAndManagerVisibility(t *testing.T) {
 	f := setupFixture(t)
 	user := f.addAccountTestMember()

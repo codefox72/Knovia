@@ -32,3 +32,16 @@
   .public-reading:has(.share-chapters) { display: block; }
   .share-chapters { position: static; max-height: 30vh; border: 0; border-bottom: 1px solid var(--rule); }
 }
+.page-share-badge:not([hidden]) {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: var(--accent);
+  color: var(--tone);
+  font-size: 12px;
+  font-weight: 650;
+}
+.page-share-badge .ui-icon { width: 14px; height: 14px; }

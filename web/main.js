@@ -21,7 +21,7 @@ import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
-import { managePageShare, openPublicPage, showShareInvitation, receivedShareInvitations, spaceShares } from './external-shares.js'
+import { managePageShare, openPublicPage, pageShareBadge, receivedShareInvitations, showShareInvitation, spaceShares, watchPageShareStatus } from './external-shares.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
@@ -87,6 +87,7 @@ async function boot() {
   state.readOnly = !preferences.editMode
   await loadWorkspaceURL(new URL(location.href))
   watchNotifications()
+  watchPageShareStatus()
   window.addEventListener('popstate', () => run(async () => {
     const navigation = ++state.navigation
     const url = new URL(location.href)
@@ -806,7 +807,7 @@ function renderPage(host, page, space) {
   })
   const author = page.creator ? e('span', { class: 'page-byline-author' }, '作者',
     pagePerson({ name: page.creator, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
-  const byline = info ? e('div', { class: 'page-byline' }, author, info) : null
+  const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
   const attachments = button([icon('clip'), '附件'], toggleAttachments, {
     class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',

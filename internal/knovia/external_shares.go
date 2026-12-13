@@ -80,6 +80,7 @@ func upgradeExternalShares(db *sql.DB) error {
 
 func (s *Server) registerExternalShareRoutes() {
 	s.route("GET /api/pages/{id}/share", true, s.ownShare)
+	s.route("GET /api/pages/{id}/share-status", true, s.pageShareStatus)
 	s.route("PUT /api/pages/{id}/share", true, s.ownShare)
 	s.route("GET /api/shares/{id}/candidates", true, s.shareCandidates)
 	s.route("POST /api/shares/{id}/candidates", true, s.shareCandidates)
@@ -263,6 +264,63 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	return nil
 }
 
+func (s *Server) pageShareStatus(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	id := pageID(r)
+	var space int64
+	if err := tx.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", id).Scan(&space); err != nil {
+		return err
+	}
+	if view, _ := pageRights(tx, u, id, space); !view {
+		return sql.ErrNoRows
+	}
+	shared, err := hasActivePageShare(tx, id, space)
+	if err != nil {
+		return err
+	}
+	write(w, http.StatusOK, map[string]bool{"shared": shared})
+	return nil
+}
+
+// Test only roots and chapters on the path to this page, using the same
+// rules that admit chapters to an anonymous reader's view.
+func hasActivePageShare(q reader, page, space int64) (bool, error) {
+	var path string
+	if err := q.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", page).Scan(&path); err != nil {
+		return false, err
+	}
+	items, err := listShares(q, `WHERE x.space_id=? AND x.page_id IN (SELECT value FROM json_each(?))
+		AND (x.page_id=? OR x.descendants) ORDER BY (x.page_id=?) DESC`, space, path, page, page)
+	if err != nil {
+		return false, err
+	}
+	for _, item := range items {
+		if !item.active(q) {
+			continue
+		}
+		if item.PageID == page {
+			return true, nil
+		}
+		chapters, err := item.chaptersInScope(q, path)
+		if err != nil {
+			return false, err
+		}
+		for _, chapter := range chapters {
+			if chapter.ID == page {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 func listShares(q reader, where string, args ...any) ([]shareRecord, error) {
 	rows, err := q.Query(selectShare+where, args...)
 	if err != nil {
@@ -356,7 +414,8 @@ type shareScope struct {
 // Root authors automatically include their own descendants. Every other
 // author must explicitly approve this page for this link. Read access can
 // change after consent, so only descend past parents that are visible today.
-func (item shareRecord) chaptersInScope(q reader, previewPages string) ([]publicChapter, error) {
+// A nonempty JSON array of page IDs limits traversal to those pages.
+func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapter, error) {
 	root := publicChapter{ID: item.PageID, Title: item.Title}
 	chapters := []publicChapter{root}
 	if !item.Descendants {
@@ -372,7 +431,7 @@ func (item shareRecord) chaptersInScope(q reader, previewPages string) ([]public
 			AND c.page_id=p.id AND c.author_id=u.id AND c.state='approved'))
 	) SELECT p.id,p.parent_id,p.title,u.id,u.admin,EXISTS(SELECT 1 FROM page_restrictions WHERE page_id=p.id)
 	FROM branches b JOIN pages p ON p.id=b.id JOIN page_creation pc ON pc.page_id=p.id
-	JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, item.PageID, item.space, item.CreatorID, item.ID, previewPages)
+	JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, item.PageID, item.space, item.CreatorID, item.ID, pageIDs)
 	if err != nil {
 		return nil, err
 	}

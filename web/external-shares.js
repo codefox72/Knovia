@@ -1,5 +1,6 @@
 import { api, appPath, button, dialog, element as e, field, form, htmlView, input, notice } from './dom.js'
 import { renderBlocks } from './editor.js'
+import { icon } from './icons.js'
 import './external-shares.css'
 
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
@@ -11,6 +12,34 @@ const shareState = {
 
 function loadError(box, error, reload) {
   box.replaceChildren(e('p', { role: 'alert' }, error.message), button('重新加载', reload))
+}
+
+let statusRequest = 0
+
+export function pageShareBadge(pageId) {
+  const badge = e('span', { class: 'page-share-badge', 'data-page-id': pageId, hidden: true,
+    title: '持有站外分享链接的访客可阅读本页最新正式内容' }, icon('link'), '已对外分享')
+  // renderPage attaches the byline during this turn.
+  queueMicrotask(() => { if (badge.isConnected) void refreshShareBadge() })
+  return badge
+}
+
+async function refreshShareBadge() {
+  const badge = document.querySelector('.page-share-badge')
+  if (!badge || document.hidden) return
+  const request = ++statusRequest
+  try {
+    const { shared } = await api(`/api/pages/${badge.dataset.pageId}/share-status`)
+    if (request === statusRequest && badge.isConnected) badge.hidden = !shared
+  } catch (error) {
+    if (request === statusRequest && [401, 403, 404].includes(error.status)) badge.hidden = true
+  }
+}
+
+export function watchPageShareStatus() {
+  window.addEventListener('focus', refreshShareBadge)
+  document.addEventListener('visibilitychange', refreshShareBadge)
+  window.setInterval(refreshShareBadge, 15000)
 }
 
 function pageLabels(pages) {
@@ -35,6 +64,7 @@ async function confirmRevoke(space, recordID, after) {
   const { shares } = await api(`/api/spaces/${space}/shares`)
   const record = shares.find(item => item.id === recordID)
   if (!record) {
+    void refreshShareBadge()
     await after()
     notice('这条分享已取消')
     return
@@ -49,6 +79,7 @@ async function confirmRevoke(space, recordID, after) {
       if (error.status !== 404) throw error
     }
     modal.close()
+    void refreshShareBadge()
     await after()
     notice('分享已取消')
   }, { class: 'primary' })
@@ -122,6 +153,7 @@ export async function managePageShare(page) {
         : { expectedAbsent: true }
       try {
         show(await api(path, { method: 'PUT', body: { ...previous, descendants: !!values.descendants, indexable: !!values.indexable } }))
+        void refreshShareBadge()
         notice(record ? '分享设置已保存' : '分享链接已生成')
       } catch (error) { loadError(box, error, load) }
     }, [
@@ -192,6 +224,7 @@ export async function showShareInvitation(id, onClose) {
       if (!decisions.length) return
       try {
         show(await api(path, { method: 'PATCH', body: { invitationId: invitation.invitationId, decisions } }))
+        void refreshShareBadge()
         notice('授权决定已保存')
       } catch (error) { loadError(box, error, load) }
     }, [list], '保存授权决定')

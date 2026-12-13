@@ -29,6 +29,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   let tags = ['旧标签']
   let canShare = true
   let shareSettings
+  const shareWrites = []
   let search
   await page.route('**/api/**', async route => {
     const { pathname, searchParams } = new URL(route.request().url())
@@ -40,12 +41,20 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     if (pathname === '/api/pages/2') json = related
     if (pathname === '/api/pages/1/share') {
       if (route.request().method() === 'PUT') {
-        shareSettings = { id: 7, token: 'test-link', ...route.request().postDataJSON() }
+        const body = route.request().postDataJSON()
+        shareWrites.push(body)
+        if ((body.expectedAbsent && shareSettings) || (body.expected &&
+            (body.expected.descendants !== shareSettings?.descendants || body.expected.indexable !== shareSettings?.indexable))) {
+          return route.fulfill({ status: 409, json: { error: '分享设置已变更' } })
+        }
+        shareSettings = { id: 7, token: 'test-link', descendants: body.descendants, indexable: body.indexable }
       }
       json = { share: shareSettings || null, canShare }
     }
     if (pathname === '/api/shares/7/candidates') json = { pages: [
       { id: 2, parent: 1, author: '编辑乙', title: related.title, state: 'approved' },
+      { id: 3, parent: 1, author: '编辑乙', title: '部署记录', state: 'available' },
+      { id: 4, parent: 1, author: '编辑乙', title: '部署记录', state: 'available' },
     ] }
     if (pathname === '/api/pages/1/details') json = {
       creator: { name: '作者甲' }, lastUpdatedBy: { name: '编辑乙' },
@@ -139,8 +148,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await share.click()
   await settings.getByRole('button', { name: '生成分享链接' }).click()
   await settings.getByRole('link', { name: '打开公开页' }).waitFor()
-  assert.equal(shareSettings.descendants, false)
-  assert.equal(shareSettings.indexable, false)
+  assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false, indexable: false })
   await settings.getByRole('button', { name: '关闭' }).click()
   await trigger.click()
   await details.getByRole('button', { name: '查看标签 新-标签' }).waitFor()
@@ -169,6 +177,12 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await settings.getByRole('button', { name: '保存分享设置' }).click()
   const candidates = settings.getByRole('region', { name: '子页面与邀请' })
   await candidates.getByText('编辑乙 · 已同意').waitFor()
+  assert.deepEqual(shareWrites[1], { id: 7, expected: { descendants: false, indexable: false }, descendants: true, indexable: false })
+  for (const id of [3, 4]) {
+    const label = `部署记录（#${id}）`
+    await candidates.getByText(label, { exact: true }).waitFor()
+    assert.equal(await candidates.getByRole('checkbox', { name: `邀请《${label}》的作者` }).inputValue(), String(id))
+  }
   const warning = settings.getByText(/现有子页面邀请和授权都会清除/)
   await descendants.uncheck()
   await warning.waitFor()
@@ -179,6 +193,12 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await settings.getByLabel('允许搜索引擎索引').check()
   await warning.waitFor()
   await candidates.waitFor({ state: 'hidden' })
+  shareSettings.descendants = false
+  await settings.getByRole('button', { name: '保存分享设置' }).click()
+  await settings.getByRole('alert').filter({ hasText: '分享设置已变更' }).waitFor()
+  await settings.getByRole('button', { name: '重新加载' }).click()
+  assert.equal(await descendants.isChecked(), false)
+  assert.equal(await settings.getByLabel('允许搜索引擎索引').isChecked(), false)
   await settings.getByRole('button', { name: '关闭' }).click()
 
   current.creator = '创建者丙'
@@ -208,13 +228,23 @@ test('page details, keyboard tag picker, heading indentation and sharing control
         }
       }
       return route.fulfill({ json: { shareId: 9, invitationId, title: '项目文档', sharer: '创建者丙',
-        indexable: invitationId === 37, pages: [{ id: 2, title: related.title, state: 'pending' }] } })
+        indexable: invitationId === 37, pages: [
+          { id: 2, title: related.title, state: 'pending' }, { id: 3, title: related.title, state: 'pending' },
+          { id: 4, title: '已无权查看的页面', state: 'approved', unreadable: true },
+        ] } })
     })
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.getByRole('button', { name: '通知', exact: true }).click()
     await page.getByRole('button', { name: /创建者丙.*项目文档/ }).click()
     const invite = page.getByRole('dialog', { name: '站外分享邀请' })
-    const choice = invite.getByRole('combobox', { name: '《发布记录》的授权决定' })
+    for (const id of [2, 3]) {
+      const label = `发布记录（#${id}）`
+      assert.equal(await invite.getByRole('link', { name: label, exact: true }).getAttribute('href'), `/?page=${id}`)
+      await invite.getByRole('combobox', { name: `《${label}》的授权决定` }).waitFor()
+    }
+    await invite.getByRole('combobox', { name: '《已无权查看的页面》的授权决定' }).waitFor()
+    assert.equal(await invite.getByRole('link', { name: '已无权查看的页面' }).count(), 0)
+    const choice = invite.getByRole('combobox', { name: '《发布记录（#2）》的授权决定' })
     await choice.selectOption('approved')
     invitationId++
     await invite.getByRole('button', { name: '保存授权决定' }).click()

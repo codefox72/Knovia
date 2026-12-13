@@ -14,6 +14,12 @@ function loadError(box, error, reload) {
   box.replaceChildren(e('p', { role: 'alert' }, error.message), button('重新加载', reload))
 }
 
+function pageLabels(pages) {
+  const counts = new Map()
+  for (const { title } of pages) counts.set(title, (counts.get(title) || 0) + 1)
+  return new Map(pages.map(({ id, title }) => [id, counts.get(title) > 1 ? `${title}（#${id}）` : title]))
+}
+
 async function copyLink(token) {
   const url = shareURL(token)
   try {
@@ -64,13 +70,14 @@ function shareCandidates(record) {
       body.replaceChildren(e('p', {}, '暂无可包含的子页面。'))
       return
     }
-    const byId = new Map(pages.map(page => [page.id, page]))
+    const labels = pageLabels(pages)
     const list = e('ul', { class: 'share-page-list' }, pages.map(page => {
-      const parent = byId.get(page.parent)
-      const details = e('span', { class: 'share-page-info' }, e('strong', {}, page.title),
-        e('small', {}, [page.author || '创建者未记录', shareState[page.state], parent && `上级「${parent.title}」`].filter(Boolean).join(' · ')))
+      const title = labels.get(page.id)
+      const parent = labels.get(page.parent)
+      const details = e('span', { class: 'share-page-info' }, e('strong', {}, title),
+        e('small', {}, [page.author || '创建者未记录', shareState[page.state], parent && `上级「${parent}」`].filter(Boolean).join(' · ')))
       return e('li', {}, page.state === 'available' ? e('label', { class: 'share-page-choice' },
-        input('pages', { type: 'checkbox', value: page.id, 'aria-label': `邀请《${page.title}》的作者` }), details) : details)
+        input('pages', { type: 'checkbox', value: page.id, 'aria-label': `邀请《${title}》的作者` }), details) : details)
     }))
     if (!pages.some(page => page.state === 'available')) {
       body.replaceChildren(list)
@@ -112,8 +119,10 @@ export async function managePageShare(page) {
     const reset = e('p', { class: 'share-reset', role: 'status', hidden: true },
       '保存后，现有子页面邀请和授权都会清除。再次分享其他作者的页面时，需要重新邀请并取得同意。')
     const settings = form(async values => {
+      const previous = record ? { id: record.id, expected: { descendants: record.descendants, indexable: record.indexable } }
+        : { expectedAbsent: true }
       try {
-        show(await api(path, { method: 'PUT', body: { id: record?.id, descendants: !!values.descendants, indexable: !!values.indexable } }))
+        show(await api(path, { method: 'PUT', body: { ...previous, descendants: !!values.descendants, indexable: !!values.indexable } }))
         notice(record ? '分享设置已保存' : '分享链接已生成')
       } catch (error) { loadError(box, error, load) }
     }, [
@@ -153,11 +162,16 @@ export async function showShareInvitation(id, onClose) {
   function show(invitation) {
     if (!modal.open) return
     const choices = new Map()
+    const labels = pageLabels(invitation.pages)
     const list = e('ul', { class: 'share-page-list' }, invitation.pages.map(page => {
-      const row = e('li', {}, e('span', { class: 'share-page-info' }, e('strong', {}, page.title),
+      const title = labels.get(page.id)
+      const pageLink = page.unreadable ? title : e('a', {
+        href: appPath(`/?page=${page.id}`), target: '_blank', rel: 'noopener', title: '在新标签页查看正式页面',
+      }, title)
+      const row = e('li', {}, e('span', { class: 'share-page-info' }, e('strong', {}, pageLink),
         e('small', {}, shareState[page.state])))
       if (page.state === 'pending' || page.state === 'approved') {
-        const select = e('select', { 'aria-label': `《${page.title}》的授权决定` },
+        const select = e('select', { 'aria-label': `《${title}》的授权决定` },
           e('option', { value: '' }, page.state === 'pending' ? '暂不处理' : '保留授权'),
           page.state === 'pending' ? [
             e('option', { value: 'approved' }, '同意分享'), e('option', { value: 'declined' }, '拒绝邀请'),

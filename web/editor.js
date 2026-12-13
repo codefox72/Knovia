@@ -379,6 +379,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         }
         if (!merge(saved) || !dirty) return
       } catch (error) {
+        if (closed) return
         if (error.status === 404 || error.status === 401) return fetchCurrent()
         if (error.status !== 409 || !error.value?.id) throw error
         if (!merge(error.value)) return
@@ -387,19 +388,21 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     status('等待合并')
   }
 
+  function handleSyncError(error) {
+    if (closed) return
+    if (error.status === 401 || error.status === 404) {
+      keepDraft()
+      page = { ...page, writable: false }
+      editor.setEditable(false)
+      title.readOnly = true
+      status('访问权限已变更')
+      onAccessLost?.()
+    } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
+  }
+
   function sync() {
     if (!running && !closed && !sourceSave) {
-      running = attempt().catch(error => {
-        if (closed) return
-        if (error.status === 401 || error.status === 404) {
-          keepDraft()
-          page = { ...page, writable: false }
-          editor.setEditable(false)
-          title.readOnly = true
-          status('访问权限已变更')
-          onAccessLost?.()
-        } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
-      }).finally(() => { running = undefined })
+      running = attempt().catch(handleSyncError).finally(() => { running = undefined })
     }
     return running
   }
@@ -453,7 +456,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     })
     socket.addEventListener('close', () => {
       lastNotice = 0
-      if (!closed) reconnect = setTimeout(connect, 3000)
+      if (closed) return
+      // Losing a draft connection can mean its reader grant was just revoked.
+      // Check access even when an earlier autosave is still in flight.
+      if (draft) void fetchCurrent().catch(handleSyncError)
+      reconnect = setTimeout(connect, 3000)
     })
   }
 

@@ -10,7 +10,7 @@ import { chromium, webkit } from 'playwright'
 import { chooseOption } from './select-controls.js'
 import { memberInviter } from './smtp-inbox.js'
 
-test('a shared draft goes through multi-reviewer decisions, resubmission and disposal while the formal link stays readable', { timeout: 150000 }, async t => {
+async function reviewWorkspace(t, defaultRole = 'edit') {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-document-review-'))
   t.after(() => rm(dir, { recursive: true, force: true }))
   const binary = join(dir, 'knovia')
@@ -36,7 +36,6 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     : await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const admin = await browser.newPage({ baseURL })
-  const anonymous = await browser.newContext({ baseURL })
   const password = 'initial-password'
   const request = admin.request
   async function succeeded(pending, code = 200) {
@@ -45,7 +44,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     return response.json()
   }
   await succeeded(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } }), 201)
-  await succeeded(request.post('/api/admin', { data: { action: 'space', space: 1, name: '研发空间', defaultRole: 'edit' } }))
+  await succeeded(request.post('/api/admin', { data: { action: 'space', space: 1, name: '研发空间', defaultRole } }))
   const inviter = await memberInviter(t, request, baseURL)
   async function member(name, address) {
     const email = `${address}@example.test`
@@ -56,6 +55,12 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     await succeeded(page.request.post('/api/login', { data: { email, password } }))
     return { page, id }
   }
+  return { admin, request, member, succeeded, browser, baseURL }
+}
+
+test('a shared draft goes through multi-reviewer decisions, resubmission and disposal while the formal link stays readable', { timeout: 150000 }, async t => {
+  const { admin, request, member, succeeded, browser, baseURL } = await reviewWorkspace(t)
+  const anonymous = await browser.newContext({ baseURL })
   const author = await member('小李', 'author')
   const collaborator = await member('小陈', 'collaborator')
   const reviewer = await member('小王', 'reviewer')
@@ -75,9 +80,9 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   await settings.getByRole('alert').filter({ hasText: '请选择成员' }).waitFor()
   await settings.getByRole('button', { name: '加入我' }).click()
   await settings.getByRole('button', { name: '移除管理员' }).click()
-  await chooseOption(settings.getByRole('combobox'), reviewer.id)
+  await chooseOption(settings.getByRole('group', { name: '页面审阅人' }).getByRole('combobox'), reviewer.id)
   assert.equal(await settings.getByRole('radio').count(), 0)
-  await chooseOption(settings.getByRole('combobox'), reader.id)
+  await chooseOption(settings.getByRole('group', { name: '页面审阅人' }).getByRole('combobox'), reader.id)
   await settings.getByRole('radio', { name: /^全员通过/ }).check()
   await settings.getByRole('button', { name: '启用审阅发布', exact: true }).click()
   await admin.getByRole('region', { name: '发布状态' }).waitFor()
@@ -340,7 +345,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   const configure = admin.getByRole('dialog', { name: '审阅设置' })
   await configure.getByRole('alert').filter({ hasText: '成员名单暂时不可用' }).waitFor()
   await configure.getByRole('button', { name: '重试' }).click()
-  await chooseOption(configure.getByRole('combobox'), reviewer.id)
+  await chooseOption(configure.getByRole('group', { name: '页面审阅人' }).getByRole('combobox'), reviewer.id)
   await configure.getByRole('radio', { name: /^全员通过/ }).check()
   await configure.getByRole('button', { name: '保存设置' }).click()
   await reviewPicker.getByText(/需要所有指定审阅人/).waitFor()
@@ -404,4 +409,154 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   assert.equal(unaffected.id, replacement.draft.id)
   assert.equal(unaffected.state, 'draft')
   assert.deepEqual(unaffected.comments, [])
+})
+
+test('designated page readers coauthor, submit and hand over their shared draft after access is removed', { timeout: 100000 }, async t => {
+  const { admin, request, member, succeeded } = await reviewWorkspace(t, 'view')
+  const author = await member('小李', 'author')
+  const next = await member('小王', 'next')
+  const promoted = await member('小周', 'promoted')
+  const reader = await member('普通读者', 'reader')
+  const title = '轮值交接说明'
+  const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title } }), 201)
+  const path = `/api/pages/${id}`
+  const address = `/?page=${id}`
+  const dialog = (tab, name) => tab.getByRole('dialog', { name, exact: true })
+  const action = (host, name) => host.getByRole('button', { name, exact: true })
+  const draft = tab => dialog(tab, '页面审阅')
+  const body = tab => draft(tab).locator('.review-editor .tiptap')
+  const banner = tab => tab.getByRole('region', { name: '发布状态' })
+  const settings = async label => {
+    await action(admin, '更多').click()
+    await admin.getByRole('menuitem', { name: label, exact: true }).click()
+    return dialog(admin, label)
+  }
+  const readerGroup = form => form.getByRole('group', { name: '可参与草稿的只读成员' })
+  const reviewerGroup = form => form.getByRole('group', { name: '页面审阅人' })
+  const save = async (form, label) => {
+    await action(form, label).click()
+    await form.waitFor({ state: 'hidden' })
+  }
+  await admin.goto(address)
+  const enable = await settings('启用审阅发布')
+  await action(enable, '加入我').click()
+  await readerGroup(enable).waitFor({ timeout: 4000 })
+  for (const person of [author, next, promoted]) {
+    await chooseOption(readerGroup(enable).getByRole('combobox'), person.id)
+  }
+  await save(enable, '启用审阅发布')
+  const readerStatus = reader.page.waitForResponse(response => response.url().endsWith(path + '/review'))
+  await reader.page.goto(address)
+  await (await readerStatus).finished()
+  await banner(reader.page).waitFor()
+  assert.equal(await banner(reader.page).getByRole('button').count(), 0)
+  await author.page.goto(address)
+  assert.equal(await author.page.getByLabel('页面标题', { exact: true }).isEditable(), false)
+  await action(banner(author.page), '创建草稿').click()
+  await body(author.page).fill('本周值班表')
+  const draftID = (await succeeded(request.get(path + '/review'))).draft.id
+  await next.page.goto('/?space=1')
+  await next.page.getByRole('region', { name: '进行中的草稿' }).getByRole('button', { name: /轮值交接说明.*小李/ }).click()
+  await body(next.page).getByText('本周值班表').waitFor()
+  assert.equal(await action(draft(next.page), '提交审阅').count(), 0)
+  await draft(next.page).locator('input[type=file]').setInputFiles({
+    name: '交接清单.txt', mimeType: 'text/plain', buffer: Buffer.from('handover'),
+  })
+  const file = body(author.page).getByRole('link', { name: '交接清单.txt' })
+  await file.waitFor()
+  assert.equal((await reader.page.request.get(await file.getAttribute('href'))).status(), 404)
+  await action(draft(next.page), '返回正式页').click()
+
+  // An existing reader grant survives an unrelated reviewer change after a promotion.
+  await succeeded(request.put(path + '/permissions', { data: {
+    restricted: true, defaultRole: 'view', grants: [{ user: promoted.id, role: 'edit' }],
+  } }))
+  const policy = await settings('审阅设置')
+  await action(readerGroup(policy), '移除小周').waitFor()
+  await chooseOption(reviewerGroup(policy).getByRole('combobox'), promoted.id)
+  await save(policy, '保存设置')
+  const configured = await succeeded(request.get(path + '/review/settings'))
+  assert.ok(configured.draftMembers.some(person => person.id === promoted.id))
+
+  const submit = async tab => {
+    await action(draft(tab), '提交审阅').click()
+    await save(dialog(tab, '提交审阅'), '提交审阅')
+    await draft(tab).getByText('待审阅', { exact: true }).waitFor()
+    assert.equal(await body(tab).count(), 0)
+  }
+  await submit(author.page)
+  await promoted.page.goto(address)
+  await action(banner(promoted.page), '开始审阅').click()
+  const vote = action(draft(promoted.page), '批准并发布')
+  await vote.waitFor()
+  await succeeded(request.put(path + '/permissions', { data: { restricted: true, defaultRole: 'view', grants: [] } }))
+  await vote.waitFor({ state: 'hidden', timeout: 8000 })
+  await draft(promoted.page).locator('.review-diff').waitFor()
+  assert.equal(await action(draft(promoted.page), '退回修改').count(), 0)
+  assert.equal(await draft(promoted.page).getByText('等待你处理', { exact: true }).count(), 0)
+  await action(draft(author.page), '返回正式页').click()
+  await admin.goto(address)
+  await action(banner(admin), '开始审阅').click()
+  await action(draft(admin), '退回修改').click()
+  const feedback = dialog(admin, '退回修改')
+  await feedback.getByLabel('退回原因').fill('请确认交接人')
+  await save(feedback, '退回修改')
+  await action(draft(admin), '返回正式页').click()
+  await action(author.page, '通知').click()
+  await dialog(author.page, '通知').getByRole('button', { name: /审阅结果/ }).click()
+  await file.waitFor()
+
+  const change = await settings('审阅设置')
+  await action(reviewerGroup(change), '移除小周').click()
+  await action(readerGroup(change), '移除小周').click()
+  await action(readerGroup(change), '移除小李').click()
+  // Hold one real autosave in flight across revocation with a submission dialog open.
+  const writing = Promise.withResolvers()
+  const releaseSave = Promise.withResolvers()
+  let writes = 0
+  await author.page.route(`**${path}/review/draft?*`, async route => {
+    if (route.request().method() === 'PUT') {
+      writes++
+      writing.resolve()
+      await releaseSave.promise
+    }
+    await route.continue()
+  })
+  try {
+    await draft(author.page).getByLabel('草稿标题').fill('未保存的改名')
+    await action(draft(author.page), '提交审阅').click()
+    await action(dialog(author.page, '提交审阅'), '提交审阅').waitFor()
+    await writing.promise
+    await save(change, '保存设置')
+    await draft(author.page).waitFor({ state: 'hidden', timeout: 6000 })
+  } finally {
+    releaseSave.resolve()
+  }
+  await dialog(author.page, '提交审阅').waitFor({ state: 'hidden' })
+  await author.page.getByRole('status').filter({ hasText: /访问权限已变更/ }).waitFor()
+  await banner(author.page).waitFor()
+  assert.equal(await banner(author.page).getByRole('button').count(), 0)
+  assert.equal((await author.page.request.get(path + '/review/draft')).status(), 404)
+
+  await action(banner(admin), '转交草稿').click()
+  await action(draft(admin), '转交草稿').click()
+  const handover = dialog(admin, '转交草稿')
+  await chooseOption(handover.getByRole('combobox', { name: '新负责人' }), next.id)
+  await save(handover, '转交草稿')
+  await action(draft(admin), '返回正式页').click()
+  await next.page.goto(address)
+  await action(banner(next.page), '打开草稿').click()
+  assert.equal(await draft(next.page).getByLabel('草稿标题').inputValue(), title)
+  await body(next.page).getByRole('link', { name: '交接清单.txt' }).waitFor()
+  assert.equal((await succeeded(request.get(path + '/review'))).draft.id, draftID)
+  await submit(next.page)
+  await admin.goto(address)
+  await action(banner(admin), '开始审阅').click()
+  await action(draft(admin), '同意并发布').click()
+  await draft(admin).waitFor({ state: 'hidden' })
+  await next.page.goto(address)
+  await action(banner(next.page), '审阅记录').click()
+  await dialog(next.page, '审阅记录').getByRole('button', { name: /轮值交接说明.*已发布/ }).waitFor()
+  assert.equal((await succeeded(reader.page.request.get(path))).title, title)
+  assert.equal(writes, 1)
 })

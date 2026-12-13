@@ -813,8 +813,8 @@ function renderPage(host, page, space) {
       outline,
       !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => share(page), { class: 'has-icon share-action' }) : null,
       more))
-  const review = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
-  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, review, title, byline)
+  state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
+  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, title, byline)
   host.append(e('div', { class: 'workspace-page' }, header, doc))
   if (!page.deleted) {
     const editorHost = e('div', { class: 'editor-host' })
@@ -1000,7 +1000,9 @@ function pageMenu(page, trigger, toggleDetails, editPermissions) {
 }
 
 function pageReviewOptions(page) {
-  return { renderContent: content, afterChange: () => visit(page.id, page.space) }
+  return { renderContent: content, afterChange: () => visit(page.id, page.space),
+    onState: review => { if (state.page?.id === page.id) state.reviewBanner?.update(review) },
+  }
 }
 
 function pageWatchAction(page) {

@@ -2,11 +2,16 @@ package knovia
 
 import (
 	"bytes"
+	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"modernc.org/sqlite"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -176,5 +181,122 @@ func TestCommentUsesCurrentPermissions(t *testing.T) {
 	f.request(member.client, "POST", p.api()+"/comments", 200, Comment{ID: own, Resolved: true}, &comments)
 	if comments[0].Resolved || !comments[1].Resolved {
 		t.Fatal("unexpected resolution")
+	}
+}
+
+func TestDatabaseFailurePreservesSession(t *testing.T) {
+	f := setupFixture(t)
+	f.request(f.admin, "GET", "/api/account/preferences", 200, nil, nil)
+	f.request(browser(t), "GET", "/api/account/preferences", 401, nil, nil)
+	if _, err := f.app.db.Exec("ALTER TABLE sessions RENAME TO unavailable_sessions"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "GET", "/api/account/preferences", 500, nil, nil)
+	if _, err := f.app.db.Exec("ALTER TABLE unavailable_sessions RENAME TO sessions"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "GET", "/api/account/preferences", 200, nil, nil)
+}
+
+func TestDatabaseFailureBusyAndCancellation(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "Queued")
+	external, err := sql.Open("sqlite", filepath.Join(f.dir, "knovia.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer external.Close()
+	tx, err := external.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("UPDATE pages SET sort=sort WHERE id=?", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.app.db.Exec("PRAGMA busy_timeout(10)"); err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]string
+	f.request(f.admin, "POST", p.api()+"/comments", 503, Comment{Body: "must not duplicate"}, &body)
+	if body["code"] != "database_busy" {
+		t.Fatal(body)
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "GET", "/api/account/preferences", 200, nil, nil)
+
+	writer, err := f.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writer.Rollback()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waitCount := f.app.db.Stats().WaitCount
+	done := make(chan struct{})
+	w := httptest.NewRecorder()
+	r := workspaceRequest(f, f.admin, "POST", p.api()+"/comments", strings.NewReader(`{"Body":"queued"}`)).WithContext(ctx)
+	go func() { defer close(done); f.app.ServeHTTP(w, r) }()
+	until := time.Now().Add(2 * time.Second)
+	for f.app.db.Stats().WaitCount == waitCount && time.Now().Before(until) {
+		time.Sleep(time.Millisecond)
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled request still queued")
+	}
+	if w.Body.Len() != 0 {
+		t.Fatal(w.Body.String())
+	}
+	if err = writer.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err = f.app.db.QueryRow("SELECT count(*) FROM comments WHERE page_id=?", p.ID).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("unexpected comments %d: %v", n, err)
+	}
+}
+
+func TestReadPoolAllowsConcurrentSave(t *testing.T) {
+	f := setupFixture(t)
+	page := f.page(1, 0, "Before")
+	tx, err := f.app.readers.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	title := func() string {
+		var value string
+		if err := tx.QueryRow("SELECT title FROM pages WHERE id=?", page.ID).Scan(&value); err != nil {
+			t.Fatal(err)
+		}
+		return value
+	}
+	if title() != "Before" {
+		t.Fatal("missing original title")
+	}
+	if code := workspaceStatus(f, f.admin, "PUT", page.api(), saveInput{Title: "After", Body: "changed"}); code != 200 {
+		t.Fatal(code)
+	}
+	if title() != "Before" {
+		t.Fatal("snapshot changed")
+	}
+	if _, err = tx.Exec("UPDATE pages SET title='bad' WHERE id=?", page.ID); err == nil {
+		t.Fatal("read connection accepted a write")
+	}
+	if err = tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	var sqliteErr *sqlite.Error
+	if _, err = f.app.readers.Exec("UPDATE pages SET sort=sort"); !errors.As(err, &sqliteErr) || sqliteErr.Code()&255 != 8 {
+		t.Fatalf("expected SQLITE_READONLY, got %v", err)
+	}
+	var busy, logFrames, checkpointed int
+	if err = f.app.db.QueryRow("PRAGMA wal_checkpoint(PASSIVE)").Scan(&busy, &logFrames, &checkpointed); err != nil || busy != 0 || logFrames != checkpointed {
+		t.Fatalf("checkpoint: %d %d %d %v", busy, logFrames, checkpointed, err)
 	}
 }

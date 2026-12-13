@@ -21,10 +21,11 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/microcosm-cc/bluemonday"
 	"golang.org/x/crypto/bcrypt"
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 )
 
 //go:embed schema.sql
@@ -32,6 +33,8 @@ var schema embed.FS
 
 type Server struct {
 	db             *sql.DB
+	readers        *sql.DB
+	metrics        sqliteMetrics
 	dataLock       *os.File
 	mux            *http.ServeMux
 	clean          *bluemonday.Policy
@@ -158,6 +161,20 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, fmt.Errorf("prune documents: %w", err)
 	}
 	s.cleanupDeletedSpaceFiles()
+	uri.RawQuery = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
+	s.readers, err = sql.Open("sqlite", uri.String())
+	if err == nil {
+		s.readers.SetMaxOpenConns(2)
+		s.readers.SetMaxIdleConns(2)
+		err = s.readers.Ping()
+	}
+	if err != nil {
+		if s.readers != nil {
+			s.readers.Close()
+		}
+		db.Close()
+		return nil, fmt.Errorf("open read pool: %w", err)
+	}
 	s.routes(assets)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopHistory = cancel
@@ -174,7 +191,7 @@ func (s *Server) Close() error {
 		close(s.closed)
 		s.stopHistory()
 		<-s.historyDone
-		err = errors.Join(s.db.Close(), s.dataLock.Close())
+		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
 	})
 	return err
 }
@@ -248,38 +265,65 @@ func read(w http.ResponseWriter, r *http.Request, v any) error {
 type endpoint func(http.ResponseWriter, *http.Request, User) error
 
 func (s *Server) route(pattern string, auth bool, f endpoint) {
-	s.rawRoute(pattern, auth, func(w http.ResponseWriter, r *http.Request, u User) error {
-		result := &jsonResponse{ResponseWriter: w}
-		if err := f(result, r, u); err != nil {
-			return err
-		}
-		if result.status != 0 {
-			write(w, result.status, result.value)
-		}
-		return nil
-	})
+	s.registerRoute(pattern, auth, f, true)
 }
 
 func (s *Server) rawRoute(pattern string, auth bool, f endpoint) {
+	s.registerRoute(pattern, auth, f, false)
+}
+
+func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult bool) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-		user := s.user(r)
-		if auth && user.ID == 0 {
-			write(w, 401, map[string]string{"error": "请先登录"})
+		start := time.Now()
+		result := jsonResponse{ResponseWriter: w}
+		target := w
+		if jsonResult {
+			target = &result
+		}
+		user, err := s.user(r)
+		if err == nil {
+			if auth && user.ID == 0 {
+				err = problem{401, "请先登录"}
+			} else {
+				err = f(target, r, user)
+			}
+		}
+		if err != nil {
+			status := writeRouteError(w, r, pattern, err)
+			s.observe(pattern, status, time.Since(start))
 			return
 		}
-		if err := f(w, r, user); err != nil {
-			var p problem
-			switch {
-			case errors.As(err, &p):
-				write(w, p.code, map[string]string{"error": p.message})
-			case errors.Is(err, sql.ErrNoRows):
-				write(w, 404, map[string]string{"error": "内容不存在或无权访问"})
-			default:
-				log.Printf("%s %s: %v", r.Method, r.URL.Path, err)
-				write(w, 500, map[string]string{"error": "操作失败"})
+		if jsonResult {
+			s.observe(pattern, result.status, time.Since(start))
+			if result.status != 0 {
+				write(w, result.status, result.value)
 			}
 		}
 	})
+}
+
+func writeRouteError(w http.ResponseWriter, r *http.Request, pattern string, err error) int {
+	if r.Context().Err() != nil {
+		return 499
+	}
+	var p problem
+	var dbErr *sqlite.Error
+	switch {
+	case errors.As(err, &p):
+		write(w, p.code, map[string]string{"error": p.message})
+		return p.code
+	case errors.Is(err, sql.ErrNoRows):
+		write(w, 404, map[string]string{"error": "内容不存在或无权访问"})
+		return 404
+	case errors.As(err, &dbErr) && (dbErr.Code()&255 == 5 || dbErr.Code()&255 == 6):
+		log.Printf("%s sqlite_code=%d", pattern, dbErr.Code())
+		write(w, 503, map[string]string{"code": "database_busy", "error": "数据库暂忙，请稍后重试"})
+		return 503
+	default:
+		log.Printf("%s: %v", pattern, err)
+		write(w, 500, map[string]string{"error": "操作失败"})
+		return 500
+	}
 }
 
 func token() (string, error) {
@@ -292,16 +336,23 @@ func token() (string, error) {
 
 func digest(v string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(v))) }
 
-func (s *Server) user(r *http.Request) User {
+func (s *Server) user(r *http.Request) (User, error) {
 	c, err := readSessionCookie(r)
+	if errors.Is(err, http.ErrNoCookie) {
+		return User{}, nil
+	}
 	if err != nil {
-		return User{}
+		return User{}, err
 	}
 	var u User
-	if s.db.QueryRowContext(r.Context(), "SELECT u.id,u.email,u.name,u.admin"+activeSessionQuery, digest(c.Value)).Scan(&u.ID, &u.Email, &u.Name, &u.Admin) != nil {
-		return User{}
+	err = s.readers.QueryRowContext(r.Context(), "SELECT u.id,u.email,u.name,u.admin"+activeSessionQuery, digest(c.Value)).Scan(&u.ID, &u.Email, &u.Name, &u.Admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, nil
 	}
-	return u
+	if err != nil {
+		return User{}, err
+	}
+	return u, nil
 }
 
 func (s *Server) routes(assets fs.FS) {

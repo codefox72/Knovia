@@ -306,11 +306,11 @@ func (s *Server) previewPagePermissions(w http.ResponseWriter, r *http.Request, 
 	if err := read(w, r, &change); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -346,11 +346,11 @@ func (s *Server) previewSpaceDefault(w http.ResponseWriter, r *http.Request, act
 	if err := read(w, r, &change); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -386,11 +386,11 @@ func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Requ
 			return err
 		}
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -459,11 +459,11 @@ func (s *Server) previewMovePermissions(w http.ResponseWriter, r *http.Request, 
 	if err := validateMovePreviewChange(change); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}

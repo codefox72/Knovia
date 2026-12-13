@@ -26,7 +26,10 @@ func currentReviewUser(q reader, pageID, userID int64) (User, Page, error) {
 		return User{}, page, err
 	}
 	var view bool
-	view, page.Writable = pageRights(q, user, page.ID, page.Space)
+	view, page.Writable, err = checkedPageRights(q, user, page.ID, page.Space)
+	if err != nil {
+		return User{}, page, err
+	}
 	if !view {
 		return User{}, page, sql.ErrNoRows
 	}

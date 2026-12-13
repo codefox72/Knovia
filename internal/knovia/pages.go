@@ -140,7 +140,10 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	if err != nil {
 		return p, err
 	}
-	view, writable := pageRights(q, u, p.ID, p.Space)
+	view, writable, err := checkedPageRights(q, u, p.ID, p.Space)
+	if err != nil {
+		return p, err
+	}
 	if !view || edit && !writable {
 		return p, sql.ErrNoRows
 	}
@@ -634,11 +637,14 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
 	p, err = s.live(tx, u, p.ID, true)
 	if err != nil {
 		return err
@@ -684,6 +690,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	finish()
 	if len(recipients) > 0 {
 		go s.mailPageMentions(p, u, recipients)
 	}

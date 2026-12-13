@@ -111,7 +111,10 @@ func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) 
 	if err != nil {
 		return n, err
 	}
-	view, edit := pageRights(q, u, room.page, space)
+	view, edit, err := checkedPageRights(q, u, room.page, space)
+	if err != nil {
+		return n, err
+	}
 	if !view {
 		return n, sql.ErrNoRows
 	}
@@ -126,13 +129,17 @@ func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, p
 	if position != nil && (u.ID == 0 || len(position.Anchor) > 1024) {
 		return n, problem{400, "光标信息无效"}
 	}
-	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: position == nil})
+	pool := s.db
+	if position == nil {
+		pool = s.readers
+	}
+	tx, err := pool.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: position == nil})
 	if err != nil {
 		return n, err
 	}
 	defer tx.Rollback()
-	if room.draft {
-		if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+	if room.draft || u.ID != 0 {
+		if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 			return n, err
 		}
 	}
@@ -216,7 +223,11 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 				if err := websocket.JSON.Receive(conn, &position); err != nil {
 					return
 				}
-				if _, err := s.roomPresence(r, room, s.user(r), &position); err != nil {
+				user, err := s.user(r)
+				if err != nil {
+					return
+				}
+				if _, err := s.roomPresence(r, room, user, &position); err != nil {
 					return
 				}
 			}
@@ -225,7 +236,10 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 		defer heartbeat.Stop()
 		var change revisionNotice
 		for {
-			user := s.user(r)
+			user, err := s.user(r)
+			if err != nil {
+				return
+			}
 			notice, err := s.roomPresence(r, room, user, nil)
 			if err != nil {
 				return

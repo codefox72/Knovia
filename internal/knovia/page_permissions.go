@@ -20,16 +20,24 @@ func pageRestricted(q reader, id int64) (bool, error) {
 }
 
 func pageRights(q reader, u User, page, space int64) (view, edit bool) {
+	view, edit, _ = checkedPageRights(q, u, page, space)
+	return
+}
+
+func checkedPageRights(q reader, u User, page, space int64) (bool, bool, error) {
 	defaultCode, manages, err := spaceAccess(q, u, space)
+	if err == sql.ErrNoRows {
+		return false, false, nil
+	}
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	if manages {
-		return true, true
+		return true, true, nil
 	}
 	legacy, err := spacePermissionLegacy(q, space)
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	spaceRole := "none"
 	switch defaultCode {
@@ -39,7 +47,7 @@ func pageRights(q reader, u User, page, space int64) (view, edit bool) {
 		spaceRole = "view"
 	}
 	role, err := effectivePageRole(q, u.ID, page, spaceRole, legacy)
-	return err == nil && (role == "view" || role == "edit"), err == nil && role == "edit"
+	return role == "view" || role == "edit", role == "edit", err
 }
 
 func spacePermissionLegacy(q reader, space int64) (bool, error) {

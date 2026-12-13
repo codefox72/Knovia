@@ -265,7 +265,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 }
 
 func (s *Server) pageShareStatus(w http.ResponseWriter, r *http.Request, u User) error {
-	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -278,7 +278,11 @@ func (s *Server) pageShareStatus(w http.ResponseWriter, r *http.Request, u User)
 	if err := tx.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", id).Scan(&space); err != nil {
 		return err
 	}
-	if view, _ := pageRights(tx, u, id, space); !view {
+	view, _, err := checkedPageRights(tx, u, id, space)
+	if err != nil {
+		return err
+	}
+	if !view {
 		return sql.ErrNoRows
 	}
 	shared, err := hasActivePageShare(tx, id, space)
@@ -302,7 +306,14 @@ func hasActivePageShare(q reader, page, space int64) (bool, error) {
 		return false, err
 	}
 	for _, item := range items {
-		if !item.active(q) {
+		if !item.eligible {
+			continue
+		}
+		view, _, err := checkedPageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
+		if err != nil {
+			return false, err
+		}
+		if !view {
 			continue
 		}
 		if item.PageID == page {
@@ -468,7 +479,11 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 		// Without a local rule, the owner's effective role is inherited
 		// from the parent we just admitted.
 		if c.localRules {
-			if view, _ := pageRights(q, owner, c.ID, item.space); !view {
+			view, _, err := checkedPageRights(q, owner, c.ID, item.space)
+			if err != nil {
+				return nil, err
+			}
+			if !view {
 				continue
 			}
 			source = c.ID
@@ -477,7 +492,10 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 			key := authorRule{c.author.ID, source}
 			view, checked := authorReads[key]
 			if !checked {
-				view, _ = pageRights(q, c.author, source, item.space)
+				view, _, err = checkedPageRights(q, c.author, source, item.space)
+				if err != nil {
+					return nil, err
+				}
 				authorReads[key] = view
 			}
 			if !view {

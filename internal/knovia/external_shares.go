@@ -91,7 +91,7 @@ func (s *Server) registerExternalShareRoutes() {
 	s.route("DELETE /api/spaces/{id}/shares/{record}", true, s.manageSpaceShares)
 	s.route("GET /api/public/{token}", false, s.publicPage)
 	s.route("GET /api/public/{token}/{chapter}", false, s.publicPage)
-	s.route("GET /api/public/{token}/{chapter}/files/{file}", false, s.publicFile)
+	s.rawRoute("GET /api/public/{token}/{chapter}/files/{file}", false, s.publicFile)
 }
 
 type shareRecord struct {

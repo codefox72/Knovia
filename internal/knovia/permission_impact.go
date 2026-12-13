@@ -380,6 +380,12 @@ func (s *Server) previewSpacePermissionPolicy(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Request, actor User, preview bool) error {
+	var change struct{ Preview string }
+	if r.Method != http.MethodGet {
+		if err := read(w, r, &change); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
@@ -399,10 +405,6 @@ func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Requ
 	if r.Method == http.MethodGet {
 		write(w, 200, map[string]bool{"legacy": legacy})
 		return nil
-	}
-	var change struct{ Preview string }
-	if err := read(w, r, &change); err != nil {
-		return err
 	}
 	impact, err := permissionImpactPreview(tx, actor, "space policy", permissionScope{Space: space}, legacy, func() error {
 		return activatePermissionPolicy(tx, space)

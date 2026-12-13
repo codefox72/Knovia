@@ -844,16 +844,24 @@ func (s *Server) comments(w http.ResponseWriter, r *http.Request, u User) error 
 	return nil
 }
 func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
-	p, err := s.live(s.db, u, pageID(r), false)
+	var c Comment
+	if err := read(w, r, &c); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
 	}
-	var c Comment
-	if err = read(w, r, &c); err != nil {
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	p, err := s.live(tx, u, pageID(r), false)
+	if err != nil {
 		return err
 	}
 	if c.ID != 0 {
-		res, err := s.db.Exec(`UPDATE comments SET resolved=? WHERE id=? AND page_id=? AND (user_id=? OR ?=1)`, c.Resolved, c.ID, p.ID, u.ID, p.Writable)
+		res, err := tx.Exec(`UPDATE comments SET resolved=? WHERE id=? AND page_id=? AND (user_id=? OR ?=1)`, c.Resolved, c.ID, p.ID, u.ID, p.Writable)
 		if err != nil {
 			return err
 		}
@@ -867,18 +875,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		if c.ReplyTo != 0 {
 			var id int64
-			if err = s.db.QueryRow("SELECT id FROM comments WHERE id=? AND page_id=? AND reply_to IS NULL", c.ReplyTo, p.ID).Scan(&id); err != nil {
+			if err = tx.QueryRow("SELECT id FROM comments WHERE id=? AND page_id=? AND reply_to IS NULL", c.ReplyTo, p.ID).Scan(&id); err != nil {
 				return err
 			}
-		}
-		tx, err := s.db.BeginTx(r.Context(), nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		current, err := s.live(tx, u, p.ID, false)
-		if err != nil {
-			return err
 		}
 		res, err := tx.Exec("INSERT INTO comments(page_id,user_id,reply_to,quote,body) VALUES(?,?,nullif(?,0),?,?)", p.ID, u.ID, c.ReplyTo, c.Quote, c.Body)
 		if err != nil {
@@ -891,7 +890,7 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 			var anchor []json.RawMessage
 			var savedEpoch int64
 			if json.Unmarshal([]byte(c.Anchor), &anchor) == nil && len(anchor) == 3 &&
-				json.Unmarshal(anchor[0], &savedEpoch) == nil && savedEpoch != current.Epoch {
+				json.Unmarshal(anchor[0], &savedEpoch) == nil && savedEpoch != p.Epoch {
 				return problem{409, "页面已更新，请重新选择评论位置"}
 			}
 			id, err := res.LastInsertId()
@@ -902,9 +901,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 				return err
 			}
 		}
-		if err = tx.Commit(); err != nil {
-			return err
-		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
 	}
 	return s.comments(w, r, u)
 }

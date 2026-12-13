@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
@@ -330,7 +331,8 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadat
 }
 func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) error {
 	s.documentWrites.RLock()
-	defer s.documentWrites.RUnlock()
+	releaseDocuments := sync.OnceFunc(s.documentWrites.RUnlock)
+	defer releaseDocuments()
 	p, err := s.live(s.db, u, pageID(r), false)
 	if err != nil {
 		return err
@@ -364,6 +366,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			}
 			ext, kind = ".md", "text/markdown; charset=utf-8"
 		}
+		releaseDocuments()
 		w.Header().Set("Content-Type", kind)
 		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": p.Title + ext}))
 		_, err = io.WriteString(w, document)
@@ -381,12 +384,13 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 	}
-	return s.exportArchive(w, p.Title, permittedPages(s.db, u, pages), markdown, options.Get("attachments") != "0", u, site)
+	return s.exportArchive(w, releaseDocuments, p.Title, permittedPages(s.db, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
 	s.documentWrites.RLock()
-	defer s.documentWrites.RUnlock()
+	releaseDocuments := sync.OnceFunc(s.documentWrites.RUnlock)
+	defer releaseDocuments()
 	id := pageID(r)
 	if !canEnterSpace(s.db, u, id) {
 		return sql.ErrNoRows
@@ -403,7 +407,7 @@ func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err != nil {
 		return err
 	}
-	return s.exportArchive(w, name, permittedPages(s.db, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
+	return s.exportArchive(w, releaseDocuments, name, permittedPages(s.db, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
 }
 
 func exportHTML(title, document string) string {
@@ -477,7 +481,7 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 	return converter.RenderSuccess
 }
 
-func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+func (s *Server) exportArchive(w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	file, err := os.CreateTemp("", "knovia-export-*.zip")
 	if err != nil {
 		return err
@@ -494,6 +498,7 @@ func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page,
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
+	releaseDocuments()
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 	_, err = io.Copy(w, file)

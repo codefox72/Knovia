@@ -214,7 +214,19 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
+// JSON endpoints return materialized values. Send them after handler defers
+// have released transactions and document locks, even on conflict responses.
+type jsonResponse struct {
+	http.ResponseWriter
+	status int
+	value  any
+}
+
 func write(w http.ResponseWriter, status int, v any) {
+	if result, ok := w.(*jsonResponse); ok {
+		result.status, result.value = status, v
+		return
+	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.WriteHeader(status)
 	if err := json.NewEncoder(w).Encode(v); err != nil {
@@ -236,6 +248,19 @@ func read(w http.ResponseWriter, r *http.Request, v any) error {
 type endpoint func(http.ResponseWriter, *http.Request, User) error
 
 func (s *Server) route(pattern string, auth bool, f endpoint) {
+	s.rawRoute(pattern, auth, func(w http.ResponseWriter, r *http.Request, u User) error {
+		result := &jsonResponse{ResponseWriter: w}
+		if err := f(result, r, u); err != nil {
+			return err
+		}
+		if result.status != 0 {
+			write(w, result.status, result.value)
+		}
+		return nil
+	})
+}
+
+func (s *Server) rawRoute(pattern string, auth bool, f endpoint) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		user := s.user(r)
 		if auth && user.ID == 0 {
@@ -290,12 +315,12 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/account/profile", true, s.updateAccountProfile)
 	s.route("GET /api/account/details", true, s.accountDetails)
 	s.route("PUT /api/account/details", true, s.saveAccountDetails)
-	s.route("GET /api/account/avatar", true, s.getAccountAvatar)
+	s.rawRoute("GET /api/account/avatar", true, s.getAccountAvatar)
 	s.route("PUT /api/account/avatar", true, s.saveAccountAvatar)
 	s.route("DELETE /api/account/avatar", true, s.saveAccountAvatar)
 	s.route("GET /api/account/preferences", true, s.accountPreferences)
 	s.route("GET /api/link-preview", true, s.websitePreview)
-	s.route("GET /api/link-preview/thumbnail", true, s.websitePreviewThumbnail)
+	s.rawRoute("GET /api/link-preview/thumbnail", true, s.websitePreviewThumbnail)
 	s.route("PUT /api/account/preferences", true, s.saveAccountPreferences)
 	s.route("POST /api/account/invitation", false, s.acceptInvitation)
 	s.route("POST /api/account/reset/request", false, s.requestPasswordReset)
@@ -331,13 +356,13 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/spaces/{id}/deletion", true, s.requestSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/deletion/{request}", true, s.cancelSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/trash", true, s.emptyTrash)
-	s.route("GET /api/spaces/{id}/export", true, s.exportSpace)
+	s.rawRoute("GET /api/spaces/{id}/export", true, s.exportSpace)
 	s.route("GET /api/pages", true, s.pages)
 	s.route("POST /api/pages", true, s.createPage)
 	s.route("GET /api/pages/{id}", true, s.getPage)
 	s.route("POST /api/page-link-titles", true, s.pageLinkTitles)
 	s.route("GET /api/pages/{id}/details", true, s.pageDetails)
-	s.route("GET /api/pages/{id}/details/avatar/{person}", true, s.pageDetailsAvatar)
+	s.rawRoute("GET /api/pages/{id}/details/avatar/{person}", true, s.pageDetailsAvatar)
 	s.route("GET /api/pages/{id}/tags", true, s.pageTagSuggestions)
 	s.route("PATCH /api/pages/{id}/tags", true, s.changePageTag)
 	s.route("GET /api/pages/{id}/permissions", true, s.pagePermissions)
@@ -347,7 +372,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/pages/{id}/move/preview", true, s.previewMovePermissions)
 	s.route("PATCH /api/pages/{id}", true, s.meta)
 	s.route("PUT /api/pages/{id}", true, s.save)
-	s.route("GET /api/pages/{id}/collaboration", false, s.collaboration)
+	s.rawRoute("GET /api/pages/{id}/collaboration", false, s.collaboration)
 	s.route("POST /api/pages/{id}/copy", true, s.copyPage)
 	s.route("DELETE /api/pages/{id}", true, s.purgePage)
 	s.route("GET /api/pages/{id}/history", true, s.history)
@@ -355,12 +380,12 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/pages/{id}/comments", true, s.comments)
 	s.route("POST /api/pages/{id}/comments", true, s.comment)
 	s.route("POST /api/pages/{id}/presence", true, s.presence)
-	s.route("GET /api/pages/{id}/export", true, s.exportPage)
+	s.rawRoute("GET /api/pages/{id}/export", true, s.exportPage)
 	s.route("POST /api/import", true, s.importPages)
 	s.route("POST /api/pages/{id}/files", true, s.upload)
 	s.route("POST /api/pages/{id}/review/draft/files", true, s.uploadReviewDraftFile)
 	s.route("POST /api/files/metadata", true, s.fileMetadata)
-	s.route("GET /files/{id}", true, s.download)
+	s.rawRoute("GET /files/{id}", true, s.download)
 	s.registerExternalShareRoutes()
 	s.route("GET /api/search", true, s.searchDocuments)
 	s.registerDocumentSearchRoutes()

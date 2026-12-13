@@ -9,6 +9,11 @@ import (
 )
 
 const pageReviewSchema = `
+CREATE TABLE IF NOT EXISTS page_review_settings_versions (
+	page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+	revision INTEGER NOT NULL,
+	generation INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS page_review_settings (
 	page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE
 );
@@ -96,7 +101,7 @@ func (s *Server) registerPageReviewRoutes() {
 	s.route("POST /api/pages/{id}/review/draft", true, s.createPageReviewDraft)
 	s.route("GET /api/pages/{id}/review/draft", true, s.getPageReviewDraft)
 	s.route("PUT /api/pages/{id}/review/draft", true, s.savePageReviewDraft)
-	s.route("GET /api/pages/{id}/review/draft/{draft}/collaboration", true, s.collaboration)
+	s.rawRoute("GET /api/pages/{id}/review/draft/{draft}/collaboration", true, s.collaboration)
 	s.route("POST /api/pages/{id}/review/draft/{draft}/presence", true, s.presence)
 	s.route("GET /api/pages/{id}/review/compare", true, s.comparePageReviewDraft)
 	s.route("POST /api/pages/{id}/review/actions", true, s.actOnPageReview)
@@ -416,6 +421,50 @@ func (s *Server) getPageReview(w http.ResponseWriter, r *http.Request, u User) e
 	return writePageReviewStatus(w, tx, page, user, 200)
 }
 
+// Legacy settings and pages that have never enabled review start at (0, 0).
+func reviewSettingsVersion(q reader, pageID int64) (revision, generation int64, err error) {
+	err = q.QueryRow("SELECT revision,generation FROM page_review_settings_versions WHERE page_id=?", pageID).Scan(&revision, &generation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, 0, nil
+	}
+	return
+}
+
+func advanceReviewSettings(tx *sql.Tx, pageID int64, enabling bool) error {
+	_, err := tx.Exec(`INSERT INTO page_review_settings_versions(page_id,revision,generation) VALUES(?,1,?)
+		ON CONFLICT(page_id) DO UPDATE SET revision=revision+1,generation=generation+excluded.generation`, pageID, enabling)
+	return err
+}
+
+func closeReviewSettings(tx *sql.Tx, pageID int64, onceOnly bool) error {
+	var deleted int64
+	err := tx.QueryRow(`DELETE FROM page_review_settings WHERE page_id=? AND (NOT ? OR duration='once') RETURNING page_id`, pageID, onceOnly).Scan(&deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return advanceReviewSettings(tx, pageID, false)
+}
+
+func sameReviewMembers(people []reviewPerson, ids []int64) bool {
+	if len(people) != len(ids) {
+		return false
+	}
+	existing := make(map[int64]bool, len(people))
+	for _, person := range people {
+		existing[person.ID] = true
+	}
+	for _, id := range ids {
+		if !existing[id] {
+			return false
+		}
+		delete(existing, id)
+	}
+	return true
+}
+
 func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u User) error {
 	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -441,7 +490,12 @@ func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u
 	if err != nil {
 		return err
 	}
+	revision, generation, err := reviewSettingsVersion(tx, page.ID)
+	if err != nil {
+		return err
+	}
 	write(w, 200, map[string]any{
+		"settingsRevision": revision, "settingsGeneration": generation,
 		"enabled": page.ReviewEnabled, "selfId": user.ID, "mode": policy.Mode, "duration": policy.Duration,
 		"reviewers": policy.Reviewers, "reviewer": policy.Reviewer, "candidates": candidates.editors,
 		"draftMembers": members, "draftMemberCandidates": candidates.readers,
@@ -451,13 +505,14 @@ func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u
 
 func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		Enabled         *bool   `json:"enabled"`
-		ExpectedEnabled *bool   `json:"expectedEnabled"`
-		Duration        *string `json:"duration"`
-		Reviewer        int64   `json:"reviewer"`
-		Mode            string  `json:"mode"`
-		Reviewers       []int64 `json:"reviewers"`
-		DraftMemberIDs  []int64 `json:"draftMemberIds"`
+		Enabled                  *bool   `json:"enabled"`
+		ExpectedSettingsRevision *int64  `json:"expectedSettingsRevision"`
+		ExpectedEnabled          *bool   `json:"expectedEnabled"`
+		Duration                 *string `json:"duration"`
+		Reviewer                 int64   `json:"reviewer"`
+		Mode                     string  `json:"mode"`
+		Reviewers                []int64 `json:"reviewers"`
+		DraftMemberIDs           []int64 `json:"draftMemberIds"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
@@ -480,6 +535,17 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 	}
 	if !canManagePageReview(tx, page, user) {
 		return problem{403, "你没有管理此页审阅策略的权限"}
+	}
+	if in.ExpectedSettingsRevision == nil {
+		return problem{428, "审阅设置缺少版本号"}
+	}
+	revision, _, err := reviewSettingsVersion(tx, page.ID)
+	if err != nil {
+		return err
+	}
+	if *in.ExpectedSettingsRevision != revision {
+		write(w, 409, map[string]string{"code": "review_settings_changed", "error": "审阅设置已变化"})
+		return nil
 	}
 	if in.ExpectedEnabled != nil && *in.ExpectedEnabled != page.ReviewEnabled {
 		return problem{409, "审阅状态已变化，请重新打开设置"}
@@ -513,6 +579,12 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 				return err
 			}
 		}
+		old, err := configuredReviewPolicy(tx, page.ID)
+		if err != nil {
+			return err
+		}
+		changed := !page.ReviewEnabled || in.Mode != old.Mode || in.Duration != nil && *in.Duration != old.Duration ||
+			!sameReviewMembers(old.Reviewers, in.Reviewers)
 		if !page.ReviewEnabled {
 			if err := s.captureOrdinaryReviewBase(tx, page, user.ID); err != nil {
 				return err
@@ -532,6 +604,11 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 			}
 		}
 		if in.DraftMemberIDs != nil {
+			members, err := configuredDraftMembers(tx, page.ID)
+			if err != nil {
+				return err
+			}
+			changed = changed || !sameReviewMembers(members, in.DraftMemberIDs)
 			if err = replaceDraftMembers(tx, page.ID, in.DraftMemberIDs); err != nil {
 				return err
 			}
@@ -541,6 +618,11 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 			}
 			notifyDraft = draft.ID
 		}
+		if changed {
+			if err = advanceReviewSettings(tx, page.ID, !page.ReviewEnabled); err != nil {
+				return err
+			}
+		}
 	} else {
 		_, err = activePageReviewDraft(tx, page.ID)
 		if err == nil {
@@ -549,7 +631,7 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 		if !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		_, err = tx.Exec("DELETE FROM page_review_settings WHERE page_id=?", page.ID)
+		err = closeReviewSettings(tx, page.ID, false)
 	}
 	if err != nil {
 		return err

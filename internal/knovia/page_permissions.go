@@ -206,7 +206,11 @@ type pagePermissionDetails struct {
 }
 
 func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User) error {
+	var change pagePermissions
 	if r.Method == http.MethodPut {
+		if err := read(w, r, &change); err != nil {
+			return err
+		}
 		s.documentWrites.Lock()
 		defer s.documentWrites.Unlock()
 	}
@@ -227,10 +231,6 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		return sql.ErrNoRows
 	}
 	if r.Method == http.MethodPut {
-		var change pagePermissions
-		if err := read(w, r, &change); err != nil {
-			return err
-		}
 		if change.Preview != "" {
 			if err := s.checkPagePermissionPreview(tx, u, id, space, change); err != nil {
 				return err

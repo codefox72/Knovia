@@ -446,11 +446,13 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       lastNotice = Date.now()
       const remote = JSON.parse(event.data)
       if (remote.epoch === epoch && remote.cursors) renderCursors(remote.cursors)
-      if (remote.revision > revision || remote.epoch !== epoch || remote.writable !== canWrite()) {
-        if (remote.writable !== canWrite()) checkPermission = true
+      const accessChanged = () => remote.writable !== canWrite() || (!draft && typeof remote.reviewEnabled === 'boolean' &&
+        remote.reviewEnabled !== Boolean(page.reviewEnabled))
+      if (remote.revision > revision || remote.epoch !== epoch || accessChanged()) {
+        if (accessChanged()) checkPermission = true
         if (running) await running
-        if (closed || (remote.epoch === epoch && remote.revision <= revision && remote.writable === canWrite())) return
-        if (await applyDelta(remote)) return
+        if (closed || (remote.epoch === epoch && remote.revision <= revision && !accessChanged())) return
+        if (!accessChanged() && await applyDelta(remote)) return
         sync()
       }
     })

@@ -13,13 +13,14 @@ import (
 )
 
 type revisionNotice struct {
-	Revision  int64    `json:"revision"`
-	Epoch     int64    `json:"epoch"`
-	Writable  bool     `json:"writable"`
-	Delta     string   `json:"delta,omitempty"`
-	StateHash string   `json:"stateHash,omitempty"`
-	Title     string   `json:"title,omitempty"`
-	Cursors   []cursor `json:"cursors"`
+	Revision      int64    `json:"revision"`
+	Epoch         int64    `json:"epoch"`
+	Writable      bool     `json:"writable"`
+	ReviewEnabled *bool    `json:"reviewEnabled,omitempty"`
+	Delta         string   `json:"delta,omitempty"`
+	StateHash     string   `json:"stateHash,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Cursors       []cursor `json:"cursors"`
 }
 
 type collaborationHub struct {
@@ -114,6 +115,7 @@ func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) 
 	if !view {
 		return n, sql.ErrNoRows
 	}
+	n.ReviewEnabled = &formal
 	n.Writable = edit && !formal
 	return n, nil
 }

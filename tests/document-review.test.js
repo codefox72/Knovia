@@ -489,8 +489,18 @@ test('designated page readers coauthor, submit and hand over their shared draft 
   await action(banner(promoted.page), '开始审阅').click()
   const vote = action(draft(promoted.page), '批准并发布')
   await vote.waitFor()
+  const opinion = draft(promoted.page).getByLabel('审阅意见', { exact: true })
+  await opinion.fill('需要再核对值班时间')
+  await action(draft(promoted.page), '退回修改').click()
+  const returnDialog = dialog(promoted.page, '退回修改')
+  await returnDialog.getByLabel('退回原因').fill('请补交接时间')
+  // A normal poll preserves the open form and its input while the vote is still available.
+  await promoted.page.waitForResponse(response => response.url().endsWith(path + '/review'))
+  assert.equal(await returnDialog.getByLabel('退回原因').inputValue(), '请补交接时间')
   await succeeded(request.put(path + '/permissions', { data: { restricted: true, defaultRole: 'view', grants: [] } }))
-  await vote.waitFor({ state: 'hidden', timeout: 8000 })
+  await returnDialog.waitFor({ state: 'hidden', timeout: 8000 })
+  await vote.waitFor({ state: 'hidden' })
+  assert.equal(await opinion.inputValue(), '需要再核对值班时间')
   await draft(promoted.page).locator('.review-diff').waitFor()
   assert.equal(await action(draft(promoted.page), '退回修改').count(), 0)
   assert.equal(await draft(promoted.page).getByText('等待你处理', { exact: true }).count(), 0)
@@ -559,4 +569,124 @@ test('designated page readers coauthor, submit and hand over their shared draft 
   await dialog(next.page, '审阅记录').getByRole('button', { name: /轮值交接说明.*已发布/ }).waitFor()
   assert.equal((await succeeded(reader.page.request.get(path))).title, title)
   assert.equal(writes, 1)
+})
+
+test('an open formal page refreshes reader grants, removals and restored editor rights', { timeout: 65000 }, async t => {
+  const { request, member, succeeded } = await reviewWorkspace(t, 'view')
+  const reader = await member('小王', 'reader')
+  const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '开放页面' } }), 201)
+  const path = `/api/pages/${id}`
+  const members = draftMemberIds => succeeded(request.put(path + '/review', {
+    data: { enabled: true, reviewers: [1], draftMemberIds },
+  }))
+  await members([])
+  const initial = reader.page.waitForResponse(response => response.url().endsWith(path + '/review'))
+  await reader.page.goto(`/?page=${id}`)
+  await (await initial).finished()
+  const original = await reader.page.getByLabel('页面标题', { exact: true }).elementHandle()
+  const create = reader.page.getByRole('region', { name: '发布状态' }).getByRole('button', { name: '创建草稿' })
+  assert.equal(await create.count(), 0)
+  await members([reader.id])
+  await create.waitFor({ timeout: 9000 })
+  await members([])
+  await create.waitFor({ state: 'hidden', timeout: 9000 })
+  await succeeded(request.put(path + '/permissions', { data: {
+    restricted: true, defaultRole: 'view', grants: [{ user: reader.id, role: 'edit' }],
+  } }))
+  await create.waitFor({ timeout: 9000 })
+  assert.ok(await original.evaluate(element => element.isConnected && element.readOnly))
+})
+
+test('an open manager editor updates handover eligibility without interrupting an unsaved draft', { timeout: 80000 }, async t => {
+  const { admin, request, member, succeeded } = await reviewWorkspace(t, 'view')
+  const owner = await member('小李', 'owner')
+  const next = await member('小王', 'next')
+  const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '值班安排' } }), 201)
+  const path = `/api/pages/${id}/review`
+  const grantOwner = allowed => succeeded(request.put(path, {
+    data: { enabled: true, reviewers: [1], draftMemberIds: allowed ? [owner.id, next.id] : [next.id] },
+  }))
+  await grantOwner(true)
+  const created = await succeeded(owner.page.request.post(path + '/draft'), 201)
+  await admin.goto(`/?page=${id}`)
+  await admin.getByRole('button', { name: '打开草稿' }).click()
+  const draft = admin.getByRole('dialog', { name: '页面审阅', exact: true })
+  const transfer = draft.getByRole('button', { name: '转交草稿', exact: true })
+  const handover = admin.getByRole('dialog', { name: '转交草稿', exact: true })
+  const input = draft.getByLabel('草稿标题')
+  const original = await input.elementHandle()
+  const writing = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await admin.route(`**${path}/draft?*`, async route => {
+    if (route.request().method() === 'PUT') {
+      writing.resolve()
+      await release.promise
+    }
+    await route.continue()
+  })
+  try {
+    await input.fill('下周值班安排')
+    await writing.promise
+    await grantOwner(false)
+    await transfer.waitFor({ timeout: 8000 })
+    await transfer.click()
+    await chooseOption(handover.getByRole('combobox'), next.id)
+    await grantOwner(true)
+    await handover.waitFor({ state: 'hidden', timeout: 8000 })
+    await transfer.waitFor({ state: 'hidden', timeout: 8000 })
+    await grantOwner(false)
+    await transfer.waitFor({ timeout: 8000 })
+    assert.equal(await original.evaluate(element => element.isConnected && element.value), '下周值班安排')
+    const saved = admin.waitForResponse(response => response.url().includes(path + '/draft?') && response.request().method() === 'PUT')
+    // A save lands between opening the selector and receiving its current transfer descriptor.
+    await admin.route(`**${path}`, async route => {
+      if (await handover.count()) {
+        release.resolve()
+        await saved
+      }
+      await route.continue()
+    })
+    await transfer.click()
+    await chooseOption(handover.getByRole('combobox'), next.id)
+    const displayed = await succeeded(saved)
+    const actions = () => admin.waitForResponse(response => response.url().endsWith(path + '/actions'))
+    await succeeded(next.page.request.put(path + '/draft', { data: { ...displayed, title: '最新值班安排' } }))
+    const conflict = actions()
+    await handover.getByRole('button', { name: '转交草稿', exact: true }).click()
+    const rejected = await conflict
+    assert.equal(rejected.status(), 409)
+    assert.equal(rejected.request().postDataJSON().revision, displayed.revision)
+    assert.equal((await succeeded(request.get(path))).draft.author.id, owner.id)
+    await handover.getByRole('alert').waitFor()
+    await handover.getByRole('button', { name: '刷新名单' }).click()
+    await chooseOption(handover.getByRole('combobox'), next.id)
+    const result = actions()
+    await handover.getByRole('button', { name: '转交草稿', exact: true }).click()
+    const latest = await succeeded(result)
+    assert.equal(latest.draft.id, created.draft.id)
+    assert.equal(latest.draft.author.id, next.id)
+    assert.equal((await succeeded(next.page.request.get(path + '/draft'))).title, '最新值班安排')
+  } finally {
+    release.resolve()
+  }
+})
+
+test('an open read-only page observes first enablement with a grant and subsequent disablement', { timeout: 45000 }, async t => {
+  const { request, member, succeeded } = await reviewWorkspace(t, 'view')
+  const reader = await member('小李', 'reader')
+  const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '现行说明' } }), 201)
+  const path = `/api/pages/${id}`
+  const ready = reader.page.waitForEvent('websocket', { predicate: socket => socket.url().endsWith(path + '/collaboration') })
+    .then(socket => socket.waitForEvent('framereceived'))
+  await reader.page.goto(`/?page=${id}`)
+  await ready
+  const banner = reader.page.getByRole('region', { name: '发布状态' })
+  const title = reader.page.getByLabel('页面标题', { exact: true })
+  assert.equal(await title.isEditable(), false)
+  assert.equal(await banner.count(), 0)
+  await succeeded(request.put(path + '/review', { data: { enabled: true, reviewers: [1], draftMemberIds: [reader.id] } }))
+  await banner.getByRole('button', { name: '创建草稿' }).waitFor({ timeout: 8500 })
+  await succeeded(request.put(path + '/review', { data: { enabled: false } }))
+  await banner.waitFor({ state: 'hidden', timeout: 8500 })
+  assert.equal(await title.isEditable(), false)
 })

@@ -151,14 +151,25 @@ func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, p
 	if room.draft {
 		table, key = "review_draft_cursors", "draft_id"
 	}
-	moved := position != nil && position.Epoch == n.Epoch && (!room.draft || n.Writable)
-	if moved {
-		_, err = tx.Exec("INSERT INTO "+table+"("+key+`,user_id,anchor,epoch,expires) VALUES (?,?,?,?,unixepoch()+12)
-			ON CONFLICT DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
-			room.id, u.ID, position.Anchor, n.Epoch)
-		if err != nil {
+	announce := false
+	if position != nil && position.Epoch == n.Epoch && (!room.draft || n.Writable) {
+		var changed, renew bool
+		err = tx.QueryRow("SELECT anchor<>? OR epoch<>? OR expires<=unixepoch(), expires<=unixepoch()+6 FROM "+table+" WHERE "+key+"=? AND user_id=?",
+			position.Anchor, n.Epoch, room.id, u.ID).Scan(&changed, &renew)
+		if errors.Is(err, sql.ErrNoRows) {
+			changed = true
+		} else if err != nil {
 			return n, err
 		}
+		if changed || renew {
+			_, err = tx.Exec("INSERT INTO "+table+"("+key+`,user_id,anchor,epoch,expires) VALUES (?,?,?,?,unixepoch()+12)
+				ON CONFLICT DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
+				room.id, u.ID, position.Anchor, n.Epoch)
+			if err != nil {
+				return n, err
+			}
+		}
+		announce = changed
 	}
 	rows, err := tx.Query("SELECT u.id,u.name,c.anchor FROM users u JOIN "+table+" c ON c.user_id=u.id WHERE c."+key+
 		"=? AND c.expires>unixepoch() AND u.id<>? AND c.epoch=? ORDER BY u.name,u.id", room.id, u.ID, n.Epoch)
@@ -177,7 +188,7 @@ func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, p
 	if err = rows.Err(); err != nil {
 		return n, err
 	}
-	if err = tx.Commit(); err == nil && moved {
+	if err = tx.Commit(); err == nil && announce {
 		room.hub.publish(room.id, revisionNotice{})
 	}
 	return n, err

@@ -300,3 +300,43 @@ func TestReadPoolAllowsConcurrentSave(t *testing.T) {
 		t.Fatalf("checkpoint: %d %d %d %v", busy, logFrames, checkpointed, err)
 	}
 }
+
+func TestPresenceRenewal(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "Cursor")
+	position := cursorInput{Anchor: "anchor", Epoch: p.Epoch}
+	move := func() { t.Helper(); f.request(f.admin, "POST", p.api()+"/presence", 200, position, nil) }
+	move()
+	// A trigger counts actual writes independently of SQLite's wall clock.
+	if _, err := f.app.db.Exec("CREATE TABLE cursor_updates(n); CREATE TRIGGER trace_updates AFTER UPDATE ON cursors BEGIN INSERT INTO cursor_updates VALUES(1); END"); err != nil {
+		t.Fatal(err)
+	}
+	updates := func() int {
+		var n int
+		if err := f.app.db.QueryRow("SELECT count(*) FROM cursor_updates").Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	move()
+	if updates() != 0 {
+		t.Fatal("stationary heartbeat wrote to the database")
+	}
+	position.Anchor = "next"
+	move()
+	if updates() != 1 {
+		t.Fatal("movement was lost")
+	}
+	if _, err := f.app.db.Exec("UPDATE cursors SET expires=unixepoch()+3"); err != nil {
+		t.Fatal(err)
+	}
+	move()
+	if updates() != 3 {
+		t.Fatal("presence not renewed")
+	}
+	position.Epoch++
+	move()
+	if updates() != 3 {
+		t.Fatal("unexpected write from stale epoch")
+	}
+}

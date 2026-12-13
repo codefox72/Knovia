@@ -408,6 +408,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       title.readOnly = true
       status('访问权限已变更')
       onAccessLost?.()
+    } else if (error.status === 503 && error.value?.code === 'database_busy') {
+      status(dirty ? '数据库暂忙，修改待保存' : '数据库暂忙，正在等待同步')
     } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
   }
 

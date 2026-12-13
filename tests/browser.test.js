@@ -220,7 +220,16 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await b.keyboard.insertText('乙的离线修改')
   await editorA.click()
   await a.keyboard.press('Home')
+  const busy = route => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 503, json: { code: 'database_busy', error: '数据库暂忙' } })
+    : route.continue()
+  await a.route(`**${path}`, busy)
   await a.keyboard.insertText('甲的在线修改')
+  await a.getByText('数据库暂忙，修改待保存', { exact: true }).waitFor()
+  assert.equal(await editorA.getAttribute('contenteditable'), 'true')
+  assert.ok(await a.evaluate(() => Object.keys(localStorage).some(key =>
+    key.startsWith('knovia-draft') && JSON.parse(localStorage[key]).text.includes('甲的在线修改'))))
+  await a.unroute(`**${path}`, busy)
   await until(async () => (await (await one.request.get(path)).json()).body?.includes('甲的在线修改'), 'online edit did not persist')
   await stop()
   await start()

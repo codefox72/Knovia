@@ -43,12 +43,13 @@ func upgradeExternalShares(db *sql.DB) error {
 			return err
 		}
 	}
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='share_page_consents')").Scan(&installed); err != nil || installed {
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='share_page_consents')").Scan(&installed); err != nil {
 		return err
 	}
 	// Only a recorded formal-page author may retain an old root token.
 	// Earlier subtree opt-ins excluded restricted pages and had no author consent.
-	_, err = tx.Exec(`DELETE FROM external_shares WHERE NOT EXISTS(
+	if !installed {
+		_, err = tx.Exec(`DELETE FROM external_shares WHERE NOT EXISTS(
 		SELECT 1 FROM page_creation c WHERE c.page_id=external_shares.page_id AND c.creator_id=external_shares.user_id);
 		UPDATE external_shares SET descendants=0 WHERE descendants;
 		CREATE TABLE share_page_consents (
@@ -67,7 +68,11 @@ func upgradeExternalShares(db *sql.DB) error {
 			created INTEGER NOT NULL DEFAULT(unixepoch()),
 			UNIQUE(share_id,user_id)
 		);`)
-	if err != nil {
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS share_invite_alerts_recipient ON share_invite_alerts(user_id,seen,created DESC,id DESC)"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -169,11 +174,40 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, indexable *bool, crea
 	return err
 }
 
-func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
-	var options struct {
-		ID                     *int64
-		Descendants, Indexable *bool
+type shareSettings struct {
+	Descendants, Indexable bool
+}
+
+type shareChange struct {
+	ID                     *int64
+	Descendants, Indexable *bool
+	Expected               *shareSettings
+	ExpectedAbsent         bool
+}
+
+func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
+	if change.ID == nil && change.Expected == nil && !change.ExpectedAbsent {
+		return nil
 	}
+	var id int64
+	var saved shareSettings
+	err := tx.QueryRow("SELECT id,descendants,indexable FROM external_shares WHERE page_id=? AND user_id=?", page, user).
+		Scan(&id, &saved.Descendants, &saved.Indexable)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if change.ExpectedAbsent && change.ID == nil && change.Expected == nil {
+			return nil
+		}
+	case err != nil:
+		return err
+	case !change.ExpectedAbsent && change.ID != nil && *change.ID == id && (change.Expected == nil || *change.Expected == saved):
+		return nil
+	}
+	return problem{409, "分享设置已变化，请刷新后重新确认"}
+}
+
+func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
+	var options shareChange
 	if r.Method == http.MethodPut {
 		if err := read(w, r, &options); err != nil {
 			return err
@@ -200,14 +234,8 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if !allowed {
 			return problem{403, "只有正式页面的作者可以设置公开分享"}
 		}
-		if options.ID != nil {
-			var current bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM external_shares WHERE id=? AND page_id=? AND user_id=?)", *options.ID, id, u.ID).Scan(&current); err != nil {
-				return err
-			}
-			if !current {
-				return problem{409, "分享链接已变化，请重新打开分享设置"}
-			}
+		if err := options.checkCurrent(tx, id, u.ID); err != nil {
+			return err
 		}
 		if err := saveOwnShare(tx, page, u, options.Descendants, options.Indexable, options.ID == nil); err != nil {
 			return err

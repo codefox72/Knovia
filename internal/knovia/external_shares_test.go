@@ -366,11 +366,18 @@ func TestAttributedShareMigrationKeepsOnlyAuthorRootsAndRequiresNewDescendantOpt
 	f.request(guest, "GET", "/api/public/"+author.Token, 200, nil, nil)
 	f.request(guest, "GET", publicChapterPath(author.Token, child.ID), 404, nil, nil)
 	testShare(f, f.admin, root, true, true)
+	if _, err := f.app.db.Exec("DROP INDEX share_invite_alerts_recipient"); err != nil {
+		t.Fatal(err)
+	}
 	if err := f.app.Close(); err != nil {
 		t.Fatal(err)
 	}
 	f.start()
 	f.request(guest, "GET", publicChapterPath(author.Token, child.ID), 200, nil, nil)
+	var indexed bool
+	if err := f.app.db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='index' AND name='share_invite_alerts_recipient')").Scan(&indexed); err != nil || !indexed {
+		t.Fatalf("missing recipient index on previously upgraded database: %v", err)
+	}
 }
 
 func TestReadOnlyAuthorSharesRestrictedRootWithoutDisclosingAncestor(t *testing.T) {
@@ -499,6 +506,51 @@ func TestConcurrentShareCreationReturnsTheSameActiveRecord(t *testing.T) {
 	if err := f.app.db.QueryRow("SELECT count(*) FROM external_shares").Scan(&records); err != nil || records != 1 {
 		t.Fatalf("unexpected share count %d (%v)", records, err)
 	}
+}
+
+func TestStaleShareSettingsCannotWidenIndexingOrClearConsents(t *testing.T) {
+	f := setupFixture(t)
+	writer := f.addAccountTestMember()
+	f.allowDefaultPages(writer, "edit")
+	root := f.page(1, 0, "手册")
+	chapter := shareTestPage(f, f.member, 1, root.ID, "已授权章节")
+	path := root.api() + "/share"
+	var result struct{ Share shareRecord }
+	f.request(f.admin, "PUT", path, 200, map[string]any{"expectedAbsent": true, "indexable": true}, &result)
+	initial := result.Share
+	f.request(f.admin, "PUT", path, 200, map[string]any{
+		"id": initial.ID, "expected": map[string]bool{"descendants": false, "indexable": true},
+		"descendants": true, "indexable": false,
+	}, nil)
+	if _, err := f.app.db.Exec("INSERT INTO share_page_consents VALUES(?,?,?,'approved')", initial.ID, chapter.ID, writer); err != nil {
+		t.Fatal(err)
+	}
+	var alert int64
+	if err := f.app.db.QueryRow("INSERT INTO share_invite_alerts(share_id,user_id) VALUES(?,?) RETURNING id", initial.ID, writer).Scan(&alert); err != nil {
+		t.Fatal(err)
+	}
+	for _, stale := range []map[string]any{
+		{"expectedAbsent": true},
+		{"id": initial.ID, "expected": map[string]bool{"descendants": true, "indexable": true}},
+		{"id": initial.ID, "expected": map[string]bool{"descendants": false, "indexable": false}},
+	} {
+		stale["descendants"], stale["indexable"] = false, true
+		f.request(f.admin, "PUT", path, 409, stale, nil)
+	}
+	f.request(f.admin, "GET", path, 200, nil, &result)
+	if result.Share.ID != initial.ID || result.Share.Token != initial.Token || !result.Share.Descendants || result.Share.Indexable {
+		t.Fatalf("stale request changed the link: %+v", result.Share)
+	}
+	var same bool
+	if err := f.app.db.QueryRow("SELECT EXISTS(SELECT 1 FROM share_invite_alerts WHERE id=? AND share_id=? AND user_id=?)", alert, initial.ID, writer).Scan(&same); err != nil || !same {
+		t.Fatalf("original invitation was lost: %v", err)
+	}
+	guest := browser(t)
+	f.request(guest, "GET", publicChapterPath(initial.Token, chapter.ID), 200, nil, nil)
+	f.request(f.admin, "PUT", path, 200, map[string]any{
+		"id": initial.ID, "expected": map[string]bool{"descendants": true, "indexable": false}, "indexable": true,
+	}, nil)
+	f.request(guest, "GET", publicChapterPath(initial.Token, chapter.ID), 404, nil, nil)
 }
 
 func TestPublicDocumentNormalizesApplicationHostsAndProxyPrefix(t *testing.T) {

@@ -35,7 +35,7 @@ type permissionImpact struct {
 }
 
 type permissionScope struct {
-	Page, Space, Destination int64
+	Page, Space, Destination, DestinationParent int64
 }
 
 type permissionPreviewPage struct {
@@ -226,7 +226,11 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	if err != nil {
 		return permissionImpact{}, err
 	}
-	sharesBefore, err := previewShareScopes(tx, scope)
+	region, err := selectSharePreviewRegion(tx, scope, before)
+	if err != nil {
+		return permissionImpact{}, err
+	}
+	sharesBefore, err := previewShareScopes(tx, scope, region)
 	if err != nil {
 		return permissionImpact{}, err
 	}
@@ -251,7 +255,7 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	}
 	var sharesAfter map[int64]previewShare
 	if err == nil {
-		sharesAfter, err = previewShareScopes(tx, scope)
+		sharesAfter, err = previewShareScopes(tx, scope, region)
 	}
 	if _, rollbackErr := tx.Exec("ROLLBACK TO permission_preview"); rollbackErr != nil {
 		return permissionImpact{}, rollbackErr
@@ -435,7 +439,7 @@ func applyMovedPageSharing(tx *sql.Tx, page Page, space int64) error {
 }
 
 func movePermissionImpact(tx *sql.Tx, actor User, page Page, space, parent int64) (permissionImpact, error) {
-	scope := permissionScope{Page: page.ID, Space: page.Space, Destination: space}
+	scope := permissionScope{Page: page.ID, Space: page.Space, Destination: space, DestinationParent: parent}
 	return permissionImpactPreview(tx, actor, "move", scope, [2]int64{space, parent}, func() error {
 		if err := applyMovedPageSharing(tx, page, space); err != nil {
 			return err

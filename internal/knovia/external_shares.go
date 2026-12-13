@@ -356,7 +356,7 @@ type shareScope struct {
 // Root authors automatically include their own descendants. Every other
 // author must explicitly approve this page for this link. Read access can
 // change after consent, so only descend past parents that are visible today.
-func (item shareRecord) chaptersInScope(q reader) ([]publicChapter, error) {
+func (item shareRecord) chaptersInScope(q reader, previewPages string) ([]publicChapter, error) {
 	root := publicChapter{ID: item.PageID, Title: item.Title}
 	chapters := []publicChapter{root}
 	if !item.Descendants {
@@ -367,11 +367,12 @@ func (item shareRecord) chaptersInScope(q reader) ([]publicChapter, error) {
 		UNION ALL SELECT p.id,b.depth+1 FROM branches b JOIN pages p ON p.parent_id=b.id AND p.space_id=?2 AND p.deleted=0
 		JOIN page_creation pc ON pc.page_id=p.id JOIN users u ON u.id=pc.creator_id
 		WHERE NOT EXISTS(SELECT 1 FROM suspended_users su WHERE su.user_id=u.id)
+		AND (?5='' OR p.id IN (SELECT value FROM json_each(nullif(?5,''))))
 		AND (u.id=?3 OR EXISTS(SELECT 1 FROM share_page_consents c WHERE c.share_id=?4
 			AND c.page_id=p.id AND c.author_id=u.id AND c.state='approved'))
 	) SELECT p.id,p.parent_id,p.title,u.id,u.admin,EXISTS(SELECT 1 FROM page_restrictions WHERE page_id=p.id)
 	FROM branches b JOIN pages p ON p.id=b.id JOIN page_creation pc ON pc.page_id=p.id
-	JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, item.PageID, item.space, item.CreatorID, item.ID)
+	JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, item.PageID, item.space, item.CreatorID, item.ID, previewPages)
 	if err != nil {
 		return nil, err
 	}
@@ -393,10 +394,16 @@ func (item shareRecord) chaptersInScope(q reader) ([]publicChapter, error) {
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	visible := map[int64]bool{item.PageID: true}
+	// Each admitted page inherits its nearest explicit rules, falling back to
+	// the root's effective rules. Siblings with the same author can reuse that
+	// author's read decision within this snapshot.
+	ruleSource := map[int64]int64{item.PageID: item.PageID}
+	type authorRule struct{ author, page int64 }
+	authorReads := map[authorRule]bool{}
 	owner := User{ID: item.CreatorID, Admin: item.creatorAdmin}
 	for _, c := range candidates {
-		if !visible[c.Parent] {
+		source, admitted := ruleSource[c.Parent]
+		if !admitted {
 			continue
 		}
 		// Without a local rule, the owner's effective role is inherited
@@ -405,13 +412,20 @@ func (item shareRecord) chaptersInScope(q reader) ([]publicChapter, error) {
 			if view, _ := pageRights(q, owner, c.ID, item.space); !view {
 				continue
 			}
+			source = c.ID
 		}
 		if c.author.ID != owner.ID {
-			if view, _ := pageRights(q, c.author, c.ID, item.space); !view {
+			key := authorRule{c.author.ID, source}
+			view, checked := authorReads[key]
+			if !checked {
+				view, _ = pageRights(q, c.author, source, item.space)
+				authorReads[key] = view
+			}
+			if !view {
 				continue
 			}
 		}
-		visible[c.ID] = true
+		ruleSource[c.ID] = source
 		chapters = append(chapters, c.publicChapter)
 	}
 	return chapters, nil
@@ -434,7 +448,7 @@ func readShareScope(q reader, token, chapter string) (shareScope, error) {
 			return scope, sql.ErrNoRows
 		}
 	}
-	scope.chapters, err = item.chaptersInScope(q)
+	scope.chapters, err = item.chaptersInScope(q, "")
 	if err != nil {
 		return scope, err
 	}
@@ -501,24 +515,59 @@ type previewShare struct {
 	Chapters map[int64]bool
 }
 
+type sharePreviewRegion struct {
+	pages   string
+	subtree map[int64]bool
+}
+
+// Compute both paths before simulating a move. The two snapshots then include
+// the same possible roots, even when the old and new branches are disjoint.
+func selectSharePreviewRegion(q reader, scope permissionScope, pages []permissionPreviewPage) (sharePreviewRegion, error) {
+	var region sharePreviewRegion
+	if scope.Page == 0 {
+		return region, nil
+	}
+	region.subtree = make(map[int64]bool, len(pages))
+	for _, p := range pages {
+		region.subtree[p.ID] = true
+	}
+	err := q.QueryRow(subtree+`, ancestors(id,parent) AS (
+		SELECT id,parent_id FROM pages WHERE id IN (?,?)
+		UNION SELECT p.id,p.parent_id FROM ancestors a JOIN pages p ON p.id=a.parent
+	) SELECT json_group_array(id) FROM (SELECT id FROM tree UNION SELECT id FROM ancestors)`,
+		scope.Page, scope.Page, scope.DestinationParent).Scan(&region.pages)
+	return region, err
+}
+
 // Snapshot the actual public chapter IDs so permission and tree changes
 // count each affected link once, including links whose roots stay readable.
-func previewShareScopes(q reader, scope permissionScope) (map[int64]previewShare, error) {
-	items, err := listShares(q, "WHERE x.space_id IN (?,?)", scope.Space, scope.Destination)
+func previewShareScopes(q reader, scope permissionScope, region sharePreviewRegion) (map[int64]previewShare, error) {
+	where := "WHERE x.space_id IN (?,?)"
+	args := []any{scope.Space, scope.Destination}
+	if region.pages != "" {
+		where += " AND x.page_id IN (SELECT value FROM json_each(?))"
+		args = append(args, region.pages)
+	}
+	items, err := listShares(q, where, args...)
 	if err != nil {
 		return nil, err
 	}
 	snapshot := make(map[int64]previewShare, len(items))
 	for _, item := range items {
+		if region.subtree != nil && !region.subtree[item.PageID] && !item.Descendants {
+			continue
+		}
 		state := previewShare{Active: item.active(q)}
 		if state.Active {
-			chapters, err := item.chaptersInScope(q)
+			chapters, err := item.chaptersInScope(q, region.pages)
 			if err != nil {
 				return nil, err
 			}
 			state.Chapters = make(map[int64]bool, len(chapters))
 			for _, chapter := range chapters {
-				state.Chapters[chapter.ID] = true
+				if region.subtree == nil || region.subtree[chapter.ID] {
+					state.Chapters[chapter.ID] = true
+				}
 			}
 		}
 		snapshot[item.ID] = state

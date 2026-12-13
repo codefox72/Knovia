@@ -230,6 +230,10 @@ func TestShareTreeAndImpactTrackLinksAcrossMovesAndRestrictions(t *testing.T) {
 	if preview.shareImpact != (shareImpact{RemovedLinks: 1, AddedLinks: 1}) {
 		t.Fatalf("incorrect move preview: %+v", preview)
 	}
+	// Both linked manuals can gain unrelated chapters while this move is
+	// awaiting confirmation. The moved branch's impact stays the same.
+	shareTestPage(f, f.member, 1, a.ID, "源目录的另一章")
+	shareTestPage(f, f.member, 1, b.ID, "目标目录的另一章")
 	f.request(f.admin, "PATCH", c.api(), 200, map[string]any{"parent": b.ID, "preview": preview.Preview}, nil)
 	f.request(guest, "GET", publicChapterPath(from.Token, c.ID), 404, nil, nil)
 	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
@@ -607,6 +611,58 @@ func TestPublicDocumentNormalizesApplicationHostsAndProxyPrefix(t *testing.T) {
 type shareFileQueryLog struct {
 	reader
 	files []string
+}
+
+type shareAuthorReadLog struct {
+	reader
+	author int64
+	checks int
+}
+
+func (log *shareAuthorReadLog) QueryRow(query string, args ...any) *sql.Row {
+	if strings.Contains(query, "SELECT role FROM chosen") && len(args) > 1 && args[1] == log.author {
+		log.checks++
+	}
+	return log.reader.QueryRow(query, args...)
+}
+
+func TestShareChecksAuthorReadOncePerInheritedRule(t *testing.T) {
+	f := setupFixture(t)
+	writer := f.addAccountTestMember()
+	f.allowDefaultPages(writer, "edit")
+	root := f.page(1, 0, "分册")
+	section := f.page(1, root.ID, "受限区")
+	item := testShare(f, f.admin, root, true, false)
+	var allowed, denied []int64
+	for range 3 {
+		for _, parent := range []int64{root.ID, section.ID} {
+			chapter := shareTestPage(f, f.member, 1, parent, "授权章节")
+			if _, err := f.app.db.Exec("INSERT INTO share_page_consents VALUES(?,?,?,'approved')", item.ID, chapter.ID, writer); err != nil {
+				t.Fatal(err)
+			}
+			if parent == root.ID {
+				allowed = append(allowed, chapter.ID)
+			} else {
+				denied = append(denied, chapter.ID)
+			}
+		}
+	}
+	f.request(f.admin, "PUT", section.api()+"/permissions", 200, map[string]string{"defaultRole": "none"}, nil)
+	log := shareAuthorReadLog{reader: f.app.db, author: writer}
+	scope, err := readShareScope(&log, item.Token, "")
+	if err != nil || log.checks != 2 {
+		t.Fatalf("expected one read check per rule: %d, %v", log.checks, err)
+	}
+	for _, id := range allowed {
+		if scope.byID[id].ID != id {
+			t.Fatalf("readable approved chapter omitted: %d", id)
+		}
+	}
+	for _, id := range denied {
+		if _, ok := scope.byID[id]; ok {
+			t.Fatalf("unreadable approved chapter included: %d", id)
+		}
+	}
 }
 
 func (log *shareFileQueryLog) QueryRow(statement string, args ...any) *sql.Row {

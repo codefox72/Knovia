@@ -83,6 +83,28 @@ func TestPermissionMigrationPreviewAndConfirmation(t *testing.T) {
 	}
 }
 
+func TestPagePermissionPreviewIgnoresUnrelatedSharesAndChapters(t *testing.T) {
+	f := setupFixture(t)
+	f.allowDefaultPages(f.addAccountTestMember(), "edit")
+	book := shareTestPage(f, f.member, 1, 0, "已分享的手册")
+	chapter := shareTestPage(f, f.member, 1, book.ID, "修改权限的章节")
+	unrelated := f.page(1, 0, "独立手册")
+	item := testShare(f, f.member, book, true, false)
+	var impact permissionImpact
+	request := map[string]any{"defaultRole": "none"}
+	f.request(f.admin, "POST", chapter.api()+"/permissions/preview", 200, request, &impact)
+	if impact.shareImpact != (shareImpact{RemovedLinks: 1}) {
+		t.Fatalf("incorrect chapter permission preview: %+v", impact)
+	}
+	testShare(f, f.admin, unrelated, true, false)
+	sibling := shareTestPage(f, f.member, 1, book.ID, "未修改权限的章节")
+	request["preview"] = impact.Preview
+	f.request(f.admin, "PUT", chapter.api()+"/permissions", 200, request, nil)
+	guest := browser(t)
+	f.request(guest, "GET", publicChapterPath(item.Token, chapter.ID), 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(item.Token, sibling.ID), 200, nil, nil)
+}
+
 func TestPermissionImpactExplainsSurvivingDescendantAndPermissionSource(t *testing.T) {
 	f := setupFixture(t)
 	member := f.addAccountTestMember()

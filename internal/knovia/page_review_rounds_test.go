@@ -46,7 +46,7 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	first := state.Draft.Round.ID
 	policy(chris.id, alice.id, bob.id)
 	action(alice.client, "publish", "第一轮同意", first, 200)
-	if state.Draft == nil || state.Draft.CanReview || len(state.Draft.Round.Reviewers) != 2 || state.Draft.Round.Mode != "all" || state.Draft.Round.State != "pending" {
+	if !state.Enabled || state.Duration != "once" || state.Draft == nil || state.Draft.CanReview || len(state.Draft.Round.Reviewers) != 2 || state.Draft.Round.Mode != "all" || state.Draft.Round.State != "pending" {
 		t.Fatalf("partial approval changed frozen routing or ended the draft: %+v", state)
 	}
 	action(alice.client, "publish", "重复", first, 409)
@@ -97,7 +97,7 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	action(alice.client, "publish", "同意", second, 409)
 	setPermissionRows(f, page, "inherit")
 	action(alice.client, "publish", "同意", second, 200)
-	if state.Draft != nil || state.LastPublished == nil || state.LastPublished.Round.State != "published" {
+	if state.Enabled || state.CanCreate || state.Draft != nil || state.LastPublished == nil || state.LastPublished.Round.State != "published" {
 		t.Fatalf("all approvals did not release: %+v", state)
 	}
 	var published Page
@@ -134,6 +134,54 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	f.request(alice.client, "GET", "/api/notifications", 200, nil, &alerts)
 	if len(alerts) != 0 {
 		t.Fatalf("removed editor sees private review alerts: %+v", alerts)
+	}
+}
+
+func TestSingleDraftReviewClosesOnDiscardAndClearsGrants(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	author := addPermissionAccount(f, "one-draft-author", space.ID)
+	page := f.page(space.ID, 0, "临时修订")
+	review := page.api() + "/review"
+	f.request(f.admin, "PUT", review, 400, map[string]any{"enabled": true, "reviewer": 1, "duration": "unknown"}, nil)
+	policy := map[string]any{"enabled": true, "expectedEnabled": false, "reviewer": 1, "duration": "once", "draftMemberIds": []int64{author.id}}
+	f.request(f.admin, "PUT", review, 200, policy, nil)
+	var state pageReviewStatus
+	f.request(author.client, "POST", review+"/draft", 201, nil, &state)
+	id := state.Draft.ID
+	action := func(name, note string, code int) pageReviewStatus {
+		t.Helper()
+		var next pageReviewStatus
+		f.request(author.client, "POST", review+"/actions", code, pageReviewAction{
+			Action: name, Note: note, DraftID: id, Revision: state.Draft.Revision,
+		}, &next)
+		return next
+	}
+	state = action("submit", "", 200)
+	state = action("withdraw", "", 200)
+	if !state.Enabled || !state.Draft.CanEdit {
+		t.Fatal("withdrawing the submission closed the page's review")
+	}
+	action("discard", "", 400)
+	state = action("discard", "修订已取消", 200)
+	if state.Enabled || state.HasDraft || state.CanCreate {
+		t.Fatalf("discard left temporary access: %+v", state)
+	}
+	f.request(f.admin, "PUT", review, 409, map[string]any{"enabled": true, "expectedEnabled": true, "reviewer": 1}, nil)
+	var settings struct {
+		Enabled      bool
+		Duration     string
+		DraftMembers []reviewPerson
+	}
+	f.request(f.admin, "GET", review+"/settings", 200, nil, &settings)
+	if settings.Enabled || settings.Duration != "once" || len(settings.DraftMembers) != 0 {
+		t.Fatalf("unexpected settings after discard: %+v", settings)
+	}
+	f.request(f.admin, "GET", fmt.Sprintf("%s/records/%d", review, id), 200, nil, nil)
+	var official Page
+	f.request(author.client, "GET", page.api(), 200, nil, &official)
+	if official.Title != page.Title || official.Revision != page.Revision || official.Writable || official.ReviewEnabled {
+		t.Fatalf("discard affected the official version or its permissions: %+v", official)
 	}
 }
 
@@ -239,6 +287,7 @@ func TestPageReviewUpgradeRestoresExistingPendingRequest(t *testing.T) {
 		DROP TABLE page_review_round_votes;
 		DROP TABLE page_review_rounds;
 		ALTER TABLE page_review_settings DROP COLUMN mode;
+		ALTER TABLE page_review_settings DROP COLUMN duration;
 		ALTER TABLE page_review_reviewers RENAME TO test_assignments;
 		CREATE TABLE page_review_reviewers (
 			page_id INTEGER PRIMARY KEY REFERENCES page_review_settings(page_id) ON DELETE CASCADE,
@@ -255,7 +304,7 @@ func TestPageReviewUpgradeRestoresExistingPendingRequest(t *testing.T) {
 	f.start()
 	var restored pageReviewStatus
 	f.request(reviewer.client, "GET", review, 200, nil, &restored)
-	if restored.Mode != "any" || len(restored.Reviewers) != 1 || restored.Draft == nil || !restored.Draft.CanReview || restored.Draft.Revision != state.Draft.Revision {
+	if restored.Duration != "continuous" || restored.Mode != "any" || len(restored.Reviewers) != 1 || restored.Draft == nil || !restored.Draft.CanReview || restored.Draft.Revision != state.Draft.Revision {
 		t.Fatalf("lost legacy route: %+v", restored)
 	}
 	var alerts []notification

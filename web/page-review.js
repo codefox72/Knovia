@@ -12,6 +12,10 @@ const formatDate = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeSt
 const eventNames = { comment: '审阅意见', submit: '提交审阅', withdraw: '撤回送审', return: '退回修改', approve: '同意本版', publish: '批准并发布', transfer: '转交草稿', discard: '放弃本稿' }
 const modeNames = { any: '任一人处理', all: '全员通过' }
 const rules = { any: '任一位审阅人同意即发布，退回即结束本轮。', all: '所有审阅人同意后发布，任一人退回即结束本轮。' }
+const durations = {
+  once: ['仅本次审阅', '这份草稿发布或被放弃后，审阅自动关闭。有编辑权限的成员下次可以直接修改正式页。'],
+  continuous: ['持续审阅', '每次修改都要先创建草稿、再提交审阅，直到手动关闭审阅。'],
+}
 
 function memberPicker({ legend, candidates, people, addLabel, empty, hint, self, onChange }) {
   const selected = new Map(people.map(person => [person.id, person]))
@@ -48,7 +52,13 @@ export function editReviewPolicy(page, afterChange) {
   const label = page.reviewEnabled ? '审阅设置' : '启用审阅发布'
   const path = reviewPath(page)
   return loadedReviewDialog(label, async modal => {
-    const { candidates, reviewers, selfId, mode, draftMembers, draftMemberCandidates } = await api(path + '/settings')
+    const { enabled, candidates, reviewers, selfId, mode, duration, draftMembers, draftMemberCandidates } = await api(path + '/settings')
+    if (enabled !== Boolean(page.reviewEnabled)) throw new Error('审阅状态已变化，请关闭窗口并重新打开设置。')
+    const durationField = e('fieldset', { class: 'review-rule' }, e('legend', {}, '审阅何时结束'),
+      enabled ? e('p', {}, e('strong', {}, durations[duration][0]), e('small', {}, durations[duration][1])) :
+        Object.entries(durations).map(([value, [name, help]]) => e('label', {},
+          input('duration', { type: 'radio', value, checked: value === duration }),
+          e('span', {}, e('strong', {}, name), e('small', {}, help)))))
     const rule = e('fieldset', { class: 'review-rule' }, e('legend', {}, '发布规则'),
       Object.entries(modeNames).map(([key, name]) => e('label', {},
         input('mode', { type: 'radio', value: key, checked: key === (mode || 'any') }),
@@ -60,13 +70,14 @@ export function editReviewPolicy(page, afterChange) {
     })
     const readerList = memberPicker({
       legend: '可参与草稿的只读成员', candidates: draftMemberCandidates, people: draftMembers, addLabel: '添加草稿成员',
-      empty: '当前没有对本页只读的成员。', hint: '名单保存后立即生效。所选成员可以共同编辑草稿，正式页仍为只读。',
+      empty: '当前没有对本页只读的成员。', hint: '名单保存后立即生效，关闭审阅时清空。所选成员可以共同编辑草稿，正式页仍为只读。',
     })
     const settings = reviewForm(async values => {
       if (!reviewerList.selected.size) throw new Error('请选择成员作为页面审阅人')
       const policy = {
-        enabled: true, mode: reviewerList.selected.size > 1 ? values.mode : 'any', reviewers: [...reviewerList.selected.keys()],
+        enabled: true, expectedEnabled: enabled, mode: reviewerList.selected.size > 1 ? values.mode : 'any', reviewers: [...reviewerList.selected.keys()],
       }
+      if (!enabled) policy.duration = values.duration
       if (readerList.selected.size !== draftMembers.length || draftMembers.some(person => !readerList.selected.has(person.id))) {
         policy.draftMemberIds = [...readerList.selected.keys()]
       }
@@ -74,7 +85,8 @@ export function editReviewPolicy(page, afterChange) {
       modal.close()
       await afterChange?.()
     }, [
-      e('p', {}, page.reviewEnabled ? '审阅人和发布规则从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
+      durationField,
+      e('p', {}, enabled ? '审阅人和发布规则从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
       reviewerList.field, rule, readerList.field,
     ], page.reviewEnabled ? '保存设置' : label)
     if (page.reviewEnabled) settings.append(button('关闭审阅发布', () => loadedReviewDialog('关闭审阅发布', async confirm => {
@@ -178,7 +190,7 @@ function feedbackForm(version, action) {
   return modal
 }
 
-function discardForm(draft, action) {
+function discardForm(draft, duration, action) {
   const submitted = draft.hasSubmissions || draft.round || draft.comments.some(event => event.kind === 'submit')
   const confirmation = dialog('放弃本稿', reviewForm(async ({ reason = '' }) => {
     if (submitted && !reason.trim()) throw new Error('请填写放弃原因')
@@ -188,7 +200,9 @@ function discardForm(draft, action) {
     e('p', {}, submitted
       ? '放弃后将关闭这份草稿。审阅记录会保留已送审的版本、审阅意见和放弃原因。'
       : '放弃后，这份未送审草稿的内容将被删除。'),
-    e('p', {}, '正式版仍可阅读，成员之后可以创建新草稿。'),
+    e('p', {}, duration === 'once'
+      ? '放弃后，本页审阅将自动关闭。有编辑权限的成员可以直接修改正式页。'
+      : '本页会继续要求审阅，成员可以创建下一份草稿。'),
     submitted ? field('放弃原因', e('textarea', { name: 'reason', rows: 3, required: true, maxlength: 2000 })) : null,
     button('保留草稿', () => confirmation.close()),
   ], '确认放弃本稿'))
@@ -395,7 +409,8 @@ export async function showPageReview(page, user, {
       applyState(latest)
       if (action === 'discard' || action === 'publish' && !latest.hasDraft) {
         modal.close()
-        notice(action === 'discard' ? '已放弃本稿' : '正式版已发布')
+        const result = action === 'discard' ? '已放弃本稿' : '正式版已发布'
+        notice(latest.enabled ? result : result + '，本页审阅已自动关闭')
         await afterChange?.()
         return
       }
@@ -496,7 +511,7 @@ export async function showPageReview(page, user, {
     controls.replaceChildren(...[
       transfer ? transferAction : null,
       draft.canWithdraw ? button('撤回送审', () => act('withdraw')) : null,
-      draft.canSubmit ? button('放弃本稿', () => discardForm(draft, details => act('discard', details))) : null,
+      draft.canSubmit ? button('放弃本稿', () => discardForm(draft, state.duration, details => act('discard', details))) : null,
       draft.canSubmit ? button('提交审阅', submitForReview, { class: 'primary' }) : null,
       draft.canReview ? button('退回修改', () => {
         returnDialog = feedbackForm(version, details => act('return', details))

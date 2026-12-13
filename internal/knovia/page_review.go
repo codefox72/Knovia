@@ -442,7 +442,7 @@ func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u
 		return err
 	}
 	write(w, 200, map[string]any{
-		"enabled": page.ReviewEnabled, "selfId": user.ID, "mode": policy.Mode,
+		"enabled": page.ReviewEnabled, "selfId": user.ID, "mode": policy.Mode, "duration": policy.Duration,
 		"reviewers": policy.Reviewers, "reviewer": policy.Reviewer, "candidates": candidates.editors,
 		"draftMembers": members, "draftMemberCandidates": candidates.readers,
 	})
@@ -451,11 +451,13 @@ func (s *Server) getPageReviewSettings(w http.ResponseWriter, r *http.Request, u
 
 func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		Enabled        *bool   `json:"enabled"`
-		Reviewer       int64   `json:"reviewer"`
-		Mode           string  `json:"mode"`
-		Reviewers      []int64 `json:"reviewers"`
-		DraftMemberIDs []int64 `json:"draftMemberIds"`
+		Enabled         *bool   `json:"enabled"`
+		ExpectedEnabled *bool   `json:"expectedEnabled"`
+		Duration        *string `json:"duration"`
+		Reviewer        int64   `json:"reviewer"`
+		Mode            string  `json:"mode"`
+		Reviewers       []int64 `json:"reviewers"`
+		DraftMemberIDs  []int64 `json:"draftMemberIds"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
@@ -479,8 +481,14 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 	if !canManagePageReview(tx, page, user) {
 		return problem{403, "你没有管理此页审阅策略的权限"}
 	}
+	if in.ExpectedEnabled != nil && *in.ExpectedEnabled != page.ReviewEnabled {
+		return problem{409, "审阅状态已变化，请重新打开设置"}
+	}
 	var notifyDraft int64
 	if *in.Enabled {
+		if in.Duration != nil && *in.Duration != "once" && *in.Duration != "continuous" {
+			return problem{400, "请选择仅本次审阅或持续审阅"}
+		}
 		if in.Mode == "" {
 			in.Mode = "any"
 		}
@@ -510,8 +518,9 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 				return err
 			}
 		}
-		if _, err = tx.Exec(`INSERT INTO page_review_settings(page_id,mode) VALUES(?,?)
-			ON CONFLICT(page_id) DO UPDATE SET mode=excluded.mode`, page.ID, in.Mode); err != nil {
+		if _, err = tx.Exec(`INSERT INTO page_review_settings(page_id,mode,duration) VALUES(?,?,coalesce(?, 'once'))
+			ON CONFLICT(page_id) DO UPDATE SET mode=excluded.mode, duration=coalesce(?,page_review_settings.duration)`,
+			page.ID, in.Mode, in.Duration, in.Duration); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("DELETE FROM page_review_reviewers WHERE page_id=?", page.ID); err != nil {

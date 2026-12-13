@@ -97,18 +97,23 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	if err != nil {
 		return err
 	}
+	finished := published || in.Action == "discard"
+	if finished {
+		// Closing here releases this page's draft-member grants in the same transaction.
+		if _, err = tx.Exec("DELETE FROM page_review_settings WHERE page_id=? AND duration='once'", page.ID); err != nil {
+			return err
+		}
+	}
 	if err = writePageReviewStatus(w, tx, page, user, 200); err != nil {
 		return err
 	}
 	s.draftCollab.publish(draft.ID, revisionNotice{})
-	if published {
+	if finished {
 		s.collab.publish(page.ID, revisionNotice{Revision: page.Revision, Epoch: page.Epoch})
-		if len(recipients) > 0 {
-			go s.mailPageMentions(page, user, recipients)
-		}
-	}
-	if published || in.Action == "discard" {
 		s.cleanupDeletedSpaceFiles()
+	}
+	if len(recipients) > 0 {
+		go s.mailPageMentions(page, user, recipients)
 	}
 	return nil
 }

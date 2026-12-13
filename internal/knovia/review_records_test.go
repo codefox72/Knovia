@@ -18,7 +18,7 @@ func TestDiscardReviewKeepsOnlySubmittedSnapshotsAndPrivateFiles(t *testing.T) {
 	other := addPermissionAccount(f, "discard-other", space.ID)
 	page := f.page(space.ID, 0, "正式证书")
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
 	var state pageReviewStatus
 	newDraft := func() {
 		state = pageReviewStatus{}
@@ -117,6 +117,7 @@ func TestReviewUpgradePreservesLegacyPendingSubmission(t *testing.T) {
 	for _, stmt := range []string{
 		"DROP TABLE page_review_alert_rounds", "DROP TABLE page_review_round_votes", "DROP TABLE page_review_rounds",
 		"DROP TABLE page_review_draft_members", "DROP TABLE page_review_reviewers", "ALTER TABLE page_review_settings DROP COLUMN mode",
+		"ALTER TABLE page_review_settings DROP COLUMN duration",
 		"CREATE TABLE page_review_reviewers(page_id INTEGER PRIMARY KEY REFERENCES page_review_settings(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id))",
 		"DROP INDEX page_review_active_draft", "ALTER TABLE page_review_drafts DROP COLUMN abandoned_at",
 		"ALTER TABLE page_review_drafts DROP COLUMN abandoned_by", "ALTER TABLE page_review_drafts DROP COLUMN abandon_reason",

@@ -74,7 +74,7 @@ func TestDraftMembersShareContentAndSeeOnlyTheirReviewRecords(t *testing.T) {
 	review := page.api() + "/review"
 	f.request(f.admin, "PUT", child.api()+"/review", 200, map[string]any{"enabled": true, "reviewer": 1}, nil)
 	f.request(f.admin, "POST", child.api()+"/review/draft", 201, nil, nil)
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": []int64{owner.id, writer.id, observer.id}}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": 1, "draftMemberIds": []int64{owner.id, writer.id, observer.id}}, nil)
 	var status pageReviewStatus
 	f.request(owner.client, "GET", review, 200, nil, &status)
 	if !status.CanCreate || status.CanManage {

@@ -153,7 +153,7 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	p := f.page(space.ID, 0, "公开手册")
 	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"public": true}, &p)
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
 	var status pageReviewStatus
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &status)
 	f.request(f.admin, "PUT", review, 409, map[string]bool{"enabled": false}, nil)
@@ -227,7 +227,7 @@ func TestSharedDraftPresenceIsScopedToPageAndDraft(t *testing.T) {
 	p := f.page(space.ID, 0, "共享草稿")
 	other := f.page(space.ID, 0, "另一个页面")
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": editor.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": editor.id}, nil)
 	var state pageReviewStatus
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &state)
 	id := state.Draft.ID

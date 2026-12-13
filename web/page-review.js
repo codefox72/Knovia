@@ -109,21 +109,19 @@ export function editReviewPolicy(page, afterChange) {
 export function publishedReviewBanner(page, user, options) {
   if (!page.reviewEnabled) return null
   const status = e('p', {}, e('strong', {}, `正式版 V${page.revision}`))
-  const actions = e('div', { class: 'actions' })
-  const record = button('审阅记录', () => showReviewRecords(page, options.renderContent))
-  const open = button('草稿', () => showPageReview(page, user, { ...options, create: true }), { 'aria-haspopup': 'dialog' })
+  const record = button('审阅记录', () => showReviewRecords(page, options.renderContent), { hidden: true })
+  const open = button('草稿', () => showPageReview(page, user, { ...options, create: true }), { 'aria-haspopup': 'dialog', hidden: true })
+  const settings = button('审阅设置', () => editReviewPolicy(page, options.afterChange), { 'aria-haspopup': 'dialog', hidden: true })
+  const actions = e('div', { class: 'actions' }, record, open, settings)
   const element = e('section', { class: 'review-banner', 'aria-label': '发布状态' }, status, actions)
   let version = 0
   let loading = false
   function update(state) {
     version++
-    if (!hasDraftAccess(state)) {
-      actions.replaceChildren()
-      return
-    }
+    settings.hidden = !(state.enabled && state.canManage)
+    record.hidden = open.hidden = !hasDraftAccess(state)
     const label = state.transfer ? '转交草稿' : state.draft?.canReview ? '开始审阅' : state.draft ? '打开草稿' : '创建草稿'
     if (open.textContent !== label) open.textContent = label
-    if (!actions.contains(open)) actions.replaceChildren(record, open)
   }
   async function refresh() {
     if (loading || document.hidden || document.querySelector('dialog:modal')) return

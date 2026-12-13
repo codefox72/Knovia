@@ -509,7 +509,10 @@ test('designated page readers coauthor, submit and hand over their shared draft 
   assert.equal(await banner(reader.page).getByRole('button').count(), 0)
   await author.page.goto(address)
   assert.equal(await author.page.getByLabel('页面标题', { exact: true }).isEditable(), false)
-  await action(banner(author.page), '创建草稿').click()
+  const createDraft = action(banner(author.page), '创建草稿')
+  await createDraft.waitFor()
+  assert.equal(await action(banner(author.page), '审阅设置').count(), 0)
+  await createDraft.click()
   await body(author.page).fill('本周值班表')
   const draftID = (await succeeded(request.get(path + '/review'))).draft.id
   await next.page.goto('/?space=1')
@@ -528,7 +531,8 @@ test('designated page readers coauthor, submit and hand over their shared draft 
   await succeeded(request.put(path + '/permissions', { data: {
     restricted: true, defaultRole: 'view', grants: [{ user: promoted.id, role: 'edit' }],
   } }))
-  const policy = await settings('审阅设置')
+  await action(banner(admin), '审阅设置').click()
+  const policy = dialog(admin, '审阅设置')
   await action(readerGroup(policy), '移除小周').waitFor()
   await chooseOption(reviewerGroup(policy).getByRole('combobox'), promoted.id)
   await save(policy, '保存设置')

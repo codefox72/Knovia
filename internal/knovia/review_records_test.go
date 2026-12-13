@@ -116,7 +116,7 @@ func TestReviewUpgradePreservesLegacyPendingSubmission(t *testing.T) {
 	staging := f.app.db
 	for _, stmt := range []string{
 		"DROP TABLE page_review_alert_rounds", "DROP TABLE page_review_round_votes", "DROP TABLE page_review_rounds",
-		"DROP TABLE page_review_reviewers", "ALTER TABLE page_review_settings DROP COLUMN mode",
+		"DROP TABLE page_review_draft_members", "DROP TABLE page_review_reviewers", "ALTER TABLE page_review_settings DROP COLUMN mode",
 		"CREATE TABLE page_review_reviewers(page_id INTEGER PRIMARY KEY REFERENCES page_review_settings(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id))",
 		"DROP INDEX page_review_active_draft", "ALTER TABLE page_review_drafts DROP COLUMN abandoned_at",
 		"ALTER TABLE page_review_drafts DROP COLUMN abandoned_by", "ALTER TABLE page_review_drafts DROP COLUMN abandon_reason",
@@ -144,6 +144,11 @@ func TestReviewUpgradePreservesLegacyPendingSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.start()
+	var settings struct{ DraftMembers []reviewPerson }
+	f.request(f.admin, "GET", p.api()+"/review/settings", 200, nil, &settings)
+	if settings.DraftMembers == nil || len(settings.DraftMembers) != 0 {
+		t.Fatalf("unexpected upgraded draft members: %+v", settings.DraftMembers)
+	}
 	var state pageReviewStatus
 	f.request(f.member, "GET", p.api()+"/review", 200, nil, &state)
 	if state.Draft == nil || !state.Draft.CanReview || state.Draft.Round == nil || state.Draft.Round.Mode != "any" || len(state.Draft.Round.Reviewers) != 1 {

@@ -261,7 +261,7 @@ func TestPermissionScenarioProjectedTreesAndRevokedAccess(t *testing.T) {
 	search(parent.Title, 0)
 	search(sibling.Title, 0)
 
-	conn := openPermissionCollaboration(f, wang, descendant)
+	conn := openPermissionCollaboration(f, wang, descendant.api()+"/collaboration")
 	var notice revisionNotice
 	if err := websocket.JSON.Receive(conn, &notice); err != nil || !notice.Writable {
 		t.Fatalf("expected an editable collaboration session: notice=%+v err=%v", notice, err)
@@ -288,11 +288,11 @@ func TestPermissionScenarioProjectedTreesAndRevokedAccess(t *testing.T) {
 	expectPagePermission(f, wang, descendant, "edit")
 }
 
-func openPermissionCollaboration(f *fixture, account permissionAccount, page Page) *websocket.Conn {
+func openPermissionCollaboration(f *fixture, account permissionAccount, path string) *websocket.Conn {
 	f.t.Helper()
 	server := httptest.NewServer(f.app)
 	f.t.Cleanup(server.Close)
-	config, err := websocket.NewConfig(strings.Replace(server.URL, "http", "ws", 1)+page.api()+"/collaboration", server.URL)
+	config, err := websocket.NewConfig(strings.Replace(server.URL, "http", "ws", 1)+path, server.URL)
 	if err != nil {
 		f.t.Fatal(err)
 	}

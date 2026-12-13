@@ -50,7 +50,7 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 		return s.transferPageReview(w, r, tx, u, in)
 	}
 	page, user, draft, err := s.accessPageReviewDraft(tx, r, u)
-	if errors.Is(err, sql.ErrNoRows) && page.Writable {
+	if errors.Is(err, sql.ErrNoRows) {
 		if canReadPageReviewAlert(tx, user, page.ID, in.DraftID, "reviewResult") {
 			return problem{409, "该审阅草稿已处理，请刷新页面"}
 		}
@@ -176,7 +176,7 @@ func decideReviewRound(tx *sql.Tx, page Page, user User, draft reviewDraft, role
 		}
 		return false, reopenPageReview(tx, user, draft, round.ID, in)
 	}
-	if !role.reviewer {
+	if !page.Writable || !role.reviewer {
 		return false, problem{403, "只有本轮指定的审阅人可以处理"}
 	}
 	if !role.pendingVote || role.author || role.contributor {
@@ -283,15 +283,15 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 	if draft.ID != in.DraftID || draft.Revision != in.Revision {
 		return problem{409, "审阅草稿已变化，请刷新后重试"}
 	}
-	if _, err = currentReviewEditor(tx, page.ID, draft.AuthorID); err == nil {
-		return problem{409, "原作者仍可编辑此页面"}
+	if _, err = currentDraftParticipant(tx, page.ID, draft.AuthorID); err == nil {
+		return problem{409, "原负责人仍可参与本页草稿"}
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	recipient, err := currentReviewEditor(tx, page.ID, in.User)
+	recipient, err := currentDraftParticipant(tx, page.ID, in.User)
 	if errors.Is(err, sql.ErrNoRows) {
-		return problem{400, "请选择当前可以编辑此页面的接手人"}
+		return problem{400, "请选择当前可以参与本页草稿的接手人"}
 	}
 	if err != nil {
 		return err
@@ -459,8 +459,8 @@ func clearPageReviewRequest(tx *sql.Tx, draftID int64) error {
 }
 
 func canReadPageReviewAlert(q reader, u User, pageID, draftID int64, kind string) bool {
-	user, err := currentReviewEditor(q, pageID, u.ID)
-	if err != nil {
+	user, page, err := currentReviewUser(q, pageID, u.ID)
+	if err != nil || requireReviewContent(q, page, user.ID) != nil {
 		return false
 	}
 	draft, err := scanReviewDraft(q.QueryRow("SELECT "+reviewDraftFields+" FROM page_review_drafts WHERE id=? AND page_id=?",
@@ -474,6 +474,9 @@ func canReadPageReviewAlert(q reader, u User, pageID, draftID int64, kind string
 	}
 	switch kind {
 	case "reviewRequest":
+		if !page.Writable {
+			return false
+		}
 		var assigned bool
 		return q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_review_rounds r JOIN page_review_round_votes v ON r.id=v.round_id
 			WHERE r.draft_id=? AND v.user_id=?)`, draft.ID, user.ID).Scan(&assigned) == nil && assigned

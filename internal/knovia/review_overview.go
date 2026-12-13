@@ -58,11 +58,14 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 	if err != nil {
 		return err
 	}
-	editable := func(pageColumn string) string {
+	accessLevel := func(pageColumn string) string {
 		if manages {
-			return "1"
+			return "2"
 		}
-		return "(" + choosePagePermissionFor(pageColumn) + "SELECT role='edit' FROM chosen)"
+		return "(" + choosePagePermissionFor(pageColumn) + `SELECT CASE
+			WHEN role='edit' THEN 2
+			WHEN role='view' AND EXISTS(SELECT 1 FROM page_review_draft_members WHERE page_id=` + pageColumn + ` AND user_id=?) THEN 1
+			ELSE 0 END FROM chosen)`
 	}
 	var permissionArgs []any
 	if !manages {
@@ -71,25 +74,31 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 			return err
 		}
 		spaceRole := map[int]string{0: "none", 1: "edit", 2: "view"}[code]
-		permissionArgs = []any{user.ID, user.ID, spaceRole, legacy, legacy}
+		permissionArgs = []any{user.ID, user.ID, spaceRole, legacy, legacy, user.ID}
 	}
-	args := append([]any{space}, permissionArgs...)
+	args := append(permissionArgs, space)
 	if filter != "" {
 		args = append(args, user.ID)
 	}
-	args = append(args, limit, user.ID, user.ID)
+	minAccess := 1
+	if scope == "awaiting" {
+		minAccess = 2
+	}
+	args = append(args, minAccess, limit, user.ID, user.ID)
 	// Restrict the count and preview before joining votes. A shared child is
 	// resolved independently of its parent's visibility, as in the page tree.
-	rows, err := tx.QueryContext(r.Context(), `WITH selected AS (
+	rows, err := tx.QueryContext(r.Context(), `WITH matching AS (
 		SELECT d.id,listed.id AS page_id,listed.title,coalesce(d.initiator_id,d.author_id) AS author_id,d.state,d.updated,
-			r.id AS round_id,r.state AS round_state,count(*) OVER () AS total
+			r.id AS round_id,r.state AS round_state,`+accessLevel("listed.id")+` AS access
 		FROM pages listed JOIN page_review_settings enabled ON enabled.page_id=listed.id
 		JOIN page_review_drafts d ON d.page_id=listed.id
 		LEFT JOIN page_review_rounds r ON r.id=(
 			SELECT id FROM page_review_rounds WHERE draft_id=d.id ORDER BY revision DESC LIMIT 1)
 		WHERE listed.space_id=? AND listed.deleted=0 AND d.abandoned_at IS NULL
-			AND d.state<>'published' AND `+editable("d.page_id")+filter+`
-		ORDER BY d.updated DESC,d.id DESC LIMIT ?
+			AND d.state<>'published'`+filter+`
+	), selected AS (
+		SELECT *,count(*) OVER () AS total FROM matching WHERE access>=?
+		ORDER BY updated DESC,id DESC LIMIT ?
 	)
 	SELECT s.id,s.page_id,s.title,s.author_id,u.name,s.updated,s.total,
 		CASE WHEN s.state='draft' AND coalesce((
@@ -98,7 +107,7 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 				ORDER BY id DESC LIMIT 1),s.round_state) IN ('return','returned')
 			THEN 'returned' ELSE s.state END,
 		count(*) FILTER (WHERE v.decision='approved'),count(*) FILTER (WHERE v.decision='pending'),
-		count(*) FILTER (WHERE v.user_id=? AND v.decision='pending'),
+		count(*) FILTER (WHERE s.access=2 AND v.user_id=? AND v.decision='pending'),
 		count(*) FILTER (WHERE v.user_id=? AND v.decision='approved')
 	FROM selected s JOIN users u ON u.id=s.author_id
 	LEFT JOIN page_review_round_votes v ON v.round_id=s.round_id AND s.state='pending'
@@ -125,7 +134,7 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 		// In a new space, members with root creation rights can start its first draft.
 		args = append(args, code == 1, space)
 		err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(
-			SELECT 1 FROM pages listed WHERE listed.space_id=? AND listed.deleted=0 AND `+editable("listed.id")+`)
+			SELECT 1 FROM pages listed WHERE listed.space_id=? AND listed.deleted=0 AND `+accessLevel("listed.id")+`>0)
 			OR (? AND NOT EXISTS(SELECT 1 FROM pages WHERE space_id=? AND deleted=0))`, args...).Scan(&result.CanEdit)
 		if err != nil {
 			return err

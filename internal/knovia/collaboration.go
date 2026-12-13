@@ -94,7 +94,7 @@ func (s *Server) room(r *http.Request) collaborationRoom {
 func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) {
 	var n revisionNotice
 	if room.draft {
-		if _, err := currentReviewEditor(q, room.page, u.ID); err != nil {
+		if _, err := currentDraftParticipant(q, room.page, u.ID); err != nil {
 			return n, err
 		}
 		err := q.QueryRow(`SELECT revision,epoch,state='draft' FROM page_review_drafts

@@ -7,12 +7,13 @@ import (
 )
 
 type shareCandidate struct {
-	ID       int64  `json:"id"`
-	Parent   int64  `json:"parent"`
-	Title    string `json:"title"`
-	Author   string `json:"author"`
-	State    string `json:"state"`
-	authorID int64
+	ID          int64  `json:"id"`
+	Parent      int64  `json:"parent"`
+	ParentTitle string `json:"parentTitle,omitempty"`
+	Title       string `json:"title"`
+	Author      string `json:"author"`
+	State       string `json:"state"`
+	authorID    int64
 }
 
 func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidate, error) {
@@ -30,26 +31,25 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 		return nil, err
 	}
 	defer rows.Close()
-	visible := map[int64]bool{item.PageID: true}
+	visible := map[int64]string{item.PageID: ""}
 	pages := []shareCandidate{}
 	for rows.Next() {
 		var p shareCandidate
 		if err := rows.Scan(&p.ID, &p.Parent, &p.Title, &p.authorID, &p.Author, &p.State); err != nil {
 			return nil, err
 		}
-		if !visible[p.Parent] {
+		parentTitle, ok := visible[p.Parent]
+		if !ok {
 			continue
 		}
 		if view, _ := pageRights(q, user, p.ID, item.space); !view {
 			continue
 		}
-		visible[p.ID] = true
-		switch p.authorID {
-		case 0:
-			p.State = "unavailable"
-		case user.ID:
-			p.State = "own"
+		visible[p.ID] = p.Title
+		if p.authorID == 0 || p.authorID == user.ID {
+			continue
 		}
+		p.ParentTitle = parentTitle
 		pages = append(pages, p)
 	}
 	return pages, rows.Err()
@@ -63,7 +63,7 @@ func requestShareConsents(tx *sql.Tx, shareID int64, candidates []shareCandidate
 	recipients := map[int64]bool{}
 	for _, id := range selected {
 		p, ok := byID[id]
-		if !ok || p.authorID == 0 || p.State == "own" {
+		if !ok {
 			return sql.ErrNoRows
 		}
 		if p.State != "available" {

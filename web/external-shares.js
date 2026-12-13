@@ -6,8 +6,7 @@ const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(to
 const shareURL = token => new URL(sharePath(token), location.origin).href
 const managerPath = (space, record) => `/api/spaces/${space}/shares/${record.id}`
 const shareState = {
-  own: '我创建的页面', available: '可邀请', pending: '等待答复', approved: '已同意', declined: '已拒绝', withdrawn: '已撤回',
-  unavailable: '无法邀请',
+  available: '可邀请', pending: '等待答复', approved: '已同意', declined: '已拒绝', withdrawn: '已撤回',
 }
 
 function loadError(box, error, reload) {
@@ -67,15 +66,15 @@ function shareCandidates(record) {
   }
   function show(pages) {
     if (!pages.length) {
-      body.replaceChildren(e('p', {}, '暂无可包含的子页面。'))
+      body.replaceChildren(e('p', {}, '暂无其他成员创建的可邀请子页面。'))
       return
     }
     const labels = pageLabels(pages)
     const list = e('ul', { class: 'share-page-list' }, pages.map(page => {
       const title = labels.get(page.id)
-      const parent = labels.get(page.parent)
+      const parent = labels.get(page.parent) || page.parentTitle
       const details = e('span', { class: 'share-page-info' }, e('strong', {}, title),
-        e('small', {}, [page.author || '创建者未记录', shareState[page.state], parent && `上级「${parent}」`].filter(Boolean).join(' · ')))
+        e('small', {}, [page.author, shareState[page.state], parent && `上级「${parent}」`].filter(Boolean).join(' · ')))
       return e('li', {}, page.state === 'available' ? e('label', { class: 'share-page-choice' },
         input('pages', { type: 'checkbox', value: page.id, 'aria-label': `邀请《${title}》的作者` }), details) : details)
     }))
@@ -98,7 +97,7 @@ function shareCandidates(record) {
   }
   void load()
   return e('section', { class: 'share-candidates', 'aria-label': '子页面与邀请' }, e('h3', {}, '子页面与邀请'),
-    e('p', {}, '选择要邀请的页面。同一作者会收到一条邀请，并逐页决定。每一级上级页面都已纳入分享时，访客才能打开该章节。'), body)
+    e('p', {}, '勾选其他成员创建的子页面，邀请作者加入分享。同一作者会收到一条邀请，并逐页决定。每一级上级页面都已纳入分享时，访客才能打开该章节。'), body)
 }
 
 export async function managePageShare(page) {

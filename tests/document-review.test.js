@@ -786,9 +786,9 @@ test('a read-only author shares selected chapters with their authors’ consent'
   const outer = await create(request, '内部项目')
   const root = await create(author.page.request, '部署手册', outer.id)
   const setup = await create(request, '安装指南', root.id)
-  const operations = await create(request, '运维指南', root.id)
-  const unselected = await create(request, '未邀请章节', root.id)
   const steps = await create(author.page.request, '后续步骤', setup.id)
+  const operations = await create(request, '运维指南', steps.id)
+  const unselected = await create(request, '未邀请章节', root.id)
   const apiPage = page => '/api/pages/' + page.id
   const file = await succeeded(request.post(apiPage(setup) + '/files', { multipart: {
     file: { name: '配置说明.txt', mimeType: 'text/plain', buffer: Buffer.from('安装配置说明') },
@@ -817,6 +817,10 @@ test('a read-only author shares selected chapters with their authors’ consent'
   const apiShare = '/api/public/' + new URL(publicURL, baseURL).pathname.split('/').pop()
   const publicChapters = async () => (await succeeded(guest.request.get(apiShare))).chapters.map(page => page.title).sort()
   assert.deepEqual(await publicChapters(), [root.title])
+  const candidates = settings.getByRole('region', { name: '子页面与邀请' })
+  const operationsRow = candidates.getByRole('listitem').filter({ hasText: operations.title })
+  await operationsRow.getByText(/上级「后续步骤」/).waitFor()
+  assert.equal(await candidates.getByRole('listitem').count(), 3)
   await settings.getByRole('checkbox', { name: '邀请《安装指南》的作者' }).check()
   await settings.getByRole('checkbox', { name: '邀请《运维指南》的作者' }).check()
   await settings.getByRole('button', { name: '发送分享邀请' }).click()

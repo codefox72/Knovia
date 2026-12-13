@@ -22,10 +22,10 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 	outsider := addPermissionAccount(f, "outsider", space.ID)
 	book := createInvitationPage(f, owner.client, space.ID, 0, "手册")
 	root := createInvitationPage(f, owner.client, space.ID, book.ID, "分册")
-	a := createInvitationPage(f, writer.client, space.ID, root.ID, "第一章")
-	b := createInvitationPage(f, writer.client, space.ID, root.ID, "第二章")
-	c := createInvitationPage(f, writer.client, space.ID, root.ID, "新增章节")
 	own := createInvitationPage(f, owner.client, space.ID, root.ID, "作者简介")
+	a := createInvitationPage(f, writer.client, space.ID, root.ID, "第一章")
+	b := createInvitationPage(f, writer.client, space.ID, own.ID, "第二章")
+	c := createInvitationPage(f, writer.client, space.ID, root.ID, "新增章节")
 	first := testShare(f, owner.client, root, true, false)
 	second := testShare(f, owner.client, book, true, false)
 	path := func(item shareRecord) string { return fmt.Sprintf("/api/shares/%d", item.ID) }
@@ -38,14 +38,18 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 	states := map[int64]string{}
 	for _, page := range batch.Pages {
 		states[page.ID] = page.State
-		if page.ID != own.ID && page.Author != "writer" {
+		if page.Author != "writer" {
 			t.Fatalf("incorrect author: %+v", page)
 		}
+		if page.ID == b.ID && page.ParentTitle != own.Title {
+			t.Fatalf("missing readable parent of nested candidate: %+v", page)
+		}
 	}
-	if len(states) != 4 || states[own.ID] != "own" || states[a.ID] != "available" {
+	if len(states) != 3 || states[a.ID] != "available" || states[b.ID] != "available" || states[c.ID] != "available" {
 		t.Fatalf("unexpected candidates: %+v", batch)
 	}
 	f.request(f.admin, "POST", candidates, 404, selectPages(a.ID), nil)
+	f.request(owner.client, "POST", candidates, 404, selectPages(own.ID), nil)
 	f.request(owner.client, "POST", candidates, 404, selectPages(a.ID, book.ID), nil)
 	f.request(writer.client, "GET", invitation, 404, nil, nil)
 	f.request(owner.client, "POST", candidates, 200, selectPages(a.ID, b.ID, a.ID), nil)

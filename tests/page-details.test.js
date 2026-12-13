@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { chromium } from 'playwright'
 import { createServer } from 'vite'
 
-test('page details, keyboard tag picker and heading indentation', async t => {
+test('page details, keyboard tag picker, heading indentation and sharing controls', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-page-details-'))
   const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   t.after(async () => {
@@ -27,6 +27,8 @@ test('page details, keyboard tag picker and heading indentation', async t => {
   }
   const related = { id: 2, title: '发布记录', space: 1, spaceName: space.name, revision: 1 }
   let tags = ['旧标签']
+  let canShare = true
+  let shareSettings
   let search
   await page.route('**/api/**', async route => {
     const { pathname, searchParams } = new URL(route.request().url())
@@ -36,6 +38,15 @@ test('page details, keyboard tag picker and heading indentation', async t => {
     if (pathname === '/api/pages') json = [current, related]
     if (pathname === '/api/pages/1') json = { ...current, tags: tags.join(', ') }
     if (pathname === '/api/pages/2') json = related
+    if (pathname === '/api/pages/1/share') {
+      if (route.request().method() === 'PUT') {
+        shareSettings = { id: 7, token: 'test-link', ...route.request().postDataJSON() }
+      }
+      json = { share: shareSettings || null, canShare }
+    }
+    if (pathname === '/api/shares/7/candidates') json = { pages: [
+      { id: 2, parent: 1, author: '编辑乙', title: related.title, state: 'approved' },
+    ] }
     if (pathname === '/api/pages/1/details') json = {
       creator: { name: '作者甲' }, lastUpdatedBy: { name: '编辑乙' },
       created: 1796806800, updated: 1796810400, tags, writable: current.writable, incoming: [], outgoing: [related],
@@ -126,8 +137,10 @@ test('page details, keyboard tag picker and heading indentation', async t => {
   const share = page.getByRole('button', { name: '分享', exact: true })
   const settings = page.getByRole('dialog', { name: '页面分享' })
   await share.click()
-  await settings.getByText('需要此页面的编辑权限才能生成站外分享链接。').waitFor()
-  assert.equal(await settings.getByRole('button', { name: '生成分享链接' }).count(), 0)
+  await settings.getByRole('button', { name: '生成分享链接' }).click()
+  await settings.getByRole('link', { name: '打开公开页' }).waitFor()
+  assert.equal(shareSettings.descendants, false)
+  assert.equal(shareSettings.indexable, false)
   await settings.getByRole('button', { name: '关闭' }).click()
   await trigger.click()
   await details.getByRole('button', { name: '查看标签 新-标签' }).waitFor()
@@ -145,11 +158,71 @@ test('page details, keyboard tag picker and heading indentation', async t => {
   await page.getByRole('tab', { name: '目录' }).click()
   await outline.getByRole('button', { name: '部署', exact: true }).waitFor()
 
-  current.writable = true
   current.restricted = true
   await page.reload()
   await page.getByRole('button', { name: '更多', exact: true }).click()
   await page.getByRole('menuitem', { name: '站外分享', exact: true }).click()
-  await settings.getByText('此页面或其上级页面设置了访问限制，无法生成站外分享链接。').waitFor()
+  await settings.getByRole('link', { name: '打开公开页' }).waitFor()
+  const descendants = settings.getByLabel('包含我创建的子页面')
+  assert.equal(await descendants.isChecked(), false)
+  await descendants.check()
+  await settings.getByRole('button', { name: '保存分享设置' }).click()
+  const candidates = settings.getByRole('region', { name: '子页面与邀请' })
+  await candidates.getByText('编辑乙 · 已同意').waitFor()
+  const warning = settings.getByText(/现有子页面邀请和授权都会清除/)
+  await descendants.uncheck()
+  await warning.waitFor()
+  await candidates.waitFor({ state: 'hidden' })
+  await descendants.check()
+  await warning.waitFor({ state: 'hidden' })
+  await candidates.waitFor()
+  await settings.getByLabel('允许搜索引擎索引').check()
+  await warning.waitFor()
+  await candidates.waitFor({ state: 'hidden' })
+  await settings.getByRole('button', { name: '关闭' }).click()
+
+  current.creator = '创建者丙'
+  current.writable = true
+  current.restricted = false
+  canShare = false
+  shareSettings = null
+  await page.reload()
+  await share.click()
+  await settings.getByText('只有本页的正式创建者可以发起站外分享。').waitFor()
   assert.equal(await settings.getByRole('button', { name: '生成分享链接' }).count(), 0)
+  await settings.getByRole('button', { name: '关闭' }).click()
+
+  await t.test('changing an invitation requires reviewing its new scope before resubmission', async () => {
+    let invitationId = 36
+    const submitted = []
+    await page.route('**/api/notifications', route => route.fulfill({ json: [
+      { Kind: 'shareInvite', ID: 36, Request: 9, Actor: '创建者丙', Title: '项目文档', Seen: true },
+    ] }))
+    await page.route('**/api/shares/9/invitation', route => {
+      const request = route.request()
+      if (request.method() === 'PATCH') {
+        const decision = request.postDataJSON()
+        submitted.push(decision)
+        if (decision.invitationId !== invitationId) {
+          return route.fulfill({ status: 409, json: { error: '分享邀请已更新，请刷新后再试' } })
+        }
+      }
+      return route.fulfill({ json: { shareId: 9, invitationId, title: '项目文档', sharer: '创建者丙',
+        indexable: invitationId === 37, pages: [{ id: 2, title: related.title, state: 'pending' }] } })
+    })
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.getByRole('button', { name: '通知', exact: true }).click()
+    await page.getByRole('button', { name: /创建者丙.*项目文档/ }).click()
+    const invite = page.getByRole('dialog', { name: '站外分享邀请' })
+    const choice = invite.getByRole('combobox', { name: '《发布记录》的授权决定' })
+    await choice.selectOption('approved')
+    invitationId++
+    await invite.getByRole('button', { name: '保存授权决定' }).click()
+    await invite.getByRole('alert').filter({ hasText: '分享邀请已更新，请刷新后再试' }).waitFor()
+    await invite.getByRole('button', { name: '重新加载' }).click()
+    await invite.getByText(/此链接允许搜索引擎索引/).waitFor()
+    assert.equal(await choice.inputValue(), '')
+    assert.equal(await invite.getByRole('button', { name: '保存授权决定' }).isDisabled(), true)
+    assert.deepEqual(submitted, [{ invitationId: 36, decisions: [{ pageId: 2, state: 'approved' }] }])
+  })
 })

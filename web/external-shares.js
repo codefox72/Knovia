@@ -5,6 +5,14 @@ import './external-shares.css'
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
 const shareURL = token => new URL(sharePath(token), location.origin).href
 const managerPath = (space, record) => `/api/spaces/${space}/shares/${record.id}`
+const shareState = {
+  own: '我创建的页面', available: '可邀请', pending: '等待答复', approved: '已同意', declined: '已拒绝', withdrawn: '已撤回',
+  unavailable: '无法邀请',
+}
+
+function loadError(box, error, reload) {
+  box.replaceChildren(e('p', { role: 'alert' }, error.message), button('重新加载', reload))
+}
 
 async function copyLink(token) {
   const url = shareURL(token)
@@ -26,39 +34,95 @@ async function confirmRevoke(space, recordID, after) {
     notice('这条分享已取消')
     return
   }
+  const confirm = button('确认取消分享', async () => {
+    if (confirm.disabled) return
+    confirm.disabled = true
+    try {
+      await api(managerPath(space, record), { method: 'DELETE' })
+    } catch (error) {
+      confirm.disabled = false
+      if (error.status !== 404) throw error
+    }
+    modal.close()
+    await after()
+    notice('分享已取消')
+  }, { class: 'primary' })
   const modal = dialog('取消站外分享', [
     e('p', {}, `取消 ${record.creatorName} 对「${record.title}」的分享？这条链接及其章节地址将立即失效。`),
-    e('div', { class: 'actions end-actions' }, button('返回', () => modal.close()), button('确认取消分享', async () => {
-      await api(managerPath(space, record), { method: 'DELETE' })
-      modal.close()
-      await after()
-      notice('分享已取消')
-    }, { class: 'primary' })),
+    e('div', { class: 'actions end-actions' }, button('返回', () => modal.close()), confirm),
   ])
+}
+
+function shareCandidates(record) {
+  const path = `/api/shares/${record.id}/candidates`
+  const body = e('div', {}, '正在读取子页面…')
+  async function load() {
+    try { show((await api(path)).pages) } catch (error) { loadError(body, error, load) }
+  }
+  function show(pages) {
+    if (!pages.length) {
+      body.replaceChildren(e('p', {}, '暂无可包含的子页面。'))
+      return
+    }
+    const byId = new Map(pages.map(page => [page.id, page]))
+    const list = e('ul', { class: 'share-page-list' }, pages.map(page => {
+      const parent = byId.get(page.parent)
+      const details = e('span', { class: 'share-page-info' }, e('strong', {}, page.title),
+        e('small', {}, [page.author || '创建者未记录', shareState[page.state], parent && `上级「${parent.title}」`].filter(Boolean).join(' · ')))
+      return e('li', {}, page.state === 'available' ? e('label', { class: 'share-page-choice' },
+        input('pages', { type: 'checkbox', value: page.id, 'aria-label': `邀请《${page.title}》的作者` }), details) : details)
+    }))
+    if (!pages.some(page => page.state === 'available')) {
+      body.replaceChildren(list)
+      return
+    }
+    const editor = form(async (_, data) => {
+      const selected = data.getAll('pages').map(Number)
+      if (!selected.length) return
+      try {
+        show((await api(path, { method: 'POST', body: { pages: selected } })).pages)
+        notice('分享邀请已发送')
+      } catch (error) { loadError(body, error, load) }
+    }, [list], '发送分享邀请')
+    const submit = editor.querySelector('[type=submit]')
+    submit.disabled = true
+    editor.addEventListener('change', () => { submit.disabled = !list.querySelector('input:checked') })
+    body.replaceChildren(editor)
+  }
+  void load()
+  return e('section', { class: 'share-candidates', 'aria-label': '子页面与邀请' }, e('h3', {}, '子页面与邀请'),
+    e('p', {}, '选择要邀请的页面。同一作者会收到一条邀请，并逐页决定。每一级上级页面都已纳入分享时，访客才能打开该章节。'), body)
 }
 
 export async function managePageShare(page) {
   const box = e('div', { class: 'page-share-settings' }, '正在读取分享设置…')
   const modal = dialog('页面分享', box)
-  if (page.restricted || !page.writable) {
-    box.textContent = page.restricted ? '此页面或其上级页面设置了访问限制，无法生成站外分享链接。' : '需要此页面的编辑权限才能生成站外分享链接。'
-    return
-  }
   const path = `/api/pages/${page.id}/share`
-  function show(record) {
+  async function load() {
+    try { show(await api(path)) } catch (error) { loadError(box, error, load) }
+  }
+  function show({ share: record, canShare }) {
     if (!modal.open) return
+    if (!canShare) {
+      box.textContent = '只有本页的正式创建者可以发起站外分享。'
+      return
+    }
     const descendants = input('descendants', { type: 'checkbox', checked: record?.descendants, 'aria-describedby': 'share-children-help' })
     const indexable = input('indexable', { type: 'checkbox', checked: record?.indexable })
+    const reset = e('p', { class: 'share-reset', role: 'status', hidden: true },
+      '保存后，现有子页面邀请和授权都会清除。再次分享其他作者的页面时，需要重新邀请并取得同意。')
     const settings = form(async values => {
-      const result = await api(path, { method: 'PUT', body: { id: record?.id, descendants: !!values.descendants, indexable: !!values.indexable } })
-      show(result.share)
-      notice(record ? '分享设置已保存' : '分享链接已生成')
+      try {
+        show(await api(path, { method: 'PUT', body: { id: record?.id, descendants: !!values.descendants, indexable: !!values.indexable } }))
+        notice(record ? '分享设置已保存' : '分享链接已生成')
+      } catch (error) { loadError(box, error, load) }
     }, [
-      field('包含当前和以后新增的子页面', descendants),
-      e('small', { id: 'share-children-help' }, '开启后，新增或移入的子页面也会自动分享。受限页面不会公开。'),
+      field('包含我创建的子页面', descendants),
+      e('small', { id: 'share-children-help' }, '默认仅分享本页。开启后，你创建且可阅读的子页面会随新增、移入或移出更新。其他作者创建的页面需逐页邀请并取得同意。'),
       field('允许搜索引擎索引', indexable),
+      reset,
     ], record ? '保存分享设置' : '生成分享链接')
-    box.replaceChildren(e('p', {}, '持有链接的人无需登录，即可查看最新正式内容。'), settings)
+    box.replaceChildren(e('p', {}, '生成链接后，持有链接的人无需登录，即可阅读本页最新正式内容，即使本页在站内设有访问限制。'), settings)
     if (!record) return
     const actions = e('div', { class: 'actions' })
     if (record.token && !record.paused) {
@@ -66,10 +130,80 @@ export async function managePageShare(page) {
       box.append(input('address', { value: url, readonly: true, 'aria-label': '分享地址' }))
       actions.append(button('复制链接', () => copyLink(record.token)), e('a', { href: url, target: '_blank', rel: 'noopener' }, '打开公开页'))
     }
-    actions.append(button('取消分享', () => confirmRevoke(page.space, record.id, () => show(null))))
+    actions.append(button('取消分享', () => confirmRevoke(page.space, record.id, load)))
     box.append(actions)
+    const candidates = record.descendants && !record.paused ? shareCandidates(record) : null
+    if (candidates) box.append(candidates)
+    settings.addEventListener('change', () => {
+      reset.hidden = !(record.descendants && (!descendants.checked || (!record.indexable && indexable.checked)))
+      if (candidates) candidates.hidden = !descendants.checked || indexable.checked !== record.indexable
+    })
   }
-  try { show((await api(path)).share) } catch (error) { box.textContent = error.message }
+  await load()
+}
+
+export async function showShareInvitation(id, onClose) {
+  const path = `/api/shares/${id}/invitation`
+  const box = e('div', { class: 'share-invitation' }, '正在读取分享邀请…')
+  const modal = dialog('站外分享邀请', box)
+  if (onClose) modal.addEventListener('close', onClose, { once: true })
+  async function load() {
+    try { show(await api(path)) } catch (error) { loadError(box, error, load) }
+  }
+  function show(invitation) {
+    if (!modal.open) return
+    const choices = new Map()
+    const list = e('ul', { class: 'share-page-list' }, invitation.pages.map(page => {
+      const row = e('li', {}, e('span', { class: 'share-page-info' }, e('strong', {}, page.title),
+        e('small', {}, shareState[page.state])))
+      if (page.state === 'pending' || page.state === 'approved') {
+        const select = e('select', { 'aria-label': `《${page.title}》的授权决定` },
+          e('option', { value: '' }, page.state === 'pending' ? '暂不处理' : '保留授权'),
+          page.state === 'pending' ? [
+            e('option', { value: 'approved' }, '同意分享'), e('option', { value: 'declined' }, '拒绝邀请'),
+          ] : e('option', { value: 'withdrawn' }, '撤回授权'))
+        choices.set(page.id, select)
+        row.append(select)
+      }
+      return row
+    }))
+    box.replaceChildren(e('p', {}, `${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
+      e('p', {}, '同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在「空间概览 → 收到的分享邀请」中撤回授权。',
+        invitation.indexable ? '此链接允许搜索引擎索引。' : '此链接要求搜索引擎不索引页面。'))
+    if (!choices.size) { box.append(list); return }
+    const editor = form(async () => {
+      const decisions = []
+      for (const [pageId, select] of choices) {
+        if (select.value) decisions.push({ pageId, state: select.value })
+      }
+      if (!decisions.length) return
+      try {
+        show(await api(path, { method: 'PATCH', body: { invitationId: invitation.invitationId, decisions } }))
+        notice('授权决定已保存')
+      } catch (error) { loadError(box, error, load) }
+    }, [list], '保存授权决定')
+    const submit = editor.querySelector('[type=submit]')
+    submit.disabled = true
+    editor.addEventListener('change', () => { submit.disabled = ![...choices.values()].some(select => select.value) })
+    box.append(editor)
+  }
+  await load()
+}
+
+export function spaceShareInvitations(space) {
+  const list = e('div', { class: 'space-share-list' }, '正在读取邀请…')
+  const box = e('section', { class: 'overview-list', 'aria-label': '收到的分享邀请' }, e('h2', {}, '收到的分享邀请'), list)
+  async function refresh() {
+    try {
+      const { invitations } = await api(`/api/share-invitations?space=${space.id}`)
+      list.replaceChildren(...invitations.map(item => e('article', { class: 'space-share-row' }, e('div', {},
+        e('strong', {}, item.title), e('small', {}, `${item.sharer} · ${item.pages.length} 个页面`)),
+      button('处理邀请', () => showShareInvitation(item.shareId, refresh)))))
+      if (!invitations.length) list.append(e('p', {}, '暂无收到的分享邀请'))
+    } catch (error) { loadError(list, error, refresh) }
+  }
+  void refresh()
+  return box
 }
 
 export function spaceShares(space) {
@@ -81,7 +215,7 @@ export function spaceShares(space) {
       const { shares } = await api(`/api/spaces/${space.id}/shares`)
       if (!shares.length) { list.replaceChildren(e('p', {}, '暂无站外分享')); return }
       list.replaceChildren(...shares.map(record => {
-        const details = [record.creatorName, record.descendants ? '包含子页面' : '仅本页',
+        const details = [record.creatorName, record.descendants ? '包含分享者创建及获授权的子页面' : '仅本页',
           new Date(record.created * 1000).toLocaleString('zh-CN')]
         if (record.paused) details.push('已暂停')
         const row = e('article', { class: 'space-share-row' }, e('div', {},

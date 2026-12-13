@@ -1,6 +1,20 @@
-.page-share-settings, .space-share-list { display: grid; gap: 12px; }
+.page-share-settings, .space-share-list, .share-invitation { display: grid; gap: 12px; }
+.page-share-settings p, .share-invitation p { margin: 0; }
 .page-share-settings .field:has([type=checkbox]) { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: .6rem; }
 .page-share-settings form small, .share-byline, .space-share-row small { color: var(--muted); }
+.share-reset { padding: 8px 10px; border-inline-start: 3px solid var(--tone); background: var(--accent); }
+.share-candidates { border-top: 1px solid var(--rule); padding-top: 12px; }
+.share-candidates h3 { font-size: 15px; margin: 0 0 6px; }
+.share-candidates > p { margin-bottom: 10px; color: var(--muted); font-size: 13px; }
+.share-page-list { list-style: none; padding: 0; margin: 0; }
+.share-page-list li { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 2px; }
+.share-page-list li + li { border-top: 1px solid var(--rule); }
+.share-page-choice { display: flex; align-items: center; gap: 10px; cursor: pointer; flex: 1; min-width: 0; }
+.share-page-choice input { flex-shrink: 0; }
+.share-page-info { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.share-page-info small { color: var(--muted); }
+.share-page-list select { font: inherit; color: var(--ink); background: var(--layer); border: 1px solid var(--rule); border-radius: 6px; padding: 5px; }
+.page-share-settings .primary:disabled, .share-invitation .primary:disabled { opacity: .55; cursor: default; }
 .space-share-row { display: flex; align-items: center; gap: .4em; padding-block: .5em; border-bottom: 1px solid var(--rule); }
 .space-share-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .space-share-row small { display: block; }

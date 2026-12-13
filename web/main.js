@@ -21,7 +21,7 @@ import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
-import { managePageShare, openPublicPage, spaceShares } from './external-shares.js'
+import { managePageShare, openPublicPage, showShareInvitation, spaceShareInvitations, spaceShares } from './external-shares.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
@@ -537,6 +537,7 @@ function renderOverview(host, space) {
       }),
       state.trash ? trashList() : pageList('最近更新', byRecent.slice(0, 12), '这个空间还没有页面。'),
       state.trash ? null : spaceShares(space),
+      state.trash ? null : spaceShareInvitations(space),
       state.trash ? null : pageList('收藏', state.favorites, '此空间暂无收藏的页面。')) :
       e('p', { class: 'overview-empty' }, '暂无可访问的空间。')))
 }
@@ -1055,6 +1056,7 @@ function pageWatchAction(page) {
 
 async function openNotification(alert) {
   if (alert.Kind === 'spaceDeletion') return showSettings('spaces', alert.Request)
+  if (alert.Kind === 'shareInvite') return showShareInvitation(alert.Request)
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return

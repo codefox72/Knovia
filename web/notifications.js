@@ -39,6 +39,7 @@ export function watchNotifications() {
 function notificationLabel(alert) {
   switch (alert.Kind) {
     case 'spaceDeletion': return `${alert.Actor} 申请删除空间「${alert.Title}」`
+    case 'shareInvite': return `${alert.Actor} 邀请你将页面加入「${alert.Title}」的站外分享`
     case 'pageWatch': return `「${alert.Title}」的更新摘要（${alert.Day}）`
     case 'reviewInvite': return `${alert.Actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return `${alert.Actor} 请你审阅「${alert.Title}」`

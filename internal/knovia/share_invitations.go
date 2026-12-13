@@ -128,9 +128,10 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 }
 
 type shareInvitationPage struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
-	State string `json:"state"`
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	State      string `json:"state"`
+	Unreadable bool   `json:"unreadable,omitempty"`
 }
 
 type shareInvitationView struct {
@@ -142,8 +143,7 @@ type shareInvitationView struct {
 	Pages        []shareInvitationPage `json:"pages"`
 }
 
-// The author can approve only along a path readable by the sharer. An existing
-// approval remains withdrawable on a live descendant if the sharer loses access.
+// New approvals require a current descendant path readable by the sharer.
 func invitationPageInScope(q reader, item shareRecord, page int64, needSharerRead bool) (bool, error) {
 	rows, err := q.Query(pageAncestors+`SELECT p.id,p.space_id,p.deleted FROM ancestors a JOIN pages p ON p.id=a.id
 		WHERE a.depth <= (SELECT depth FROM ancestors WHERE id=?)`, page, item.PageID)
@@ -197,22 +197,31 @@ func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bo
 		if err := rows.Scan(&p.ID, &p.Title, &p.State); err != nil {
 			return view, err
 		}
-		pending := p.State == "pending"
-		if pending && !active {
-			continue
-		}
-		if allowed, _ := pageRights(q, user, p.ID, item.space); !allowed {
-			continue
-		}
-		inScope, err := invitationPageInScope(q, item, p.ID, pending)
-		if err != nil {
-			return view, err
-		}
-		if inScope {
-			view.Pages = append(view.Pages, p)
-			if firstPageOnly {
-				break
+		allowed, _ := pageRights(q, user, p.ID, item.space)
+		switch p.State {
+		case "approved", "withdrawn":
+			// An author can retract an existing grant even while the page is
+			// outside the shared tree or the author's read access is paused.
+			if !allowed {
+				p.Unreadable = true
+				p.Title = "已无权查看的页面"
 			}
+		default:
+			pending := p.State == "pending"
+			if !allowed || (pending && !active) {
+				continue
+			}
+			inScope, err := invitationPageInScope(q, item, p.ID, pending)
+			if err != nil {
+				return view, err
+			}
+			if !inScope {
+				continue
+			}
+		}
+		view.Pages = append(view.Pages, p)
+		if firstPageOnly {
+			break
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -318,7 +327,7 @@ func (s *Server) myShareInvitations(w http.ResponseWriter, r *http.Request, user
 	if err := verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
 		return err
 	}
-	where := "WHERE EXISTS(SELECT 1 FROM share_invite_alerts n WHERE n.share_id=x.id AND n.user_id=?)"
+	where := "WHERE x.id IN (SELECT share_id FROM share_invite_alerts WHERE user_id=?)"
 	args := []any{user.ID}
 	if r.URL.Query().Has("space") {
 		space := parseID(r.URL.Query().Get("space"))

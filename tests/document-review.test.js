@@ -326,7 +326,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     restricted: true, defaultRole: 'view', grants: [author, collaborator, reviewer, outsider].map(member => ({ user: member.id, role: 'edit' })),
   } }))
   assert.equal((await succeeded(reader.page.request.get(path))).writable, false)
-  assert.equal((await anonymous.request.get(publicPath)).status(), 404)
+  assert.match((await succeeded(anonymous.request.get(publicPath))).page.html, /30 秒/)
   const history = await succeeded(author.page.request.get(`${path}/history?compare=1`))
   assert.ok(history.versions.some(version => version.Body.includes('15 秒')))
   assert.ok(history.versions.some(version => version.Body.includes('30 秒')))
@@ -775,4 +775,86 @@ test('enabling review explains both durations and defaults to closing after this
   await discard.getByRole('button', { name: '确认放弃本稿' }).click()
   await admin.getByRole('switch', { name: '编辑模式' }).waitFor()
   assert.equal((await succeeded(request.get(`/api/pages/${id}/review`))).enabled, false)
+})
+
+test('a read-only author shares selected chapters with their authors’ consent', { timeout: 90000 }, async t => {
+  const { admin, request, member, succeeded, browser, baseURL } = await reviewWorkspace(t)
+  const author = await member('手册作者', 'manual-author')
+  const guest = await browser.newPage({ baseURL })
+  for (const tab of [author.page, admin, guest]) tab.setDefaultTimeout(8000)
+  const create = (client, title, parent = 0) => succeeded(client.post('/api/pages', { data: { space: 1, parent, title } }), 201)
+  const outer = await create(request, '内部项目')
+  const root = await create(author.page.request, '部署手册', outer.id)
+  const setup = await create(request, '安装指南', root.id)
+  const operations = await create(request, '运维指南', root.id)
+  const unselected = await create(request, '未邀请章节', root.id)
+  const steps = await create(author.page.request, '后续步骤', setup.id)
+  const apiPage = page => '/api/pages/' + page.id
+  const file = await succeeded(request.post(apiPage(setup) + '/files', { multipart: {
+    file: { name: '配置说明.txt', mimeType: 'text/plain', buffer: Buffer.from('安装配置说明') },
+  } }), 201)
+  const publish = async text => {
+    const latest = await succeeded(request.get(apiPage(setup)))
+    return succeeded(request.put(apiPage(setup), { data: {
+      revision: latest.revision, epoch: latest.epoch, title: setup.title, body: text,
+      html: '<p>' + text + '</p><a href="' + file.url + '">配置说明.txt</a>',
+    } }))
+  }
+  await publish('初版安装步骤')
+  await succeeded(request.put(apiPage(outer) + '/permissions', { data: { restricted: true, defaultRole: 'none', grants: [] } }))
+  await succeeded(request.put(apiPage(root) + '/permissions', { data: {
+    restricted: true, defaultRole: 'inherit', grants: [{ user: author.id, role: 'view' }],
+  } }))
+  assert.equal((await succeeded(author.page.request.get(apiPage(root)))).writable, false)
+  assert.equal((await request.put(apiPage(root) + '/share', { data: {} })).status(), 403)
+
+  await author.page.goto('/?page=' + root.id)
+  await author.page.getByRole('button', { name: '分享', exact: true }).click()
+  const settings = author.page.getByRole('dialog', { name: '页面分享' })
+  await settings.getByLabel('包含我创建的子页面').check()
+  await settings.getByRole('button', { name: '生成分享链接' }).click()
+  const publicURL = await settings.getByRole('link', { name: '打开公开页' }).getAttribute('href')
+  const apiShare = '/api/public/' + new URL(publicURL, baseURL).pathname.split('/').pop()
+  const publicChapters = async () => (await succeeded(guest.request.get(apiShare))).chapters.map(page => page.title).sort()
+  assert.deepEqual(await publicChapters(), [root.title])
+  await settings.getByRole('checkbox', { name: '邀请《安装指南》的作者' }).check()
+  await settings.getByRole('checkbox', { name: '邀请《运维指南》的作者' }).check()
+  await settings.getByRole('button', { name: '发送分享邀请' }).click()
+  await settings.getByText(/等待答复/).first().waitFor()
+  assert.deepEqual(await publicChapters(), [root.title])
+
+  await admin.goto('/?page=' + setup.id)
+  await admin.getByRole('button', { name: '通知', exact: true }).click()
+  const alert = admin.getByRole('dialog', { name: '通知', exact: true }).getByRole('button', { name: /手册作者.*邀请.*部署手册/ })
+  await alert.waitFor()
+  assert.equal(await alert.count(), 1)
+  await alert.click()
+  const invitation = admin.getByRole('dialog', { name: '站外分享邀请' })
+  const decision = page => invitation.getByRole('combobox', { name: '《' + page.title + '》的授权决定' })
+  await decision(setup).selectOption('approved')
+  await decision(operations).selectOption('declined')
+  await invitation.getByRole('button', { name: '保存授权决定' }).click()
+  await invitation.getByText('已拒绝', { exact: true }).waitFor()
+  assert.deepEqual(await publicChapters(), [root.title, setup.title, steps.title].sort())
+  for (const page of [outer, operations, unselected]) {
+    assert.equal((await guest.request.get(apiShare + '/' + page.id)).status(), 404)
+  }
+  await publish('更新后的安装步骤')
+  await guest.goto(publicURL)
+  await guest.getByRole('navigation', { name: '章节目录' }).getByRole('link', { name: setup.title }).click()
+  await guest.getByText('更新后的安装步骤', { exact: true }).waitFor()
+  const downloadURL = await guest.getByRole('link', { name: '配置说明.txt' }).getAttribute('href')
+  const download = await guest.request.get(downloadURL)
+  assert.equal(download.status(), 200)
+  assert.equal(await download.text(), '安装配置说明')
+
+  await admin.goto('/?space=1')
+  await admin.getByRole('region', { name: '收到的分享邀请' }).getByRole('button', { name: '处理邀请' }).click()
+  await decision(setup).selectOption('withdrawn')
+  await invitation.getByRole('button', { name: '保存授权决定' }).click()
+  await invitation.getByText('已撤回', { exact: true }).waitFor()
+  assert.deepEqual(await publicChapters(), [root.title])
+  assert.equal((await guest.reload()).status(), 404)
+  assert.equal((await guest.request.get(downloadURL)).status(), 404)
+  assert.equal((await guest.request.get(apiShare + '/' + steps.id)).status(), 404)
 })

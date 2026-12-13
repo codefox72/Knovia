@@ -182,3 +182,40 @@ func TestShareInvitationRedactsUnreadableTitlesAndAllowsWithdrawOnPause(t *testi
 	setPermissionRows(f, root, "none", pageGrant{User: owner.id, Role: "view"})
 	f.request(browser(t), "GET", publicChapterPath(item.Token, page.ID), 404, nil, nil)
 }
+
+func TestShareWithdrawalWhileChapterHiddenOrMoved(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	owner := addPermissionAccount(f, "handbook", space.ID)
+	writer := addPermissionAccount(f, "contributor", space.ID)
+	root := createInvitationPage(f, owner.client, space.ID, 0, "发行手册")
+	hidden := createInvitationPage(f, writer.client, space.ID, root.ID, "保密章节")
+	moved := createInvitationPage(f, writer.client, space.ID, root.ID, "已移动章节")
+	item := testShare(f, owner.client, root, true, false)
+	path := fmt.Sprintf("/api/shares/%d", item.ID)
+	f.request(owner.client, "POST", path+"/candidates", 200, map[string]any{"pages": []int64{hidden.ID, moved.ID}}, nil)
+	var view shareInvitationView
+	f.request(writer.client, "GET", path+"/invitation", 200, nil, &view)
+	decide := func(state string) any {
+		return map[string]any{"invitationId": view.InvitationID, "decisions": []shareDecision{{hidden.ID, state}, {moved.ID, state}}}
+	}
+	f.request(writer.client, "PATCH", path+"/invitation", 200, decide("approved"), nil)
+	setPermissionRows(f, hidden, "inherit", pageGrant{User: writer.id, Role: "none"})
+	f.request(f.admin, "PATCH", moved.api(), 200, map[string]any{"parent": 0}, nil)
+	got := f.request(writer.client, "GET", path+"/invitation", 200, nil, &view)
+	if strings.Contains(string(got), hidden.Title) || !strings.Contains(string(got), moved.Title) || len(view.Pages) != 2 {
+		t.Fatalf("withdrawal history exposed a hidden title or lost an approval: %s", got)
+	}
+	for _, p := range view.Pages {
+		if p.Unreadable != (p.ID == hidden.ID) {
+			t.Fatalf("incorrect internal link availability: %+v", p)
+		}
+	}
+	f.request(writer.client, "PATCH", path+"/invitation", 200, decide("withdrawn"), nil)
+	f.request(writer.client, "PATCH", path+"/invitation", 200, decide("withdrawn"), nil)
+	setPermissionRows(f, hidden, "inherit")
+	f.request(f.admin, "PATCH", moved.api(), 200, map[string]any{"parent": root.ID}, nil)
+	for _, p := range []Page{hidden, moved} {
+		f.request(browser(t), "GET", publicChapterPath(item.Token, p.ID), 404, nil, nil)
+	}
+}

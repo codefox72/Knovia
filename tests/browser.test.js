@@ -992,7 +992,7 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   assert.ok(!stored.html.includes('示例站点指南'))
   await reader.getByRole('button', { name: '分享', exact: true }).click()
   const settings = reader.getByRole('dialog', { name: '页面分享' })
-  await settings.getByLabel('包含当前和以后新增的子页面').check()
+  await settings.getByLabel('包含我创建的子页面').check()
   await settings.getByRole('button', { name: '生成分享链接' }).click()
   const publicURL = await settings.getByRole('link', { name: '打开公开页' }).getAttribute('href')
   const chapter = await (await account.post('/api/pages', { data: { space: 1, parent: page.id, title: '新章' } })).json()

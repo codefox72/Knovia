@@ -617,15 +617,29 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	s.documentWrites.RLock()
 	defer s.documentWrites.RUnlock()
-	p, err := s.live(s.db, u, pageID(r), true)
+	// Queue once for a consistent, cancelable preflight. The shared document
+	// lock keeps this immutable file available after the snapshot is released.
+	snapshot, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	if err := requireDirectPageEdit(s.db, p.ID); err != nil {
+	defer snapshot.Rollback()
+	if err = verifyAccountSession(snapshot, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	p, err := s.live(snapshot, u, pageID(r), true)
+	if err != nil {
+		return err
+	}
+	if err = requireDirectPageEdit(snapshot, p.ID); err != nil {
 		return err
 	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
-		return s.writePage(w, r, 409, s.db, u, p)
+		return s.writePage(w, r, 409, snapshot, u, p)
+	}
+	projectPageParent(snapshot, u, &p)
+	if err = snapshot.Rollback(); err != nil {
+		return err
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = "未命名页面"
@@ -639,7 +653,6 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	contentChanged := p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
-		projectPageParent(s.db, u, &p)
 		write(w, 200, p)
 		return nil
 	}
@@ -698,6 +711,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	p.State, p.HTML, p.Body, p.Title = in.State, in.HTML, in.Body, in.Title
 	p.Revision++
+	projectPageParent(tx, u, &p)
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -709,7 +723,6 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		s.wakeHistory()
 	}
 	s.collab.publish(p.ID, savedRevisionNotice(p, in))
-	projectPageParent(s.db, u, &p)
 	write(w, 200, p)
 	return nil
 }

@@ -950,60 +950,80 @@ function insertLink(editor) {
   }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
 }
 
-export function pinnedFormatBar(editor) {
-  const bold = button('加粗', () => editor.chain().focus().toggleBold().run(), { class: 'format-bold' })
-  const italic = button('斜体', () => editor.chain().focus().toggleItalic().run(), { class: 'format-italic' })
-  const list = button([icon('list'), '列表'], () => editor.chain().focus().toggleBulletList().run())
-  const link = button([icon('link'), '链接'], () => insertLink(editor), { 'aria-haspopup': 'dialog' })
-  const bar = element('div', { class: 'pinned-format-bar', role: 'toolbar', 'aria-label': '常用格式',
-    onmousedown: event => { if (event.target.closest('button')) event.preventDefault() },
-  }, bold, italic, list, link)
-  function update() {
-    bold.setAttribute('aria-pressed', String(editor.isActive('bold')))
-    italic.setAttribute('aria-pressed', String(editor.isActive('italic')))
-    list.setAttribute('aria-pressed', String(editor.isActive('bulletList')))
-  }
-  editor.on('transaction', update)
-  editor.on('destroy', () => editor.off('transaction', update))
-  update()
-  return bar
-}
-
-export function editorToolbar(controller, pageID) {
+export function editorToolbar(controller, pageID, { pinned = false, inReview = false } = {}) {
   const { editor } = controller
   const upload = input('file', { type: 'file', multiple: true, hidden: true })
   upload.addEventListener('change', () => {
-    queueAttachments(editor, attachmentEndpoint(editor, pageID), upload.files)
+    if (editor.isEditable) queueAttachments(editor, attachmentEndpoint(editor, pageID), upload.files)
     upload.value = ''
   })
-  const insert = button('＋', () => {
-    popoverMenu(insert, '插入与排版', [
-      menuGroup('排版', [
-        button('列表', () => editor.chain().focus().toggleBulletList().run()),
-        button('待办', () => editor.chain().focus().toggleTaskList().run()),
-        button('引用', () => editor.chain().focus().toggleBlockquote().run()),
-        button('代码', () => codeMenu(editor)),
-        button('表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()),
-      ]),
-      menuGroup('链接与引用', [
-        button('链接', () => insertLink(editor)),
-        button('引用页面', () => insertPageLink(editor)),
-        button('脚注', () => insertFootnote(editor)),
-        button('@成员', () => insertMention(editor)),
-      ]),
-      menuGroup('图表与附件', [
-        button('Draw.io', () => openDrawing(editor, pageID, 'drawio')),
-        button('Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')),
-        button('附件', () => upload.click()),
-      ]),
-    ], 'end', 'grouped-menu')
-  }, { class: 'editor-insert', 'aria-label': '插入与排版', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: '插入与排版' })
+  const marks = [
+    ['加粗', () => editor.chain().focus().toggleBold().run(), 'bold'],
+    ['斜体', () => editor.chain().focus().toggleItalic().run(), 'italic'],
+  ]
+  const groups = [
+    ['排版', [
+      ['列表', () => editor.chain().focus().toggleBulletList().run()],
+      ['待办', () => editor.chain().focus().toggleTaskList().run()],
+      ['引用块', () => editor.chain().focus().toggleBlockquote().run()],
+      ['代码块', () => codeMenu(editor)],
+    ]],
+    ['链接与引用', [
+      ['网页链接', () => insertLink(editor)],
+      ['链接到空间页面', () => insertPageLink(editor)],
+      ['脚注', () => insertFootnote(editor)],
+      ['@成员', () => insertMention(editor)],
+    ]],
+    ['插入', [
+      ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
+      ['上传附件', () => upload.click()],
+      ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
+      ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
+    ]],
+  ]
+
+  function menuButton(label, face, sections, className) {
+    const grouped = sections.length > 1
+    const trigger = button(face, () => {
+      if (!editor.isEditable) return
+      const items = sections.map(([title, commands]) => {
+        const buttons = commands.map(([name, action]) => button(name, () => editor.isEditable && action()))
+        return grouped ? menuGroup(title, buttons) : buttons
+      })
+      popoverMenu(trigger, label, items, pinned ? 'start' : 'end', grouped ? 'grouped-menu' : '')
+    }, { class: className, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: label })
+    return trigger
+  }
+
+  let bar, insert
+  if (pinned) {
+    const markButtons = marks.map(([name, action, mark]) => button(name, () => editor.isEditable && action(), {
+      class: `format-${mark}`, 'data-mark': mark,
+    }))
+    const menus = groups.map(group => menuButton(group[0], [group[0], icon('chevron')], [group], 'format-group'))
+    const more = menuButton('更多工具', ['更多工具', icon('chevron')], groups, 'format-more')
+    bar = element('div', { class: 'pinned-format-bar', role: 'toolbar', 'aria-label': '常用格式',
+      onmousedown: event => { if (event.target.closest('button')) event.preventDefault() },
+    }, markButtons, menus, more)
+    function updateFormat() {
+      for (const control of bar.children) {
+        control.disabled = !editor.isEditable
+        if (control.dataset.mark) control.setAttribute('aria-pressed', String(editor.isActive(control.dataset.mark)))
+      }
+    }
+    editor.on('transaction', updateFormat)
+    editor.on('update', updateFormat)
+    updateFormat()
+  } else {
+    const face = inReview ? [icon('plus'), element('span', {}, '插入')] : '＋'
+    insert = menuButton('插入与排版', face, [['文字格式', marks], ...groups], 'editor-insert')
+  }
   const tableActions = iconButton('table', '表格操作', () => tableMenu(editor, tableActions), {
     class: 'editor-context icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true,
   })
   const position = () => {
     tableActions.hidden = true
-    insert.disabled = !editor.isEditable
+    if (insert) insert.disabled = !editor.isEditable
     if (!editor.isEditable || !editor.isActive('table')) return
     const { selection } = editor.state
     const { node } = editor.view.domAtPos(selection.from)
@@ -1032,5 +1052,6 @@ export function editorToolbar(controller, pageID) {
     window.removeEventListener('resize', position)
   })
   requestAnimationFrame(() => { if (!editor.isDestroyed) position() })
-  return element('div', { class: 'editor-actions', role: 'toolbar', 'aria-label': '格式工具' }, insert, tableActions, upload)
+  const actions = element('div', { class: 'editor-actions', role: pinned ? null : 'toolbar', 'aria-label': pinned ? null : '格式工具' }, insert, tableActions, upload)
+  return { actions, bar }
 }

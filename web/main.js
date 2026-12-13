@@ -3,7 +3,7 @@ import 'katex/dist/katex.min.css'
 import { $, api, appPath, basePath, button, closeFloatingPanel, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
-import { editorToolbar, mountEditor, pinnedFormatBar, renderBlocks } from './editor.js'
+import { editorToolbar, mountEditor, renderBlocks } from './editor.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
 import { showCommentsPanel } from './comments.js'
@@ -740,7 +740,7 @@ function renderPreferences(host) {
     status.textContent = '偏好设置已保存'
   }, [field('外观主题', theme), field('默认页面宽度', width), field('默认打开模式', mode),
     e('label', { class: 'check-line' }, toolbar, '编辑时固定工具栏'),
-    e('small', { id: 'toolbar-preference-hint' }, '编辑正文或审阅草稿时，在正文上方显示加粗、斜体、列表和链接。向下滚动时仍可使用。'),
+    e('small', { id: 'toolbar-preference-hint' }, '开启后，编辑正文和审阅草稿时，排版、链接和插入工具会固定在上方。关闭时，从正文右下角的「＋」或草稿顶栏的「插入」打开。'),
     e('label', { class: 'check-line' }, outline, '打开页面时自动展开右侧目录'),
     e('label', { class: 'check-line' }, previews, '阅读时显示外部链接预览'),
     e('small', { id: 'preview-preference-hint' }, '开启后，在正文链接下方显示网站标题、摘要和缩略图。此设置仅对你生效。'), status], '保存偏好')
@@ -903,16 +903,16 @@ function renderPage(host, page, space) {
       onPresence: names => { presence.textContent = names.length ? `在线：${names.join('、')}` : '' },
     })
     state.controller = controller
-    const tools = writable ? editorToolbar(controller, page.id) : null
-    const pinned = writable && preferences.toolbar ? pinnedFormatBar(controller.editor) : null
-    const selection = selectionToolbar(controller, page)
+    const tools = writable ? editorToolbar(controller, page.id, { pinned: preferences.toolbar }) : null
+    if (tools?.bar) header.after(tools.bar)
+    const selection = selectionToolbar(controller, page, tools?.bar)
     const source = mountSource({
       path: pageAPI(page), controller, onReload: () => loadWorkspace(page.id),
       onToggle: (active, options) => {
         editorHost.hidden = active
         status.hidden = active
-        if (tools) tools.hidden = active
-        if (pinned) pinned.hidden = active
+        if (tools) tools.actions.hidden = active
+        if (tools?.bar) tools.bar.hidden = active
         selection.hidden = true
         if (outline) outline.disabled = active
         title.disabled = active
@@ -924,7 +924,7 @@ function renderPage(host, page, space) {
     const permissions = editPermissions
       ? button([icon('key'), '权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
     more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
-    doc.append(...[tools, pinned, editorHost, selection, source.panel].filter(Boolean))
+    doc.append(...[tools?.actions, editorHost, selection, source.panel].filter(Boolean))
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(content(page.html))
@@ -935,7 +935,7 @@ function renderPage(host, page, space) {
   }
 }
 
-function selectionToolbar(controller, page) {
+function selectionToolbar(controller, page, fixedBar) {
   const { editor } = controller
   const bold = button('加粗', () => editor.chain().focus().toggleBold().run())
   const italic = button('斜体', () => editor.chain().focus().toggleItalic().run())
@@ -946,7 +946,7 @@ function selectionToolbar(controller, page) {
     const range = controller.selectedRange()
     toolbar.hidden = !range || !toolbar.isConnected || (editor.isEditable && !editor.isFocused)
     if (toolbar.hidden) return
-    bold.hidden = italic.hidden = !editor.isEditable
+    bold.hidden = italic.hidden = !editor.isEditable || Boolean(fixedBar && !fixedBar.hidden)
     const edge = editor.view.coordsAtPos(range.from)
     const end = editor.view.coordsAtPos(range.to)
     const host = toolbar.parentElement.getBoundingClientRect()

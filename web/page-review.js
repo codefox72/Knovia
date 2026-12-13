@@ -1,5 +1,5 @@
 import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu } from './dom.js'
-import { editorToolbar, mountEditor, pinnedFormatBar } from './editor.js'
+import { editorToolbar, mountEditor } from './editor.js'
 import { renderReviewDiff } from './history.js'
 import { icon } from './icons.js'
 import { showReviewRecords } from './review-records.js'
@@ -610,13 +610,12 @@ export async function showPageReview(page, user, {
         },
         onRestore: () => queueMicrotask(() => refresh().catch(error => notice(error.message))),
       })
-      if (fixedToolbar) tools.before(pinnedFormatBar(controller.editor))
-      const toolbar = editorToolbar(controller, page.id)
-      toolbar.querySelector('.editor-insert').replaceChildren(icon('plus'), e('span', {}, '插入'))
+      const toolbar = editorToolbar(controller, page.id, { pinned: fixedToolbar, inReview: true })
+      if (toolbar.bar) tools.before(toolbar.bar)
       const more = iconButton('more', '更多', () => {
         if (controller?.editor.isEditable) popoverMenu(more, '草稿操作', [button('附件', () => attachments.click()), button('插入页面链接', controller.pageLinkAction())], 'end')
       }, { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
-      tools.prepend(toolbar)
+      tools.prepend(toolbar.actions)
       tools.append(more)
       if (selection && previousEpoch === version.epoch) {
         controller.editor.commands.setTextSelection({ from: selection.from, to: selection.to })

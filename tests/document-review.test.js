@@ -112,6 +112,10 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   const canvas = authorDraft.locator('.review-canvas')
   await edit(author.page).fill(Array.from({ length: 80 }, (_, i) => `接口说明第 ${i + 1} 段`).join('\n'))
   const pinned = authorDraft.getByRole('toolbar', { name: '常用格式' })
+  assert.equal(await authorDraft.getByRole('button', { name: '插入与排版' }).count(), 0)
+  await pinned.getByRole('button', { name: '插入', exact: true }).click()
+  await authorDraft.getByRole('menuitem', { name: '上传附件' }).waitFor()
+  await author.page.keyboard.press('Escape')
   const pinnedPosition = await pinned.boundingBox()
   const submitPosition = await authorDraft.getByRole('button', { name: '提交审阅', exact: true }).boundingBox()
   await canvas.evaluate(el => { el.scrollTop = el.scrollHeight })
@@ -124,6 +128,9 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   await authorDraft.getByRole('button', { name: '收起审阅记录' }).click()
   assert.match(await edit(author.page).innerText(), /接口说明第 80 段/)
   await author.page.setViewportSize({ width: 390, height: 780 })
+  await pinned.getByRole('button', { name: '更多工具' }).click()
+  await authorDraft.getByRole('menuitem', { name: '链接到空间页面' }).waitFor()
+  await author.page.keyboard.press('Escape')
   await records.click()
   assert.equal(await canvas.isVisible(), false)
   await author.page.keyboard.press('Escape')
@@ -142,6 +149,10 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   await collaborator.page.goto(address)
   await collaborator.page.getByRole('button', { name: '打开草稿', exact: true }).click()
   const socket = await channel
+  const draftInsert = draft(collaborator.page).getByRole('button', { name: '插入与排版' })
+  await draftInsert.click()
+  assert.equal(await draft(collaborator.page).getByRole('menuitem').count(), 14)
+  await collaborator.page.keyboard.press('Escape')
   const online = tab => draft(tab).getByLabel('草稿在线成员')
   await online(author.page).filter({ hasText: '小陈' }).waitFor()
   await online(collaborator.page).filter({ hasText: '小李' }).waitFor()
@@ -173,7 +184,12 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     await uploadsHeld
     await route.fulfill({ status: 503, json: { error: '上传中断' } })
   })
-  await authorDraft.locator('input[type=file]').setInputFiles([
+  await pinned.getByRole('button', { name: '插入', exact: true }).click()
+  const [picker] = await Promise.all([
+    author.page.waitForEvent('filechooser'),
+    authorDraft.getByRole('menuitem', { name: '上传附件', exact: true }).click(),
+  ])
+  await picker.setFiles([
     { name: '联调补充.txt', mimeType: 'text/plain', buffer: Buffer.from('draft attachment') },
     { name: '临时笔记.txt', mimeType: 'text/plain', buffer: Buffer.from('omit this attachment') },
   ])

@@ -1,0 +1,348 @@
+package knovia
+
+import (
+	"database/sql"
+	"errors"
+	"net/http"
+)
+
+type shareCandidate struct {
+	ID       int64  `json:"id"`
+	Parent   int64  `json:"parent"`
+	Title    string `json:"title"`
+	Author   string `json:"author"`
+	State    string `json:"state"`
+	authorID int64
+}
+
+func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidate, error) {
+	rows, err := q.Query(`WITH RECURSIVE tree(id,parent,depth) AS (
+		SELECT id,parent_id,1 FROM pages WHERE parent_id=? AND space_id=? AND deleted=0
+		UNION ALL SELECT p.id,p.parent_id,t.depth+1 FROM tree t JOIN pages p ON p.parent_id=t.id
+			WHERE p.space_id=? AND p.deleted=0
+	)
+	SELECT t.id,t.parent,p.title,coalesce(u.id,0),coalesce(u.name,''),coalesce(c.state,'available')
+	FROM tree t JOIN pages p ON p.id=t.id
+	LEFT JOIN page_creation pc ON pc.page_id=p.id LEFT JOIN users u ON u.id=pc.creator_id
+	LEFT JOIN share_page_consents c ON c.share_id=? AND c.page_id=p.id AND c.author_id=u.id
+	ORDER BY t.depth,p.sort,p.id`, item.PageID, item.space, item.space, item.ID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	visible := map[int64]bool{item.PageID: true}
+	pages := []shareCandidate{}
+	for rows.Next() {
+		var p shareCandidate
+		if err := rows.Scan(&p.ID, &p.Parent, &p.Title, &p.authorID, &p.Author, &p.State); err != nil {
+			return nil, err
+		}
+		if !visible[p.Parent] {
+			continue
+		}
+		if view, _ := pageRights(q, user, p.ID, item.space); !view {
+			continue
+		}
+		visible[p.ID] = true
+		switch p.authorID {
+		case 0:
+			p.State = "unavailable"
+		case user.ID:
+			p.State = "own"
+		}
+		pages = append(pages, p)
+	}
+	return pages, rows.Err()
+}
+
+func requestShareConsents(tx *sql.Tx, shareID int64, candidates []shareCandidate, selected []int64) error {
+	byID := make(map[int64]*shareCandidate, len(candidates))
+	for i := range candidates {
+		byID[candidates[i].ID] = &candidates[i]
+	}
+	recipients := map[int64]bool{}
+	for _, id := range selected {
+		p, ok := byID[id]
+		if !ok || p.authorID == 0 || p.State == "own" {
+			return sql.ErrNoRows
+		}
+		if p.State != "available" {
+			continue
+		}
+		_, err := tx.Exec(`INSERT INTO share_page_consents(share_id,page_id,author_id,state) VALUES(?,?,?,'pending')`, shareID, id, p.authorID)
+		if err != nil {
+			return err
+		}
+		p.State = "pending"
+		recipients[p.authorID] = true
+	}
+	for user := range recipients {
+		// Replacing the grouped alert gives the expanded batch a fresh generation.
+		// A retry that adds no new page preserves both its ID and its read status.
+		if _, err := tx.Exec("DELETE FROM share_invite_alerts WHERE share_id=? AND user_id=?", shareID, user); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT INTO share_invite_alerts(share_id,user_id) VALUES(?,?)", shareID, user); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user User) error {
+	var in struct{ Pages []int64 }
+	if r.Method == http.MethodPost {
+		if err := read(w, r, &in); err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
+		return err
+	}
+	item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=? AND x.user_id=?", pageID(r), user.ID))
+	if err != nil {
+		return err
+	}
+	if !item.Descendants || !item.active(tx) {
+		return sql.ErrNoRows
+	}
+	pages, err := readShareCandidates(tx, item, user)
+	if err != nil {
+		return err
+	}
+	if r.Method == http.MethodPost {
+		if err := requestShareConsents(tx, item.ID, pages, in.Pages); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, map[string]any{"pages": pages})
+	return nil
+}
+
+type shareInvitationPage struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+	State string `json:"state"`
+}
+
+type shareInvitationView struct {
+	ShareID      int64                 `json:"shareId"`
+	InvitationID int64                 `json:"invitationId"`
+	Title        string                `json:"title"`
+	Sharer       string                `json:"sharer"`
+	Indexable    bool                  `json:"indexable"`
+	Pages        []shareInvitationPage `json:"pages"`
+}
+
+// The author can approve only along a path readable by the sharer. An existing
+// approval remains withdrawable on a live descendant if the sharer loses access.
+func invitationPageInScope(q reader, item shareRecord, page int64, needSharerRead bool) (bool, error) {
+	rows, err := q.Query(pageAncestors+`SELECT p.id,p.space_id,p.deleted FROM ancestors a JOIN pages p ON p.id=a.id
+		WHERE a.depth <= (SELECT depth FROM ancestors WHERE id=?)`, page, item.PageID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	sharer := User{ID: item.CreatorID, Admin: item.creatorAdmin}
+	inScope := false
+	for rows.Next() {
+		var id, space int64
+		var deleted bool
+		if err := rows.Scan(&id, &space, &deleted); err != nil {
+			return false, err
+		}
+		if deleted || space != item.space {
+			return false, nil
+		}
+		if needSharerRead {
+			if view, _ := pageRights(q, sharer, id, space); !view {
+				return false, nil
+			}
+		}
+		inScope = true
+	}
+	return inScope, rows.Err()
+}
+
+func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bool) (shareInvitationView, error) {
+	view := shareInvitationView{ShareID: item.ID, Sharer: item.CreatorName, Title: "站外分享", Indexable: item.Indexable, Pages: []shareInvitationPage{}}
+	if !item.Descendants {
+		return view, sql.ErrNoRows
+	}
+	if err := q.QueryRow("SELECT id FROM share_invite_alerts WHERE share_id=? AND user_id=?", item.ID, user.ID).Scan(&view.InvitationID); err != nil {
+		return view, err
+	}
+	if allowed, _ := pageRights(q, user, item.PageID, item.space); allowed {
+		view.Title = item.Title
+	}
+	active := item.active(q)
+	rows, err := q.Query(`SELECT p.id,p.title,c.state FROM share_page_consents c JOIN pages p ON p.id=c.page_id
+		JOIN page_creation pc ON pc.page_id=p.id AND pc.creator_id=c.author_id
+		WHERE c.share_id=? AND c.author_id=? AND p.space_id=? AND p.id<>? AND p.deleted=0
+		ORDER BY p.sort,p.id`, item.ID, user.ID, item.space, item.PageID)
+	if err != nil {
+		return view, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p shareInvitationPage
+		if err := rows.Scan(&p.ID, &p.Title, &p.State); err != nil {
+			return view, err
+		}
+		pending := p.State == "pending"
+		if pending && !active {
+			continue
+		}
+		if allowed, _ := pageRights(q, user, p.ID, item.space); !allowed {
+			continue
+		}
+		inScope, err := invitationPageInScope(q, item, p.ID, pending)
+		if err != nil {
+			return view, err
+		}
+		if inScope {
+			view.Pages = append(view.Pages, p)
+			if firstPageOnly {
+				break
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return view, err
+	}
+	if len(view.Pages) == 0 {
+		return view, sql.ErrNoRows
+	}
+	return view, nil
+}
+
+type shareDecision struct {
+	PageID int64  `json:"pageId"`
+	State  string `json:"state"`
+}
+
+func decideShareConsents(tx *sql.Tx, view *shareInvitationView, author int64, decisions []shareDecision) error {
+	pages := make(map[int64]*shareInvitationPage, len(view.Pages))
+	for i := range view.Pages {
+		pages[view.Pages[i].ID] = &view.Pages[i]
+	}
+	submitted := make(map[int64]string, len(decisions))
+	for _, d := range decisions {
+		p := pages[d.PageID]
+		if p == nil {
+			return sql.ErrNoRows
+		}
+		var requiredState string
+		switch d.State {
+		case "approved", "declined":
+			requiredState = "pending"
+		case "withdrawn":
+			requiredState = "approved"
+		default:
+			return problem{400, "请选择有效的分享授权操作"}
+		}
+		if previous, exists := submitted[d.PageID]; exists && previous != d.State {
+			return problem{400, "同一页面只能提交一个决定"}
+		}
+		submitted[d.PageID] = d.State
+		if p.State == d.State {
+			continue
+		}
+		if p.State != requiredState {
+			return problem{409, "授权状态已变化，请刷新后再试"}
+		}
+		if _, err := tx.Exec(`UPDATE share_page_consents SET state=?
+			WHERE share_id=? AND page_id=? AND author_id=? AND state=?`, d.State, view.ShareID, p.ID, author, p.State); err != nil {
+			return err
+		}
+		p.State = d.State
+	}
+	return nil
+}
+
+func (s *Server) shareInvitation(w http.ResponseWriter, r *http.Request, user User) error {
+	var in struct {
+		InvitationID int64           `json:"invitationId"`
+		Decisions    []shareDecision `json:"decisions"`
+	}
+	if r.Method == http.MethodPatch {
+		if err := read(w, r, &in); err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
+		return err
+	}
+	item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", pageID(r)))
+	if err != nil {
+		return err
+	}
+	view, err := readShareInvitation(tx, item, user, false)
+	if err != nil {
+		return err
+	}
+	if r.Method == http.MethodPatch {
+		if in.InvitationID != view.InvitationID {
+			return problem{409, "分享邀请已更新，请刷新后再试"}
+		}
+		if err := decideShareConsents(tx, &view, user.ID, in.Decisions); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, view)
+	return nil
+}
+
+func (s *Server) myShareInvitations(w http.ResponseWriter, r *http.Request, user User) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
+		return err
+	}
+	where := "WHERE EXISTS(SELECT 1 FROM share_invite_alerts n WHERE n.share_id=x.id AND n.user_id=?)"
+	args := []any{user.ID}
+	if r.URL.Query().Has("space") {
+		space := parseID(r.URL.Query().Get("space"))
+		if space <= 0 {
+			return problem{400, "请选择有效的空间"}
+		}
+		where += " AND x.space_id=?"
+		args = append(args, space)
+	}
+	items, err := listShares(tx, where+" ORDER BY x.created DESC,x.id DESC", args...)
+	if err != nil {
+		return err
+	}
+	invitations := []shareInvitationView{}
+	for _, item := range items {
+		view, err := readShareInvitation(tx, item, user, false)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		invitations = append(invitations, view)
+	}
+	write(w, http.StatusOK, map[string]any{"invitations": invitations})
+	return nil
+}

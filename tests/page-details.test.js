@@ -145,11 +145,19 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await page.reload()
   const share = page.getByRole('button', { name: '分享', exact: true })
   const settings = page.getByRole('dialog', { name: '页面分享' })
+  const checkShareAppearance = async () => {
+    await page.mouse.move(0, 0)
+    const background = node => getComputedStyle(node).backgroundColor
+    const attachments = page.getByRole('button', { name: '附件', exact: true })
+    assert.equal(await share.evaluate(background), await attachments.evaluate(background))
+  }
+  await checkShareAppearance()
   await share.click()
   await settings.getByRole('button', { name: '生成分享链接' }).click()
   await settings.getByRole('link', { name: '打开公开页' }).waitFor()
   assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false, indexable: false })
   await settings.getByRole('button', { name: '关闭' }).click()
+  await checkShareAppearance()
   await trigger.click()
   await details.getByRole('button', { name: '查看标签 新-标签' }).waitFor()
   assert.equal(await details.getByRole('button', { name: '添加标签' }).count(), 0)

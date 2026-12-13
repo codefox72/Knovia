@@ -843,7 +843,7 @@ function renderPage(host, page, space) {
       mode,
       !page.deleted ? button([icon('comment'), '评论'], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
-      !page.deleted ? button([icon('link'), '分享'], () => managePageShare(state.page), { class: 'has-icon share-action', title: '站外分享', 'aria-haspopup': 'dialog' }) : null,
+      !page.deleted ? button([icon('link'), '分享'], () => managePageShare(state.page), { class: 'has-icon', title: '站外分享', 'aria-haspopup': 'dialog' }) : null,
       more))
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, title, byline)

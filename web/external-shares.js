@@ -7,7 +7,7 @@ const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(to
 const shareURL = token => new URL(sharePath(token), location.origin).href
 const managerPath = (space, record) => `/api/spaces/${space}/shares/${record.id}`
 const shareState = {
-  available: '可邀请', pending: '等待答复', approved: '已同意', declined: '已拒绝', withdrawn: '已撤回',
+  included: '已加入分享', available: '可邀请', pending: '等待答复', approved: '已同意', declined: '已拒绝', withdrawn: '已撤回',
 }
 
 function loadError(box, error, reload) {
@@ -89,7 +89,7 @@ async function confirmRevoke(space, recordID, after) {
   ])
 }
 
-function shareCandidates(record) {
+function shareCandidates(record, direct) {
   const path = `/api/shares/${record.id}/candidates`
   const body = e('div', {}, '正在读取子页面…')
   async function load() {
@@ -97,38 +97,56 @@ function shareCandidates(record) {
   }
   function show(pages) {
     if (!pages.length) {
-      body.replaceChildren(e('p', {}, '暂无其他成员创建的可邀请子页面。'))
+      body.replaceChildren(e('p', {}, direct ? '暂无可选择的子页面。' : '暂无其他成员创建的可邀请子页面。'))
       return
     }
+    const selectable = page => direct ? page.state !== 'included' : page.state === 'available'
     const labels = pageLabels(pages)
     const list = e('ul', { class: 'share-page-list' }, pages.map(page => {
       const title = labels.get(page.id)
       const parent = labels.get(page.parent) || page.parentTitle
       const details = e('span', { class: 'share-page-info' }, e('strong', {}, title),
-        e('small', {}, [page.author, shareState[page.state], parent && `上级「${parent}」`].filter(Boolean).join(' · ')))
-      return e('li', {}, page.state === 'available' ? e('label', { class: 'share-page-choice' },
-        input('pages', { type: 'checkbox', value: page.id, 'aria-label': `邀请《${title}》的作者` }), details) : details)
+        e('small', {}, [page.author, direct && page.state === 'available' ? '可加入' : shareState[page.state], parent && `上级「${parent}」`].filter(Boolean).join(' · ')))
+      return e('li', {}, selectable(page) ? e('label', { class: 'share-page-choice' },
+        input('pages', { type: 'checkbox', value: page.id, 'aria-label': direct ? `选择《${title}》` : `邀请《${title}》的作者` }), details) : details)
     }))
-    if (!pages.some(page => page.state === 'available')) {
+    if (!pages.some(selectable)) {
       body.replaceChildren(list)
       return
     }
+    const all = direct && input('selectAll', { type: 'checkbox' })
+    const choices = [...list.querySelectorAll('input[name=pages]')]
+    const errorText = e('p', { role: 'alert', hidden: true })
     const editor = form(async (_, data) => {
       const selected = data.getAll('pages').map(Number)
       if (!selected.length) return
       try {
-        show((await api(path, { method: 'POST', body: { pages: selected } })).pages)
-        notice('分享邀请已发送')
-      } catch (error) { loadError(body, error, load) }
-    }, [list], '发送分享邀请')
+        show((await api(path, { method: 'POST', body: { pages: selected, action: direct ? 'add' : 'invite', expectedIndexable: record.indexable } })).pages)
+        notice(direct ? '所选子页面已加入分享' : '分享邀请已发送')
+        void refreshShareBadge()
+      } catch (error) {
+        errorText.textContent = error.message
+        errorText.hidden = false
+      }
+    }, [all ? field('全选现有子页', all) : null, list, errorText], direct ? '加入分享' : '发送分享邀请')
     const submit = editor.querySelector('[type=submit]')
     submit.disabled = true
-    editor.addEventListener('change', () => { submit.disabled = !list.querySelector('input:checked') })
+    editor.addEventListener('change', event => {
+      if (all && event.target === all) choices.forEach(choice => { choice.checked = all.checked })
+      const count = choices.filter(choice => choice.checked).length
+      if (all) {
+        all.checked = count === choices.length
+        all.indeterminate = count > 0 && count < choices.length
+      }
+      submit.disabled = count === 0
+      errorText.hidden = true
+    })
     body.replaceChildren(editor)
   }
   void load()
-  return e('section', { class: 'share-candidates', 'aria-label': '子页面与邀请' }, e('h3', {}, '子页面与邀请'),
-    e('p', {}, '勾选其他成员创建的子页面，邀请作者加入分享。同一作者会收到一条邀请，并逐页决定。每一级上级页面都已纳入分享时，访客才能打开该章节。'), body)
+  const heading = direct ? '选择分享的子页面' : '子页面与邀请'
+  return e('section', { class: 'share-candidates', 'aria-label': heading }, e('h3', {}, heading),
+    e('p', {}, direct ? '勾选页面后点击「加入分享」即可公开，无需邀请作者。分享多级子页时，请同时选择尚未公开的上级页面。' : '勾选其他成员创建的子页面，邀请作者加入分享。同一作者会收到一条邀请，并逐页决定。每一级上级页面都已纳入分享时，访客才能打开该章节。'), body)
 }
 
 export async function managePageShare(page) {
@@ -138,16 +156,16 @@ export async function managePageShare(page) {
   async function load() {
     try { show(await api(path)) } catch (error) { loadError(box, error, load) }
   }
-  function show({ share: record, canShare }) {
+  function show({ share: record, canShare, canAddChapters }) {
     if (!modal.open) return
     if (!canShare) {
-      box.textContent = '只有本页的正式创建者可以发起站外分享。'
+      box.textContent = '页面作者、工作区管理员和本空间管理员可以发起站外分享。'
       return
     }
     const descendants = input('descendants', { type: 'checkbox', checked: record?.descendants, 'aria-describedby': 'share-children-help' })
     const indexable = input('indexable', { type: 'checkbox', checked: record?.indexable })
     const reset = e('p', { class: 'share-reset', role: 'status', hidden: true },
-      '保存后，现有子页面邀请和授权都会清除。再次分享其他作者的页面时，需要重新邀请并取得同意。')
+      canAddChapters ? '保存后会清除已选择的子页、邀请和授权。请按新的范围重新选择。' : '保存后，现有子页面邀请和授权都会清除。再次分享其他作者的页面时，需要重新邀请并取得同意。')
     const settings = form(async values => {
       const previous = record ? { id: record.id, expected: { descendants: record.descendants, indexable: record.indexable } }
         : { expectedAbsent: true }
@@ -157,8 +175,12 @@ export async function managePageShare(page) {
         notice(record ? '分享设置已保存' : '分享链接已生成')
       } catch (error) { loadError(box, error, load) }
     }, [
-      field('包含我创建的子页面', descendants),
-      e('small', { id: 'share-children-help' }, '默认仅分享本页。开启后，你创建且可阅读的子页面会随新增、移入或移出更新。其他作者创建的页面需逐页邀请并取得同意。'),
+      field(canAddChapters ? '选择要分享的子页面' : (record?.selectedOnly && record.descendants ? '包含子页面' : '包含我创建的子页面'), descendants),
+      e('small', { id: 'share-children-help' }, canAddChapters ? (record?.descendants && !record.selectedOnly
+        ? '此链接已自动包含你创建的子页。其他子页可逐页直接加入。'
+        : '默认仅分享本页。开启并保存后，可选择现有子页。以后新增的子页需要另行选择。')
+        : record?.descendants && record.selectedOnly ? '已选子页中，你创建或已获作者授权的页面仍可访问。重新关闭再开启此选项，可自动包含你创建的子页。'
+        : '默认仅分享本页。开启后，你创建且可阅读的子页面会随新增、移入或移出更新。其他作者创建的页面需逐页邀请并取得同意。'),
       field('允许搜索引擎索引', indexable),
       reset,
     ], record ? '保存分享设置' : '生成分享链接')
@@ -172,7 +194,7 @@ export async function managePageShare(page) {
     }
     actions.append(button('取消分享', () => confirmRevoke(page.space, record.id, load)))
     box.append(actions)
-    const candidates = record.descendants && !record.paused ? shareCandidates(record) : null
+    const candidates = record.descendants && !record.paused ? shareCandidates(record, canAddChapters) : null
     if (candidates) box.append(candidates)
     settings.addEventListener('change', () => {
       reset.hidden = !(record.descendants && (!descendants.checked || (!record.indexable && indexable.checked)))
@@ -267,7 +289,7 @@ export function spaceShares(space) {
       const { shares } = await api(`/api/spaces/${space.id}/shares`)
       if (!shares.length) { list.replaceChildren(e('p', {}, '暂无站外分享')); return }
       list.replaceChildren(...shares.map(record => {
-        const details = [record.creatorName, record.descendants ? '包含分享者创建及获授权的子页面' : '仅本页',
+        const details = [record.creatorName, record.descendants ? (record.selectedOnly ? '包含选定的子页面' : '包含分享者创建及获授权的子页面') : '仅本页',
           new Date(record.created * 1000).toLocaleString('zh-CN')]
         if (record.paused) details.push('已暂停')
         const row = e('article', { class: 'space-share-row' }, e('div', {},

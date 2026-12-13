@@ -24,6 +24,11 @@ func testShare(f *fixture, client *http.Client, page Page, descendants, indexabl
 	return result.Share
 }
 
+func selectShareChapters(f *fixture, client *http.Client, shareID int64, pages ...int64) {
+	f.t.Helper()
+	f.request(client, "POST", fmt.Sprintf("/api/shares/%d/candidates", shareID), 200, map[string]any{"action": "add", "pages": pages}, nil)
+}
+
 func shareTestPage(f *fixture, author *http.Client, space, parent int64, title string) Page {
 	f.t.Helper()
 	var page Page
@@ -90,19 +95,23 @@ func TestAttributedSharesAndManagerVisibility(t *testing.T) {
 	if !settings.CanShare || settings.Share == nil || settings.Share.Token != member.Token {
 		t.Fatalf("incorrect author settings: %+v", settings)
 	}
+	f.request(f.member, "GET", adminPage.api()+"/share", 200, nil, &settings)
+	if settings.CanShare || settings.Share != nil {
+		t.Fatal("ordinary editor can share another author's page")
+	}
+	f.request(f.member, "PUT", adminPage.api()+"/share", 403, map[string]bool{}, nil)
+	f.request(f.member, "PATCH", adminPage.api(), 403, map[string]bool{"public": true}, nil)
+	f.request(f.admin, "GET", page.api()+"/share", 200, nil, &settings)
+	if !settings.CanShare || settings.Share != nil {
+		t.Fatal("manager should create a separate link")
+	}
 	for _, viewer := range []struct {
 		client *http.Client
 		page   Page
 		token  string
 	}{{f.member, adminPage, admin.Token}, {f.admin, page, member.Token}} {
-		f.request(viewer.client, "GET", viewer.page.api()+"/share", 200, nil, &settings)
-		if settings.CanShare || settings.Share != nil {
-			t.Fatalf("another account could manage a share: %+v", settings)
-		}
-		f.request(viewer.client, "PUT", viewer.page.api()+"/share", 403, map[string]bool{}, nil)
-		f.request(viewer.client, "PATCH", viewer.page.api(), 403, map[string]bool{"public": true}, nil)
 		if data := f.request(viewer.client, "GET", viewer.page.api(), 200, nil, nil); strings.Contains(string(data), viewer.token) {
-			t.Fatalf("page exposed an author's token: %s", data)
+			t.Fatal("page exposed another sharer's token")
 		}
 	}
 	var list struct{ Shares []shareRecord }
@@ -215,6 +224,7 @@ func TestShareResourcesFollowBothTheSourceAndThePublishedReference(t *testing.T)
 	if _, err := f.app.db.Exec("UPDATE share_page_consents SET author_id=? WHERE share_id=? AND page_id=?", writer, item.ID, child.ID); err != nil {
 		t.Fatal(err)
 	}
+	selectShareChapters(f, f.admin, item.ID, grand.ID)
 	f.request(guest, "GET", publicChapterPath(item.Token, grand.ID), 200, nil, nil)
 	f.request(f.admin, "PUT", child.api()+"/permissions", 200, map[string]string{"defaultRole": "none"}, nil)
 	checkHidden()
@@ -354,6 +364,7 @@ func TestLegacyShareMigrationRetiresEveryOldTokenAndKeepsNewTokens(t *testing.T)
 		t.Fatalf("old public flags: %d %v", count, err)
 	}
 	item := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, item.ID, child.ID)
 	checkOld()
 	if err := f.app.Close(); err != nil {
 		t.Fatal(err)
@@ -401,7 +412,7 @@ func TestAttributedShareMigrationKeepsOnlyAuthorRootsAndRequiresNewDescendantOpt
 	guest := browser(t)
 	f.request(guest, "GET", "/api/public/old_editor_token", 404, nil, nil)
 	f.request(guest, "GET", "/api/public/old_unknown_token", 404, nil, nil)
-	f.request(f.admin, "PUT", unknown.api()+"/share", 403, map[string]bool{}, nil)
+	f.request(f.admin, "PUT", unknown.api()+"/share", 200, map[string]bool{}, nil)
 	var settings struct {
 		Share    shareRecord
 		CanShare bool
@@ -412,7 +423,8 @@ func TestAttributedShareMigrationKeepsOnlyAuthorRootsAndRequiresNewDescendantOpt
 	}
 	f.request(guest, "GET", "/api/public/"+author.Token, 200, nil, nil)
 	f.request(guest, "GET", publicChapterPath(author.Token, child.ID), 404, nil, nil)
-	testShare(f, f.admin, root, true, true)
+	reopened := testShare(f, f.admin, root, true, true)
+	selectShareChapters(f, f.admin, reopened.ID, child.ID)
 	if _, err := f.app.db.Exec("DROP INDEX share_invite_alerts_recipient"); err != nil {
 		t.Fatal(err)
 	}
@@ -621,6 +633,7 @@ func TestPublicDocumentNormalizesApplicationHostsAndProxyPrefix(t *testing.T) {
 		<a href="https://docs.example:8443/other">其他服务</a>`, child.ID, child.ID, child.ID, outside.ID, file["url"])
 	f.request(f.admin, "PUT", root.api(), 200, saveInput{Title: root.Title, HTML: content}, nil)
 	record := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, record.ID, child.ID)
 	req := httptest.NewRequest("GET", "http://DOCS.example:443/team/kb/api/public/"+record.Token, nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
 	rec := httptest.NewRecorder()
@@ -671,6 +684,7 @@ func TestShareChecksAuthorReadOncePerInheritedRule(t *testing.T) {
 	root := f.page(1, 0, "分册")
 	section := f.page(1, root.ID, "受限区")
 	item := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, item.ID, section.ID)
 	var allowed, denied []int64
 	for range 3 {
 		for _, parent := range []int64{root.ID, section.ID} {
@@ -747,4 +761,27 @@ func TestPublicFileChecksOnlyReferencedImageAndEnclosingLink(t *testing.T) {
 			t.Fatalf("hidden reference queried %v", log.files)
 		}
 	}
+}
+
+func TestManagerUpgradePreservesExistingAuthorSubtree(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	author := addPermissionAccount(f, "existing-author", space.ID)
+	root := shareTestPage(f, author.client, space.ID, 0, "Root")
+	own := shareTestPage(f, author.client, space.ID, root.ID, "Own")
+	other := f.page(space.ID, root.ID, "Other")
+	link := testShare(f, author.client, root, true, false)
+	if _, err := f.app.db.Exec("DROP TABLE share_selected_chapters; ALTER TABLE external_shares DROP COLUMN selected_only"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": author.id}, nil)
+	guest := browser(t)
+	f.request(guest, "GET", publicChapterPath(link.Token, own.ID), 200, nil, nil)
+	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 404, nil, nil)
+	selectShareChapters(f, author.client, link.ID, other.ID)
+	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 200, nil, nil)
 }

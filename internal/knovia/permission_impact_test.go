@@ -29,6 +29,8 @@ func TestPermissionImpactPreviewDoesNotWriteAndDetectsStaleChanges(t *testing.T)
 	parent := f.page(1, 0, "Parent")
 	child := f.page(1, parent.ID, "Child")
 	f.request(f.admin, "PATCH", parent.api(), 200, map[string]bool{"public": true, "descendants": true}, &parent)
+	record := testShare(f, f.admin, parent, true, false)
+	selectShareChapters(f, f.admin, record.ID, child.ID)
 	request := map[string]any{"restricted": true, "defaultRole": "none", "grants": []pageGrant{}}
 	var impact testPermissionImpact
 	f.request(f.member, "POST", parent.api()+"/permissions/preview", 404, request, nil)

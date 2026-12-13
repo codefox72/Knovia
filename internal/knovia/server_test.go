@@ -187,6 +187,8 @@ func TestPermissionsSharingAndDiskAttachments(t *testing.T) {
 	f.request(anonymous, "GET", file["url"], 401, nil, nil)
 	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]bool{"restricted": false}, nil)
 	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true, "descendants": true}, &root)
+	record := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, record.ID, child.ID)
 	f.request(anonymous, "GET", publicChapterPath(root.ShareID, child.ID), 200, nil, nil)
 	f.request(anonymous, "GET", "/api/public/"+fmt.Sprint(child.ID), 404, nil, nil)
 	f.request(anonymous, "GET", publicChapterPath(root.ShareID, child.ID)+file["url"], 404, nil, nil)

@@ -22,11 +22,12 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 		UNION ALL SELECT p.id,p.parent_id,t.depth+1 FROM tree t JOIN pages p ON p.parent_id=t.id
 			WHERE p.space_id=? AND p.deleted=0
 	)
-	SELECT t.id,t.parent,p.title,coalesce(u.id,0),coalesce(u.name,''),coalesce(c.state,'available')
+	SELECT t.id,t.parent,p.title,coalesce(u.id,0),coalesce(u.name,''),CASE WHEN ? AND g.page_id IS NOT NULL THEN 'included' ELSE coalesce(c.state,'available') END
 	FROM tree t JOIN pages p ON p.id=t.id
 	LEFT JOIN page_creation pc ON pc.page_id=p.id LEFT JOIN users u ON u.id=pc.creator_id
+	LEFT JOIN share_selected_chapters g ON g.share_id=? AND g.page_id=p.id
 	LEFT JOIN share_page_consents c ON c.share_id=? AND c.page_id=p.id AND c.author_id=u.id
-	ORDER BY t.depth,p.sort,p.id`, item.PageID, item.space, item.space, item.ID)
+	ORDER BY t.depth,p.sort,p.id`, item.PageID, item.space, item.space, item.manager, item.ID, item.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -42,11 +43,17 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 		if !ok {
 			continue
 		}
-		if view, _ := pageRights(q, user, p.ID, item.space); !view {
-			continue
+		if !item.manager {
+			view, _, err := checkedPageRights(q, user, p.ID, item.space)
+			if err != nil {
+				return nil, err
+			}
+			if !view {
+				continue
+			}
 		}
 		visible[p.ID] = p.Title
-		if p.authorID == 0 || p.authorID == user.ID {
+		if (!item.manager && p.authorID == 0) || (p.authorID == user.ID && (!item.manager || !item.SelectedOnly)) {
 			continue
 		}
 		p.ParentTitle = parentTitle
@@ -89,8 +96,46 @@ func requestShareConsents(tx *sql.Tx, shareID int64, candidates []shareCandidate
 	return nil
 }
 
+func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, selected []int64) error {
+	candidates := make(map[int64]*shareCandidate, len(pages))
+	for i := range pages {
+		candidates[pages[i].ID] = &pages[i]
+	}
+	for _, id := range selected {
+		p := candidates[id]
+		if p == nil {
+			return sql.ErrNoRows
+		}
+		if p.State == "included" {
+			continue
+		}
+		if _, err := tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) VALUES(?,?)", item.ID, id); err != nil {
+			return err
+		}
+		p.State = "included"
+	}
+	chapters, err := item.chaptersInScope(tx, "")
+	if err != nil {
+		return err
+	}
+	visible := make(map[int64]bool, len(chapters))
+	for _, p := range chapters {
+		visible[p.ID] = true
+	}
+	for _, id := range selected {
+		if !visible[id] {
+			return problem{409, "请同时选择尚未分享的上级页面，或从该子页单独创建链接"}
+		}
+	}
+	return nil
+}
+
 func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user User) error {
-	var in struct{ Pages []int64 }
+	var in struct {
+		Pages             []int64
+		Action            string
+		ExpectedIndexable *bool
+	}
 	if r.Method == http.MethodPost {
 		if err := read(w, r, &in); err != nil {
 			return err
@@ -116,7 +161,24 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 		return err
 	}
 	if r.Method == http.MethodPost {
-		if err := requestShareConsents(tx, item.ID, pages, in.Pages); err != nil {
+		if in.ExpectedIndexable != nil && *in.ExpectedIndexable != item.Indexable {
+			return problem{409, "分享的索引设置已变化，请重新打开分享设置"}
+		}
+		switch in.Action {
+		case "add":
+			if !item.manager {
+				return problem{403, "需要工作区管理员或本空间管理员权限"}
+			}
+			err = addSelectedChapters(tx, item, pages, in.Pages)
+		case "", "invite":
+			if item.manager {
+				return problem{409, "当前身份可以直接加入子页面，请重新打开分享设置"}
+			}
+			err = requestShareConsents(tx, item.ID, pages, in.Pages)
+		default:
+			return problem{400, "子页分享操作无效"}
+		}
+		if err != nil {
 			return err
 		}
 	}

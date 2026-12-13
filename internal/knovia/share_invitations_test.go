@@ -223,3 +223,136 @@ func TestShareWithdrawalWhileChapterHiddenOrMoved(t *testing.T) {
 		f.request(browser(t), "GET", publicChapterPath(item.Token, p.ID), 404, nil, nil)
 	}
 }
+
+func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
+	for _, role := range []string{"workspace", "space"} {
+		t.Run(role, func(t *testing.T) {
+			f := setupFixture(t)
+			space := permissionScenarioSpace(f, "edit")
+			manager := addPermissionAccount(f, "publisher", space.ID)
+			writer := addPermissionAccount(f, "writer", space.ID)
+			changeRole := func(enable bool) {
+				t.Helper()
+				if role == "workspace" {
+					value := "member"
+					if enable {
+						value = "admin"
+					}
+					f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": manager.id, "role": value}, nil)
+				} else {
+					var value int64
+					if enable {
+						value = manager.id
+					}
+					f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": value}, nil)
+				}
+			}
+			root := shareTestPage(f, writer.client, space.ID, 0, "Root")
+			chapter := shareTestPage(f, writer.client, space.ID, root.ID, "Chapter")
+			nested := shareTestPage(f, manager.client, space.ID, chapter.ID, "Nested")
+			ownedRoot := shareTestPage(f, manager.client, space.ID, 0, "My root")
+			own := shareTestPage(f, manager.client, space.ID, ownedRoot.ID, "Own")
+			other := shareTestPage(f, writer.client, space.ID, ownedRoot.ID, "Other")
+			var file map[string]string
+			f.request(writer.client, "POST", chapter.api()+"/files", 201, uploadBody(t, "doc.txt", []byte("hello")), &file)
+			f.request(writer.client, "PUT", chapter.api(), 200, saveInput{Title: chapter.Title, HTML: `<a href="` + file["url"] + `">doc</a>`}, nil)
+			f.request(manager.client, "PUT", root.api()+"/share", 403, map[string]bool{}, nil)
+			changeRole(true)
+			if role == "space" {
+				another := permissionScenarioSpace(f, "edit")
+				f.addSpaceMember(another.ID, manager.id)
+				out := f.page(another.ID, 0, "Outside")
+				f.request(manager.client, "PUT", out.api()+"/share", 403, map[string]bool{}, nil)
+				f.request(manager.client, "PATCH", out.api(), 403, map[string]bool{"public": true}, nil)
+			}
+			guest := browser(t)
+			initial := testShare(f, manager.client, root, false, false)
+			if initial.CreatorID != manager.id {
+				t.Fatal("wrong sharer")
+			}
+			f.request(guest, "GET", publicChapterPath(initial.Token, chapter.ID), 404, nil, nil)
+			record := testShare(f, manager.client, root, true, false)
+			if !record.SelectedOnly || initial.Token != record.Token {
+				t.Fatal("expected explicit chapter selection")
+			}
+			path := fmt.Sprintf("/api/shares/%d/candidates", record.ID)
+			f.request(manager.client, "POST", path, 409, map[string]any{"action": "add", "pages": []int64{nested.ID}}, nil)
+			f.request(manager.client, "POST", path, 404, map[string]any{"action": "add", "pages": []int64{chapter.ID, ownedRoot.ID}}, nil)
+			f.request(guest, "GET", publicChapterPath(record.Token, chapter.ID), 404, nil, nil)
+			// The chapter stays publishable by the current manager even when
+			// its author no longer has any access to it.
+			setPermissionRows(f, chapter, "none")
+			selectShareChapters(f, manager.client, record.ID, chapter.ID, nested.ID, chapter.ID)
+			selectShareChapters(f, manager.client, record.ID, chapter.ID)
+			f.request(guest, "GET", publicChapterPath(record.Token, nested.ID), 200, nil, nil)
+			fileURL := publicChapterPath(record.Token, chapter.ID) + file["url"]
+			if got := f.request(guest, "GET", fileURL, 200, nil, nil); string(got) != "hello" {
+				t.Fatal("wrong shared file")
+			}
+			fresh := f.page(space.ID, root.ID, "New")
+			f.request(guest, "GET", publicChapterPath(record.Token, fresh.ID), 404, nil, nil)
+			ownLink := testShare(f, manager.client, ownedRoot, true, false)
+			f.request(guest, "GET", publicChapterPath(ownLink.Token, own.ID), 404, nil, nil)
+			selectShareChapters(f, manager.client, ownLink.ID, own.ID, other.ID)
+			var n int
+			if err := f.app.db.QueryRow("SELECT (SELECT count(*) FROM share_invite_alerts)+(SELECT count(*) FROM share_page_consents)").Scan(&n); err != nil || n != 0 {
+				t.Fatalf("unexpected invitations: %d, %v", n, err)
+			}
+			changeRole(false)
+			f.request(guest, "GET", "/api/public/"+record.Token, 404, nil, nil)
+			f.request(guest, "GET", fileURL, 404, nil, nil)
+			f.request(guest, "GET", publicChapterPath(ownLink.Token, own.ID), 200, nil, nil)
+			f.request(guest, "GET", publicChapterPath(ownLink.Token, other.ID), 404, nil, nil)
+			f.request(manager.client, "POST", fmt.Sprintf("/api/shares/%d/candidates", ownLink.ID), 403, map[string]any{"action": "add", "pages": []int64{other.ID}}, nil)
+			var status struct{ Shared bool }
+			f.request(f.admin, "GET", other.api()+"/share-status", 200, nil, &status)
+			if status.Shared {
+				t.Fatal("badge survived revocation")
+			}
+		})
+	}
+}
+
+func TestAuthorAndAdministratorChapterGrantsStayIndependent(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	author := addPermissionAccount(f, "author", space.ID)
+	contributor := addPermissionAccount(f, "contributor", space.ID)
+	root := shareTestPage(f, author.client, space.ID, 0, "Book")
+	own := shareTestPage(f, author.client, space.ID, root.ID, "By the author")
+	approved := shareTestPage(f, contributor.client, space.ID, root.ID, "By consent")
+	direct := shareTestPage(f, contributor.client, space.ID, root.ID, "By administrator")
+	record := testShare(f, author.client, root, true, false)
+	candidates := fmt.Sprintf("/api/shares/%d/candidates", record.ID)
+	invite := fmt.Sprintf("/api/shares/%d/invitation", record.ID)
+	f.request(author.client, "POST", candidates, 200, map[string]any{"pages": []int64{approved.ID}}, nil)
+	var view shareInvitationView
+	f.request(contributor.client, "GET", invite, 200, nil, &view)
+	f.request(contributor.client, "PATCH", invite, 200, map[string]any{"invitationId": view.InvitationID, "decisions": []shareDecision{{approved.ID, "approved"}}}, nil)
+	manager := func(user int64) {
+		t.Helper()
+		f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": user}, nil)
+	}
+	guest := browser(t)
+	check := func(page Page, code int) {
+		t.Helper()
+		f.request(guest, "GET", publicChapterPath(record.Token, page.ID), code, nil, nil)
+	}
+	manager(author.id)
+	check(direct, 404)
+	selectShareChapters(f, author.client, record.ID, approved.ID, direct.ID)
+	manager(0)
+	check(own, 200)
+	check(approved, 200)
+	check(direct, 404)
+	manager(author.id)
+	f.request(author.client, "POST", candidates, 409, map[string]any{"action": "add", "expectedIndexable": true, "pages": []int64{direct.ID}}, nil)
+	f.request(f.admin, "PATCH", direct.api(), 200, map[string]bool{"deleted": true}, nil)
+	f.request(f.admin, "PATCH", direct.api(), 200, map[string]bool{"deleted": false}, nil)
+	check(direct, 404)
+	selectShareChapters(f, author.client, record.ID, direct.ID)
+	testShare(f, author.client, root, true, true)
+	check(approved, 404)
+	check(direct, 404)
+	check(own, 200)
+}

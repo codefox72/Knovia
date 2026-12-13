@@ -421,12 +421,12 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if sharing {
-		allowed, err := isShareAuthor(tx, p.ID, u.ID)
+		allowed, err := canCreateShare(tx, p.ID, u.ID)
 		if err != nil {
 			return err
 		}
 		if !allowed {
-			return problem{403, "只有正式页面的作者可以设置公开分享"}
+			return problem{403, "只有页面作者、工作区管理员或本空间管理员可以分享此页"}
 		}
 		if space != p.Space || parent != p.Parent || change.Deleted != nil {
 			return problem{400, "请分别保存移动、回收站和分享设置"}

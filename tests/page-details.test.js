@@ -222,7 +222,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   shareSettings = null
   await page.reload()
   await share.click()
-  await settings.getByText('只有本页的正式创建者可以发起站外分享。').waitFor()
+  await settings.getByText('页面作者、工作区管理员和本空间管理员可以发起站外分享。').waitFor()
   assert.equal(await settings.getByRole('button', { name: '生成分享链接' }).count(), 0)
   await settings.getByRole('button', { name: '关闭' }).click()
 

@@ -328,6 +328,8 @@ func TestPermissionScenarioAuthorShareSurvivesExplicitDefault(t *testing.T) {
 	child := f.page(space.ID, root.ID, "公开入口下的页面")
 	public := browser(t)
 	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true, "descendants": true}, &root)
+	record := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, record.ID, child.ID)
 	f.request(f.admin, "GET", child.api(), 200, nil, &child)
 	f.request(public, "GET", publicChapterPath(root.ShareID, child.ID), 200, nil, nil)
 	setPermissionRows(f, root, "none")

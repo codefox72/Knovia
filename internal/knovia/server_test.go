@@ -509,6 +509,11 @@ func TestDataDirectoryRejectsConcurrentOpen(t *testing.T) {
 func TestConcurrentDocumentSavesCommitOneVersion(t *testing.T) {
 	f := setupFixture(t)
 	p := f.page(1, 0, "并发")
+	pageDir := filepath.Join(f.app.documents, fmt.Sprint(p.ID))
+	initial, err := os.ReadDir(pageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var inputs = []string{"<p>甲</p>", "<p>乙</p>"}
 	results := make(chan int, len(inputs))
 	for _, input := range inputs {
@@ -533,6 +538,10 @@ func TestConcurrentDocumentSavesCommitOneVersion(t *testing.T) {
 	}
 	if counts[200] != 1 || counts[409] != 1 {
 		t.Fatalf("unexpected response codes: %v", counts)
+	}
+	versions, err := os.ReadDir(pageDir)
+	if err != nil || len(versions) != len(initial)+1 {
+		t.Fatalf("concurrent saves retained %d versions, want %d: %v", len(versions), len(initial)+1, err)
 	}
 	var saved Page
 	f.request(f.admin, "GET", p.api(), 200, nil, &saved)

@@ -184,7 +184,11 @@ func updateLinks(tx *sql.Tx, id int64, source string) error {
 	if _, err := tx.Exec("DELETE FROM links WHERE page_id=?", id); err != nil {
 		return err
 	}
-	for link := range indexedPageLinks(source) {
+	return insertPageLinks(tx, id, indexedPageLinks(source))
+}
+
+func insertPageLinks(tx *sql.Tx, id int64, links map[scopedPageLink]bool) error {
+	for link := range links {
 		if _, err := tx.Exec("INSERT INTO links SELECT ?,id,? FROM pages WHERE id=?", id, link.site, link.id); err != nil {
 			return err
 		}

@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
@@ -820,103 +819,9 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 	if len(entries) == 0 {
 		return problem{400, "没有可导入的 Markdown 或 HTML 文档"}
 	}
-	s.documentWrites.RLock()
-	defer s.documentWrites.RUnlock()
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
+	if err := s.publishImport(r, u, space, entries, assets, s.storeDocument); err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	if !can(tx, u, space, true) {
-		return sql.ErrNoRows
-	}
-	byPath := map[string]int64{}
-	byStem := map[string]int64{}
-	createdAt := time.Now().Unix()
-	for _, entry := range entries {
-		if byPath[entry.path] != 0 {
-			return problem{400, "导入包有同名页面"}
-		}
-		id, err := nextPageID(tx)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec("INSERT INTO pages(id,space_id,title,sort,updated) VALUES(?,?,?,?,?)", id, space, entry.title, createdAt, createdAt); err != nil {
-			return err
-		}
-		if err = recordPageCreation(tx, id, u.ID, createdAt); err != nil {
-			return err
-		}
-		byPath[entry.path] = id
-		byStem[strings.TrimSuffix(entry.path, path.Ext(entry.path))] = id
-	}
-	files := []string{}
-	committed := false
-	defer func() {
-		if !committed {
-			for _, id := range files {
-				_ = os.Remove(filepath.Join(s.uploads, id))
-			}
-		}
-	}()
-	for _, entry := range entries {
-		id := byPath[entry.path]
-		parent := byStem[path.Dir(entry.path)]
-		localFiles := map[string]string{}
-		rendered, err := rewriteReferences(entry.html, func(raw string) (string, error) {
-			u, err := url.Parse(raw)
-			if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" || strings.HasPrefix(u.Path, "/") {
-				return raw, nil
-			}
-			key := path.Join(path.Dir(entry.path), u.Path)
-			if target := byPath[key]; target != 0 {
-				return fmt.Sprintf("/?page=%d", target), nil
-			}
-			b, ok := assets[key]
-			if !ok {
-				return raw, nil
-			}
-			if fileID := localFiles[key]; fileID != "" {
-				return "/files/" + fileID, nil
-			}
-			fileID, err := token()
-			if err != nil {
-				return "", err
-			}
-			if err = os.WriteFile(filepath.Join(s.uploads, fileID), b, 0600); err != nil {
-				return "", err
-			}
-			files = append(files, fileID)
-			if _, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", fileID, id, safeFilename(key), http.DetectContentType(b)); err != nil {
-				return "", err
-			}
-			localFiles[key] = fileID
-			return "/files/" + fileID, nil
-		})
-		if err != nil {
-			return err
-		}
-		rendered, err = s.cleanPageHTML(rendered)
-		if err != nil {
-			return err
-		}
-		if _, err = tx.Exec("UPDATE pages SET parent_id=nullif(?,0),body=? WHERE id=?", parent, plain(rendered), id); err != nil {
-			return err
-		}
-		if err = s.storePage(tx, id, entry.title, rendered, plain(rendered), ""); err != nil {
-			return err
-		}
-		if err = updateLinks(tx, id, rendered); err != nil {
-			return err
-		}
-		if err = s.recordHistoryEdit(tx, Page{ID: id}, u.ID); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	committed = true
 	write(w, 201, map[string]int{"count": len(entries)})
 	return nil
 }
@@ -996,133 +901,14 @@ func attachments(q reader, id int64) ([]attachment, error) {
 }
 
 func (s *Server) copyPage(w http.ResponseWriter, r *http.Request, u User) error {
-	var dest struct{ Space, Parent int64 }
+	var dest bulkDestination
 	if err := read(w, r, &dest); err != nil {
 		return err
 	}
-	s.documentWrites.RLock()
-	defer s.documentWrites.RUnlock()
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	id, err := s.publishCopy(r, u, dest, s.storeDocument)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
-	root, err := s.live(tx, u, pageID(r), false)
-	if err != nil {
-		return err
-	}
-	if err := checkSubtreeRights(tx, u, root.ID, false); err != nil {
-		return err
-	}
-	restricted, err := subtreeRestricted(tx, root.ID)
-	if err != nil {
-		return err
-	}
-	if root.Restricted || restricted {
-		return problem{409, "受限页面或包含受限页面的目录不能复制"}
-	}
-	if dest.Parent == 0 && !can(tx, u, dest.Space, true) {
-		return sql.ErrNoRows
-	}
-	if dest.Parent != 0 {
-		p, err := s.live(tx, u, dest.Parent, true)
-		if err != nil {
-			return err
-		}
-		if p.Space != dest.Space {
-			return problem{400, "无效的目标空间"}
-		}
-	}
-	pages, err := s.list(tx, subtree+"SELECT "+pageFields+" FROM pages JOIN tree USING(id) WHERE deleted=0", root.ID)
-	if err != nil {
-		return err
-	}
-	children := map[int64][]Page{}
-	for _, page := range pages {
-		if page.ID != root.ID {
-			children[page.Parent] = append(children[page.Parent], page)
-		}
-	}
-	created := []string{}
-	committed := false
-	defer func() {
-		if !committed {
-			for _, id := range created {
-				_ = os.Remove(filepath.Join(s.uploads, id))
-			}
-		}
-	}()
-	copied := map[int64]int64{}
-	documents := map[int64]Page{}
-	createdAt := time.Now().Unix()
-	var duplicate func(Page, int64) (int64, error)
-	duplicate = func(page Page, parent int64) (int64, error) {
-		title := page.Title
-		if page.ID == root.ID {
-			title += "（副本）"
-		}
-		id, err := nextPageID(tx)
-		if err != nil {
-			return 0, err
-		}
-		if _, err = tx.Exec("INSERT INTO pages(id,space_id,parent_id,title,tags,body,sort,updated) VALUES(?,?,nullif(?,0),?,?,?,?,?)", id, dest.Space, parent, title, page.Tags, page.Body, page.Sort, createdAt); err != nil {
-			return 0, err
-		}
-		if err = recordPageCreation(tx, id, u.ID, createdAt); err != nil {
-			return 0, err
-		}
-		copied[page.ID] = id
-		files, err := attachments(tx, page.ID)
-		if err != nil {
-			return 0, err
-		}
-		for _, file := range files {
-			to, err := token()
-			if err != nil {
-				return 0, err
-			}
-			if err = os.Link(filepath.Join(s.uploads, file.id), filepath.Join(s.uploads, to)); err != nil {
-				return 0, err
-			}
-			created = append(created, to)
-			if _, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", to, id, file.name, file.mime); err != nil {
-				return 0, err
-			}
-			page.HTML = strings.ReplaceAll(page.HTML, "/files/"+file.id, "/files/"+to)
-		}
-		page.Title = title
-		documents[id] = page
-		for _, child := range children[page.ID] {
-			if _, err = duplicate(child, id); err != nil {
-				return 0, err
-			}
-		}
-		return id, nil
-	}
-	id, err := duplicate(root, dest.Parent)
-	if err != nil {
-		return err
-	}
-	site, err := s.pageLinkSite(tx, r)
-	if err != nil {
-		return err
-	}
-	for pageID, page := range documents {
-		document, err := site.copiedPageLinks(page.HTML, copied)
-		if err != nil {
-			return err
-		}
-		if err = s.storePage(tx, pageID, page.Title, document, page.Body, ""); err != nil {
-			return err
-		}
-		if err = updateLinks(tx, pageID, document); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	committed = true
 	write(w, 201, map[string]int64{"id": id})
 	return nil
 }

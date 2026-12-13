@@ -100,7 +100,11 @@ func (s *Server) storeDocument(id int64, title, html, body, state string) (strin
 	if err = os.Rename(staging, filepath.Join(pageDir, version)); err != nil {
 		return "", err
 	}
-	return version, syncDirectory(pageDir)
+	if err = syncDirectory(pageDir); err != nil {
+		_ = os.RemoveAll(filepath.Join(pageDir, version))
+		return "", err
+	}
+	return version, nil
 }
 
 func (s *Server) loadDocument(id int64, version string) (documentContent, error) {
@@ -249,6 +253,9 @@ func (s *Server) snapshotBeforeMigration() error {
 }
 
 func (s *Server) pruneDocuments() error {
+	if err := s.recoverBulkUploads(); err != nil {
+		return err
+	}
 	rows, err := s.db.Query(`SELECT page_id,version FROM page_documents
 		UNION SELECT page_id,version FROM history_documents JOIN history ON history.id=history_id`)
 	if err != nil {
@@ -282,14 +289,22 @@ func (s *Server) pruneDocuments() error {
 		if err != nil {
 			return err
 		}
+		empty := true
 		for _, version := range versions {
 			if kept[filepath.Join(page.Name(), version.Name())] {
+				empty = false
 				continue
 			}
 			if !version.IsDir() || !(strings.HasPrefix(version.Name(), ".pending-") || documentVersion.MatchString(version.Name())) {
+				empty = false
 				continue
 			}
 			if err = os.RemoveAll(filepath.Join(root, version.Name())); err != nil {
+				return err
+			}
+		}
+		if empty {
+			if err = os.Remove(root); err != nil {
 				return err
 			}
 		}

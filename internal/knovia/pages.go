@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -660,6 +662,15 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	// Only this request knows the new immutable name until Commit is attempted.
+	// On an uncertain commit leave it for the startup reference check.
+	unpublished := true
+	newVersionDir := filepath.Join(s.documents, strconv.FormatInt(p.ID, 10), version)
+	defer func() {
+		if unpublished {
+			_ = os.RemoveAll(newVersionDir)
+		}
+	}()
 	refs := attachmentIDs(in.HTML)
 	tx, finish, err := s.timedWrite(r)
 	if err != nil {
@@ -712,6 +723,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	p.State, p.HTML, p.Body, p.Title = in.State, in.HTML, in.Body, in.Title
 	p.Revision++
 	projectPageParent(tx, u, &p)
+	unpublished = false
 	if err = tx.Commit(); err != nil {
 		return err
 	}

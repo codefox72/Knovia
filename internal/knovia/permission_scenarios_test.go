@@ -321,7 +321,7 @@ func openPermissionCollaboration(f *fixture, account permissionAccount, path str
 	return conn
 }
 
-func TestPermissionScenarioExplicitDefaultClosesPublicDescendantLinks(t *testing.T) {
+func TestPermissionScenarioAuthorShareSurvivesExplicitDefault(t *testing.T) {
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "none")
 	root := f.page(space.ID, 0, "公开入口")
@@ -331,9 +331,9 @@ func TestPermissionScenarioExplicitDefaultClosesPublicDescendantLinks(t *testing
 	f.request(f.admin, "GET", child.api(), 200, nil, &child)
 	f.request(public, "GET", publicChapterPath(root.ShareID, child.ID), 200, nil, nil)
 	setPermissionRows(f, root, "none")
-	f.request(public, "GET", "/api/public/"+root.ShareID, 404, nil, nil)
-	f.request(public, "GET", publicChapterPath(root.ShareID, child.ID), 404, nil, nil)
-	f.request(f.admin, "PATCH", child.api(), 409, map[string]bool{"public": true}, nil)
+	f.request(public, "GET", "/api/public/"+root.ShareID, 200, nil, nil)
+	f.request(public, "GET", publicChapterPath(root.ShareID, child.ID), 200, nil, nil)
+	f.request(f.admin, "PATCH", child.api(), 200, map[string]bool{"public": true}, nil)
 	setPermissionRows(f, root, "inherit")
-	f.request(public, "GET", publicChapterPath(root.ShareID, child.ID), 404, nil, nil)
+	f.request(public, "GET", publicChapterPath(root.ShareID, child.ID), 200, nil, nil)
 }

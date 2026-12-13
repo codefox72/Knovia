@@ -10,6 +10,7 @@ type testPermissionImpact struct {
 	Preview      string
 	Changed      bool
 	RevokedLinks int
+	PausedLinks  int
 	Changes      []struct {
 		UserID, PageID int64
 		Before, After  string
@@ -32,7 +33,7 @@ func TestPermissionImpactPreviewDoesNotWriteAndDetectsStaleChanges(t *testing.T)
 	var impact testPermissionImpact
 	f.request(f.member, "POST", parent.api()+"/permissions/preview", 404, request, nil)
 	f.request(f.admin, "POST", parent.api()+"/permissions/preview", 200, request, &impact)
-	if !impact.Changed || len(impact.Changes) != 2 || impact.RevokedLinks != 1 || impact.Changes[0].UserID != member || impact.Changes[0].Before != "view" || impact.Changes[0].After != "none" {
+	if !impact.Changed || len(impact.Changes) != 2 || impact.RevokedLinks != 0 || impact.Changes[0].UserID != member || impact.Changes[0].Before != "view" || impact.Changes[0].After != "none" {
 		t.Fatalf("incorrect permission preview: %#v", impact)
 	}
 	f.request(f.member, "GET", child.api(), 200, nil, &child)
@@ -48,7 +49,7 @@ func TestPermissionImpactPreviewDoesNotWriteAndDetectsStaleChanges(t *testing.T)
 	request["preview"] = impact.Preview
 	f.request(f.admin, "PUT", parent.api()+"/permissions", 200, request, nil)
 	f.request(f.member, "GET", grandchild.api(), 404, nil, nil)
-	f.request(browser(t), "GET", publicChapterPath(parent.ShareID, child.ID), 404, nil, nil)
+	f.request(browser(t), "GET", publicChapterPath(parent.ShareID, child.ID), 200, nil, nil)
 }
 
 func TestPermissionMigrationPreviewAndConfirmation(t *testing.T) {
@@ -199,22 +200,23 @@ func TestPermissionImpactSpaceKeepsOverridesAndNameOnlySave(t *testing.T) {
 	}
 }
 
-func TestPermissionImpactRestrictedDestinationClosesOldPublicLink(t *testing.T) {
+func TestPermissionImpactRestrictedDestinationPausesAuthorLink(t *testing.T) {
 	f := setupFixture(t)
-	publicPage := f.page(1, 0, "Public")
+	f.allowDefaultPages(f.addAccountTestMember(), "edit")
+	publicPage := shareTestPage(f, f.member, 1, 0, "Public")
 	target := f.page(1, 0, "Restricted")
-	f.request(f.admin, "PATCH", publicPage.api(), 200, map[string]bool{"public": true}, &publicPage)
+	f.request(f.member, "PATCH", publicPage.api(), 200, map[string]bool{"public": true}, &publicPage)
 	f.request(f.admin, "PUT", target.api()+"/permissions", 200, map[string]any{"defaultRole": "none"}, nil)
 	publicPath := "/api/public/" + publicPage.ShareID
 	f.request(browser(t), "GET", publicPath, 200, nil, nil)
 	var impact testPermissionImpact
 	f.request(f.admin, "POST", publicPage.api()+"/move/preview", 200, map[string]int64{"parent": target.ID}, &impact)
-	if impact.RevokedLinks != 1 || !impact.Changed {
+	if impact.PausedLinks != 1 || impact.RevokedLinks != 0 || !impact.Changed {
 		t.Fatalf("incorrect public link impact: %#v", impact)
 	}
 	f.request(f.admin, "PATCH", publicPage.api(), 400, map[string]any{"parent": target.ID, "preview": impact.Preview, "deleted": true}, nil)
 	f.request(f.admin, "PATCH", publicPage.api(), 200, map[string]any{"parent": target.ID, "preview": impact.Preview}, nil)
 	f.request(browser(t), "GET", publicPath, 404, nil, nil)
 	f.request(f.admin, "PUT", target.api()+"/permissions", 200, map[string]any{"defaultRole": "inherit"}, nil)
-	f.request(browser(t), "GET", publicPath, 404, nil, nil)
+	f.request(browser(t), "GET", publicPath, 200, nil, nil)
 }

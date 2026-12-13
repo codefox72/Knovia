@@ -322,7 +322,7 @@ func applyPagePermissions(tx *sql.Tx, id, space int64, change pagePermissions) e
 			return err
 		}
 	}
-	return revokeSubtreeShares(tx, id)
+	return nil
 }
 
 func readPagePermissions(q reader, u User, id, space, parent int64) (pagePermissionDetails, error) {

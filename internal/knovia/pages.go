@@ -89,12 +89,14 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 	}
 	projectPageParent(q, u, &p)
 	// Keep the original page-settings response useful to authenticated clients.
-	if p.Writable && !p.Restricted && !p.Deleted {
-		err := q.QueryRow("SELECT token,descendants,indexable FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID).Scan(&p.ShareID, &p.Descendants, &p.Indexable)
+	if !p.Deleted {
+		item, err := scanShare(q.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", p.ID, u.ID))
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		p.Public = err == nil
+		if err == nil && item.active(q) {
+			p.Public, p.ShareID, p.Descendants, p.Indexable = true, item.Token, item.Descendants, item.Indexable
+		}
 	}
 	write(w, status, p)
 	return nil
@@ -386,7 +388,11 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	p, err := s.access(tx, u, pageID(r), true)
+	sharing := change.Public != nil || change.Descendants != nil || change.Indexable != nil
+	metadata := change
+	metadata.Public, metadata.Descendants, metadata.Indexable = nil, nil, nil
+	shareOnly := sharing && metadata == (pageChange{})
+	p, err := s.access(tx, u, pageID(r), !shareOnly)
 	if err != nil {
 		return err
 	}
@@ -399,11 +405,14 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	restrictedDestination, err := restrictedMoveDestination(tx, p, space, parent)
-	if err != nil {
-		return err
-	}
-	if change.Public != nil || change.Descendants != nil || change.Indexable != nil {
+	if sharing {
+		allowed, err := isShareAuthor(tx, p.ID, u.ID)
+		if err != nil {
+			return err
+		}
+		if !allowed {
+			return problem{403, "只有正式页面的作者可以设置公开分享"}
+		}
 		if space != p.Space || parent != p.Parent || change.Deleted != nil {
 			return problem{400, "请分别保存移动、回收站和分享设置"}
 		}
@@ -413,6 +422,12 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			}
 		} else if err := saveOwnShare(tx, p, u, change.Descendants, change.Indexable, change.Public != nil); err != nil {
 			return err
+		}
+		if shareOnly {
+			if err := tx.Commit(); err != nil {
+				return err
+			}
+			return s.getPage(w, r, u)
 		}
 	}
 	if change.Preview != "" {
@@ -435,7 +450,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	if err := applyMovedPageSharing(tx, p, space, restrictedDestination); err != nil {
+	if err := applyMovedPageSharing(tx, p, space); err != nil {
 		return err
 	}
 	if change.Deleted != nil {

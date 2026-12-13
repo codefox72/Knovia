@@ -423,34 +423,21 @@ func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Requ
 	return nil
 }
 
-func restrictedMoveDestination(q reader, page Page, space, parent int64) (bool, error) {
-	if parent == 0 || parent == page.Parent && space == page.Space {
-		return false, nil
+func applyMovedPageSharing(tx *sql.Tx, page Page, space int64) error {
+	if space == page.Space {
+		return nil
 	}
-	return pageRestricted(q, parent)
-}
-
-func applyMovedPageSharing(tx *sql.Tx, page Page, space int64, restrictedDestination bool) error {
-	if space != page.Space || restrictedDestination {
-		if err := revokeSubtreeShares(tx, page.ID); err != nil {
-			return err
-		}
-	}
-	if space != page.Space {
-		_, err := tx.Exec(subtree+"UPDATE pages SET space_id=? WHERE id IN (SELECT id FROM tree)", page.ID, space)
+	if err := revokeSubtreeShares(tx, page.ID); err != nil {
 		return err
 	}
-	return nil
+	_, err := tx.Exec(subtree+"UPDATE pages SET space_id=? WHERE id IN (SELECT id FROM tree)", page.ID, space)
+	return err
 }
 
 func movePermissionImpact(tx *sql.Tx, actor User, page Page, space, parent int64) (permissionImpact, error) {
 	scope := permissionScope{Page: page.ID, Space: page.Space, Destination: space}
-	restricted, err := restrictedMoveDestination(tx, page, space, parent)
-	if err != nil {
-		return permissionImpact{}, err
-	}
 	return permissionImpactPreview(tx, actor, "move", scope, [2]int64{space, parent}, func() error {
-		if err := applyMovedPageSharing(tx, page, space, restricted); err != nil {
+		if err := applyMovedPageSharing(tx, page, space); err != nil {
 			return err
 		}
 		_, err := tx.Exec("UPDATE pages SET parent_id=nullif(?,0) WHERE id=?", parent, page.ID)

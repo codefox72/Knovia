@@ -242,7 +242,12 @@ func TestShareTreeAndImpactTrackLinksAcrossMovesAndRestrictions(t *testing.T) {
 	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "none", "preview": preview.Preview}, nil)
 	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 404, nil, nil)
 	f.request(guest, "GET", publicChapterPath(to.Token, b.ID), 200, nil, nil)
-	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "inherit"}, nil)
+	preview = permissionImpact{}
+	f.request(f.admin, "POST", c.api()+"/permissions/preview", 200, map[string]string{"defaultRole": "inherit"}, &preview)
+	if preview.shareImpact != (shareImpact{ResumedLinks: 1, AddedLinks: 1}) {
+		t.Fatalf("incorrect restored access preview: %+v", preview)
+	}
+	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "inherit", "preview": preview.Preview}, nil)
 	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
 	f.request(guest, "GET", publicChapterPath(individual.Token, c.ID), 200, nil, nil)
 	preview = permissionImpact{}

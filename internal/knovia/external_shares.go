@@ -491,6 +491,7 @@ func (s shareScope) chapterPath(base string, id int64) string {
 type shareImpact struct {
 	RevokedLinks int `json:"revokedLinks,omitempty"`
 	PausedLinks  int `json:"pausedLinks,omitempty"`
+	ResumedLinks int `json:"resumedLinks,omitempty"`
 	RemovedLinks int `json:"removedLinks,omitempty"`
 	AddedLinks   int `json:"addedLinks,omitempty"`
 }
@@ -534,6 +535,8 @@ func compareShareScopes(before, after map[int64]previewShare) shareImpact {
 			result.RevokedLinks++
 		case prev.Active && !curr.Active:
 			result.PausedLinks++
+		case !prev.Active && curr.Active:
+			result.ResumedLinks++
 		case prev.Active && curr.Active:
 			for chapter := range prev.Chapters {
 				if !curr.Chapters[chapter] {

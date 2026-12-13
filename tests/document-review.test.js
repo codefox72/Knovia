@@ -211,6 +211,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   const draftFiles = author.page.getByRole('dialog', { name: '附件', exact: true })
   await draftFiles.getByRole('button', { name: '联调补充.txt' }).click()
   const preview = author.page.getByRole('dialog', { name: '附件预览' })
+  await preview.getByText('draft attachment', { exact: true }).waitFor()
   assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
   await preview.getByRole('button', { name: '关闭' }).click()
   await draftFiles.getByRole('button', { name: '关闭' }).click()

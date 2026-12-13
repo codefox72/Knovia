@@ -1,6 +1,7 @@
 import { api, appPath, button, dialog, documentPath, element as e, iconButton } from './dom.js'
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { icon } from './icons.js'
+import { textAttachmentPreview } from './text-attachment.js'
 import './attachments.css'
 
 const attachmentPath = /^\/files\/([a-f0-9]{64})$/
@@ -122,17 +123,25 @@ function previewAttachment(id) {
     stage.replaceChildren(e('div', { class: 'preview-message', role: 'status' },
       e('span', { class: 'preview-message-icon' }, icon('file')), e('p', {}, message)))
   }
-  metadata([id], request.signal).then(([file]) => {
+  metadata([id], request.signal).then(async ([file]) => {
     if (!modal.open) return
     if (!file) { showMessage('附件不存在或无权访问。'); return }
     const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
     const kind = file.preview
-    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频' }[kind]
+    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档' }[kind]
     title.textContent = title.title = file.name
     details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
     mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio' })[kind] || 'file'))
     actions.prepend(downloadLink(file))
 
+    if (kind === 'text' || kind === 'markdown') {
+      const content = await textAttachmentPreview(file, request.signal)
+      if (modal.open) {
+        stage.dataset.kind = kind
+        stage.replaceChildren(content)
+      }
+      return
+    }
     let media
     if (kind === 'image') media = e('img', { alt: file.name })
     if (kind === 'pdf' && navigator.pdfViewerEnabled !== false) media = e('iframe', { title: file.name })

@@ -206,6 +206,13 @@ func attachmentMIME(data []byte, name string) string {
 		return "audio/aac"
 	case len(data) >= 4 && data[0] == 0xff && data[1]&0xe0 == 0xe0 && data[1]&6 != 0 && ext == ".mp3":
 		return "audio/mpeg"
+	case strings.HasPrefix(kind, "text/"):
+		switch ext {
+		case ".txt":
+			return "text/plain"
+		case ".md", ".markdown":
+			return "text/markdown"
+		}
 	}
 	return kind
 }
@@ -244,6 +251,10 @@ func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fil
 		result.Preview = "image"
 	case "application/pdf":
 		result.Preview = "pdf"
+	case "text/plain":
+		result.Preview = "text"
+	case "text/markdown":
+		result.Preview = "markdown"
 	default:
 		if strings.HasPrefix(kind, "audio/") {
 			result.Preview = "audio"
@@ -308,7 +319,11 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadat
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Type", item.MIME)
+	contentType := item.MIME
+	if mode == "inline" && item.Preview == "markdown" {
+		contentType = "text/plain"
+	}
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType(mode, map[string]string{"filename": item.Name}))
 	http.ServeContent(w, r, item.Name, info.ModTime(), file)
 	return nil

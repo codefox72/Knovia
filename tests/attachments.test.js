@@ -16,14 +16,26 @@ test('attachment drawers follow the displayed version and dropped files survive 
   const context = await browser.newContext({ baseURL: server.resolvedUrls.local[0], viewport: { width: 1440, height: 900 } })
   const first = await context.newPage()
   const second = await context.newPage()
-  const files = ['first.png', 'retry.txt', 'last.pdf', 'old.txt'].map((name, i) => ({
-    id: String(i + 1).repeat(64), name, mime: ['image/png', 'text/plain', 'application/pdf', 'text/plain'][i],
-    preview: ['image', '', 'pdf', ''][i], size: 100,
+  const limit = 256 * 1024
+  const files = ['first.png', 'retry.txt', 'last.pdf', 'old.markdown', '归档.zip'].map((name, i) => ({
+    id: String(i + 1).repeat(64), name, mime: ['image/png', 'text/plain', 'application/pdf', 'text/markdown', 'application/zip'][i],
+    preview: ['image', 'text', 'pdf', 'markdown', ''][i], size: i === 3 ? limit + 2 : 100,
   }))
   const imageSource = new URL('../public/assets/knovia-512.png', import.meta.url)
   await context.route('**/files/' + files[0].id + '*', route => route.fulfill({ path: imageSource.pathname, contentType: 'image/png' }))
+  await context.route('**/files/' + files[1].id + '?preview=1', route => route.fulfill({
+    body: Buffer.concat([Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from('\n  <b>TXT</b>')]), contentType: 'text/plain',
+  }))
+  const markdown = Buffer.from('# 历史说明\n\n- **待办**\n\n[参考资料](https://example.org/docs)\n\n<script>throw Error("不应执行")</script>\n\n')
+  await context.route('**/files/' + files[3].id + '?preview=1', async route => {
+    assert.equal(route.request().headers().range, `bytes=0-${limit - 1}`)
+    await route.fulfill({ status: 206, contentType: 'text/plain', body: Buffer.concat([
+      markdown, Buffer.alloc(limit - markdown.length - 1, 0x61), Buffer.from([0xe4]),
+    ]) })
+  })
   let current = { id: 1, title: '附件版本', space: 1, writable: true, revision: 1, epoch: 0, html: '<h2>标题</h2><p>LEFT RIGHT</p><p>末段</p>' }
-  const old = { ID: 8, Revision: 0, Created: 1, Title: current.title, HTML: `<p><a href="/files/${files[3].id}">历史附件</a><a href="/files/${files[3].id}">同一文件</a></p>` }
+  const old = { ID: 8, Revision: 0, Created: 1, Title: current.title,
+    HTML: `<p><a href="/files/${files[3].id}">历史附件</a><a href="/files/${files[3].id}">同一文件</a><a href="/files/${files[4].id}">归档</a></p>` }
   let releaseFirst, releaseLast
   const firstUpload = new Promise(resolve => { releaseFirst = resolve })
   const lastUpload = new Promise(resolve => { releaseLast = resolve })
@@ -136,7 +148,8 @@ test('attachment drawers follow the displayed version and dropped files survive 
   assert.equal((await picture.boundingBox()).width, 512)
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
   await panel.getByRole('button', { name: 'retry.txt' }).click()
-  await preview.getByText(/无法预览/).waitFor()
+  assert.equal(await preview.locator('pre').textContent(), '中文\n  <b>TXT</b>')
+  assert.equal(await preview.locator('b').count(), 0)
   assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
@@ -150,11 +163,18 @@ test('attachment drawers follow the displayed version and dropped files survive 
   await first.getByRole('menuitem', { name: '版本历史' }).click()
   const history = first.getByRole('dialog', { name: '版本历史' })
   await history.getByRole('button', { name: '附件', exact: true }).click()
-  await panel.getByRole('button', { name: 'old.txt' }).waitFor()
-  assert.deepEqual(await panel.locator('.attachment-list li button').allTextContents(), ['old.txt'])
+  await panel.getByRole('button', { name: 'old.markdown' }).waitFor()
+  assert.deepEqual(await panel.locator('.attachment-list li button').allTextContents(), ['old.markdown', '归档.zip'])
+  await panel.getByRole('button', { name: '归档.zip' }).click()
+  await preview.getByText(/无法预览/).waitFor()
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
   await history.getByRole('button', { name: '格式对照' }).click()
   await history.getByRole('link', { name: '历史附件', exact: true }).click()
-  await preview.getByText('old.txt', { exact: true }).waitFor()
+  await preview.getByRole('heading', { name: '历史说明' }).waitFor()
+  assert.equal(await preview.locator('li strong').textContent(), '待办')
+  assert.equal(await preview.getByRole('link', { name: '参考资料' }).getAttribute('href'), 'https://example.org/docs')
+  await preview.getByText(/仅预览前 256 KiB/).waitFor()
+  assert.equal(await preview.locator('script').count(), 0)
   assert.deepEqual(errors, [])
 })

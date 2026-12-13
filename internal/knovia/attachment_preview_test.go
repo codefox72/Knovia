@@ -23,6 +23,12 @@ func TestAttachmentMetadataAndInlinePreviewCheckCurrentAccess(t *testing.T) {
 		{"录音.wav", "RIFF\x00\x00\x00\x00WAVEfmt ", "audio", "audio/wav"},
 		{"视频.mp4", "\x00\x00\x00\x10ftypmp42\x00\x00\x00\x00", "video", "video/mp4"},
 		{"未知.pdf", "<html>unsafe</html>", "", "text/html; charset=utf-8"},
+		{"使用说明.TXT", "<html>字面内容</html>", "text", "text/plain"},
+		{"交接.md", "# 交接\n\n详情", "markdown", "text/markdown"},
+		{"旧笔记.Markdown", "\xff\xfe#\x00 \x00", "markdown", "text/markdown"},
+		{"中文.txt", "\xd6\xd0\xce\xc4", "text", "text/plain"},
+		{"二进制.txt", "\x00\x01\x02\x03", "", "application/octet-stream"},
+		{"其他.log", "some text", "", "text/plain; charset=utf-8"},
 	} {
 		var file map[string]string
 		f.request(f.admin, "POST", page.api()+"/files", 201, uploadBody(t, sample.name, []byte(sample.content)), &file)
@@ -43,6 +49,9 @@ func TestAttachmentMetadataAndInlinePreviewCheckCurrentAccess(t *testing.T) {
 			f.app.ServeHTTP(w, r)
 			mode, params, err := mime.ParseMediaType(w.Header().Get("Content-Disposition"))
 			inline := query == "?preview=1" && sample.preview != ""
+			if inline && (sample.preview == "text" || sample.preview == "markdown") && w.Header().Get("Content-Type") != "text/plain" {
+				t.Fatalf("%s inline content type = %q", sample.name, w.Header().Get("Content-Type"))
+			}
 			if err != nil || (mode == "inline") != inline || params["filename"] != sample.name ||
 				w.Code != http.StatusPartialContent || !bytes.Equal(w.Body.Bytes(), []byte(sample.content[:4])) {
 				t.Fatalf("%s %s %d %q: %v", sample.name, query, w.Code, mode, err)
@@ -57,7 +66,9 @@ func TestAttachmentMetadataAndInlinePreviewCheckCurrentAccess(t *testing.T) {
 	if len(metadata) != 0 {
 		t.Fatalf("unauthorized metadata: %+v", metadata)
 	}
-	f.request(outsider.client, "GET", "/files/"+ids[0]+"?preview=1", 404, nil, nil)
+	for _, id := range ids {
+		f.request(outsider.client, "GET", "/files/"+id+"?preview=1", 404, nil, nil)
+	}
 	f.request(browser(t), "POST", "/api/files/metadata", 401, ids, nil)
 	f.request(member.client, "POST", "/api/files/metadata", 200, []string{ids[2], strings.Repeat("a", 64), ids[0], ids[2]}, &metadata)
 	if len(metadata) != 2 || metadata[0].ID != ids[2] || metadata[1].ID != ids[0] {

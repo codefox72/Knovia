@@ -97,7 +97,7 @@ func TestPageReviewDraftUsesPageEditPermissionAndPublishesInPlace(t *testing.T) 
 	act(reviewer.client, 200, "publish", 0, "同意", "")
 	var published Page
 	f.request(outsider.client, "GET", p.api(), 200, nil, &published)
-	if published.ID != p.ID || published.ShareID != p.ShareID || published.Title != draft.Title || published.HTML != draft.HTML || published.Revision != p.Revision+1 {
+	if published.ID != p.ID || published.ShareID != "" || published.Title != draft.Title || published.HTML != draft.HTML || published.Revision != p.Revision+1 {
 		t.Fatalf("publication did not update the original page: %+v", published)
 	}
 	if published.Body != "秘密草稿" || published.State != "" {
@@ -164,7 +164,7 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	f.request(f.admin, "POST", upload, 201, body, &earlier)
 	f.request(f.admin, "POST", upload, 201, body, &unused)
 	f.request(f.admin, "POST", p.api()+"/files", 409, body, nil)
-	f.request(anonymous, "GET", kept["url"], 404, nil, nil)
+	f.request(anonymous, "GET", publicChapterPath(p.ShareID, p.ID)+kept["url"], 404, nil, nil)
 	f.request(outsider.client, "GET", kept["url"], 200, nil, nil)
 	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
 	f.request(f.admin, "GET", kept["url"], 200, nil, nil)
@@ -190,15 +190,15 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	}, &status)
 	f.request(f.admin, "POST", upload, 409, body, nil)
 	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
-	f.request(anonymous, "GET", kept["url"], 404, nil, nil)
+	f.request(anonymous, "GET", publicChapterPath(p.ShareID, p.ID)+kept["url"], 404, nil, nil)
 	f.request(reviewer.client, "POST", review+"/actions", 200, pageReviewAction{
 		Action: "publish", DraftID: status.Draft.ID, Revision: status.Draft.Revision,
 	}, &status)
-	f.request(anonymous, "GET", kept["url"], 200, nil, nil)
-	f.request(anonymous, "GET", earlier["url"], 404, nil, nil)
+	f.request(anonymous, "GET", publicChapterPath(p.ShareID, p.ID)+kept["url"], 200, nil, nil)
+	f.request(anonymous, "GET", publicChapterPath(p.ShareID, p.ID)+earlier["url"], 404, nil, nil)
 	f.request(outsider.client, "GET", earlier["url"], 404, nil, nil)
 	f.request(reviewer.client, "GET", earlier["url"], 200, nil, nil)
-	f.request(anonymous, "GET", unused["url"], 404, nil, nil)
+	f.request(anonymous, "GET", publicChapterPath(p.ShareID, p.ID)+unused["url"], 404, nil, nil)
 	if _, err := os.Stat(filepath.Join(f.dir, "uploads", unused["id"])); !os.IsNotExist(err) {
 		t.Fatalf("unused draft attachment remains on disk: %v", err)
 	}

@@ -108,6 +108,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		_, err = db.Exec(string(source) + documentSearchSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
 	}
 	if err == nil {
+		err = upgradeExternalShares(db)
+	}
+	if err == nil {
 		err = upgradePagePermissions(db)
 	}
 	if err == nil {
@@ -126,6 +129,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	p.AllowAttrs("type", "checked", "disabled").OnElements("input")
 	p.AllowAttrs("data-footnote", "title").OnElements("sup")
 	p.AllowAttrs("data-mention").OnElements("span")
+	p.AllowAttrs("data-page-ref").Matching(regexp.MustCompile(`^[1-9][0-9]*$`)).OnElements("span")
 	p.AllowAttrs("class", "id").Globally()
 	uploads := filepath.Join(filepath.Dir(path), "uploads")
 	if err = os.MkdirAll(uploads, 0700); err != nil {
@@ -144,6 +148,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	if err = s.migrateDocuments(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
+	}
+	if err = s.upgradePageLinkIndex(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("upgrade page link index: %w", err)
 	}
 	if err = s.pruneDocuments(); err != nil {
 		db.Close()
@@ -286,6 +294,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/account/avatar", true, s.saveAccountAvatar)
 	s.route("DELETE /api/account/avatar", true, s.saveAccountAvatar)
 	s.route("GET /api/account/preferences", true, s.accountPreferences)
+	s.route("GET /api/link-preview", true, s.websitePreview)
+	s.route("GET /api/link-preview/thumbnail", true, s.websitePreviewThumbnail)
 	s.route("PUT /api/account/preferences", true, s.saveAccountPreferences)
 	s.route("POST /api/account/invitation", false, s.acceptInvitation)
 	s.route("POST /api/account/reset/request", false, s.requestPasswordReset)
@@ -315,7 +325,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/notifications/unread", true, s.unreadNotifications)
 	s.route("POST /api/notifications/{kind}/{id}/read", true, s.readNotification)
 	s.route("POST /api/notifications", true, s.notifications)
-	s.route("GET /api/blocks/{id}/{block}", false, s.readBlock)
+	s.route("GET /api/blocks/{id}/{block}", true, s.readBlock)
 	s.route("POST /api/spaces", true, s.createSpace)
 	s.route("DELETE /api/spaces/{id}", true, s.deleteSpace)
 	s.route("POST /api/spaces/{id}/deletion", true, s.requestSpaceDeletion)
@@ -325,6 +335,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/pages", true, s.pages)
 	s.route("POST /api/pages", true, s.createPage)
 	s.route("GET /api/pages/{id}", true, s.getPage)
+	s.route("POST /api/page-link-titles", true, s.pageLinkTitles)
 	s.route("GET /api/pages/{id}/details", true, s.pageDetails)
 	s.route("GET /api/pages/{id}/details/avatar/{person}", true, s.pageDetailsAvatar)
 	s.route("GET /api/pages/{id}/tags", true, s.pageTagSuggestions)
@@ -348,8 +359,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/import", true, s.importPages)
 	s.route("POST /api/pages/{id}/files", true, s.upload)
 	s.route("POST /api/pages/{id}/review/draft/files", true, s.uploadReviewDraftFile)
-	s.route("GET /files/{id}", false, s.download)
-	s.route("GET /api/public/{id}", false, s.publicPage)
+	s.route("POST /api/files/metadata", true, s.fileMetadata)
+	s.route("GET /files/{id}", true, s.download)
+	s.registerExternalShareRoutes()
 	s.route("GET /api/search", true, s.searchDocuments)
 	s.registerDocumentSearchRoutes()
 	s.registerPageWatchRoutes()
@@ -377,9 +389,9 @@ func (s *Server) routes(assets fs.FS) {
 				return
 			}
 			if strings.HasPrefix(r.URL.Path, "/share/") {
-				id := strings.TrimPrefix(r.URL.Path, "/share/")
-				if p, err := s.public(id); err != nil || !p.Indexable {
-					w.Header().Set("X-Robots-Tag", "noindex")
+				if err := s.shareEntryHeaders(w, r); err != nil {
+					http.Error(w, shareUnavailable, http.StatusNotFound)
+					return
 				}
 			}
 			b, err := fs.ReadFile(assets, "index.html")
@@ -397,13 +409,14 @@ func (s *Server) routes(assets fs.FS) {
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	var exists, signupEnabled, membersCanCreateSpaces bool
-	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users), smtp.signup_enabled, ws.members_can_create_spaces
-		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton) WHERE singleton=1`,
-	).Scan(&exists, &signupEnabled, &membersCanCreateSpaces); err != nil {
+	var siteOrigin string
+	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users), smtp.signup_enabled, ws.members_can_create_spaces, CASE WHEN ? THEN smtp.base_url ELSE '' END
+		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton) WHERE singleton=1`, u.ID != 0,
+	).Scan(&exists, &signupEnabled, &membersCanCreateSpaces, &siteOrigin); err != nil {
 		return err
 	}
 	write(w, http.StatusOK, map[string]any{
-		"ready": exists, "user": u, "signupEnabled": exists && signupEnabled, "version": s.version,
+		"ready": exists, "user": u, "siteOrigin": siteOrigin, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"canCreateSpace": u.ID != 0 && (u.Admin || membersCanCreateSpaces),
 	})
 	return nil

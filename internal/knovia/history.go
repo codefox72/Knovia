@@ -322,6 +322,17 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	site, err := s.pageLinkSite(tx, r)
+	if err != nil {
+		return err
+	}
+	lookup := newPageTitleLookup(tx, u, site)
+	for i := range versions {
+		versions[i].HTML, err = lookup.project(versions[i].HTML)
+		if err != nil {
+			return err
+		}
+	}
 	if r.URL.Query().Get("compare") != "1" {
 		if err = tx.Commit(); err != nil {
 			return err
@@ -353,6 +364,11 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
+	p.HTML, err = lookup.project(p.HTML)
+	if err != nil {
+		return err
+	}
+	p.State = ""
 	if err = tx.Commit(); err != nil {
 		return err
 	}

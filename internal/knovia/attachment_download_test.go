@@ -43,8 +43,13 @@ func TestImageAttachmentDownload(t *testing.T) {
 	}
 
 	check(f.admin, fileURL, http.StatusOK, "inline")
-	check(f.member, downloadURL, http.StatusNotFound, "")
+	check(f.member, downloadURL, http.StatusUnauthorized, "")
 	check(f.admin, downloadURL, http.StatusOK, "attachment")
-	f.request(f.admin, "PATCH", page.api(), http.StatusOK, map[string]bool{"public": true}, nil)
-	check(f.member, downloadURL, http.StatusOK, "attachment")
+	f.request(f.admin, "PATCH", page.api(), http.StatusOK, map[string]bool{"public": true}, &page)
+	public := publicChapterPath(page.ShareID, page.ID) + fileURL
+	check(f.member, public, http.StatusNotFound, "")
+	check(f.member, downloadURL, http.StatusUnauthorized, "")
+	f.request(f.admin, "PUT", page.api(), 200, saveInput{Title: page.Title, HTML: `<p><img src="` + fileURL + `"></p>`}, nil)
+	check(f.member, public, http.StatusOK, "inline")
+	check(f.member, public+"?download=1", http.StatusOK, "attachment")
 }

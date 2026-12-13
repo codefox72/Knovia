@@ -100,7 +100,7 @@ export function dialog(title, content, sideHost) {
   node.addEventListener('close', () => node.remove())
   decorateMenu(node.querySelectorAll('.menu > :is(button,a)'))
   if (sideHost) {
-    sideHost.querySelector('dialog.side-panel[open]')?.close()
+    sideHost.querySelector('dialog.side-panel[open]')?.close('replaced')
     sideHost.append(node)
     node.show()
     node.addEventListener('keydown', event => {
@@ -113,15 +113,17 @@ export function dialog(title, content, sideHost) {
   return node
 }
 
-export function htmlView(html) {
+export function htmlView(html, { scopedURLs = false } = {}) {
   const div = element('div', { class: 'prose readonly' })
   // Only server-sanitized HTML is passed here.
   const template = element('template')
   template.innerHTML = html || ''
-  for (const node of template.content.querySelectorAll('[href],[src]')) {
-    for (const attr of ['href', 'src']) {
-      const value = node.getAttribute(attr)
-      if (value != null) node.setAttribute(attr, contentURL(value))
+  if (!scopedURLs) {
+    for (const node of template.content.querySelectorAll('[href],[src]')) {
+      for (const attr of ['href', 'src']) {
+        const value = node.getAttribute(attr)
+        if (value != null) node.setAttribute(attr, contentURL(value))
+      }
     }
   }
   div.append(template.content)

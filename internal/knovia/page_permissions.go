@@ -322,8 +322,7 @@ func applyPagePermissions(tx *sql.Tx, id, space int64, change pagePermissions) e
 			return err
 		}
 	}
-	_, err = tx.Exec(subtree+"UPDATE pages SET public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", id)
-	return err
+	return revokeSubtreeShares(tx, id)
 }
 
 func readPagePermissions(q reader, u User, id, space, parent int64) (pagePermissionDetails, error) {

@@ -96,7 +96,7 @@ func TestDraftMembersShareContentAndSeeOnlyTheirReviewRecords(t *testing.T) {
 	attachment := uploadBody(t, "草稿.txt", []byte("private"))
 	f.request(writer.client, "POST", upload, 201, attachment, &file)
 	f.request(owner.client, "GET", file["url"], 200, nil, nil)
-	f.request(browser(t), "GET", file["url"], 404, nil, nil)
+	f.request(browser(t), "GET", file["url"], 401, nil, nil)
 	var doc reviewDraftPage
 	f.request(writer.client, "GET", review+"/draft", 200, nil, &doc)
 	save := func(html string, code int) {

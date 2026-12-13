@@ -10,6 +10,9 @@ func recordTrashPaths(tx *sql.Tx, page int64, deleted bool) error {
 		_, err := tx.Exec(subtree+"DELETE FROM trash_paths WHERE page_id IN (SELECT id FROM tree)", page)
 		return err
 	}
+	if err := revokeSubtreeShares(tx, page); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`WITH RECURSIVE
 		ancestors(id,parent_id,space_id,path) AS (
 			SELECT id,parent_id,space_id,title FROM pages WHERE id=?

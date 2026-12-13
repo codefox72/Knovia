@@ -115,7 +115,7 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, autho
 	if err = authorize(tx); err != nil {
 		return err
 	}
-	kind := http.DetectContentType(b)
+	kind := attachmentMIME(b, part.FileName())
 	if err = insert(tx, attachment{id: id, name: part.FileName(), mime: kind}); err != nil {
 		return err
 	}
@@ -127,6 +127,9 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, autho
 	return nil
 }
 func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
+	if u.ID == 0 {
+		return attachment{}, sql.ErrNoRows
+	}
 	file := attachment{id: id}
 	var page int64
 	err := s.db.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
@@ -136,7 +139,7 @@ func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
 		if !errors.Is(err, sql.ErrNoRows) {
 			if err == nil {
 				_, err = reviewDraftFileAccess(s.db, u, draft, false)
-				if errors.Is(err, sql.ErrNoRows) && u.ID != 0 {
+				if errors.Is(err, sql.ErrNoRows) {
 					err = s.archivedDraftFileAccess(s.db, u, draft)
 				}
 			}
@@ -156,12 +159,8 @@ func (s *Server) attachmentAccess(id string, u User) (attachment, error) {
 	if err != nil {
 		return file, err
 	}
-	if _, err = s.live(s.db, u, page, false); err != nil {
-		if ok, _ := visible(s.db, page); !ok {
-			return file, sql.ErrNoRows
-		}
-	}
-	return file, nil
+	_, err = s.live(s.db, u, page, false)
+	return file, err
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error {
@@ -169,30 +168,149 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
-	id, name, kind := metadata.id, metadata.name, metadata.mime
-	file, err := os.Open(filepath.Join(s.uploads, id))
-	if os.IsNotExist(err) {
-		return sql.ErrNoRows
+	return s.serveAttachment(w, r, metadata)
+}
+
+// Preview eligibility comes from the bytes, including for imports with legacy MIME metadata.
+func attachmentMIME(data []byte, name string) string {
+	data = data[:min(len(data), 512)]
+	kind := http.DetectContentType(data)
+	if len(data) >= 12 && string(data[4:8]) == "ftyp" {
+		switch string(data[8:12]) {
+		case "avif", "avis":
+			return "image/avif"
+		case "M4A ", "M4B ":
+			return "audio/mp4"
+		case "qt  ":
+			return "video/quicktime"
+		case "isom", "iso2", "avc1", "M4V ":
+			kind = "video/mp4"
+		}
 	}
+	ext := strings.ToLower(filepath.Ext(name))
+	switch {
+	case kind == "application/ogg":
+		if ext == ".ogv" || bytes.Contains(data, []byte("theora")) {
+			return "video/ogg"
+		}
+		return "audio/ogg"
+	case kind == "video/mp4" && (ext == ".m4a" || ext == ".m4b"):
+		return "audio/mp4"
+	case kind == "video/webm" && ext == ".weba":
+		return "audio/webm"
+	case kind == "audio/wave":
+		return "audio/wav"
+	case bytes.HasPrefix(data, []byte("fLaC")):
+		return "audio/flac"
+	case len(data) >= 7 && data[0] == 0xff && data[1]&0xf6 == 0xf0 && ext == ".aac":
+		return "audio/aac"
+	case len(data) >= 4 && data[0] == 0xff && data[1]&0xe0 == 0xe0 && data[1]&6 != 0 && ext == ".mp3":
+		return "audio/mpeg"
+	}
+	return kind
+}
+
+type fileMetadata struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	MIME    string `json:"mime"`
+	Size    int64  `json:"size"`
+	Preview string `json:"preview,omitempty"`
+}
+
+func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fileMetadata, error) {
+	file, err := os.Open(filepath.Join(s.uploads, metadata.id))
+	if os.IsNotExist(err) {
+		err = sql.ErrNoRows
+	}
+	if err != nil {
+		return nil, nil, fileMetadata{}, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, nil, fileMetadata{}, err
+	}
+	header := make([]byte, 512)
+	n, err := file.ReadAt(header, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		file.Close()
+		return nil, nil, fileMetadata{}, err
+	}
+	kind := attachmentMIME(header[:n], metadata.name)
+	result := fileMetadata{ID: metadata.id, Name: metadata.name, MIME: kind, Size: info.Size()}
+	switch kind {
+	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon":
+		result.Preview = "image"
+	case "application/pdf":
+		result.Preview = "pdf"
+	default:
+		if strings.HasPrefix(kind, "audio/") {
+			result.Preview = "audio"
+		} else if strings.HasPrefix(kind, "video/") {
+			result.Preview = "video"
+		} else if metadata.mime != "" {
+			result.MIME = metadata.mime
+		}
+	}
+	return file, info, result, nil
+}
+
+func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) error {
+	var ids []string
+	r.Body = http.MaxBytesReader(w, r.Body, 16<<10)
+	if err := read(w, r, &ids); err != nil {
+		return err
+	}
+	if len(ids) > 100 {
+		return problem{400, "每次最多读取 100 个附件"}
+	}
+	result := []fileMetadata{}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] || !documentVersion.MatchString(id) {
+			continue
+		}
+		seen[id] = true
+		metadata, err := s.attachmentAccess(id, u)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		file, _, item, err := s.openAttachment(metadata)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		file.Close()
+		result = append(result, item)
+	}
+	write(w, http.StatusOK, result)
+	return nil
+}
+
+func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment) error {
+	file, info, item, err := s.openAttachment(metadata)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	info, err := file.Stat()
-	if err != nil {
-		return err
-	}
 	mode := "attachment"
-	if r.URL.Query().Get("download") != "1" {
-		switch kind {
-		case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif":
-			mode = "inline"
+	if r.URL.Query().Get("download") != "1" && (item.Preview == "image" || (r.URL.Query().Get("preview") == "1" && item.Preview != "")) {
+		mode = "inline"
+		if item.Preview == "pdf" {
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; object-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'none'")
 		}
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	w.Header().Set("Content-Type", kind)
-	w.Header().Set("Content-Disposition", mime.FormatMediaType(mode, map[string]string{"filename": name}))
-	http.ServeContent(w, r, name, info.ModTime(), file)
+	w.Header().Set("Content-Type", item.MIME)
+	w.Header().Set("Content-Disposition", mime.FormatMediaType(mode, map[string]string{"filename": item.Name}))
+	http.ServeContent(w, r, item.Name, info.ModTime(), file)
 	return nil
 }
 func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) error {
@@ -202,11 +320,21 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err != nil {
 		return err
 	}
+	site, err := s.pageLinkSite(s.db, r)
+	if err != nil {
+		return err
+	}
 	options := r.URL.Query()
 	markdown := options.Get("format") == "markdown"
 	if options.Get("zip") != "1" {
 		if err := s.loadPage(&p); err != nil {
 			return err
+		}
+		if !(markdown && options.Get("source") == "1") {
+			p.HTML, err = newPageTitleLookup(s.db, u, site).project(p.HTML)
+			if err != nil {
+				return err
+			}
 		}
 		document := exportHTML(p.Title, p.HTML)
 		ext, kind := ".html", "text/html; charset=utf-8"
@@ -238,7 +366,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 	}
-	return s.exportArchive(w, p.Title, permittedPages(s.db, u, pages), markdown, options.Get("attachments") != "0", u)
+	return s.exportArchive(w, p.Title, permittedPages(s.db, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
@@ -256,7 +384,11 @@ func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err != nil {
 		return err
 	}
-	return s.exportArchive(w, name, permittedPages(s.db, u, pages), r.URL.Query().Get("format") == "markdown", true, u)
+	site, err := s.pageLinkSite(s.db, r)
+	if err != nil {
+		return err
+	}
+	return s.exportArchive(w, name, permittedPages(s.db, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
 }
 
 func exportHTML(title, document string) string {
@@ -268,7 +400,16 @@ func exportMarkdown(source string) (string, error) {
 }
 
 func markdownConverter() *converter.Converter {
-	return converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin(), table.NewTablePlugin(), strikethrough.NewStrikethroughPlugin()))
+	conv := converter.NewConverter(converter.WithPlugins(base.NewBasePlugin(), commonmark.NewCommonmarkPlugin(), table.NewTablePlugin(), strikethrough.NewStrikethroughPlugin()))
+	conv.Register.RendererFor("span", converter.TagTypeInline, func(_ converter.Context, w converter.Writer, node *html.Node) converter.RenderStatus {
+		id, automatic := (pageLinkSite{}).target(node.Data, node.Attr)
+		if !automatic || id <= 0 {
+			return converter.RenderTryNext
+		}
+		w.WriteString(fmt.Sprintf("[](/?page=%d)", id))
+		return converter.RenderSuccess
+	}, converter.PriorityEarly)
+	return conv
 }
 
 func exportSourceMarkdown(source string) (string, error) {
@@ -321,7 +462,7 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 	return converter.RenderSuccess
 }
 
-func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page, markdown, includeAttachments bool, u User) error {
+func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	file, err := os.CreateTemp("", "knovia-export-*.zip")
 	if err != nil {
 		return err
@@ -329,7 +470,7 @@ func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page,
 	defer os.Remove(file.Name())
 	defer file.Close()
 	archive := zip.NewWriter(file)
-	if err = s.writeReadingArchive(archive, "", pages, markdown, includeAttachments, u); err != nil {
+	if err = s.writeReadingArchive(archive, "", pages, markdown, includeAttachments, u, site); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {
@@ -344,7 +485,7 @@ func (s *Server) exportArchive(w http.ResponseWriter, name string, pages []Page,
 	return err
 }
 
-func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User) error {
+func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	byID := make(map[int64]Page, len(pages))
 	attachmentNames := map[string]string{}
 	var allFiles []attachment
@@ -394,6 +535,10 @@ func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []P
 			}
 		}
 	}
+	lookup := newPageTitleLookup(s.db, u, site)
+	for _, item := range pages {
+		lookup.titles[item.ID] = item.Title
+	}
 	for _, item := range pages {
 		filename := location(item)
 		entry, err := archive.Create(root + filename)
@@ -401,8 +546,17 @@ func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []P
 			return err
 		}
 		prefix := strings.Repeat("../", strings.Count(filename, "/"))
-		rendered, err := rewriteReferences(item.HTML, func(ref string) (string, error) {
+		documentHTML, err := lookup.project(item.HTML)
+		if err != nil {
+			return err
+		}
+		rendered, err := rewriteReferences(documentHTML, func(ref string) (string, error) {
 			parsed, err := url.Parse(ref)
+			if err == nil {
+				if target, ok := byID[site.pageID(ref)]; ok {
+					return prefix + location(target) + preserveFragment(parsed), nil
+				}
+			}
 			if err != nil || parsed.Host != "" || parsed.Scheme != "" || !strings.HasPrefix(parsed.Path, "/") {
 				return ref, nil
 			}
@@ -424,9 +578,6 @@ func (s *Server) writeReadingArchive(archive *zip.Writer, root string, pages []P
 				if name != "" {
 					return prefix + name, nil
 				}
-			}
-			if target, ok := byID[parseID(parsed.Query().Get("page"))]; ok && strings.HasSuffix(parsed.Path, "/") {
-				return prefix + location(target) + preserveFragment(parsed), nil
 			}
 			return ref, nil
 		})
@@ -682,7 +833,10 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 		if err != nil {
 			return err
 		}
-		rendered = s.clean.Sanitize(rendered)
+		rendered, err = s.cleanPageHTML(rendered)
+		if err != nil {
+			return err
+		}
 		if _, err = tx.Exec("UPDATE pages SET parent_id=nullif(?,0),body=? WHERE id=?", parent, plain(rendered), id); err != nil {
 			return err
 		}
@@ -886,15 +1040,15 @@ func (s *Server) copyPage(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
+	site, err := s.pageLinkSite(tx, r)
+	if err != nil {
+		return err
+	}
 	for pageID, page := range documents {
-		document := pageLink.ReplaceAllStringFunc(page.HTML, func(link string) string {
-			match := pageLink.FindStringSubmatch(link)
-			old := parseID(match[1])
-			if new := copied[old]; new != 0 {
-				return fmt.Sprintf(`href="/?page=%d%s"`, new, match[2])
-			}
-			return link
-		})
+		document, err := site.copiedPageLinks(page.HTML, copied)
+		if err != nil {
+			return err
+		}
 		if err = s.storePage(tx, pageID, page.Title, document, page.Body, ""); err != nil {
 			return err
 		}

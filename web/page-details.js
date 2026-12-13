@@ -57,7 +57,10 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   const linkRows = [['传入链接', 'incoming'], ['传出链接', 'outgoing']].map(([label, direction]) => {
     const count = e('span')
     const control = button([label, e('span', { class: 'page-details-link-count' }, count, icon('chevronRight'))],
-      () => showLinkedPages(data, openPage, pageURL), { class: 'page-details-link-row', 'aria-haspopup': 'dialog', disabled: true })
+      async () => {
+        const latest = await refresh()
+        if (latest) showLinkedPages(latest, openPage, pageURL)
+      }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog', disabled: true })
     return { direction, count, control }
   })
   const links = e('div', { class: 'page-details-links' }, linkRows.map(row => row.control))
@@ -139,6 +142,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
       if (!writing && version === tagVersion) tags = latest.tags
       error.hidden = true
       render()
+      return latest
     } catch (failure) {
       if (request.signal.aborted || !panel.open || !panel.isConnected) return
       if (failure.status === 401 || failure.status === 404) {
@@ -267,7 +271,7 @@ function showLinkedPages(data, openPage, pageURL) {
         event.preventDefault()
         modal.close()
         run(() => openPage(page.id))
-      } }, icon('file'), e('span', {}, e('strong', {}, page.title), e('small', {}, page.spaceName))))
+      } }, icon('file'), e('span', {}, e('strong', {}, page.title), e('small', {}, page.path?.join(' / ') || page.spaceName))))
       : e('p', { class: 'linked-page-empty' }, empty))))
   modal.classList.add('linked-pages-dialog')
 }

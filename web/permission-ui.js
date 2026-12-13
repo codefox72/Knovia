@@ -30,7 +30,10 @@ function confirmImpact(impact, { title, confirm, target, force }) {
       e('p', {}, summary),
       target ? e('p', {}, target) : null,
       force ? e('p', {}, '切换后，页面将逐行继承授权。个人设置优先于用户组权限。') : null,
-      impact.publicLinks ? e('p', {}, `保存会关闭 ${impact.publicLinks} 个公开链接。`) : null,
+      (impact.revokedLinks || impact.publicLinks) ? e('p', {}, `保存会关闭 ${impact.revokedLinks || impact.publicLinks} 个公开链接。`) : null,
+      impact.pausedLinks ? e('p', {}, `${impact.pausedLinks} 条分享链接将暂停访问。`) : null,
+      impact.removedLinks ? e('p', {}, `${impact.removedLinks} 条分享链接将移除受影响的章节。`) : null,
+      impact.addedLinks ? e('p', {}, `${impact.addedLinks} 条分享链接将新增可访问的章节。`) : null,
       details,
       e('div', { class: 'actions end-actions' }, button('返回', () => modal.close(), { autofocus: true }),
         button(confirm, () => { resolve(true); modal.close() }, { class: 'primary' })),
@@ -44,7 +47,8 @@ export async function saveWithPermissionPreview(path, draft, save, options) {
   let refreshed = false
   for (;;) {
     const impact = await api(path, { method: 'POST', body: draft })
-    const needsConfirmation = refreshed || options.force || impact.changed || impact.publicLinks || impact.kept?.length
+    const needsConfirmation = refreshed || options.force || impact.changed || impact.publicLinks || impact.revokedLinks ||
+      impact.pausedLinks || impact.removedLinks || impact.addedLinks || impact.kept?.length
     if (needsConfirmation && !await confirmImpact(impact, options)) return null
     try {
       return await save(impact.preview)

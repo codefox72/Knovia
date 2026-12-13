@@ -11,8 +11,12 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { absolutePositionToRelativePosition, initProseMirrorDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
+import { internalPageLink } from './page-link-routes.js'
+import { PageReference, configurePageLinks, insertPageLink, pageLinkBookmark, pageLinkShortcut, pageLinkView } from './page-links.js'
 import { markdownSlice } from './markdown-paste.js'
-import { attachmentDownloadURL, downloadAttachment } from './attachments.js'
+import { installWebsitePreviews } from './website-previews.js'
+import { attachmentDownloadURL, handleAttachmentClick } from './attachments.js'
+import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
 import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
 import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu } from './dom.js'
@@ -33,9 +37,11 @@ const LocalImage = Image.extend({
 
 const LocalLink = Link.extend({
   addMarkView() {
-    return ({ HTMLAttributes }) => {
+    return ({ editor, HTMLAttributes }) => {
       const attrs = { ...this.options.HTMLAttributes, ...HTMLAttributes }
       const href = contentURL(attrs.href)
+      const target = internalPageLink(href)
+      if (target) return pageLinkView(editor, target.id, target.href, false, attrs.target)
       const dom = element('a', {
         ...attrs, href: isAllowedUri(href, this.options.protocols) ? href : null,
         rel: 'noopener noreferrer',
@@ -132,7 +138,7 @@ const Mention = Node.create({
   renderHTML({ node }) { return ['span', { 'data-mention': node.attrs.id, class: 'mention' }, `@${node.attrs.label}`] },
   renderText({ node }) { return `@${node.attrs.label}` },
 })
-schemaExtensions.push(Block, Footnote, Mention)
+schemaExtensions.push(Block, Footnote, Mention, PageReference)
 const schema = getSchema(schemaExtensions)
 const localOrigin = Symbol('draft')
 const remoteOrigin = Symbol('remote')
@@ -253,7 +259,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const editor = new Editor({
     element: host,
     extensions: [
-      ...schemaExtensions, CursorOverlay,
+      ...schemaExtensions, CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
       Collaboration.configure({ document: doc, field: 'content' }),
     ],
     editable: editable(),
@@ -261,13 +267,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': '文档正文', 'data-placeholder': '开始写作，或输入 / 插入内容…' },
       handleDOMEvents: {
         click(_view, event) {
-          const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-          if (link?.hasAttribute('download')) return false
-          if (!link || !downloadAttachment(link.getAttribute('href'))) return false
-          event.preventDefault()
-          return true
+          if (editor.isEditable && event.target instanceof HTMLImageElement) return false
+          return handleAttachmentClick(event)
         },
       },
+      handleTextInput(_view, from, to, text) { return pageLinkShortcut(editor, from, to, text) },
       clipboardTextParser(text, context, plain) {
         return plain ? undefined : markdownSlice(text, context)
       },
@@ -277,7 +281,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         const image = [...clipboard.files].find(file => /^image\/(png|jpeg|gif|webp|avif)$/.test(file.type))
         if (image) {
           event.preventDefault()
-          uploadAttachment(editor, page.id, image).catch(error => notice(error.message))
+          queueAttachments(editor, attachmentEndpoint(editor, page.id), [image])
           return true
         }
         const markdown = clipboard.getData('text/markdown')
@@ -298,6 +302,9 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     },
   })
   if (draft?.attachments) editorAttachmentEndpoints.set(editor, draft.attachments)
+  installWebsitePreviews(editor)
+
+  configurePageLinks(editor, page.space)
 
   function changed() {
     if (closed || !editable()) return
@@ -345,7 +352,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   async function fetchCurrent() {
     const remote = await api(path)
     if (!closed && merge(remote)) {
-      if (editor.isEditable !== editable()) editor.setEditable(editable())
+      if (editor.isEditable !== editable()) {
+        editor.setEditable(editable())
+        installWebsitePreviews(editor)
+      }
       title.readOnly = !editable()
       status(editable() ? (dirty ? '有待保存的修改' : '已保存') : (dirty ? '只读 · 草稿保存在此浏览器' : '只读'))
     }
@@ -590,10 +600,16 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     sync()
   }, 0)
 
+  async function waitForUploads() {
+    const pending = editor.storage.attachmentDrop.pending
+    while (pending.size) await Promise.all(pending)
+  }
+
   function sourceState() {
     if (closed || editor.isDestroyed) return null
+    const { pending, failed } = editor.storage.attachmentDrop
     return {
-      revision, epoch, writable: canWrite(), pending: dirty, document: editor.state.doc,
+      revision, epoch, writable: canWrite(), pending: dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
       localDraft: canWrite() && hasLocalDraft(),
     }
   }
@@ -660,10 +676,19 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   return {
-    editor, sync, sourceState, saveSource,
+    editor, sync, sourceState, saveSource, waitForUploads,
+    pageLinkAction() {
+      const bookmark = pageLinkBookmark(editor)
+      return () => insertPageLink(editor, bookmark)
+    },
     async flush() {
-      await sync()
-      if (dirty) await sync()
+      const { pending, failed } = editor.storage.attachmentDrop
+      do {
+        await waitForUploads()
+        await sync()
+        if (dirty) await sync()
+      } while (pending.size && !closed)
+      if (failed.size) throw new Error(`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
       if (dirty || closed) throw new Error('草稿尚未保存，请等待同步后重试。')
       return page
     },
@@ -874,19 +899,6 @@ function openInsertMenu(editor, pageID) {
   query.focus({ preventScroll: true })
 }
 
-async function insertPageLink(editor) {
-  const results = element('div', { class: 'menu' })
-  const modal = dialog('引用页面', [form(({ q }) => load(q), [field('页面名称', input('q'))], '搜索'), results])
-  async function load(query) {
-    const pages = await api(`/api/search?${new URLSearchParams({ q: query, kind: 'page' })}`)
-    results.replaceChildren(...pages.map(page => button(page.title, () => {
-      editor.chain().focus().insertContent({ type: 'text', text: page.title, marks: [{ type: 'link', attrs: { href: `/?page=${page.id}` } }] }).run()
-      modal.close()
-    })))
-  }
-  await load('')
-}
-
 function tableMenu(editor, trigger) {
   const groups = [
     ['行', [
@@ -937,22 +949,12 @@ function insertLink(editor) {
   }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
 }
 
-async function uploadAttachment(editor, pageID, file) {
-  const body = new FormData()
-  body.append('file', file)
-  const result = await api(attachmentEndpoint(editor, pageID), { method: 'POST', body })
-  if (editor.isDestroyed || !editor.isEditable) return
-  const chain = editor.chain().focus()
-  if (/^image\/(png|jpeg|gif|webp|avif)$/.test(result.mime)) chain.setImage({ src: result.url, alt: result.name }).run()
-  else chain.insertContent({ type: 'text', text: result.name, marks: [{ type: 'link', attrs: { href: result.url } }] }).run()
-}
-
 export function editorToolbar(controller, pageID) {
   const { editor } = controller
-  const upload = input('file', { type: 'file', hidden: true })
+  const upload = input('file', { type: 'file', multiple: true, hidden: true })
   upload.addEventListener('change', () => {
-    const file = upload.files[0]
-    if (file) uploadAttachment(editor, pageID, file).catch(error => notice(error.message)).finally(() => { upload.value = '' })
+    queueAttachments(editor, attachmentEndpoint(editor, pageID), upload.files)
+    upload.value = ''
   })
   const insert = button('＋', () => {
     popoverMenu(insert, '插入与排版', [

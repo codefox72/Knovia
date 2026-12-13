@@ -114,12 +114,12 @@ func TestPagePermissionsInheritedAndPublic(t *testing.T) {
 	descendant := f.page(1, child.ID, "Secret descendant")
 	var file map[string]string
 	f.request(f.admin, "POST", descendant.api()+"/files", 201, uploadBody(t, "private.txt", []byte("secret")), &file)
-	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true, "descendants": true}, nil)
+	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true, "descendants": true}, &root)
 	f.request(f.admin, "PUT", child.api()+"/permissions", 200, map[string]any{"restricted": true, "grants": []map[string]any{{"user": 2, "role": "none"}}}, nil)
 	f.request(f.member, "GET", descendant.api(), 404, nil, nil)
 	f.request(f.member, "GET", file["url"], 404, nil, nil)
-	f.request(browser(t), "GET", "/api/public/"+descendant.ShareID, 404, nil, nil)
-	f.request(f.member, "GET", "/api/public/"+child.ShareID, 404, nil, nil)
+	f.request(browser(t), "GET", publicChapterPath(root.ShareID, descendant.ID), 404, nil, nil)
+	f.request(f.member, "GET", publicChapterPath(root.ShareID, child.ID), 404, nil, nil)
 	pages := f.request(f.member, "GET", "/api/pages?space=1", 200, nil, nil)
 	if strings.Contains(string(pages), "Secret descendant") {
 		t.Fatal("restricted page leaked")

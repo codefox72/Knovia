@@ -692,7 +692,11 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = "未命名页面"
 	}
-	in.HTML = s.clean.Sanitize(in.HTML)
+	var err error
+	in.HTML, err = s.cleanPageHTML(in.HTML)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
@@ -826,6 +830,21 @@ func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, 
 	previous, feedback, err := previousReviewComparison(tx, draft.ID, roundID, user.ID)
 	if err != nil {
 		return err
+	}
+	site, err := s.pageLinkSite(tx, r)
+	if err != nil {
+		return err
+	}
+	lookup := newPageTitleLookup(tx, user, site)
+	parts := []*string{&before.HTML, &after.HTML}
+	if previous != nil {
+		parts = append(parts, &previous.HTML)
+	}
+	for _, part := range parts {
+		*part, err = lookup.project(*part)
+		if err != nil {
+			return err
+		}
 	}
 	write(w, 200, map[string]any{"before": before, "after": after, "round": round, "previous": previous, "feedback": feedback})
 	return nil

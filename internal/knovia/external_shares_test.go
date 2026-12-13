@@ -1,0 +1,458 @@
+package knovia
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func publicChapterPath(token string, id int64) string {
+	return fmt.Sprintf("/api/public/%s/%d", token, id)
+}
+
+func testShare(f *fixture, client *http.Client, page Page, descendants, indexable bool) shareRecord {
+	f.t.Helper()
+	var result struct{ Share shareRecord }
+	f.request(client, "PUT", page.api()+"/share", 200, map[string]bool{"descendants": descendants, "indexable": indexable}, &result)
+	if result.Share.Token == "" || result.Share.ID == 0 {
+		f.t.Fatalf("invalid share: %+v", result)
+	}
+	return result.Share
+}
+
+func TestAttributedSharesAndManagerVisibility(t *testing.T) {
+	f := setupFixture(t)
+	user := f.addAccountTestMember()
+	f.allowDefaultPages(user, "edit")
+	page := f.page(1, 0, "两份链接")
+	child := f.page(1, page.ID, "章节")
+	admin := testShare(f, f.admin, page, true, true)
+	member := testShare(f, f.member, page, false, false)
+	if admin.ID == member.ID || admin.Token == member.Token {
+		t.Fatal("members shared a management record or token")
+	}
+	again := testShare(f, f.member, page, true, false)
+	if again.ID != member.ID || again.Token != member.Token || !again.Descendants {
+		t.Fatal("update created another link")
+	}
+	var list struct{ Shares []shareRecord }
+	f.request(f.member, "GET", "/api/spaces/1/shares", 200, nil, &list)
+	if len(list.Shares) != 1 || list.Shares[0].CreatorID != user {
+		t.Fatalf("incorrect member listing: %+v", list)
+	}
+	f.request(f.admin, "GET", "/api/spaces/1/shares", 200, nil, &list)
+	if len(list.Shares) != 2 {
+		t.Fatalf("incorrect administrator listing: %+v", list)
+	}
+	guest := browser(t)
+	for _, item := range []shareRecord{admin, member} {
+		var public struct {
+			CreatorName string
+			Page        publicDocument
+		}
+		f.request(guest, "GET", publicChapterPath(item.Token, child.ID), 200, nil, &public)
+		if public.CreatorName != item.CreatorName || public.Page.Title != child.Title {
+			t.Fatalf("incorrect guest chapter: %+v", public)
+		}
+	}
+	if _, err := f.app.db.Exec("UPDATE users SET name=? WHERE id=?", "新姓名", user); err != nil {
+		t.Fatal(err)
+	}
+	if b := f.request(guest, "GET", "/api/public/"+member.Token, 200, nil, nil); !strings.Contains(string(b), "新姓名") {
+		t.Fatal("share did not follow name change")
+	}
+	if b := f.request(f.member, "GET", page.api(), 200, nil, nil); strings.Contains(string(b), admin.Token) {
+		t.Fatal("page leaked another owner's token")
+	}
+	f.request(f.member, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", admin.ID), 404, nil, nil)
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", member.ID), 200, nil, nil)
+	f.request(guest, "GET", publicChapterPath(member.Token, child.ID), 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(admin.Token, child.ID), 200, nil, nil)
+	fresh := testShare(f, f.member, page, false, false)
+	if fresh.Token == member.Token || fresh.ID == member.ID {
+		t.Fatal("revoked link came back")
+	}
+	f.request(guest, "GET", publicChapterPath(fresh.Token, child.ID), 404, nil, nil)
+}
+
+func TestShareSuspendsAndCanBeCancelledWithoutRootAccess(t *testing.T) {
+	f := setupFixture(t)
+	user := f.addAccountTestMember()
+	f.allowDefaultPages(user, "edit")
+	page := f.page(1, 0, "只给编辑者看")
+	member := testShare(f, f.member, page, true, false)
+	guest := browser(t)
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "space", "name": "知识库", "defaultRole": "none"}, nil)
+	f.request(guest, "GET", "/api/public/"+member.Token, 404, nil, nil)
+	var rows struct{ Shares []shareRecord }
+	b := f.request(f.member, "GET", "/api/spaces/1/shares", 200, nil, &rows)
+	if strings.Contains(string(b), member.Token) || strings.Contains(string(b), page.Title) || len(rows.Shares) != 1 || !rows.Shares[0].Paused || rows.Shares[0].PageID != 0 {
+		t.Fatalf("inaccessible page leaked: %s", b)
+	}
+	f.allowDefaultPages(user, "edit")
+	f.request(guest, "GET", "/api/public/"+member.Token, 200, nil, nil)
+	if _, err := f.app.db.Exec("INSERT INTO suspended_users VALUES(?)", user); err != nil {
+		t.Fatal(err)
+	}
+	f.request(guest, "GET", "/api/public/"+member.Token, 404, nil, nil)
+	if _, err := f.app.db.Exec("DELETE FROM suspended_users WHERE user_id=?", user); err != nil {
+		t.Fatal(err)
+	}
+	f.request(guest, "GET", "/api/public/"+member.Token, 200, nil, nil)
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "space", "name": "知识库", "defaultRole": "none"}, nil)
+	f.request(f.member, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", member.ID), 200, nil, nil)
+	f.allowDefaultPages(user, "edit")
+	f.request(guest, "GET", "/api/public/"+member.Token, 404, nil, nil)
+}
+
+func TestShareResourcesFollowBothTheSourceAndThePublishedReference(t *testing.T) {
+	f := setupFixture(t)
+	root := f.page(1, 0, "手册")
+	child := f.page(1, root.ID, "第一章")
+	other := f.page(1, 0, "其他手册的私有标题")
+	id := "aaaa0000-bbbb-cccc-dddd-eeeeabcd1234"
+	source := func(text string) string {
+		return fmt.Sprintf(`<div data-kind="sync-source" data-source="{&quot;id&quot;:&quot;%s&quot;,&quot;text&quot;:&quot;%s&quot;}">%s</div>`, id, text, text)
+	}
+	f.request(f.admin, "PUT", child.api(), 200, saveInput{Title: child.Title, HTML: source("嵌入正文")}, nil)
+	f.request(f.admin, "PUT", other.api(), 200, saveInput{Title: other.Title, HTML: source("未分享的同步内容")}, nil)
+	upload := func(page Page, name string) map[string]string {
+		var file map[string]string
+		f.request(f.admin, "POST", page.api()+"/files", 201, uploadBody(t, name, []byte("file contents")), &file)
+		return file
+	}
+	used := upload(child, "参考.pdf")
+	secret := upload(other, "私有说明.pdf")
+	unused := upload(child, "未引用.pdf")
+	rendered := fmt.Sprintf(`<p><a href="/?page=%d#section">作者章节标签</a><a href="/?page=%d">作者原始文字</a><a href="https://example.test/article">外站</a></p>
+		<p><span data-page-ref="%d"></span><span data-page-ref="%d"></span></p>
+		<div data-kind="sync" data-source="%d/%s"></div><div data-kind="sync" data-source="%d/%s"></div>
+		<a href="%s">下载参考附件</a><img src="%s" alt="本章图片"><a href="%s">秘密文件名</a>
+		<div data-kind="drawio" data-source="{&quot;file&quot;:&quot;%s&quot;,&quot;preview&quot;:&quot;%s&quot;}"></div>`,
+		child.ID, other.ID, child.ID, other.ID, child.ID, id, other.ID, id, used["url"], used["url"], secret["url"], secret["url"], used["url"])
+	f.request(f.admin, "PUT", root.api(), 200, saveInput{Title: root.Title, HTML: rendered, State: "c3RhdGU=", Body: "仅保存到编辑索引"}, &root)
+	item := testShare(f, f.admin, root, true, false)
+	guest := browser(t)
+	public := publicChapterPath(item.Token, root.ID)
+	var data struct{ Page publicDocument }
+	b := f.request(guest, "GET", public, 200, nil, &data)
+	for _, want := range []string{"作者章节标签", "作者原始文字", "嵌入正文", child.Title, "https://example.test/article", "页面不可访问", omittedShareContent, public + used["url"] + "?download=1", fmt.Sprintf("/share/%s/%d#section", item.Token, child.ID)} {
+		if !strings.Contains(data.Page.HTML, want) {
+			t.Errorf("missing %q in %s", want, data.Page.HTML)
+		}
+	}
+	for _, deny := range []string{other.Title, "未分享的同步内容", "秘密文件名", secret["id"], id, "data-page-ref", "c3RhdGU=", "仅保存到编辑索引"} {
+		if strings.Contains(string(b), deny) {
+			t.Errorf("public response contains %q: %s", deny, b)
+		}
+	}
+	f.request(guest, "GET", public+used["url"], 200, nil, nil)
+	f.request(guest, "GET", public+secret["url"], 404, nil, nil)
+	f.request(guest, "GET", public+unused["url"], 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(item.Token, child.ID)+used["url"], 404, nil, nil)
+	f.request(guest, "GET", used["url"], 401, nil, nil)
+	f.request(guest, "GET", fmt.Sprintf("/api/blocks/%d/%s", child.ID, id), 401, nil, nil)
+	// Moving just the origin out of the tree immediately removes both
+	// embeddings, even while the referring page's HTML stays the same.
+	f.request(f.admin, "PATCH", child.api(), 200, map[string]int{"parent": 0}, nil)
+	f.request(guest, "GET", public+used["url"], 404, nil, nil)
+	f.request(guest, "GET", public, 200, nil, &data)
+	if strings.Contains(data.Page.HTML, used["id"]) || strings.Contains(data.Page.HTML, "嵌入正文") {
+		t.Fatalf("stale shared resources: %s", data.Page.HTML)
+	}
+	f.request(f.admin, "PATCH", child.api(), 200, map[string]int64{"parent": root.ID}, nil)
+	f.request(guest, "GET", public+used["url"], 200, nil, nil)
+	f.request(f.admin, "PUT", root.api(), 200, saveInput{Title: root.Title, HTML: "<p>已更新</p>", Revision: root.Revision}, nil)
+	f.request(guest, "GET", public+used["url"], 404, nil, nil)
+}
+
+func TestShareTreeAndImpactTrackLinksAcrossMovesAndRestrictions(t *testing.T) {
+	f := setupFixture(t)
+	user := f.addAccountTestMember()
+	f.allowDefaultPages(user, "edit")
+	a := f.page(1, 0, "A")
+	b := f.page(1, 0, "B")
+	c := f.page(1, a.ID, "移动章节")
+	from1 := testShare(f, f.admin, a, true, false)
+	from2 := testShare(f, f.member, a, true, false)
+	to := testShare(f, f.admin, b, true, false)
+	individual := testShare(f, f.member, c, false, false)
+	grand := f.page(1, c.ID, "新增孙章节")
+	guest := browser(t)
+	f.request(guest, "GET", publicChapterPath(from1.Token, grand.ID), 200, nil, nil)
+	var preview permissionImpact
+	f.request(f.admin, "POST", c.api()+"/move/preview", 200, map[string]int64{"parent": b.ID}, &preview)
+	if preview.shareImpact != (shareImpact{RemovedLinks: 2, AddedLinks: 1}) {
+		t.Fatalf("incorrect move preview: %+v", preview)
+	}
+	f.request(f.admin, "PATCH", c.api(), 200, map[string]any{"parent": b.ID, "preview": preview.Preview}, nil)
+	f.request(guest, "GET", publicChapterPath(from1.Token, c.ID), 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(from2.Token, c.ID), 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
+	f.request(guest, "GET", publicChapterPath(individual.Token, c.ID), 200, nil, nil)
+	preview = permissionImpact{}
+	f.request(f.admin, "POST", c.api()+"/permissions/preview", 200, map[string]string{"defaultRole": "none"}, &preview)
+	if preview.shareImpact != (shareImpact{RemovedLinks: 1, RevokedLinks: 1}) {
+		t.Fatalf("incorrect restriction preview: %+v", preview)
+	}
+	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "none", "preview": preview.Preview}, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, b.ID), 200, nil, nil)
+	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "inherit"}, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
+	f.request(guest, "GET", publicChapterPath(individual.Token, c.ID), 404, nil, nil)
+	preview = permissionImpact{}
+	f.request(f.admin, "POST", "/api/spaces/1/settings/preview", 200, map[string]string{"defaultRole": "view"}, &preview)
+	if preview.shareImpact != (shareImpact{PausedLinks: 1}) {
+		t.Fatalf("incorrect pause preview: %+v", preview)
+	}
+	person := testShare(f, f.member, c, true, false)
+	f.request(f.admin, "PATCH", c.api(), 200, map[string]bool{"deleted": true}, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 404, nil, nil)
+	f.request(f.admin, "PATCH", c.api(), 200, map[string]bool{"deleted": false}, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
+	f.request(guest, "GET", publicChapterPath(person.Token, c.ID), 404, nil, nil)
+	// Crossing a space boundary also revokes independent links permanently.
+	person = testShare(f, f.member, c, true, false)
+	var outside Space
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "另一空间"}, &outside)
+	f.request(f.admin, "PATCH", c.api(), 200, map[string]int64{"space": outside.ID}, nil)
+	f.request(f.admin, "PATCH", c.api(), 200, map[string]int64{"space": 1, "parent": b.ID}, nil)
+	f.request(guest, "GET", publicChapterPath(person.Token, c.ID), 404, nil, nil)
+	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
+}
+
+func TestLegacyShareMigrationRetiresEveryOldTokenAndKeepsNewTokens(t *testing.T) {
+	f := setupFixture(t)
+	root := f.page(1, 0, "升级前的根页面")
+	child := f.page(1, root.ID, "升级前的子页面")
+	var file map[string]string
+	f.request(f.admin, "POST", child.api()+"/files", 201, uploadBody(t, "existing.pdf", []byte("original bytes")), &file)
+	f.request(f.admin, "PUT", child.api(), 200, saveInput{Title: child.Title, HTML: `<p><a href="` + file["url"] + `">旧附件</a></p>`}, nil)
+	_, err := f.app.db.Exec(`DROP TABLE external_shares;
+		CREATE TABLE shares(page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(24)))));
+		CREATE TRIGGER page_share AFTER INSERT ON pages BEGIN INSERT INTO shares(page_id) VALUES(new.id); END;
+		INSERT INTO shares(page_id) SELECT id FROM pages;
+		UPDATE pages SET public=1,descendants=1,indexable=1`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rootOld, childOld string
+	if err := f.app.db.QueryRow("SELECT token FROM shares WHERE page_id=?", root.ID).Scan(&rootOld); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.db.QueryRow("SELECT token FROM shares WHERE page_id=?", child.ID).Scan(&childOld); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	guest := browser(t)
+	checkOld := func() {
+		t.Helper()
+		for _, key := range []string{rootOld, childOld} {
+			if body := f.request(guest, "GET", "/api/public/"+key, 404, nil, nil); !strings.Contains(string(body), shareUnavailable) {
+				t.Fatalf("unexpected error: %s", body)
+			}
+		}
+	}
+	checkOld()
+	var count int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM pages WHERE public OR descendants OR indexable").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("old public flags: %d %v", count, err)
+	}
+	item := testShare(f, f.admin, root, true, false)
+	checkOld()
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	checkOld()
+	if data := f.request(guest, "GET", publicChapterPath(item.Token, child.ID)+file["url"], 200, nil, nil); string(data) != "original bytes" {
+		t.Fatal("existing attachment did not survive")
+	}
+	if data := f.request(f.admin, "GET", child.api(), 200, nil, nil); !strings.Contains(string(data), "旧附件") {
+		t.Fatal("existing document did not survive")
+	}
+	f.page(1, root.ID, "升级后的新页面")
+	if err := f.app.db.QueryRow("SELECT count(*) FROM sqlite_schema WHERE name IN ('page_share','shares')").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("legacy sharing objects: %d %v", count, err)
+	}
+}
+
+func TestShareManagersAreScopedToTheirOwnSpace(t *testing.T) {
+	f := setupFixture(t)
+	member := addPermissionAccount(f, "own", 1)
+	f.allowDefaultPages(member.id, "edit")
+	manager := addPermissionAccount(f, "manager", 1)
+	other := addPermissionAccount(f, "other-manager", 1)
+	second := permissionScenarioSpace(f, "view")
+	for _, assignment := range []struct{ user, space int64 }{{manager.id, 1}, {other.id, second.ID}} {
+		f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": assignment.space, "user": assignment.user}, nil)
+	}
+	page := f.page(1, 0, "第一空间文档")
+	record := testShare(f, member.client, page, false, false)
+	f.request(manager.client, "GET", "/api/spaces/1/shares", 200, nil, nil)
+	var list struct{ Shares []shareRecord }
+	f.request(other.client, "GET", "/api/spaces/1/shares", 200, nil, &list)
+	if len(list.Shares) != 0 {
+		t.Fatal("administrator of a different space saw this record")
+	}
+	revoke := fmt.Sprintf("/api/spaces/1/shares/%d", record.ID)
+	f.request(other.client, "DELETE", revoke, 404, nil, nil)
+	f.request(other.client, "DELETE", fmt.Sprintf("/api/spaces/%d/shares/%d", second.ID, record.ID), 404, nil, nil)
+	f.request(manager.client, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "spaceMember", "user": member.id, "remove": true}, nil)
+	f.request(member.client, "GET", "/api/spaces/1/shares", 404, nil, nil)
+	f.request(member.client, "DELETE", revoke, 404, nil, nil)
+	f.request(browser(t), "GET", "/api/public/"+record.Token, 404, nil, nil)
+	f.request(manager.client, "GET", "/api/spaces/1/shares", 200, nil, &list)
+	if len(list.Shares) != 1 || !list.Shares[0].Paused || list.Shares[0].Title != page.Title {
+		t.Fatalf("wrong administrator view of paused link: %+v", list)
+	}
+	f.request(manager.client, "DELETE", revoke, 200, nil, nil)
+	f.addSpaceMember(1, member.id)
+	f.request(member.client, "PUT", page.api()+"/share", 409, map[string]any{"id": record.ID, "descendants": true}, nil)
+	f.request(member.client, "GET", "/api/spaces/1/shares", 200, nil, &list)
+	if len(list.Shares) != 0 {
+		t.Fatal("stale settings recreated a revoked share")
+	}
+}
+
+func TestConcurrentShareCreationReturnsTheSameActiveRecord(t *testing.T) {
+	f := setupFixture(t)
+	page := f.page(1, 0, "并发创建")
+	const count = 8
+	start := make(chan struct{})
+	results := make(chan *httptest.ResponseRecorder, count)
+	for range count {
+		request := httptest.NewRequest("PUT", "http://knovia.test"+page.api()+"/share", strings.NewReader("{}"))
+		for _, cookie := range f.admin.Jar.Cookies(request.URL) {
+			request.AddCookie(cookie)
+		}
+		go func() {
+			<-start
+			recorder := httptest.NewRecorder()
+			f.app.ServeHTTP(recorder, request)
+			results <- recorder
+		}()
+	}
+	close(start)
+	var token string
+	for range count {
+		recorder := <-results
+		var result struct{ Share shareRecord }
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil || recorder.Code != 200 || result.Share.Token == "" {
+			t.Fatalf("create response: %d %s", recorder.Code, recorder.Body)
+		}
+		if token != "" && token != result.Share.Token {
+			t.Fatal("simultaneous creates returned different tokens")
+		}
+		token = result.Share.Token
+	}
+	var records int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM external_shares").Scan(&records); err != nil || records != 1 {
+		t.Fatalf("unexpected share count %d (%v)", records, err)
+	}
+}
+
+func TestPublicDocumentNormalizesApplicationHostsAndProxyPrefix(t *testing.T) {
+	f := setupFixture(t)
+	f.app.basePath = "/team/kb"
+	root := f.page(1, 0, "手册")
+	child := f.page(1, root.ID, "范围内")
+	outside := f.page(1, 0, "范围外")
+	file := map[string]string{}
+	f.request(f.admin, "POST", outside.api()+"/files", 201, uploadBody(t, "私有文件", []byte("private")), &file)
+	if _, err := f.app.db.Exec("UPDATE smtp_settings SET base_url='https://xn--bcher-kva.test' WHERE singleton=1"); err != nil {
+		t.Fatal(err)
+	}
+	content := fmt.Sprintf(`<a href="https://docs.example.:443/team/kb/?page=%d#here">公开章节</a>
+		<a href="//docs.example:443/team/kb?page=%d">省略末尾斜杠</a>
+		<a href="https://BÜCHER.test/team/kb/?page=%d">邮件站点域名</a>
+		<a href="//DOCS.example.:0443/team/kb/?page=%d">作者标签</a>
+		<a href="https://docs.example:443/team/kb%s">其他页面的附件</a>
+		<a href="https://ordinary.example:443/team/kb/?page=5">站外文章</a>
+		<a href="https://docs.example/another-app/?page=8">同主机的其他应用</a>
+		<a href="https://docs.example:8443/other">其他服务</a>`, child.ID, child.ID, child.ID, outside.ID, file["url"])
+	f.request(f.admin, "PUT", root.api(), 200, saveInput{Title: root.Title, HTML: content}, nil)
+	record := testShare(f, f.admin, root, true, false)
+	req := httptest.NewRequest("GET", "http://DOCS.example:443/team/kb/api/public/"+record.Token, nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec := httptest.NewRecorder()
+	f.app.ServeHTTP(rec, req)
+	var response struct{ Page publicDocument }
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || rec.Code != 200 {
+		t.Fatalf("share response %d: %s", rec.Code, rec.Body)
+	}
+	href := fmt.Sprintf(`href="/team/kb/share/%s/%d`, record.Token, child.ID)
+	document := response.Page.HTML
+	if strings.Count(document, href) != 3 || !strings.Contains(document, href+`#here"`) {
+		t.Fatalf("local chapter links were not scoped: %s", document)
+	}
+	for _, want := range []string{"作者标签", omittedShareContent, `href="https://ordinary.example:443/team/kb/?page=5"`, `href="https://docs.example:8443/other"`, `href="https://docs.example/another-app/?page=8"`} {
+		if !strings.Contains(document, want) {
+			t.Errorf("missing %q in %s", want, document)
+		}
+	}
+	for _, denied := range []string{file["id"], "其他页面的附件", fmt.Sprintf("?page=%d", outside.ID), "BÜCHER"} {
+		if strings.Contains(document, denied) {
+			t.Errorf("leaked %q in %s", denied, document)
+		}
+	}
+}
+
+type shareFileQueryLog struct {
+	reader
+	files []string
+}
+
+func (log *shareFileQueryLog) QueryRow(statement string, args ...any) *sql.Row {
+	if strings.Contains(statement, "FROM files WHERE id=?") {
+		log.files = append(log.files, args[0].(string))
+	}
+	return log.reader.QueryRow(statement, args...)
+}
+
+func TestPublicFileChecksOnlyReferencedImageAndEnclosingLink(t *testing.T) {
+	f := setupFixture(t)
+	root := f.page(1, 0, "图片")
+	other := f.page(1, 0, "其他")
+	upload := func(page Page, name string) string {
+		var file map[string]string
+		f.request(f.admin, "POST", page.api()+"/files", 201, uploadBody(t, name, []byte("image")), &file)
+		return file["id"]
+	}
+	wanted := upload(root, "wanted.jpg")
+	wrapper := upload(root, "album.pdf")
+	hidden := upload(other, "private.pdf")
+	var images strings.Builder
+	for n := range 25 {
+		fmt.Fprintf(&images, `<img src="/files/%064x">`, n+1)
+	}
+	item := testShare(f, f.admin, root, false, false)
+	for _, outer := range []string{wrapper, hidden} {
+		// All siblings share one top-level container. Limit database lookups
+		// even when the wanted image is last and nested inside an attachment.
+		body := fmt.Sprintf(`<div>%s<a href="/files/%s"><img src="/files/%s"></a></div>`, images.String(), outer, wanted)
+		f.request(f.admin, "PUT", root.api(), 200, saveInput{Title: root.Title, Revision: root.Revision, HTML: body}, &root)
+		log := shareFileQueryLog{reader: f.app.db}
+		req := httptest.NewRequest("GET", "/api/public/"+item.Token, nil)
+		req.SetPathValue("token", item.Token)
+		req.SetPathValue("file", wanted)
+		result, _, err := f.app.publicContent(&log, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if outer == wrapper && (result.files[wanted].id != wanted || len(log.files) != 2 || log.files[0] != outer || log.files[1] != wanted) {
+			t.Fatalf("valid reference queried %v", log.files)
+		}
+		if outer == hidden && (result.files[wanted].id != "" || len(log.files) != 1 || log.files[0] != outer) {
+			t.Fatalf("hidden reference queried %v", log.files)
+		}
+	}
+}

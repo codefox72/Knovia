@@ -1,0 +1,10 @@
+.website-preview-holder:empty { display: none; }
+.website-preview-holder { display: block; margin-block: .55em; }
+.prose .website-preview-card {
+  display: flex; align-items: stretch; justify-content: space-between; max-width: 38rem; overflow: hidden;
+  color: var(--ink); background: var(--panel); border: 1px solid var(--rule); border-radius: 9px; text-decoration: none;
+}
+.website-preview-text { display: grid; gap: .2em; min-width: 0; padding: .6em .9em; }
+.website-preview-text > small, .website-preview-text > span { color: var(--muted); font-size: .85em; }
+.website-preview-text > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.prose .website-preview-card img { width: min(25%, 8rem); margin: 0; max-height: 8rem; object-fit: cover; align-self: center; }

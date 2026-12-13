@@ -88,7 +88,7 @@ func TestDiscardReviewKeepsOnlySubmittedSnapshotsAndPrivateFiles(t *testing.T) {
 	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
 	f.request(other.client, "GET", kept["url"], 404, nil, nil)
 	f.request(author.client, "GET", unsubmitted["url"], 404, nil, nil)
-	f.request(browser(t), "GET", kept["url"], 404, nil, nil)
+	f.request(browser(t), "GET", kept["url"], 401, nil, nil)
 	newDraft()
 	f.request(author.client, "GET", fmt.Sprintf("%s/draft?draftId=%d", review, id), 404, nil, nil)
 	act(author.client, "discard", 200, "")

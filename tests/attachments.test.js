@@ -1,0 +1,127 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { chromium } from 'playwright'
+import { createServer } from 'vite'
+
+test('attachment drawers follow the displayed version and dropped files survive remote edits and retry', async t => {
+  const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-attachments-'))
+  const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  t.after(async () => { await server.close(); await rm(cacheDir, { recursive: true, force: true }) })
+  await server.listen()
+  const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
+  t.after(() => browser.close())
+  const context = await browser.newContext({ baseURL: server.resolvedUrls.local[0], viewport: { width: 1440, height: 900 } })
+  const first = await context.newPage()
+  const second = await context.newPage()
+  const files = ['first.png', 'retry.txt', 'last.pdf', 'old.txt'].map((name, i) => ({
+    id: String(i + 1).repeat(64), name, mime: ['image/png', 'text/plain', 'application/pdf', 'text/plain'][i],
+    preview: ['image', '', 'pdf', ''][i], size: 100,
+  }))
+  let current = { id: 1, title: '附件版本', space: 1, writable: true, revision: 1, epoch: 0, html: '<h2>标题</h2><p>LEFT RIGHT</p><p>末段</p>' }
+  const old = { ID: 8, Revision: 0, Created: 1, Title: current.title, HTML: `<p><a href="/files/${files[3].id}">历史附件</a><a href="/files/${files[3].id}">同一文件</a></p>` }
+  let releaseFirst, releaseLast
+  const firstUpload = new Promise(resolve => { releaseFirst = resolve })
+  const lastUpload = new Promise(resolve => { releaseLast = resolve })
+  let failed = false
+  await context.route('**/api/**', async route => {
+    const req = route.request()
+    const path = new URL(req.url()).pathname
+    let json = []
+    if (path === '/api/session') json = { ready: true, user: { id: 1, name: '作者' } }
+    if (path === '/api/spaces') json = [{ id: 1, name: '项目' }]
+    if (path === '/api/pages') json = [current]
+    if (path === '/api/account/preferences') json = { theme: 'system', fullWidth: true, editMode: true, outline: true }
+    if (path === '/api/pages/1') {
+      if (req.method() === 'PUT') current = { ...current, ...req.postDataJSON(), revision: current.revision + 1 }
+      json = current
+    }
+    if (path === '/api/pages/1/history') json = { current, versions: [old] }
+    if (path === '/api/files/metadata') json = req.postDataJSON().map(id => files.find(item => item.id === id)).filter(Boolean)
+    if (path === '/api/pages/1/files') {
+      const file = files.find(item => req.postDataBuffer().includes(Buffer.from(item.name)))
+      if (file.name === 'retry.txt' && !failed) {
+        failed = true
+        return route.fulfill({ status: 503, json: { error: '网络中断' } })
+      }
+      if (file.name === 'first.png') await firstUpload
+      if (file.name === 'last.pdf') await lastUpload
+      json = { ...file, url: `/files/${file.id}` }
+    }
+    await route.fulfill({ json })
+  })
+  const errors = []
+  first.on('pageerror', error => errors.push(error.message))
+  await Promise.all([first, second].map(page => page.goto('/?page=1')))
+  const editor = first.locator('.tiptap')
+  const outline = first.getByRole('dialog', { name: '页面目录' })
+  await outline.waitFor()
+  await editor.locator('p').first().evaluate(paragraph => {
+    const range = document.createRange()
+    range.setStart(paragraph.firstChild, 4)
+    range.collapse(true)
+    const point = range.getBoundingClientRect()
+    const dataTransfer = new DataTransfer()
+    for (const name of ['first.png', 'retry.txt', 'last.pdf']) dataTransfer.items.add(new File([name], name))
+    const args = { bubbles: true, cancelable: true, dataTransfer, clientX: point.left, clientY: point.top + point.height / 2 }
+    paragraph.dispatchEvent(new DragEvent('dragover', args))
+    if (!document.querySelector('.attachment-drop-caret')) throw Error('missing drop indicator')
+    paragraph.dispatchEvent(new DragEvent('drop', args))
+  })
+  await first.getByRole('button', { name: '重试 retry.txt' }).waitFor()
+  await editor.locator('p').last().click()
+  await editor.press('End')
+  // Both editors use their ordinary save and polling paths to exchange Yjs state.
+  const peer = second.locator('.tiptap')
+  await peer.locator('p').first().click()
+  await peer.press('Home')
+  await second.keyboard.insertText('REMOTE ')
+  await editor.getByText('REMOTE LEFT', { exact: false }).first().waitFor()
+  releaseLast()
+  await editor.getByRole('link', { name: 'last.pdf', exact: true }).waitFor()
+  releaseFirst()
+  await editor.locator('img[alt="first.png"]').waitFor({ state: 'attached' })
+  await first.getByRole('button', { name: '重试 retry.txt' }).click()
+  await editor.getByRole('link', { name: 'retry.txt', exact: true }).waitFor()
+  assert.equal(await editor.evaluate(node => node.lastElementChild.contains(getSelection().focusNode)), true)
+  assert.equal(await editor.evaluate(node => {
+    const clone = node.cloneNode(true)
+    clone.querySelectorAll('[download],.remote-cursor').forEach(item => item.remove())
+    clone.querySelector('img').replaceWith('first.png')
+    return clone.textContent.replaceAll(/\s/g, '')
+  }), '标题REMOTELEFTfirst.pngretry.txtlast.pdfRIGHT末段')
+
+  const preview = first.getByRole('dialog', { name: '附件预览' })
+  await editor.getByRole('link', { name: 'last.pdf', exact: true }).click()
+  await preview.locator('iframe[title="last.pdf"]').waitFor()
+  await preview.getByRole('button', { name: '关闭' }).click()
+  const show = first.getByRole('button', { name: '附件', exact: true })
+  const panel = first.getByRole('dialog', { name: '附件', exact: true })
+  await show.click()
+  await panel.getByRole('button', { name: 'last.pdf' }).waitFor()
+  assert.deepEqual(await panel.locator('li button').allTextContents(), ['first.png', 'retry.txt', 'last.pdf'])
+  await panel.getByRole('button', { name: 'retry.txt' }).click()
+  await preview.getByText(/无法预览/).waitFor()
+  assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
+  await preview.getByRole('button', { name: '关闭' }).click()
+  await panel.getByRole('button', { name: '关闭' }).click()
+  await outline.waitFor()
+
+  await first.getByRole('button', { name: '更多', exact: true }).click()
+  await first.getByRole('menuitem', { name: '附件', exact: true }).click()
+  await panel.getByRole('link', { name: '下载 retry.txt' }).waitFor()
+  await panel.getByRole('button', { name: '关闭' }).click()
+  await first.getByRole('button', { name: '更多', exact: true }).click()
+  await first.getByRole('menuitem', { name: '版本历史' }).click()
+  const history = first.getByRole('dialog', { name: '版本历史' })
+  await history.getByRole('button', { name: '附件', exact: true }).click()
+  await panel.getByRole('button', { name: 'old.txt' }).waitFor()
+  assert.deepEqual(await panel.locator('li button').allTextContents(), ['old.txt'])
+  await panel.getByRole('button', { name: '关闭' }).click()
+  await history.getByRole('button', { name: '格式对照' }).click()
+  await history.getByRole('link', { name: '历史附件', exact: true }).click()
+  await preview.getByText('old.txt', { exact: true }).waitFor()
+  assert.deepEqual(errors, [])
+})

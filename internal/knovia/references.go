@@ -38,22 +38,22 @@ func (s *Server) readBlock(w http.ResponseWriter, r *http.Request, u User) error
 	id := pageID(r)
 	p, err := s.live(s.db, u, id, false)
 	if err != nil {
-		if shared, _ := visible(s.db, id); !shared {
-			return sql.ErrNoRows
-		}
-		p, err = scanPage(s.db.QueryRow("SELECT "+pageFields+" FROM pages WHERE id=?", id))
-		if err != nil {
-			return err
-		}
+		return err
 	}
 	if err := s.loadPage(&p); err != nil {
 		return err
 	}
-	key := r.PathValue("block")
-	if len(key) != 36 {
+	text, ok := syncBlockTexts(p.HTML)[r.PathValue("block")]
+	if !ok {
 		return sql.ErrNoRows
 	}
-	tokenizer := html.NewTokenizer(strings.NewReader(p.HTML))
+	write(w, 200, map[string]string{"text": text, "title": p.Title})
+	return nil
+}
+
+func syncBlockTexts(source string) map[string]string {
+	blocks := map[string]string{}
+	tokenizer := html.NewTokenizer(strings.NewReader(source))
 	for tokenizer.Next() != html.ErrorToken {
 		tok := tokenizer.Token()
 		if tok.Type != html.StartTagToken || tok.Data != "div" {
@@ -72,12 +72,11 @@ func (s *Server) readBlock(w http.ResponseWriter, r *http.Request, u User) error
 			continue
 		}
 		var block struct{ ID, Text string }
-		if json.Unmarshal([]byte(source), &block) == nil && block.ID == key {
-			write(w, 200, map[string]string{"text": block.Text, "title": p.Title})
-			return nil
+		if json.Unmarshal([]byte(source), &block) == nil && len(block.ID) == 36 {
+			blocks[block.ID] = block.Text
 		}
 	}
-	return sql.ErrNoRows
+	return blocks
 }
 
 func saveMentions(tx *sql.Tx, p Page, actor int64, source string) ([]int64, error) {

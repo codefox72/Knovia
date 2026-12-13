@@ -70,7 +70,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   const path = `/api/pages/${id}`
   const address = `/?page=${id}`
   await succeeded(request.put(path, { data: { title: '接口对接说明', body: '超时 15 秒', html: '<p>超时 15 秒</p>', revision: 0 } }))
-  const { shareId } = await succeeded(request.patch(path, { data: { public: true } }))
+  const { share: { token: shareId } } = await succeeded(request.put(path + '/share', { data: {} }))
   const publicPath = `/api/public/${shareId}`
   await admin.goto(address)
   await admin.getByRole('button', { name: '更多', exact: true }).click()
@@ -161,12 +161,42 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   await reviewer.page.getByRole('button', { name: '打开草稿' }).click()
   await online(author.page).filter({ hasText: '小王' }).waitFor()
   await draft(reviewer.page).getByRole('button', { name: '返回正式页' }).click()
-  await authorDraft.locator('input[type=file]').setInputFiles({ name: '联调补充.txt', mimeType: 'text/plain', buffer: Buffer.from('draft attachment') })
+  const draftUpload = url => url.pathname === path + '/review/draft/files'
+  let failUploads
+  const uploadsHeld = new Promise(resolve => { failUploads = resolve })
+  await author.page.route(draftUpload, async route => {
+    await uploadsHeld
+    await route.fulfill({ status: 503, json: { error: '上传中断' } })
+  })
+  await authorDraft.locator('input[type=file]').setInputFiles([
+    { name: '联调补充.txt', mimeType: 'text/plain', buffer: Buffer.from('draft attachment') },
+    { name: '临时笔记.txt', mimeType: 'text/plain', buffer: Buffer.from('omit this attachment') },
+  ])
+  await authorDraft.getByRole('button', { name: '提交审阅', exact: true }).click()
+  const blockedSubmit = author.page.getByRole('dialog', { name: '提交审阅', exact: true })
+  await blockedSubmit.getByRole('button', { name: '提交审阅', exact: true }).click()
+  await blockedSubmit.locator('form[data-busy]').waitFor()
+  failUploads()
+  await blockedSubmit.getByRole('alert').filter({ hasText: '有 2 个附件未能插入' }).waitFor()
+  assert.equal((await succeeded(author.page.request.get(path + '/review'))).draft.state, 'draft')
+  await blockedSubmit.getByRole('button', { name: '关闭' }).click()
+  await author.page.unroute(draftUpload)
+  await authorDraft.getByRole('button', { name: '移除 临时笔记.txt' }).click()
+  await authorDraft.getByRole('button', { name: '重试 联调补充.txt' }).click()
   const attachment = edit(author.page).getByRole('link', { name: '联调补充.txt' })
   await attachment.waitFor()
   const file = await attachment.getAttribute('href')
+  await authorDraft.getByRole('button', { name: '附件', exact: true }).click()
+  const draftFiles = author.page.getByRole('dialog', { name: '附件', exact: true })
+  await draftFiles.getByRole('button', { name: '联调补充.txt' }).click()
+  const preview = author.page.getByRole('dialog', { name: '附件预览' })
+  assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
+  await preview.getByRole('button', { name: '关闭' }).click()
+  await draftFiles.getByRole('button', { name: '关闭' }).click()
   assert.equal((await reader.page.request.get(file)).status(), 200)
-  assert.equal((await anonymous.request.get(file)).status(), 404)
+  const sharedFile = publicPath + '/' + id + file
+  assert.equal((await anonymous.request.get(file)).status(), 401)
+  assert.equal((await anonymous.request.get(sharedFile)).status(), 404)
   assert.equal((await outsider.page.request.get(`${path}/review/draft`)).status(), 200)
   assert.deepEqual(await succeeded(reader.page.request.get('/api/search', { params: { q: '保留重试一次' } })), [])
   assert.match((await succeeded(reader.page.request.get(path))).body, /15 秒/)
@@ -184,6 +214,9 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     await authorDraft.getByText('待审阅', { exact: true }).waitFor()
   }
   await submit()
+  const submitted = await succeeded(author.page.request.get(path + '/review/compare'))
+  assert.match(submitted.after.html, /联调补充\.txt/)
+  assert.doesNotMatch(submitted.after.html, /临时笔记\.txt/)
   const reviewAlerts = await succeeded(reviewer.page.request.get('/api/notifications'))
   assert.ok(reviewAlerts.some(alert => alert.Kind === 'reviewRequest' && alert.Page === id))
   await reader.page.goto('/?space=1')
@@ -264,7 +297,8 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   assert.match((await succeeded(reader.page.request.get(path))).body, /30 秒/)
   assert.match((await succeeded(anonymous.request.get(publicPath))).page.html, /30 秒/)
   assert.equal((await reader.page.request.get(file)).status(), 200)
-  assert.equal((await anonymous.request.get(file)).status(), 200)
+  assert.equal((await anonymous.request.get(file)).status(), 401)
+  assert.equal((await anonymous.request.get(sharedFile)).status(), 200)
   const hits = await succeeded(reader.page.request.get('/api/search', { params: { q: '重试一次 接口' } }))
   assert.ok(hits.some(hit => hit.id === id))
   await succeeded(request.put(`${path}/permissions`, { data: {

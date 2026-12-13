@@ -80,7 +80,11 @@ func (s *Server) Backup(destination string) error {
 	if err != nil {
 		return err
 	}
-	if err = s.writeReadingArchive(archive, "reading/", pages, true, true, User{Admin: true}); err != nil {
+	site, err := s.pageLinkSite(s.db, nil)
+	if err != nil {
+		return err
+	}
+	if err = s.writeReadingArchive(archive, "reading/", pages, true, true, User{Admin: true}, site); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {

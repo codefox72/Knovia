@@ -1,10 +1,11 @@
-import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice } from './dom.js'
+import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu } from './dom.js'
 import { editorToolbar, mountEditor } from './editor.js'
 import { renderReviewDiff } from './history.js'
 import { icon } from './icons.js'
 import { showReviewRecords } from './review-records.js'
 import { select } from './select.js'
 import './page-review.css'
+import { showAttachments } from './attachments.js'
 
 const hasDraftAccess = status => Boolean(status.canCreate || status.draft || status.transfer)
 const reviewPath = page => `/api/pages/${page.id}/review`
@@ -547,7 +548,9 @@ export async function showPageReview(page, user, {
         nextOpinion.elements.section.value = previousOpinion.section
       }
     }
-    const tools = e('div', { class: 'review-tools' }, iconButton('refresh', '刷新状态', refresh), toggle)
+    const attachments = button([icon('clip'), '附件'], () => showAttachments({ editor: controller?.editor, html: version.html }),
+      { class: 'has-icon', 'aria-haspopup': 'dialog' })
+    const tools = e('div', { class: 'review-tools' }, attachments, iconButton('refresh', '刷新状态', refresh), toggle)
     const bar = e('div', { class: 'review-view-bar' }, nav, tools)
     const canvas = e('div', { class: 'review-canvas', 'data-view': tab })
     const layout = e('div', { class: 'review-layout' }, canvas, aside)
@@ -609,7 +612,11 @@ export async function showPageReview(page, user, {
       })
       const toolbar = editorToolbar(controller, page.id)
       toolbar.querySelector('.editor-insert').replaceChildren(icon('plus'), e('span', {}, '插入'))
+      const more = iconButton('more', '更多', () => {
+        if (controller?.editor.isEditable) popoverMenu(more, '草稿操作', [button('附件', () => attachments.click()), button('插入页面链接', controller.pageLinkAction())], 'end')
+      }, { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
       tools.prepend(toolbar)
+      tools.append(more)
       if (selection && previousEpoch === version.epoch) {
         controller.editor.commands.setTextSelection({ from: selection.from, to: selection.to })
       }

@@ -5,7 +5,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,9 +17,9 @@ type Page struct {
 	Title             string `json:"title"`
 	Sort              int64  `json:"sort"`
 	Deleted           bool   `json:"deleted"`
-	Public            bool   `json:"public"`
-	Descendants       bool   `json:"descendants"`
-	Indexable         bool   `json:"indexable"`
+	Public            bool   `json:"public,omitempty"`
+	Descendants       bool   `json:"descendants,omitempty"`
+	Indexable         bool   `json:"indexable,omitempty"`
 	Tags              string `json:"tags"`
 	HTML              string `json:"html,omitempty"`
 	Body              string `json:"body,omitempty"`
@@ -46,8 +45,8 @@ const trashPathField = "CASE WHEN deleted THEN coalesce((SELECT path FROM trash_
 const creationFields = `coalesce((SELECT created FROM page_creation WHERE page_id=pages.id),0),
 	coalesce((SELECT u.name FROM page_creation c JOIN users u ON u.id=c.creator_id WHERE c.page_id=pages.id),''),
 	EXISTS(SELECT 1 FROM page_creation c JOIN account_details a ON a.user_id=c.creator_id WHERE c.page_id=pages.id AND a.avatar IS NOT NULL)`
-const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,public,descendants,indexable,tags,html,body,state,revision,epoch,updated,coalesce((SELECT token FROM shares WHERE page_id=pages.id),''),coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashPathField + "," + creationFields
-const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,public,descendants,indexable,tags,'','','',revision,epoch,updated,coalesce((SELECT token FROM shares WHERE page_id=pages.id),''),''," + trashPathField + ",0,'',0"
+const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashPathField + "," + creationFields
+const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashPathField + ",0,'',0"
 
 type scanner interface{ Scan(...any) error }
 type reader interface {
@@ -57,7 +56,7 @@ type reader interface {
 
 func scanPage(row scanner) (Page, error) {
 	var p Page
-	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Public, &p.Descendants, &p.Indexable, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.ShareID, &p.document, &p.OriginalPath, &p.Created, &p.Creator, &p.CreatorHasAvatar)
+	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.Created, &p.Creator, &p.CreatorHasAvatar)
 	return p, err
 }
 
@@ -73,11 +72,30 @@ func (s *Server) loadPage(p *Page) error {
 	return nil
 }
 
-func (s *Server) writePage(w http.ResponseWriter, status int, q reader, u User, p Page) error {
+func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q reader, u User, p Page) error {
 	if err := s.loadPage(&p); err != nil {
 		return err
 	}
+	if p.Deleted {
+		site, err := s.pageLinkSite(q, r)
+		if err != nil {
+			return err
+		}
+		p.HTML, err = newPageTitleLookup(q, u, site).project(p.HTML)
+		if err != nil {
+			return err
+		}
+		p.State = ""
+	}
 	projectPageParent(q, u, &p)
+	// Keep the original page-settings response useful to authenticated clients.
+	if p.Writable && !p.Restricted && !p.Deleted {
+		err := q.QueryRow("SELECT token,descendants,indexable FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID).Scan(&p.ShareID, &p.Descendants, &p.Indexable)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		p.Public = err == nil
+	}
 	write(w, status, p)
 	return nil
 }
@@ -146,15 +164,6 @@ func (s *Server) live(q reader, u User, id int64, edit bool) (Page, error) {
 		return p, sql.ErrNoRows
 	}
 	return p, err
-}
-func visible(q reader, id int64) (bool, bool) {
-	var shared, indexable bool
-	err := q.QueryRow(`WITH RECURSIVE parents(id,parent_id,public,descendants,indexable,deleted) AS (
- SELECT id,parent_id,public,descendants,indexable,deleted FROM pages WHERE id=?
- UNION ALL SELECT p.id,p.parent_id,p.public,p.descendants,p.indexable,p.deleted FROM pages p JOIN parents a ON p.id=a.parent_id)
- SELECT count(*)>0 AND NOT EXISTS(SELECT 1 FROM parents WHERE deleted=1 OR id IN (SELECT page_id FROM page_restrictions)),coalesce(max(indexable),0)
- FROM parents WHERE public=1 AND (id=? OR descendants=1)`, id, id).Scan(&shared, &indexable)
-	return err == nil && shared, indexable
 }
 
 type Space struct {
@@ -335,7 +344,7 @@ func (s *Server) getPage(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	return s.writePage(w, 200, s.db, u, p)
+	return s.writePage(w, r, 200, s.db, u, p)
 }
 
 func projectPageParent(q reader, u User, p *Page) {
@@ -346,41 +355,6 @@ func projectPageParent(q reader, u User, p *Page) {
 		p.Parent = 0
 		p.OriginalPath = ""
 	}
-}
-func (s *Server) public(key string) (Page, error) {
-	p, err := scanPage(s.db.QueryRow("SELECT "+pageFields+" FROM pages WHERE id=(SELECT page_id FROM shares WHERE token=?)", key))
-	if err != nil {
-		return p, err
-	}
-	ok, indexable := visible(s.db, p.ID)
-	if !ok {
-		return Page{}, sql.ErrNoRows
-	}
-	if err := s.loadPage(&p); err != nil {
-		return p, err
-	}
-	p.State = ""
-	p.Creator, p.Created, p.CreatorHasAvatar = "", 0, false
-	p.Indexable = indexable
-	return p, nil
-}
-func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) error {
-	p, err := s.public(r.PathValue("id"))
-	if err != nil {
-		return err
-	}
-	children, err := s.list(s.db, "SELECT "+listFields+" FROM pages WHERE parent_id=? AND deleted=0 ORDER BY sort,id", p.ID)
-	if err != nil {
-		return err
-	}
-	permitted := []Page{}
-	for _, child := range children {
-		if ok, _ := visible(s.db, child.ID); ok {
-			permitted = append(permitted, child)
-		}
-	}
-	write(w, 200, map[string]any{"page": p, "children": permitted})
-	return nil
 }
 
 const subtree = `WITH RECURSIVE tree(id) AS (SELECT id FROM pages WHERE id=? UNION ALL SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id) `
@@ -409,6 +383,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
 	p, err := s.access(tx, u, pageID(r), true)
 	if err != nil {
 		return err
@@ -426,14 +403,20 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	if (p.Restricted || restrictedDestination) && change.Public != nil && *change.Public {
-		return problem{409, "受限页面不能公开分享"}
+	if change.Public != nil || change.Descendants != nil || change.Indexable != nil {
+		if space != p.Space || parent != p.Parent || change.Deleted != nil {
+			return problem{400, "请分别保存移动、回收站和分享设置"}
+		}
+		if change.Public != nil && !*change.Public {
+			if _, err := tx.Exec("DELETE FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID); err != nil {
+				return err
+			}
+		} else if err := saveOwnShare(tx, p, u, change.Descendants, change.Indexable, change.Public != nil); err != nil {
+			return err
+		}
 	}
 	if change.Preview != "" {
 		if err := validateMovePreviewChange(change); err != nil {
-			return err
-		}
-		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 			return err
 		}
 		impact, err := movePermissionImpact(tx, u, p, space, parent)
@@ -465,7 +448,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	_, err = tx.Exec(`UPDATE pages SET parent_id=nullif(?,0), title=coalesce(?,title),tags=coalesce(?,tags),sort=coalesce(?,sort),public=coalesce(?,public),descendants=coalesce(?,descendants),indexable=coalesce(?,indexable),updated=unixepoch() WHERE id=?`, parent, change.Title, change.Tags, change.Sort, change.Public, change.Descendants, change.Indexable, p.ID)
+	_, err = tx.Exec(`UPDATE pages SET parent_id=nullif(?,0), title=coalesce(?,title),tags=coalesce(?,tags),sort=coalesce(?,sort),updated=unixepoch() WHERE id=?`, parent, change.Title, change.Tags, change.Sort, p.ID)
 	if err != nil {
 		return err
 	}
@@ -588,20 +571,6 @@ func orderSiblings(tx *sql.Tx, moving, space, parent, before, after int64) error
 	return nil
 }
 
-var pageLink = regexp.MustCompile(`href="/\?page=([0-9]+)(#[^"]*)?"`)
-
-func updateLinks(tx *sql.Tx, id int64, html string) error {
-	if _, err := tx.Exec("DELETE FROM links WHERE page_id=?", id); err != nil {
-		return err
-	}
-	for _, m := range pageLink.FindAllStringSubmatch(html, -1) {
-		if _, err := tx.Exec("INSERT OR IGNORE INTO links SELECT ?,id FROM pages WHERE id=?", id, parseID(m[1])); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 type saveInput struct {
 	Revision, Epoch          int64
 	HTML, Body, State, Title string
@@ -628,12 +597,15 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
-		return s.writePage(w, 409, s.db, u, p)
+		return s.writePage(w, r, 409, s.db, u, p)
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = "未命名页面"
 	}
-	in.HTML = s.clean.Sanitize(in.HTML)
+	in.HTML, err = s.cleanPageHTML(in.HTML)
+	if err != nil {
+		return err
+	}
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
@@ -660,7 +632,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
-		return s.writePage(w, 409, tx, u, p)
+		return s.writePage(w, r, 409, tx, u, p)
 	}
 	if in.Source {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
@@ -807,7 +779,11 @@ func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error
 	if _, err := s.live(s.db, u, pageID(r), false); err != nil {
 		return err
 	}
-	pages, err := s.list(s.db, "SELECT "+listFields+" FROM pages WHERE deleted=0 AND id IN (SELECT page_id FROM links WHERE target_id=?)", pageID(r))
+	site, err := s.pageLinkSite(s.db, r)
+	if err != nil {
+		return err
+	}
+	pages, err := s.list(s.db, "SELECT "+listFields+" FROM pages WHERE deleted=0 AND id IN (SELECT page_id FROM links WHERE target_id=? AND site IN (SELECT value FROM json_each(?)))", pageID(r), site.indexQualifiers())
 	if err != nil {
 		return err
 	}

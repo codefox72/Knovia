@@ -4,7 +4,7 @@ import { $, api, appPath, basePath, button, closeFloatingPanel, dialog, document
 import { select } from './select.js'
 import { editorToolbar, mountEditor, renderBlocks } from './editor.js'
 import { showVersionHistory } from './history.js'
-import { attachmentDownloadURL } from './attachments.js'
+import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
 import { showCommentsPanel } from './comments.js'
 import './comments.css'
 import { icon } from './icons.js'
@@ -20,6 +20,9 @@ import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
+import { managePageShare, openPublicPage, spaceShares } from './external-shares.js'
+import { configurePageLinkOrigin } from './page-link-routes.js'
+import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
 const app = $('#app')
 migrateBrowserStorage(localStorage)
@@ -29,6 +32,7 @@ const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
 let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
+let dismissedOutline = 0
 const brand = version => e('div', { class: 'brand' },
   e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
   e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
@@ -44,23 +48,19 @@ function content(html) {
   for (const link of root.querySelectorAll('a[href]')) {
     const href = attachmentDownloadURL(link.getAttribute('href'))
     if (href) {
-      link.href = href
-      link.download = ''
+      link.removeAttribute('download')
+      link.after(e('a', { class: 'attachment-download', href, download: true, 'aria-label': '下载附件' }, '下载'))
     }
   }
+  root.addEventListener('click', handleAttachmentClick)
   renderBlocks(root)
+  renderWebsitePreviews(root)
   return root
 }
 
 async function boot() {
   if (documentPath(location.pathname).startsWith('/share/')) {
-    const key = location.pathname.split('/').at(-1)
-    const { page, children } = await api(`/api/public/${encodeURIComponent(key)}`)
-    const body = content(page.html)
-    app.replaceChildren(e('main', { class: 'public-document' }, brand(), e('h1', {}, page.title), body,
-      children.length ? e('section', { class: 'public-children' }, e('h2', {}, '子页面'),
-        children.map(child => e('a', { href: appPath(`/share/${child.shareId}`) }, child.title))) : null))
-    document.title = `${page.title} · Knovia`
+    await openPublicPage(app, documentPath(location.pathname), brand)
     return
   }
   const session = await api('/api/session')
@@ -69,6 +69,7 @@ async function boot() {
     auth(session, links)
     return
   }
+  configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
   state.version = session.version
   state.canCreateSpace = session.canCreateSpace ?? true
@@ -79,6 +80,7 @@ async function boot() {
   if (details) profile = details
   if (savedPreferences) {
     preferences = savedPreferences
+    configureWebsitePreviews(preferences.linkPreviews)
     setTheme()
   }
   state.readOnly = !preferences.editMode
@@ -208,6 +210,7 @@ async function flushEditor() {
   if (!(await leaveSource())) return false
   const controller = state.controller
   if (controller) {
+    await controller.waitForUploads()
     await controller.sync()
     controller.close()
     if (state.controller === controller) state.controller = null
@@ -256,6 +259,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0) {
   }
   if (route !== state.route || !(await flushEditor()) || route !== state.route) return
   const [pages, favorites] = contents
+  if (page?.id !== state.page?.id) dismissedOutline = 0
   Object.assign(state, { spaces, space, pages, favorites, page, comments })
   if (space) saveLastSpace(localStorage, basePath, state.user.id, space)
   for (const ancestor of ancestors(page, pages)) expandedPages.add(ancestor.id)
@@ -531,6 +535,7 @@ function renderOverview(host, space) {
         }
       }),
       state.trash ? trashList() : pageList('最近更新', byRecent.slice(0, 12), '这个空间还没有页面。'),
+      state.trash ? null : spaceShares(space),
       state.trash ? null : pageList('收藏', state.favorites, '此空间暂无收藏的页面。')) :
       e('p', { class: 'overview-empty' }, '暂无可访问的空间。')))
 }
@@ -715,6 +720,8 @@ function renderPreferences(host) {
   const width = select('width', [['full', '全宽'], ['center', '居中']])
   const mode = select('mode', [['read', '阅读'], ['edit', '编辑']])
   const toolbar = input('toolbar', { type: 'checkbox', checked: preferences.toolbar })
+  const outline = input('outline', { type: 'checkbox', checked: preferences.outline })
+  const previews = input('linkPreviews', { type: 'checkbox', checked: preferences.linkPreviews, 'aria-describedby': 'preview-preference-hint' })
   theme.value = preferences.theme
   width.value = preferences.fullWidth ? 'full' : 'center'
   mode.value = preferences.editMode ? 'edit' : 'read'
@@ -723,12 +730,18 @@ function renderPreferences(host) {
     status.textContent = ''
     preferences = await put('/api/account/preferences', {
       theme: values.theme, fullWidth: values.width === 'full', editMode: values.mode === 'edit', toolbar: !!values.toolbar,
+      outline: !!values.outline, linkPreviews: !!values.linkPreviews,
     }, 'PUT')
     localStorage.setItem('knovia-theme', preferences.theme)
+    configureWebsitePreviews(preferences.linkPreviews)
+    dismissedOutline = 0
     setTheme()
     status.textContent = '偏好设置已保存'
   }, [field('外观主题', theme), field('默认页面宽度', width), field('默认打开模式', mode),
-    e('label', { class: 'check-line' }, toolbar, '编辑时固定工具栏'), status], '保存偏好')
+    e('label', { class: 'check-line' }, toolbar, '编辑时固定工具栏'),
+    e('label', { class: 'check-line' }, outline, '打开页面时自动展开右侧目录'),
+    e('label', { class: 'check-line' }, previews, '阅读时显示外部链接预览'),
+    e('small', { id: 'preview-preference-hint' }, '开启后，在正文链接下方显示网站标题、摘要和缩略图。此设置仅对你生效。'), status], '保存偏好')
   host.append(e('section', { class: 'settings-panel', 'aria-label': '偏好设置' }, e('h1', {}, '偏好设置'),
     e('section', { class: 'settings-card' }, e('h2', {}, '外观与编辑'), settings),
     renderNotificationPreferences(state.user.admin)))
@@ -782,7 +795,7 @@ function renderPage(host, page, space) {
   }, { class: 'mode-switch', role: 'switch', 'aria-label': '编辑模式', 'aria-checked': String(!state.readOnly) }) : null
   const editPermissions = page.managePermissions && !page.deleted
     ? () => showPagePermissions(page, () => visit(page.id, page.space)) : null
-  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails, editPermissions), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+  const more = iconButton('more', '更多', () => pageMenu(page, more, toggleDetails, editPermissions, toggleAttachments), { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
   const outline = page.deleted ? null : button([icon('list'), '目录'], showOutline, { class: 'has-icon' })
   const info = page.deleted ? null : iconButton('info', '页面详情', toggleDetails, {
     class: 'icon-button page-details-trigger', 'aria-expanded': 'false', 'aria-controls': 'page-details',
@@ -791,6 +804,20 @@ function renderPage(host, page, space) {
     pagePerson({ name: page.creator, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
   const byline = info ? e('div', { class: 'page-byline' }, author, info) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
+  const attachments = button([icon('clip'), '附件'], toggleAttachments, {
+    class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
+  })
+  function toggleAttachments() {
+    const existing = $('.attachment-panel[open]', host)
+    if (existing) { existing.close(); return }
+    const restoreOutline = Boolean($('.outline-panel[open]', host))
+    const panel = showAttachments({ host, editor: state.controller?.editor, html: page.html })
+    attachments.setAttribute('aria-expanded', 'true')
+    panel.addEventListener('close', () => {
+      attachments.setAttribute('aria-expanded', 'false')
+      if (restoreOutline && host.isConnected && !$('.side-panel[open]', host) && !outline?.disabled) showOutline(true)
+    }, { once: true })
+  }
   let detailsPanel
   function toggleDetails() {
     if (detailsPanel?.panel.open) {
@@ -811,7 +838,7 @@ function renderPage(host, page, space) {
       mode,
       !page.deleted ? button([icon('comment'), '评论'], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
-      !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => share(page), { class: 'has-icon share-action' }) : null,
+      page.writable && !page.deleted && !page.restricted ? button([icon('link'), '分享'], () => managePageShare(page), { class: 'has-icon share-action' }) : null,
       more))
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, title, byline)
@@ -891,8 +918,9 @@ function renderPage(host, page, space) {
     state.source = source
     const permissions = editPermissions
       ? button([icon('key'), '权限'], editPermissions, { class: 'has-icon', 'aria-haspopup': 'dialog' }) : null
-    more.before(e('div', { class: 'page-source-actions' }, source.toggle, permissions))
+    more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
     doc.append(...[tools, editorHost, selection, source.panel].filter(Boolean))
+    if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(content(page.html))
     if (page.deleted && page.writable) doc.append(button('恢复页面', async () => {
@@ -939,7 +967,7 @@ function widePage(page) {
   return preference === null ? preferences.fullWidth : preference === '1'
 }
 
-function pageMenu(page, trigger, toggleDetails, editPermissions) {
+function pageMenu(page, trigger, toggleDetails, editPermissions, toggleAttachments) {
   const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
   const metadata = pageMenuMetadata(page)
@@ -964,11 +992,14 @@ function pageMenu(page, trigger, toggleDetails, editPermissions) {
         localStorage.setItem(widthKey(page), wide ? '0' : '1')
         $('.document')?.classList.toggle('document-wide', !wide)
       }) : null,
+      !page.deleted ? button('附件', toggleAttachments) : null,
       button('版本历史', () => { return showHistory(page) }),
       !page.deleted ? pageWatchAction(page) : null,
       !page.deleted ? button('页面详情', toggleDetails) : null,
     ]),
     menuGroup('页面管理', [
+      !page.deleted && state.controller?.editor.isEditable && state.source?.panel.hidden
+        ? button('插入页面链接', state.controller.pageLinkAction()) : null,
       editPermissions ? button('页面权限', editPermissions) : null,
       page.canManageReview ? button(page.reviewEnabled ? '审阅设置' : '启用审阅发布',
         () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
@@ -1049,27 +1080,6 @@ function pageMenuMetadata(page) {
     e('div', {}, e('dt', {}, '创建时间'), e('dd', {}, created)))
 }
 
-function share(page) {
-  const current = state.page?.id === page.id ? state.page : page
-  const url = `${location.origin}${appPath(`/share/${current.shareId}`)}`
-  const content = current.writable ? form(async values => {
-    await patch(current, { public: Boolean(values.public), descendants: Boolean(values.descendants), indexable: Boolean(values.indexable) })
-    modal.close()
-    await loadWorkspace(current.id)
-    notice('分享设置已保存')
-  }, [
-    field('启用公开链接', input('public', { type: 'checkbox', checked: current.public })),
-    field('包含子页面', input('descendants', { type: 'checkbox', checked: current.descendants })),
-    field('允许搜索引擎索引', input('indexable', { type: 'checkbox', checked: current.indexable })),
-  ], '保存设置') : null
-  const modal = dialog('页面分享', [
-    content,
-    current.public ? e('div', { class: 'actions' },
-      e('a', { href: url, target: '_blank', rel: 'noopener' }, '打开公开页'),
-      button('复制链接', async () => { await navigator.clipboard.writeText(url); notice('已复制') })) : null,
-  ])
-}
-
 function moveWithPermissionPreview(page, draft, destination) {
   return saveWithPermissionPreview(pageAPI(page, '/move/preview'), draft,
     preview => patch(page, { ...draft, preview }),
@@ -1100,16 +1110,37 @@ function movePage(page) {
   }, [field('目标空间', picker), field('上级页面', parent)], '移动'))
 }
 
-function showOutline() {
-  const headings = [...document.querySelectorAll('.document .prose :is(h1,h2,h3,h4,h5,h6)')]
-    .filter(heading => heading.textContent.trim())
-    .map(heading => ({ heading, level: Number(heading.tagName[1]) }))
-  const firstLevel = Math.min(...headings.map(({ level }) => level))
-  const panel = dialog('页面目录', headings.length ? e('ul', { class: 'page-outline' }, headings.map(({ heading, level }) =>
-    e('li', { style: `--outline-depth: ${level - firstLevel}` }, button(heading.textContent, () => {
-      if (getComputedStyle(panel).position === 'fixed') panel.close()
-      heading.scrollIntoView({ block: 'center' })
-    })))) : e('p', {}, '此页暂无标题'), $('.workspace-main'))
+function showOutline(automatic = false) {
+  const pageID = state.page?.id
+  const editor = state.controller?.editor
+  const host = $('.workspace-main')
+  if (!editor || !host) return
+  dismissedOutline = 0
+  const previousFocus = document.activeElement
+  const body = e('div')
+  const panel = dialog('页面目录', body, host)
+  panel.classList.add('outline-panel')
+  const refresh = () => {
+    const headings = [...editor.view.dom.querySelectorAll('h1,h2,h3,h4,h5,h6')].map(heading => {
+      const copy = heading.cloneNode(true)
+      copy.querySelectorAll('.ProseMirror-widget,.website-preview-holder,.attachment-download').forEach(widget => widget.remove())
+      return { heading, level: Number(heading.tagName[1]), label: copy.textContent.trim() }
+    }).filter(item => item.label)
+    const firstLevel = Math.min(...headings.map(item => item.level))
+    body.replaceChildren(headings.length ? e('ul', { class: 'page-outline' }, headings.map(({ heading, level, label }) =>
+      e('li', { style: `--outline-depth: ${level - firstLevel}` }, button(label, () => {
+        if (getComputedStyle(panel).position === 'fixed') panel.close()
+        heading.scrollIntoView({ block: 'center' })
+      })))) : e('p', {}, '此页暂无标题'))
+  }
+  refresh()
+  editor.on('update', refresh)
+  panel.addEventListener('close', () => {
+    editor.off('update', refresh)
+    if (panel.returnValue !== 'replaced' && state.page?.id === pageID && host.isConnected) dismissedOutline = pageID
+  }, { once: true })
+  if (automatic && previousFocus?.isConnected) previousFocus.focus({ preventScroll: true })
+  return panel
 }
 
 async function downloadPage(page, query) {

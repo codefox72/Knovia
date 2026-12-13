@@ -27,11 +27,11 @@ type permissionChange struct {
 }
 
 type permissionImpact struct {
-	Preview     string             `json:"preview"`
-	Changed     bool               `json:"changed"`
-	Changes     []permissionChange `json:"changes,omitempty"`
-	Kept        []permissionChange `json:"kept,omitempty"`
-	PublicLinks int                `json:"publicLinks,omitempty"`
+	Preview string             `json:"preview"`
+	Changed bool               `json:"changed"`
+	Changes []permissionChange `json:"changes,omitempty"`
+	Kept    []permissionChange `json:"kept,omitempty"`
+	shareImpact
 }
 
 type permissionScope struct {
@@ -41,7 +41,6 @@ type permissionScope struct {
 type permissionPreviewPage struct {
 	ID, Space, Parent int64
 	Title, Rules      string
-	Public            bool
 	Roles             map[int64]string
 	TreeEntries       map[int64]bool
 }
@@ -136,7 +135,6 @@ func permissionPreviewPages(q reader, scope permissionScope, users []permissionP
 	}
 	for i := range pages {
 		page := &pages[i]
-		page.Public, _ = visible(q, page.ID)
 		page.Roles = make(map[int64]string)
 		space := spaces[page.Space]
 		for _, user := range users {
@@ -194,9 +192,6 @@ func comparePermissions(scope permissionScope, users []permissionPreviewMember, 
 	rootBefore := previous[scope.Page].Roles
 	for _, page := range after {
 		prior := previous[page.ID]
-		if prior.Public && !page.Public {
-			impact.PublicLinks++
-		}
 		for _, user := range users {
 			change := permissionChange{
 				UserID: user.ID, UserName: user.Name, PageID: page.ID, PageTitle: page.Title,
@@ -214,7 +209,7 @@ func comparePermissions(scope permissionScope, users []permissionPreviewMember, 
 			}
 		}
 	}
-	impact.Changed = len(impact.Changes) != 0 || impact.PublicLinks != 0
+	impact.Changed = len(impact.Changes) != 0
 	return impact
 }
 
@@ -228,6 +223,10 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 		return permissionImpact{}, err
 	}
 	before, err := permissionPreviewPages(tx, scope, users, membership)
+	if err != nil {
+		return permissionImpact{}, err
+	}
+	sharesBefore, err := previewShareScopes(tx, scope)
 	if err != nil {
 		return permissionImpact{}, err
 	}
@@ -250,6 +249,10 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	if err == nil {
 		after, err = permissionPreviewPages(tx, scope, users, membership)
 	}
+	var sharesAfter map[int64]previewShare
+	if err == nil {
+		sharesAfter, err = previewShareScopes(tx, scope)
+	}
 	if _, rollbackErr := tx.Exec("ROLLBACK TO permission_preview"); rollbackErr != nil {
 		return permissionImpact{}, rollbackErr
 	}
@@ -260,8 +263,10 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 		return permissionImpact{}, err
 	}
 	impact := comparePermissions(scope, users, before, after, defaults)
+	impact.shareImpact = compareShareScopes(sharesBefore, sharesAfter)
+	impact.Changed = impact.Changed || impact.shareImpact != (shareImpact{})
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
-	if err = json.NewEncoder(mac).Encode([]any{actor.ID, kind, scope, mutation, before, after, defaults.before, defaults.after, impact}); err != nil {
+	if err = json.NewEncoder(mac).Encode([]any{actor.ID, kind, scope, mutation, before, after, defaults.before, defaults.after, sharesBefore, sharesAfter, impact}); err != nil {
 		return permissionImpact{}, err
 	}
 	impact.Preview = hex.EncodeToString(mac.Sum(nil))
@@ -426,16 +431,16 @@ func restrictedMoveDestination(q reader, page Page, space, parent int64) (bool, 
 }
 
 func applyMovedPageSharing(tx *sql.Tx, page Page, space int64, restrictedDestination bool) error {
-	switch {
-	case space != page.Space:
-		_, err := tx.Exec(subtree+"UPDATE pages SET space_id=?,public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", page.ID, space)
-		return err
-	case restrictedDestination:
-		_, err := tx.Exec(subtree+"UPDATE pages SET public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", page.ID)
-		return err
-	default:
-		return nil
+	if space != page.Space || restrictedDestination {
+		if err := revokeSubtreeShares(tx, page.ID); err != nil {
+			return err
+		}
 	}
+	if space != page.Space {
+		_, err := tx.Exec(subtree+"UPDATE pages SET space_id=? WHERE id IN (SELECT id FROM tree)", page.ID, space)
+		return err
+	}
+	return nil
 }
 
 func movePermissionImpact(tx *sql.Tx, actor User, page Page, space, parent int64) (permissionImpact, error) {
@@ -482,7 +487,7 @@ func (s *Server) previewMovePermissions(w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	if !canManagePagePermissions(tx, actor, page.Space) || !canManagePagePermissions(tx, actor, space) {
-		impact = permissionImpact{Preview: impact.Preview, Changed: impact.Changed}
+		impact.Changes, impact.Kept = nil, nil
 	}
 	write(w, 200, impact)
 	return nil

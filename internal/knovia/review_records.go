@@ -275,6 +275,15 @@ func (s *Server) reviewRecords(w http.ResponseWriter, r *http.Request, u User) e
 			if err = s.loadPage(&snapshot); err != nil {
 				return err
 			}
+			site, err := s.pageLinkSite(tx, r)
+			if err != nil {
+				return err
+			}
+			snapshot.HTML, err = newPageTitleLookup(tx, user, site).project(snapshot.HTML)
+			if err != nil {
+				return err
+			}
+			snapshot.State = ""
 			result["published"] = snapshot
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err

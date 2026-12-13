@@ -305,15 +305,21 @@ export async function showPageReview(page, user, {
         e('p', { role: 'status' }, '暂无可接手的成员。请先在审阅设置中添加可参与草稿的成员。'), button('刷新名单', reload))
       const choices = [['', '请选择成员'], ...transfer.candidates.map(person => [person.id, person.name])]
       const member = select('user', choices, { 'aria-label': '新负责人' })
+      const saving = e('p', { role: 'status', hidden: true }, '正在保存草稿…')
       return reviewForm(async ({ user }) => {
         if (!user) throw new Error('请选择成员')
+        if (controller?.sourceState()?.pending) {
+          saving.hidden = false
+          try { await controller.flush() } finally { saving.hidden = true }
+          if (!confirmation.open || !member.isConnected) return
+        }
         const latest = await api(`${path}/actions`, { method: 'POST', body: {
           action: 'transfer', user: Number(user), draftId: transfer.draftId, revision: transfer.revision,
         } })
         applyState(latest)
         confirmation.close()
         await render()
-      }, [field('新负责人', member), button('刷新名单', reload)], '转交草稿')
+      }, [field('新负责人', member), saving, button('刷新名单', reload)], '转交草稿')
     })
   }
 

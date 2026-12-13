@@ -627,6 +627,7 @@ test('an open manager editor updates handover eligibility without interrupting a
   try {
     await input.fill('下周值班安排')
     await writing.promise
+    await draft.locator('.review-editor .tiptap').fill('周一由小王值班')
     await grantOwner(false)
     await transfer.waitFor({ timeout: 8000 })
     await transfer.click()
@@ -638,19 +639,23 @@ test('an open manager editor updates handover eligibility without interrupting a
     await transfer.waitFor({ timeout: 8000 })
     assert.equal(await original.evaluate(element => element.isConnected && element.value), '下周值班安排')
     const saved = admin.waitForResponse(response => response.url().includes(path + '/draft?') && response.request().method() === 'PUT')
-    // A save lands between opening the selector and receiving its current transfer descriptor.
-    await admin.route(`**${path}`, async route => {
-      if (await handover.count()) {
-        release.resolve()
-        await saved
-      }
-      await route.continue()
-    })
     await transfer.click()
     await chooseOption(handover.getByRole('combobox'), next.id)
-    const displayed = await succeeded(saved)
+    await handover.getByRole('button', { name: '转交草稿', exact: true }).click()
+    await Promise.race([
+      handover.getByRole('status').filter({ hasText: '正在保存草稿' }).waitFor(),
+      handover.waitFor({ state: 'hidden' }),
+    ])
+    assert.equal((await succeeded(request.get(path))).draft.author.id, owner.id, 'handover overtook the manager’s pending autosave')
+    release.resolve()
+    await succeeded(saved)
+    await handover.getByRole('alert').filter({ hasText: '刷新' }).waitFor()
+    await handover.getByRole('button', { name: '刷新名单' }).click()
+    await chooseOption(handover.getByRole('combobox'), next.id)
+    const displayed = await succeeded(request.get(path + '/draft'))
+    assert.equal(displayed.title, '下周值班安排')
     const actions = () => admin.waitForResponse(response => response.url().endsWith(path + '/actions'))
-    await succeeded(next.page.request.put(path + '/draft', { data: { ...displayed, title: '最新值班安排' } }))
+    const edited = await succeeded(next.page.request.put(path + '/draft', { data: { ...displayed, title: '最新值班安排' } }))
     const conflict = actions()
     await handover.getByRole('button', { name: '转交草稿', exact: true }).click()
     const rejected = await conflict
@@ -665,7 +670,10 @@ test('an open manager editor updates handover eligibility without interrupting a
     const latest = await succeeded(result)
     assert.equal(latest.draft.id, created.draft.id)
     assert.equal(latest.draft.author.id, next.id)
-    assert.equal((await succeeded(next.page.request.get(path + '/draft'))).title, '最新值班安排')
+    const received = await succeeded(next.page.request.get(path + '/draft'))
+    assert.equal(received.revision, edited.revision + 1)
+    assert.equal(received.title, '最新值班安排')
+    assert.equal(received.body, '周一由小王值班')
   } finally {
     release.resolve()
   }

@@ -268,3 +268,37 @@ func TestDraftMemberFormerReviewerCannotVote(t *testing.T) {
 		t.Fatalf("awaiting filter for a draft member: %+v", overview)
 	}
 }
+
+func TestDraftMemberFirstDraftPreservesOfficialBaselineAuthor(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	reader := addPermissionAccount(f, "draft-author", space.ID)
+	editor := addPermissionAccount(f, "official-editor", space.ID)
+	checkBaseline := func(page Page, wantAuthor string) {
+		t.Helper()
+		review := page.api() + "/review"
+		f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": []int64{reader.id}}, nil)
+		var status pageReviewStatus
+		f.request(reader.client, "POST", review+"/draft", 201, nil, &status)
+		f.request(reader.client, "POST", review+"/actions", 200, pageReviewAction{Action: "discard", DraftID: status.Draft.ID, Revision: status.Draft.Revision}, nil)
+		var versions []Version
+		f.request(reader.client, "GET", page.api()+"/history", 200, nil, &versions)
+		if len(versions) != 1 || versions[0].Revision != page.Revision || versions[0].Author != wantAuthor {
+			t.Errorf("%q baseline after discard: %+v, want official revision %d attributed to %q", page.Title, versions, page.Revision, wantAuthor)
+		}
+	}
+	fresh := f.page(space.ID, 0, "新建页面")
+	checkBaseline(fresh, fresh.Creator)
+
+	updated := f.page(space.ID, 0, "已有正式修改")
+	setPermissionRows(f, updated, "inherit", pageGrant{User: editor.id, Role: "edit"})
+	// Saving collaboration state creates a new official revision without a content snapshot.
+	f.request(editor.client, "PUT", updated.api(), 200, saveInput{Title: updated.Title, State: "AQ=="}, &updated)
+	checkBaseline(updated, "official-editor")
+
+	legacy := f.page(space.ID, 0, "缺失署名的旧页面")
+	if _, err := f.app.db.Exec("DELETE FROM page_creation WHERE page_id=?", legacy.ID); err != nil {
+		t.Fatal(err)
+	}
+	checkBaseline(legacy, "draft-author")
+}

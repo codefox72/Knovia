@@ -9,9 +9,9 @@ function showBadge(bell) {
   bell.setAttribute('aria-description', unread ? '有未读通知' : '')
 }
 
-export function notificationButton(openAlert) {
+export function notificationButton(openAlert, openShareInvitations) {
   const bell = button([e('span', { class: 'notification-bell' }, icon('bell')), '通知'],
-    () => showNotifications(openAlert), { class: 'sidebar-item has-icon', 'data-notification-bell': true, 'aria-haspopup': 'dialog' })
+    () => showNotifications(openAlert, openShareInvitations), { class: 'sidebar-item has-icon', 'data-notification-bell': true, 'aria-haspopup': 'dialog' })
   showBadge(bell)
   return bell
 }
@@ -39,21 +39,23 @@ export function watchNotifications() {
 function notificationLabel(alert) {
   switch (alert.Kind) {
     case 'spaceDeletion': return `${alert.Actor} 申请删除空间「${alert.Title}」`
-    case 'shareInvite': return `${alert.Actor} 邀请你将页面加入「${alert.Title}」的站外分享`
+    case 'shareInvite': return `站外分享邀请 · ${alert.Actor} 邀请你将页面加入「${alert.Title}」`
     case 'pageWatch': return `「${alert.Title}」的更新摘要（${alert.Day}）`
     case 'reviewInvite': return `${alert.Actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return `${alert.Actor} 请你审阅「${alert.Title}」`
     case 'reviewResult': return `${alert.Actor} 更新了「${alert.Title}」的审阅结果`
-    default: return `${alert.Actor} 在「${alert.Title}」中提及你`
+    case 'mention': return `${alert.Actor} 在「${alert.Title}」中提及你`
   }
 }
 
-async function showNotifications(openAlert) {
+async function showNotifications(openAlert, openShareInvitations) {
   const alerts = await api('/api/notifications')
-  const modal = dialog('通知', alerts.length ? e('div', { class: 'menu notification-list' },
+  const list = alerts.length ? e('div', { class: 'menu notification-list' },
     alerts.map(alert => {
-      const deletion = alert.Kind === 'spaceDeletion'
-      return button([icon(deletion ? 'folder' : 'bell'), e('span', {}, notificationLabel(alert))],
+      const label = notificationLabel(alert)
+      if (!label) return e('p', {}, '此版本无法显示这条通知，请刷新页面后查看。')
+      const glyph = { spaceDeletion: 'folder', shareInvite: 'link' }[alert.Kind] || 'bell'
+      return button([icon(glyph), e('span', {}, label)],
         async () => {
           if (!alert.Seen) await api(`/api/notifications/${alert.Kind}/${alert.ID}/read`, { method: 'POST' })
           void refreshNotifications()
@@ -64,7 +66,11 @@ async function showNotifications(openAlert) {
       await api('/api/notifications', { method: 'POST' })
       void refreshNotifications()
       modal.close()
-    }) : null) : e('p', {}, '暂无通知'))
+    }) : null) : e('p', {}, '暂无通知')
+  const modal = dialog('通知', [list, button([icon('link'), '收到的分享邀请'], () => {
+    modal.close()
+    openShareInvitations()
+  }, { class: 'has-icon', 'aria-haspopup': 'dialog' })])
 }
 
 export function renderNotificationPreferences(admin) {

@@ -231,6 +231,8 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     const submitted = []
     await page.route('**/api/notifications', route => route.fulfill({ json: [
       { Kind: 'shareInvite', ID: 36, Request: 9, Actor: '创建者丙', Title: '项目文档', Seen: true },
+      { Kind: 'mention', ID: 8, Page: 2, Actor: '作者甲', Title: '真实提及', Seen: true },
+      { Kind: 'unknown', ID: 11, Page: 0, Seen: true },
     ] }))
     await page.route('**/api/shares/9/invitation', route => {
       const request = route.request()
@@ -249,23 +251,29 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     })
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.getByRole('button', { name: '通知', exact: true }).click()
-    await page.getByRole('button', { name: /创建者丙.*项目文档/ }).click()
+    const alerts = page.getByRole('dialog', { name: '通知', exact: true })
+    await alerts.waitFor()
+    assert.equal(await alerts.getByRole('button', { name: /提及你/ }).count(), 1)
+    await alerts.getByText('此版本无法显示这条通知，请刷新页面后查看。').waitFor()
+    const originalURL = page.url()
+    await alerts.getByRole('button', { name: /站外分享邀请.*创建者丙.*项目文档/ }).click()
+    assert.equal(page.url(), originalURL)
     const invite = page.getByRole('dialog', { name: '站外分享邀请' })
     for (const id of [2, 3]) {
       const label = `发布记录（#${id}）`
       assert.equal(await invite.getByRole('link', { name: label, exact: true }).getAttribute('href'), `/?page=${id}`)
-      await invite.getByRole('combobox', { name: `《${label}》的授权决定` }).waitFor()
+      await invite.getByRole('radiogroup', { name: `《${label}》的授权决定` }).waitFor()
     }
-    await invite.getByRole('combobox', { name: '《已无权查看的页面》的授权决定' }).waitFor()
+    await invite.getByRole('radiogroup', { name: '《已无权查看的页面》的授权决定' }).waitFor()
     assert.equal(await invite.getByRole('link', { name: '已无权查看的页面' }).count(), 0)
-    const choice = invite.getByRole('combobox', { name: '《发布记录（#2）》的授权决定' })
-    await choice.selectOption('approved')
+    const choice = invite.getByRole('radiogroup', { name: '《发布记录（#2）》的授权决定' })
+    await choice.getByRole('radio', { name: '同意分享' }).check()
     invitationId++
     await invite.getByRole('button', { name: '保存授权决定' }).click()
     await invite.getByRole('alert').filter({ hasText: '分享邀请已更新，请刷新后再试' }).waitFor()
     await invite.getByRole('button', { name: '重新加载' }).click()
     await invite.getByText(/此链接允许搜索引擎索引/).waitFor()
-    assert.equal(await choice.inputValue(), '')
+    assert.equal(await choice.getByRole('radio', { name: '暂不处理' }).isChecked(), true)
     assert.equal(await invite.getByRole('button', { name: '保存授权决定' }).isDisabled(), true)
     assert.deepEqual(submitted, [{ invitationId: 36, decisions: [{ pageId: 2, state: 'approved' }] }])
   })
@@ -279,7 +287,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     await page.goto('/?settings=profile')
     await page.getByRole('region', { name: '收到的分享邀请' }).getByRole('button', { name: '处理邀请' }).click()
     const invite = page.getByRole('dialog', { name: '站外分享邀请' })
-    await invite.getByRole('combobox', { name: '《已无权查看的页面》的授权决定' }).selectOption('withdrawn')
+    await invite.getByRole('radiogroup', { name: '《已无权查看的页面》的授权决定' }).getByRole('radio', { name: '撤回授权' }).check()
     const decision = page.waitForRequest(request => request.url().endsWith('/api/shares/9/invitation') && request.method() === 'PATCH')
     await invite.getByRole('button', { name: '保存授权决定' }).click()
     assert.deepEqual((await decision).postDataJSON().decisions, [{ pageId: 4, state: 'withdrawn' }])

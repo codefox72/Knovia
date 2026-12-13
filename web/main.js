@@ -21,7 +21,7 @@ import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
-import { managePageShare, openPublicPage, pageShareBadge, receivedShareInvitations, showShareInvitation, spaceShares, watchPageShareStatus } from './external-shares.js'
+import { managePageShare, openPublicPage, pageShareBadge, receivedShareInvitations, showReceivedShareInvitations, showShareInvitation, spaceShares, watchPageShareStatus } from './external-shares.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
@@ -442,7 +442,7 @@ function renderWorkspace() {
       space?.writable && !state.trash ? iconButton('plus', '新建页面', () => createPage()) : null),
     pageTree(),
     e('footer', { class: 'sidebar-footer' },
-      notificationButton(openNotification),
+      notificationButton(openNotification, showReceivedShareInvitations),
       button([avatar('sidebar-avatar'),
         e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
       () => showSettings('profile'), { class: 'account', title: '个人资料' })))

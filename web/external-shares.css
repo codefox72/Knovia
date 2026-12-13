@@ -13,7 +13,10 @@
 .share-page-choice input { flex-shrink: 0; }
 .share-page-info { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .share-page-info small { color: var(--muted); }
-.share-page-list select { font: inherit; color: var(--ink); background: var(--layer); border: 1px solid var(--rule); border-radius: 6px; padding: 5px; }
+.share-invitation .share-page-list li { align-items: flex-start; flex-direction: column; }
+.share-decision { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.share-decision label { display: inline-flex; align-items: center; gap: 5px; padding-block: 4px; cursor: pointer; }
+.share-decision input { margin: 0; accent-color: var(--tone); }
 .page-share-settings .primary:disabled, .share-invitation .primary:disabled { opacity: .55; cursor: default; }
 .space-share-row { display: flex; align-items: center; gap: .4em; padding-block: .5em; border-bottom: 1px solid var(--rule); }
 .space-share-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }

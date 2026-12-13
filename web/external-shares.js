@@ -192,7 +192,6 @@ export async function showShareInvitation(id, onClose) {
   }
   function show(invitation) {
     if (!modal.open) return
-    const choices = new Map()
     const labels = pageLabels(invitation.pages)
     const list = e('ul', { class: 'share-page-list' }, invitation.pages.map(page => {
       const title = labels.get(page.id)
@@ -202,24 +201,23 @@ export async function showShareInvitation(id, onClose) {
       const row = e('li', {}, e('span', { class: 'share-page-info' }, e('strong', {}, pageLink),
         e('small', {}, shareState[page.state])))
       if (page.state === 'pending' || page.state === 'approved') {
-        const select = e('select', { 'aria-label': `《${title}》的授权决定` },
-          e('option', { value: '' }, page.state === 'pending' ? '暂不处理' : '保留授权'),
-          page.state === 'pending' ? [
-            e('option', { value: 'approved' }, '同意分享'), e('option', { value: 'declined' }, '拒绝邀请'),
-          ] : e('option', { value: 'withdrawn' }, '撤回授权'))
-        choices.set(page.id, select)
-        row.append(select)
+        const options = page.state === 'pending'
+          ? [['', '暂不处理'], ['approved', '同意分享'], ['declined', '拒绝邀请']]
+          : [['', '保留授权'], ['withdrawn', '撤回授权']]
+        row.append(e('div', { class: 'share-decision', role: 'radiogroup', 'aria-label': `《${title}》的授权决定` },
+          options.map(([value, label]) => e('label', {},
+            input(String(page.id), { type: 'radio', value, checked: value === '' }), label))))
       }
       return row
     }))
     box.replaceChildren(e('p', {}, `${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
       e('p', {}, '同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。',
         invitation.indexable ? '此链接允许搜索引擎索引。' : '此链接要求搜索引擎不索引页面。'))
-    if (!choices.size) { box.append(list); return }
-    const editor = form(async () => {
+    if (!list.querySelector('input')) { box.append(list); return }
+    const editor = form(async (_, data) => {
       const decisions = []
-      for (const [pageId, select] of choices) {
-        if (select.value) decisions.push({ pageId, state: select.value })
+      for (const [pageId, state] of data) {
+        if (state) decisions.push({ pageId: Number(pageId), state })
       }
       if (!decisions.length) return
       try {
@@ -230,15 +228,14 @@ export async function showShareInvitation(id, onClose) {
     }, [list], '保存授权决定')
     const submit = editor.querySelector('[type=submit]')
     submit.disabled = true
-    editor.addEventListener('change', () => { submit.disabled = ![...choices.values()].some(select => select.value) })
+    editor.addEventListener('change', () => { submit.disabled = !list.querySelector('input:checked:not([value=""])') })
     box.append(editor)
   }
   await load()
 }
 
-export function receivedShareInvitations(space) {
+function shareInvitationList(space) {
   const list = e('div', { class: 'space-share-list' }, '正在读取邀请…')
-  const box = e('section', { class: space ? 'overview-list' : 'settings-card', 'aria-label': '收到的分享邀请' }, e('h2', {}, '收到的分享邀请'), list)
   async function refresh() {
     try {
       const { invitations } = await api(space ? `/api/share-invitations?space=${space.id}` : '/api/share-invitations')
@@ -249,7 +246,16 @@ export function receivedShareInvitations(space) {
     } catch (error) { loadError(list, error, refresh) }
   }
   void refresh()
-  return box
+  return list
+}
+
+export function receivedShareInvitations(space) {
+  return e('section', { class: space ? 'overview-list' : 'settings-card', 'aria-label': '收到的分享邀请' },
+    e('h2', {}, '收到的分享邀请'), shareInvitationList(space))
+}
+
+export function showReceivedShareInvitations() {
+  dialog('收到的分享邀请', shareInvitationList())
 }
 
 export function spaceShares(space) {

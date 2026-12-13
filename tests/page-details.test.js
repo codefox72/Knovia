@@ -255,4 +255,19 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     assert.equal(await invite.getByRole('button', { name: '保存授权决定' }).isDisabled(), true)
     assert.deepEqual(submitted, [{ invitationId: 36, decisions: [{ pageId: 2, state: 'approved' }] }])
   })
+
+  await t.test('an author without a space can revisit an approval from their profile', async () => {
+    await page.route('**/api/spaces', route => route.fulfill({ json: [] }))
+    await page.route('**/api/notifications', route => route.fulfill({ json: [] }))
+    await page.route('**/api/share-invitations', route => route.fulfill({ json: { invitations: [
+      { shareId: 9, title: '站外分享', sharer: '创建者丙', pages: [{ id: 4, state: 'approved' }] },
+    ] } }))
+    await page.goto('/?settings=profile')
+    await page.getByRole('region', { name: '收到的分享邀请' }).getByRole('button', { name: '处理邀请' }).click()
+    const invite = page.getByRole('dialog', { name: '站外分享邀请' })
+    await invite.getByRole('combobox', { name: '《已无权查看的页面》的授权决定' }).selectOption('withdrawn')
+    const decision = page.waitForRequest(request => request.url().endsWith('/api/shares/9/invitation') && request.method() === 'PATCH')
+    await invite.getByRole('button', { name: '保存授权决定' }).click()
+    assert.deepEqual((await decision).postDataJSON().decisions, [{ pageId: 4, state: 'withdrawn' }])
+  })
 })

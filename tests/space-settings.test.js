@@ -354,7 +354,7 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
   assert.equal((await manager.request.get(`/api/spaces/${space.id}/settings`)).status(), 404)
 })
 
-test('page permissions grant inherited read access without enabling public sharing', { timeout: 60000 }, async t => {
+test('page permissions grant inherited read access while an author share stays active', { timeout: 60000 }, async t => {
   const { workspace, manager, baseURL } = await openWorkspace(t)
   const password = 'initial-password'
   const request = workspace.request

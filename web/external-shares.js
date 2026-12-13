@@ -182,7 +182,7 @@ export async function showShareInvitation(id, onClose) {
       return row
     }))
     box.replaceChildren(e('p', {}, `${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
-      e('p', {}, '同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在「空间概览 → 收到的分享邀请」中撤回授权。',
+      e('p', {}, '同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。',
         invitation.indexable ? '此链接允许搜索引擎索引。' : '此链接要求搜索引擎不索引页面。'))
     if (!choices.size) { box.append(list); return }
     const editor = form(async () => {
@@ -204,12 +204,12 @@ export async function showShareInvitation(id, onClose) {
   await load()
 }
 
-export function spaceShareInvitations(space) {
+export function receivedShareInvitations(space) {
   const list = e('div', { class: 'space-share-list' }, '正在读取邀请…')
-  const box = e('section', { class: 'overview-list', 'aria-label': '收到的分享邀请' }, e('h2', {}, '收到的分享邀请'), list)
+  const box = e('section', { class: space ? 'overview-list' : 'settings-card', 'aria-label': '收到的分享邀请' }, e('h2', {}, '收到的分享邀请'), list)
   async function refresh() {
     try {
-      const { invitations } = await api(`/api/share-invitations?space=${space.id}`)
+      const { invitations } = await api(space ? `/api/share-invitations?space=${space.id}` : '/api/share-invitations')
       list.replaceChildren(...invitations.map(item => e('article', { class: 'space-share-row' }, e('div', {},
         e('strong', {}, item.title), e('small', {}, `${item.sharer} · ${item.pages.length} 个页面`)),
       button('处理邀请', () => showShareInvitation(item.shareId, refresh)))))

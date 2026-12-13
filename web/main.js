@@ -21,7 +21,7 @@ import { showReviewRecords } from './review-records.js'
 import { isLocalDraftKey, migrateBrowserStorage, readLastSpace, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, watchNotifications } from './notifications.js'
 import './workspace.css'
-import { managePageShare, openPublicPage, showShareInvitation, spaceShareInvitations, spaceShares } from './external-shares.js'
+import { managePageShare, openPublicPage, showShareInvitation, receivedShareInvitations, spaceShares } from './external-shares.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
@@ -537,7 +537,7 @@ function renderOverview(host, space) {
       }),
       state.trash ? trashList() : pageList('最近更新', byRecent.slice(0, 12), '这个空间还没有页面。'),
       state.trash ? null : spaceShares(space),
-      state.trash ? null : spaceShareInvitations(space),
+      state.trash ? null : receivedShareInvitations(space),
       state.trash ? null : pageList('收藏', state.favorites, '此空间暂无收藏的页面。')) :
       e('p', { class: 'overview-empty' }, '暂无可访问的空间。')))
 }
@@ -709,6 +709,7 @@ function renderProfile(host) {
         pictureInput.value = ''
       }, [pictureInput], '上传头像'), remove)),
     e('section', { class: 'settings-card' }, e('h2', {}, '账号信息'), identity),
+    receivedShareInvitations(),
     e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, '账号操作'),
       e('div', { class: 'actions' }, password, button([icon('download'), '导出本地草稿'], exportDrafts, { class: 'has-icon' }),
         button([icon('logout'), '退出登录'], async () => {

@@ -370,7 +370,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
     restricted: true, defaultRole: 'view', grants: grants.map(person => ({ user: person.id, role: 'edit' })),
   } }))
   await grantEditors([])
-  await succeeded(request.put(`${limitedPath}/review`, { data: { enabled: true, reviewer: 1, duration: 'continuous' } }))
+  await succeeded(request.put(`${limitedPath}/review`, { data: { expectedSettingsRevision: 0, enabled: true, reviewer: 1, duration: 'continuous' } }))
   await admin.goto(`/?page=${limited.id}`)
   await admin.getByRole('button', { name: '创建草稿', exact: true }).click()
   const solo = draft(admin)
@@ -445,7 +445,7 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
 
   // A pending feedback dialog remains bound to the old round when a peer publishes first.
   await grantEditors([collaborator, reviewer])
-  await succeeded(request.put(`${limitedPath}/review`, { data: { enabled: true, mode: 'any', reviewers: [collaborator.id, reviewer.id] } }))
+  await succeeded(request.put(`${limitedPath}/review`, { data: { expectedSettingsRevision: 3, enabled: true, mode: 'any', reviewers: [collaborator.id, reviewer.id] } }))
   await admin.getByRole('button', { name: '创建草稿', exact: true }).click()
   await edit(admin).fill('任一人处理的方案')
   await solo.getByRole('button', { name: '提交审阅', exact: true }).click()
@@ -638,8 +638,8 @@ test('an open formal page refreshes reader grants, removals and restored editor 
   const reader = await member('小王', 'reader')
   const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '开放页面' } }), 201)
   const path = `/api/pages/${id}`
-  const members = draftMemberIds => succeeded(request.put(path + '/review', {
-    data: { enabled: true, reviewers: [1], draftMemberIds },
+  const members = async draftMemberIds => succeeded(request.put(path + '/review', {
+    data: { expectedSettingsRevision: (await succeeded(request.get(path + '/review/settings'))).settingsRevision, enabled: true, reviewers: [1], draftMemberIds },
   }))
   await members([])
   const initial = reader.page.waitForResponse(response => response.url().endsWith(path + '/review'))
@@ -665,8 +665,8 @@ test('an open manager editor updates handover eligibility without interrupting a
   const next = await member('小王', 'next')
   const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '值班安排' } }), 201)
   const path = `/api/pages/${id}/review`
-  const grantOwner = allowed => succeeded(request.put(path, {
-    data: { enabled: true, reviewers: [1], draftMemberIds: allowed ? [owner.id, next.id] : [next.id] },
+  const grantOwner = async allowed => succeeded(request.put(path, {
+    data: { expectedSettingsRevision: (await succeeded(request.get(path + '/settings'))).settingsRevision, enabled: true, reviewers: [1], draftMemberIds: allowed ? [owner.id, next.id] : [next.id] },
   }))
   await grantOwner(true)
   const created = await succeeded(owner.page.request.post(path + '/draft'), 201)
@@ -754,9 +754,9 @@ test('an open read-only page observes first enablement with a grant and subseque
   const title = reader.page.getByLabel('页面标题', { exact: true })
   assert.equal(await title.isEditable(), false)
   assert.equal(await banner.count(), 0)
-  await succeeded(request.put(path + '/review', { data: { enabled: true, reviewers: [1], draftMemberIds: [reader.id] } }))
+  await succeeded(request.put(path + '/review', { data: { expectedSettingsRevision: 0, enabled: true, reviewers: [1], draftMemberIds: [reader.id] } }))
   await banner.getByRole('button', { name: '创建草稿' }).waitFor({ timeout: 8500 })
-  await succeeded(request.put(path + '/review', { data: { enabled: false } }))
+  await succeeded(request.put(path + '/review', { data: { expectedSettingsRevision: 1, enabled: false } }))
   await banner.waitFor({ state: 'hidden', timeout: 8500 })
   assert.equal(await title.isEditable(), false)
 })
@@ -891,4 +891,128 @@ test('a read-only author shares selected chapters with their authors’ consent'
   await settings.getByRole('button', { name: '生成分享链接' }).waitFor()
   await settings.getByRole('button', { name: '关闭', exact: true }).click()
   await shareBadge(author.page).waitFor({ state: 'hidden' })
+})
+
+test('two review managers merge independent settings and confirm overlapping or reopened policies', { timeout: 90000 }, async t => {
+  const { admin, request, member, succeeded } = await reviewWorkspace(t, 'view')
+  const manager = await member('空间管理员', 'manager')
+  const reader = await member('小陈', 'reader')
+  const peer = await member('小李', 'peer')
+  await succeeded(request.post('/api/admin', { data: { action: 'spaceAdmin', space: 1, user: manager.id } }))
+  const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '并发修订' } }), 201)
+  const path = `/api/pages/${id}/review`
+  const get = () => succeeded(request.get(path + '/settings'))
+  const put = (revision, policy) => succeeded(request.put(path, { data: { expectedSettingsRevision: revision, ...policy } }))
+  await put(0, { enabled: true, reviewers: [1] })
+  for (const tab of [admin, manager.page]) {
+    tab.setDefaultTimeout(8000)
+    await tab.goto(`/?page=${id}`)
+  }
+  const action = (host, name) => host.getByRole('button', { name, exact: true })
+  const reviewers = form => form.getByRole('group', { name: '页面审阅人' })
+  const members = form => form.getByRole('group', { name: '可参与草稿的只读成员' })
+  async function open(tab) {
+    await action(tab.getByRole('region', { name: '发布状态' }), '审阅设置').click()
+    const form = tab.getByRole('dialog', { name: '审阅设置', exact: true })
+    await reviewers(form).waitFor()
+    return form
+  }
+  async function save(form, label = '保存设置') {
+    await action(form, label).click()
+    await form.waitFor({ state: 'hidden' })
+  }
+  const puts = []
+  manager.page.on('response', response => {
+    if (response.request().method() === 'PUT' && response.url().endsWith(path)) puts.push(response.status())
+  })
+  const [a, b] = await Promise.all([open(admin), open(manager.page)])
+  await chooseOption(reviewers(a).getByRole('combobox'), manager.id)
+  await a.getByRole('radio', { name: /^全员通过/ }).check()
+  await chooseOption(members(b).getByRole('combobox'), reader.id)
+  await save(a)
+  await save(b)
+  const both = await get()
+  assert.deepEqual(puts, [409, 200])
+  assert.deepEqual(both.reviewers.map(person => person.id).sort((a, b) => a - b), [1, manager.id])
+  assert.equal(both.mode, 'all')
+  assert.deepEqual(both.draftMembers.map(person => person.id), [reader.id])
+
+  await Promise.all([open(admin), open(manager.page)])
+  await action(members(a), '移除小陈').click()
+  await chooseOption(members(b).getByRole('combobox'), peer.id)
+  await save(a)
+  await action(b, '保存设置').click()
+  await b.getByText('最新草稿成员：无').waitFor()
+  await action(members(b), '移除小李').waitFor()
+  await action(members(b), '移除小陈').waitFor()
+  assert.deepEqual((await get()).draftMembers, [])
+  await action(b, '采用最新草稿成员').click()
+  await save(b, '确认保存设置')
+  assert.deepEqual((await get()).draftMembers, [])
+
+  await Promise.all([open(admin), open(manager.page)])
+  await chooseOption(members(a).getByRole('combobox'), reader.id)
+  await chooseOption(members(b).getByRole('combobox'), peer.id)
+  await save(a)
+  await action(b, '保存设置').click()
+  await b.getByText('最新草稿成员：小陈').waitFor()
+  await save(b, '确认保存设置')
+  assert.deepEqual((await get()).draftMembers.map(person => person.id), [peer.id])
+
+  // One user changes the approval mode while the other removes a reviewer.
+  // Both edits affect the same group, even though they touch different fields.
+  await Promise.all([open(admin), open(manager.page)])
+  await a.getByRole('radio', { name: /^任一人处理/ }).check()
+  await action(reviewers(b), '移除空间管理员').click()
+  await save(a)
+  await action(b, '保存设置').click()
+  await action(b, '采用最新审阅人和发布规则').click()
+  await action(reviewers(b), '移除空间管理员').waitFor()
+  assert.equal(await b.getByRole('radio', { name: /^任一人处理/ }).isChecked(), true)
+  await save(b, '确认保存设置')
+
+  // Another change arrives before the automatic retry reaches the server.
+  await Promise.all([open(admin), open(manager.page)])
+  await a.getByRole('radio', { name: /^全员通过/ }).check()
+  await chooseOption(members(b).getByRole('combobox'), reader.id)
+  await save(a)
+  const intervening = await get()
+  const count = puts.length
+  const retryRace = async route => {
+    const { expectedSettingsRevision } = route.request().postDataJSON()
+    if (expectedSettingsRevision === intervening.settingsRevision) {
+      await put(expectedSettingsRevision, { enabled: true, reviewers: [1, manager.id], mode: 'any' })
+    }
+    await route.continue()
+  }
+  await manager.page.route(`**${path}`, retryRace)
+  await action(b, '保存设置').click()
+  await b.getByText(/审阅设置再次变化/).waitFor()
+  assert.deepEqual(puts.slice(count), [409, 409])
+  assert.deepEqual((await get()).draftMembers.map(person => person.id), [peer.id])
+  await manager.page.unroute(`**${path}`, retryRace)
+  await save(b, '确认保存设置')
+  const latest = await get()
+  assert.equal(latest.mode, 'any')
+  assert.deepEqual(latest.draftMembers.map(person => person.id).sort((a, b) => a - b), [reader.id, peer.id])
+
+  // A close confirmation and a save form both outlive a close/reopen cycle.
+  await Promise.all([open(admin), open(manager.page)])
+  await action(a, '关闭审阅发布').click()
+  const close = admin.getByRole('dialog', { name: '关闭审阅发布' })
+  await action(close, '确认关闭').waitFor()
+  await action(members(b), '移除小陈').click()
+  await put(latest.settingsRevision, { enabled: false })
+  await put(latest.settingsRevision + 1, { enabled: true, duration: 'continuous', reviewers: [manager.id] })
+  await action(close, '确认关闭').click()
+  await close.getByText('当前审阅时长：持续审阅').waitFor()
+  await action(b, '保存设置').click()
+  await b.getByText(/本页审阅已启停过/).waitFor()
+  const reopened = await get()
+  assert.equal(reopened.settingsGeneration, latest.settingsGeneration + 1)
+  assert.deepEqual(reopened.draftMembers, [])
+  await action(b, '关闭').click()
+  await action(close, '按最新设置确认关闭').click()
+  await close.waitFor({ state: 'hidden' })
+  assert.equal((await get()).enabled, false)
 })

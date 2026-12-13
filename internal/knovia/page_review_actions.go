@@ -100,7 +100,7 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	finished := published || in.Action == "discard"
 	if finished {
 		// Closing here releases this page's draft-member grants in the same transaction.
-		if _, err = tx.Exec("DELETE FROM page_review_settings WHERE page_id=? AND duration='once'", page.ID); err != nil {
+		if err = closeReviewSettings(tx, page.ID, true); err != nil {
 			return err
 		}
 	}

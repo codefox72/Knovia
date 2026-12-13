@@ -83,7 +83,7 @@ func TestDraftPageReferencesEnterBacklinksOnPublication(t *testing.T) {
 	source := f.page(space.ID, 0, "来源")
 	target := f.page(space.ID, 0, "目标")
 	review := source.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
 	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
 	var draft reviewDraftPage
 	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)

@@ -100,7 +100,7 @@ func TestReviewOverviewTracksCurrentRoundAndReturnedDraft(t *testing.T) {
 	path := fmt.Sprintf("/api/spaces/%d/review-drafts", space.ID)
 	review := p.api() + "/review"
 	var status pageReviewStatus
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "mode": "all", "reviewers": []int64{approved.id, waiting.id}}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "mode": "all", "reviewers": []int64{approved.id, waiting.id}}, nil)
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &status)
 	action := func(client *http.Client, name string) {
 		t.Helper()

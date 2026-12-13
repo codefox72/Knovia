@@ -18,7 +18,7 @@ func TestDiscardReviewKeepsOnlySubmittedSnapshotsAndPrivateFiles(t *testing.T) {
 	other := addPermissionAccount(f, "discard-other", space.ID)
 	page := f.page(space.ID, 0, "正式证书")
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
 	var state pageReviewStatus
 	newDraft := func() {
 		state = pageReviewStatus{}
@@ -92,7 +92,7 @@ func TestDiscardReviewKeepsOnlySubmittedSnapshotsAndPrivateFiles(t *testing.T) {
 	newDraft()
 	f.request(author.client, "GET", fmt.Sprintf("%s/draft?draftId=%d", review, id), 404, nil, nil)
 	act(author.client, "discard", 200, "")
-	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": false}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 1, "enabled": false}, nil)
 	f.request(author.client, "GET", page.api(), 200, nil, &official)
 	if !official.HasReviewRecords {
 		t.Fatal("records lost when review was disabled")

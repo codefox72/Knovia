@@ -23,8 +23,8 @@ func TestPageReviewDraftUsesPageEditPermissionAndPublishesInPlace(t *testing.T) 
 	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"public": true}, &p)
 
 	review := p.api() + "/review"
-	f.request(reviewer.client, "PUT", review, 403, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(reviewer.client, "PUT", review, 403, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
 	f.request(f.admin, "PUT", p.api(), 409, saveInput{Title: p.Title, Revision: p.Revision}, nil)
 	f.request(f.admin, "PATCH", p.api(), 409, map[string]string{"title": "绕过审阅"}, nil)
 	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
@@ -73,10 +73,10 @@ func TestPageReviewDraftUsesPageEditPermissionAndPublishesInPlace(t *testing.T) 
 	}
 	act(f.admin, 409, "submit", outsider.id, "", "")
 	for _, conflict := range []int64{1, collaborator.id} {
-		f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": conflict}, nil)
+		f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": conflict}, nil)
 		act(f.admin, 409, "submit", 0, "", "")
 	}
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": reviewer.id}, nil)
 	act(f.admin, 200, "submit", reviewer.id, "初次送审", "第一节")
 	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
 	f.request(collaborator.client, "PUT", review+"/draft", 409, save, &concurrent)
@@ -118,7 +118,7 @@ func TestPageReviewRechecksCurrentEditorAccessAndPersistsAcrossRestart(t *testin
 	reviewer := addPermissionAccount(f, "revoked-reviewer", space.ID)
 	p := f.page(space.ID, 0, "正式页")
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
 	var state struct {
 		Draft struct{ ID, Revision int64 }
 	}
@@ -153,10 +153,10 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	p := f.page(space.ID, 0, "公开手册")
 	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"public": true}, &p)
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
 	var status pageReviewStatus
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &status)
-	f.request(f.admin, "PUT", review, 409, map[string]bool{"enabled": false}, nil)
+	f.request(f.admin, "PUT", review, 409, map[string]any{"expectedSettingsRevision": 1, "enabled": false}, nil)
 	upload := fmt.Sprintf("%s/draft/files?draftId=%d", review, status.Draft.ID)
 	body := uploadBody(t, "审阅附件.txt", []byte("private before approval"))
 	var kept, earlier, unused map[string]string
@@ -227,7 +227,7 @@ func TestSharedDraftPresenceIsScopedToPageAndDraft(t *testing.T) {
 	p := f.page(space.ID, 0, "共享草稿")
 	other := f.page(space.ID, 0, "另一个页面")
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": editor.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "duration": "continuous", "reviewer": editor.id}, nil)
 	var state pageReviewStatus
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &state)
 	id := state.Draft.ID
@@ -268,7 +268,7 @@ func TestPageReviewDraftRejectsConcurrentRevisionAndPinsOfficialBase(t *testing.
 	reviewer := addPermissionAccount(f, "concurrent-reviewer", space.ID)
 	p := f.page(space.ID, 0, "锁定基准")
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
 	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
 	var draft reviewDraftPage
 	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
@@ -328,7 +328,7 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	reviewer := addPermissionAccount(f, "transfer-reviewer", space.ID)
 	p := f.page(space.ID, 0, "待转交")
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
 	var state pageReviewStatus
 	f.request(author.client, "POST", review+"/draft", 201, nil, &state)
 	var draft reviewDraftPage
@@ -406,7 +406,7 @@ func TestReviewTransferPreservesInitiatorAndPreventsSelfReview(t *testing.T) {
 	successor := addPermissionAccount(f, "new-owner", space.ID)
 	p := f.page(space.ID, 0, "转交未改动的草稿")
 	review := p.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": author.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": author.id}, nil)
 	var status pageReviewStatus
 	f.request(author.client, "POST", review+"/draft", 201, nil, &status)
 	setPermissionRows(f, p, "edit", pageGrant{User: author.id, Role: "view"})
@@ -441,7 +441,7 @@ func TestPageReviewEnablingPreservesPendingOrdinaryWatchSnapshot(t *testing.T) {
 	f.request(f.admin, "PUT", p.api(), 200, saveInput{
 		Title: "待记录的版本", HTML: "<p>待记录的版本</p>", Body: "待记录的版本", Revision: p.Revision,
 	}, &p)
-	f.request(f.admin, "PUT", p.api()+"/review", 200, map[string]any{"enabled": true, "reviewer": 1}, nil)
+	f.request(f.admin, "PUT", p.api()+"/review", 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": 1}, nil)
 	f.request(f.admin, "POST", p.api()+"/review/draft", 201, nil, nil)
 	var from, to int64
 	err := f.app.db.QueryRow(`SELECT prior.revision,current.revision FROM page_watch_digests d
@@ -464,7 +464,7 @@ func TestReviewPolicyOwnershipAndExistingAssignments(t *testing.T) {
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": manager.id}, nil)
 	setPermissionRows(f, page, "edit", pageGrant{User: next.id, Role: "view"})
 	set := func(client *http.Client, code int, id int64) {
-		f.request(client, "PUT", review, code, map[string]any{"enabled": true, "reviewer": id}, nil)
+		f.request(client, "PUT", review, code, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": id}, nil)
 	}
 	other := permissionScenarioSpace(f, "edit")
 	f.addSpaceMember(other.ID, writer.id)
@@ -508,5 +508,89 @@ func TestReviewPolicyOwnershipAndExistingAssignments(t *testing.T) {
 	f.request(writer.client, "POST", review+"/actions", 200, submit, &state)
 	if state.Draft.Reviewer.ID != next.id {
 		t.Fatal("next submission did not use the changed reviewer")
+	}
+}
+
+func (f *fixture) settingsRevision(review string) int64 {
+	f.t.Helper()
+	settings := struct{ SettingsRevision int64 }{-1}
+	f.request(f.admin, "GET", review+"/settings", 200, nil, &settings)
+	if settings.SettingsRevision < 0 {
+		f.t.Fatal("missing settingsRevision")
+	}
+	return settings.SettingsRevision
+}
+
+func TestReviewSettingsConcurrentEdits(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	second := addPermissionAccount(f, "second-manager", space.ID)
+	reader := addPermissionAccount(f, "draft-reader", space.ID)
+	page := f.page(space.ID, 0, "并发设置")
+	setPermissionRows(f, page, "edit", pageGrant{User: reader.id, Role: "view"})
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": second.id}, nil)
+	review := page.api() + "/review"
+	type settings struct {
+		SettingsRevision, SettingsGeneration int64
+		Enabled                              bool
+		Reviewers, DraftMembers              []reviewPerson
+	}
+	get := func(client *http.Client, rev, gen int64, enabled bool) settings {
+		t.Helper()
+		got := settings{SettingsRevision: -1, SettingsGeneration: -1}
+		f.request(client, "GET", review+"/settings", 200, nil, &got)
+		if got.SettingsRevision != rev || got.SettingsGeneration != gen || got.Enabled != enabled {
+			t.Fatalf("settings %+v, want revision %d, generation %d, enabled %t", got, rev, gen, enabled)
+		}
+		return got
+	}
+	get(f.admin, 0, 0, false)
+	f.request(f.admin, "PUT", review, 428, map[string]any{"enabled": true, "reviewer": 1}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "expectedSettingsRevision": 0}, nil)
+	first := get(f.admin, 1, 1, true)
+	other := get(second.client, 1, 1, true)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewers": []int64{1, second.id}, "expectedSettingsRevision": first.SettingsRevision}, nil)
+	mine := map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": []int64{reader.id}, "expectedSettingsRevision": other.SettingsRevision}
+	var conflict struct{ Code string }
+	f.request(second.client, "PUT", review, 409, mine, &conflict)
+	if conflict.Code != "review_settings_changed" {
+		t.Fatalf("wrong conflict: %+v", conflict)
+	}
+	current := get(second.client, 2, 1, true)
+	mine["expectedSettingsRevision"] = current.SettingsRevision
+	mine["reviewers"] = []int64{second.id, 1}
+	f.request(second.client, "PUT", review, 200, mine, nil)
+	got := get(f.admin, 3, 1, true)
+	if len(got.Reviewers) != 2 || len(got.DraftMembers) != 1 || got.DraftMembers[0].ID != reader.id {
+		t.Fatalf("lost merged settings: %+v", got)
+	}
+	mine["expectedSettingsRevision"] = got.SettingsRevision
+	mine["reviewers"] = []int64{1, second.id}
+	f.request(second.client, "PUT", review, 200, mine, nil)
+	get(f.admin, 3, 1, true) // Reordering a set is a no-op.
+	mine["reviewers"] = []int64{1}
+	mine["draftMemberIds"] = []int64{1}
+	f.request(second.client, "PUT", review, 400, mine, nil)
+	got = get(f.admin, 3, 1, true)
+	if len(got.Reviewers) != 2 || len(got.DraftMembers) != 1 {
+		t.Fatal("invalid member left a partial policy")
+	}
+	closeAt := func(revision int64, code int) {
+		t.Helper()
+		f.request(f.admin, "PUT", review, code, map[string]any{"enabled": false, "expectedSettingsRevision": revision}, nil)
+	}
+	closeAt(2, 409)
+	closeAt(3, 200)
+	get(f.admin, 4, 1, false)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "expectedSettingsRevision": 4}, nil)
+	get(f.admin, 5, 2, true)
+	closeAt(3, 409)
+	f.request(reader.client, "PUT", review, 403, mine, nil)
+	if _, err := f.app.db.Exec("DELETE FROM pages WHERE id=?", page.ID); err != nil {
+		t.Fatal(err)
+	}
+	var rows int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM page_review_settings_versions WHERE page_id=?", page.ID).Scan(&rows); err != nil || rows != 0 {
+		t.Fatalf("deleted page version: rows=%d err=%v", rows, err)
 	}
 }

@@ -46,63 +46,166 @@ function memberPicker({ legend, candidates, people, addLabel, empty, hint, self,
   const field = e('fieldset', { class: 'review-members' }, e('legend', {}, legend),
     hint ? e('p', {}, hint) : null, chips, e('div', { class: 'actions' }, member, addSelf),
     candidates.length ? null : e('p', {}, empty))
-  return { selected, field }
+  function setPeople(people) {
+    selected.clear()
+    people.forEach(person => selected.set(person.id, person))
+    update()
+  }
+  return { selected, field, setPeople }
+}
+
+function samePeople(first, second) {
+  const ids = new Set(first.map(person => person.id))
+  return first.length === second.length && second.every(person => ids.has(person.id))
+}
+
+function sameReviewerRule(first, second) {
+  return first.mode === second.mode && samePeople(first.reviewers, second.reviewers)
+}
+
+function mergeReviewSettings(base, mine, latest) {
+  const values = { ...mine }
+  const reviewerEdit = !sameReviewerRule(base, mine)
+  const memberEdit = !samePeople(base.draftMembers, mine.draftMembers)
+  const reviewerConflict = reviewerEdit && !sameReviewerRule(base, latest) && !sameReviewerRule(mine, latest)
+  const memberConflict = memberEdit && !samePeople(base.draftMembers, latest.draftMembers) && !samePeople(mine.draftMembers, latest.draftMembers)
+  // A form that would re-enable a closed policy needs an explicit confirmation
+  // with the full proposed lists, including the reviewer required to enable it.
+  if (latest.enabled || !base.enabled) {
+    if (!reviewerEdit) {
+      values.reviewers = latest.reviewers
+      values.mode = latest.mode
+    }
+    if (!memberEdit) values.draftMembers = latest.draftMembers
+  }
+  if (latest.enabled) values.duration = latest.duration
+  return { values, reviewerConflict, memberConflict }
+}
+
+const personNames = people => people.map(person => person.name).join('、') || '无'
+function latestPolicySummary(policy) {
+  if (!policy.enabled) return e('p', {}, '当前已关闭审阅发布。')
+  return e('div', {}, e('p', {}, '当前审阅时长：' + durations[policy.duration][0]),
+    e('p', {}, '最新审阅人和发布规则：' + personNames(policy.reviewers) + ' · ' + modeNames[policy.mode]),
+    e('p', {}, '最新草稿成员：' + personNames(policy.draftMembers)))
+}
+
+const settingsChanged = error => error.status === 409 && error.value?.code === 'review_settings_changed'
+
+function confirmReviewClosure(path, opened, finish) {
+  let expected = opened
+  let changed = false
+  return loadedReviewDialog('关闭审阅发布', async (confirm, reload) => {
+    const status = await api(path)
+    if (status.hasDraft) return e('div', {}, e('p', {}, status.draft?.state === 'pending'
+      ? '当前草稿正在审阅中。请先完成发布，或由发起人撤回送审后放弃本稿。'
+      : '当前有未发布的草稿。请先完成发布，或由草稿发起人放弃本稿。'), button('返回设置', () => confirm.close()))
+    if (!expected.enabled) return e('div', {}, e('p', {}, '审阅发布已关闭。'), button('完成', async () => { confirm.close(); await finish() }))
+    return reviewForm(async () => {
+      try {
+        await api(path, { method: 'PUT', body: { enabled: false, expectedSettingsRevision: expected.settingsRevision } })
+      } catch (error) {
+        if (!settingsChanged(error)) throw error
+        expected = await api(path + '/settings')
+        changed = true
+        await reload()
+        return
+      }
+      confirm.close()
+      await finish()
+    }, [changed ? e('div', { role: 'status' }, '审阅设置已变化，请核对后再次确认关闭。', latestPolicySummary(expected)) : null,
+      e('p', {}, '关闭后，有编辑权限的成员可以直接修改正式页。')], changed ? '按最新设置确认关闭' : '确认关闭')
+  })
 }
 
 export function editReviewPolicy(page, afterChange) {
   const label = page.reviewEnabled ? '审阅设置' : '启用审阅发布'
   const path = reviewPath(page)
   return loadedReviewDialog(label, async modal => {
-    const { enabled, candidates, reviewers, selfId, mode, duration, draftMembers, draftMemberCandidates } = await api(path + '/settings')
-    if (enabled !== Boolean(page.reviewEnabled)) throw new Error('审阅状态已变化，请关闭窗口并重新打开设置。')
-    const durationField = e('fieldset', { class: 'review-rule' }, e('legend', {}, '审阅何时结束'),
-      enabled ? e('p', {}, e('strong', {}, durations[duration][0]), e('small', {}, durations[duration][1])) :
-        Object.entries(durations).map(([value, [name, help]]) => e('label', {},
-          input('duration', { type: 'radio', value, checked: value === duration }),
-          e('span', {}, e('strong', {}, name), e('small', {}, help)))))
-    const rule = e('fieldset', { class: 'review-rule' }, e('legend', {}, '发布规则'),
-      Object.entries(modeNames).map(([key, name]) => e('label', {},
-        input('mode', { type: 'radio', value: key, checked: key === (mode || 'any') }),
-        e('span', {}, e('strong', {}, name), e('small', {}, rules[key])))))
-    const reviewerList = memberPicker({
-      legend: '页面审阅人', candidates, people: reviewers, addLabel: '添加审阅人',
-      empty: '当前没有具备本页编辑权限的成员。', self: candidates.find(person => person.id === selfId),
-      onChange: count => { rule.hidden = count < 2 },
-    })
-    const readerList = memberPicker({
-      legend: '可参与草稿的只读成员', candidates: draftMemberCandidates, people: draftMembers, addLabel: '添加草稿成员',
-      empty: '当前没有对本页只读的成员。', hint: '名单保存后立即生效，关闭审阅时清空。所选成员可以共同编辑草稿，正式页仍为只读。',
-    })
-    const settings = reviewForm(async values => {
-      if (!reviewerList.selected.size) throw new Error('请选择成员作为页面审阅人')
-      const policy = {
-        enabled: true, expectedEnabled: enabled, mode: reviewerList.selected.size > 1 ? values.mode : 'any', reviewers: [...reviewerList.selected.keys()],
-      }
-      if (!enabled) policy.duration = values.duration
-      if (readerList.selected.size !== draftMembers.length || draftMembers.some(person => !readerList.selected.has(person.id))) {
-        policy.draftMemberIds = [...readerList.selected.keys()]
-      }
-      await api(path, { method: 'PUT', body: policy })
+    const opened = await api(path + '/settings')
+    const host = e('div')
+    async function finish() {
       modal.close()
       await afterChange?.()
-    }, [
-      durationField,
-      e('p', {}, enabled ? '审阅人和发布规则从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
-      reviewerList.field, rule, readerList.field,
-    ], page.reviewEnabled ? '保存设置' : label)
-    if (page.reviewEnabled) settings.append(button('关闭审阅发布', () => loadedReviewDialog('关闭审阅发布', async confirm => {
-      const status = await api(path)
-      if (status.hasDraft) return e('div', {}, e('p', {}, status.draft?.state === 'pending'
-        ? '当前草稿正在审阅中。请先完成发布，或由发起人撤回送审后放弃本稿。'
-        : '当前有未发布的草稿。请先完成发布，或由草稿发起人放弃本稿。'), button('返回设置', () => confirm.close()))
-      return reviewForm(async () => {
-        await api(path, { method: 'PUT', body: { enabled: false } })
-        confirm.close()
-        modal.close()
-        await afterChange?.()
-      }, [e('p', {}, '关闭后，有编辑权限的成员可以直接修改正式页。')], '确认关闭')
-    }), { class: 'review-disable' }))
-    return settings
+    }
+
+    async function save(base, mine, mayRetry) {
+      const policy = {
+        enabled: true, expectedEnabled: base.enabled, expectedSettingsRevision: base.settingsRevision,
+        mode: mine.mode, reviewers: mine.reviewers.map(person => person.id),
+      }
+      if (!base.enabled) policy.duration = mine.duration
+      if (!samePeople(mine.draftMembers, base.draftMembers)) policy.draftMemberIds = mine.draftMembers.map(person => person.id)
+      try {
+        await api(path, { method: 'PUT', body: policy })
+      } catch (error) {
+        if (!settingsChanged(error)) {
+          if (!mayRetry && error.status === 400 && modal.open) {
+            render(base, mine, error.message)
+            return
+          }
+          throw error
+        }
+        const latest = await api(path + '/settings')
+        if (!modal.open) return
+        const merged = mergeReviewSettings(base, mine, latest)
+        const lifecycleChanged = base.enabled !== latest.enabled || base.settingsGeneration !== latest.settingsGeneration
+        if (mayRetry && !lifecycleChanged && !merged.reviewerConflict && !merged.memberConflict) {
+          return save(latest, merged.values, false)
+        }
+        const message = lifecycleChanged ? '本页审阅已启停过，请核对当前状态并重新确认。'
+          : merged.reviewerConflict || merged.memberConflict ? '同一组设置已被修改。请核对最新值，或确认保存表单中的选择。'
+            : '审阅设置再次变化，请核对后重新确认。'
+        render(latest, merged.values, message, merged)
+        return
+      }
+      await finish()
+    }
+
+    function render(base, values, message, conflicts = {}) {
+      const { enabled, candidates, selfId, draftMemberCandidates } = base
+      const durationField = e('fieldset', { class: 'review-rule' }, e('legend', {}, '审阅何时结束'),
+        enabled ? e('p', {}, e('strong', {}, durations[base.duration][0]), e('small', {}, durations[base.duration][1])) :
+          Object.entries(durations).map(([value, [name, help]]) => e('label', {},
+            input('duration', { type: 'radio', value, checked: value === values.duration }),
+            e('span', {}, e('strong', {}, name), e('small', {}, help)))))
+      const rule = e('fieldset', { class: 'review-rule' }, e('legend', {}, '发布规则'),
+        Object.entries(modeNames).map(([key, name]) => e('label', {},
+          input('mode', { type: 'radio', value: key, checked: key === values.mode }),
+          e('span', {}, e('strong', {}, name), e('small', {}, rules[key])))))
+      const reviewerList = memberPicker({
+        legend: '页面审阅人', candidates, people: values.reviewers, addLabel: '添加审阅人',
+        empty: '当前没有具备本页编辑权限的成员。', self: candidates.find(person => person.id === selfId),
+        onChange: count => { rule.hidden = count < 2 },
+      })
+      const readerList = memberPicker({
+        legend: '可参与草稿的只读成员', candidates: draftMemberCandidates, people: values.draftMembers, addLabel: '添加草稿成员',
+        empty: '当前没有对本页只读的成员。', hint: '名单保存后立即生效，关闭审阅时清空。所选成员可以共同编辑草稿，正式页仍为只读。',
+      })
+      const conflict = message && e('div', { role: 'status' }, e('strong', {}, message), latestPolicySummary(base))
+      if (conflicts.reviewerConflict) conflict.append(button('采用最新审阅人和发布规则', () => {
+        reviewerList.setPeople(base.reviewers)
+        rule.querySelector(`input[value="${base.mode}"]`).checked = true
+      }))
+      if (conflicts.memberConflict) conflict.append(button('采用最新草稿成员', () => readerList.setPeople(base.draftMembers)))
+      const submit = enabled ? (message ? '确认保存设置' : '保存设置') : (message ? '确认启用审阅发布' : '启用审阅发布')
+      const settings = reviewForm(async fields => {
+        if (!reviewerList.selected.size) throw new Error('请选择成员作为页面审阅人')
+        const reviewers = [...reviewerList.selected.values()]
+        const mode = reviewers.length > 1 || samePeople(reviewers, base.reviewers) ? fields.mode : 'any'
+        await save(base, {
+          reviewers, mode,
+          draftMembers: [...readerList.selected.values()], duration: fields.duration ?? base.duration,
+        }, true)
+      }, [conflict, durationField,
+        e('p', {}, enabled ? '审阅人和发布规则从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
+        reviewerList.field, rule, readerList.field], submit)
+      if (enabled) settings.append(button('关闭审阅发布', () => confirmReviewClosure(path, base, finish), { class: 'review-disable' }))
+      host.replaceChildren(settings)
+    }
+
+    render(opened, opened, opened.enabled !== Boolean(page.reviewEnabled) ? '审阅状态已变化，请确认当前设置。' : '')
+    return host
   })
 }
 

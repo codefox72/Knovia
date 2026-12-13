@@ -20,7 +20,7 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	page := f.page(space.ID, 0, "正式稿")
 	review := page.api() + "/review"
 	policy := func(ids ...int64) {
-		f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "mode": "all", "reviewers": ids}, nil)
+		f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "mode": "all", "reviewers": ids}, nil)
 	}
 	policy(alice.id, bob.id)
 	var state pageReviewStatus
@@ -105,7 +105,10 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	if published.Title != "其他人重新编辑后的版本" || published.Revision != page.Revision+1 {
 		t.Fatalf("wrong publication: %+v", published)
 	}
-	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": false}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 3, "enabled": false}, nil)
+	if got := f.settingsRevision(review); got != 3 {
+		t.Fatalf("one-time publication and already-disabled save left settingsRevision %d, want 3", got)
+	}
 	var old comparison
 	url = fmt.Sprintf("%s/compare?draftId=%d&roundId=%d", review, draftID, first)
 	f.request(alice.client, "GET", url, 200, nil, &old)
@@ -143,8 +146,8 @@ func TestSingleDraftReviewClosesOnDiscardAndClearsGrants(t *testing.T) {
 	author := addPermissionAccount(f, "one-draft-author", space.ID)
 	page := f.page(space.ID, 0, "临时修订")
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", review, 400, map[string]any{"enabled": true, "reviewer": 1, "duration": "unknown"}, nil)
-	policy := map[string]any{"enabled": true, "expectedEnabled": false, "reviewer": 1, "duration": "once", "draftMemberIds": []int64{author.id}}
+	f.request(f.admin, "PUT", review, 400, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": 1, "duration": "unknown"}, nil)
+	policy := map[string]any{"expectedSettingsRevision": 0, "enabled": true, "expectedEnabled": false, "reviewer": 1, "duration": "once", "draftMemberIds": []int64{author.id}}
 	f.request(f.admin, "PUT", review, 200, policy, nil)
 	var state pageReviewStatus
 	f.request(author.client, "POST", review+"/draft", 201, nil, &state)
@@ -167,7 +170,10 @@ func TestSingleDraftReviewClosesOnDiscardAndClearsGrants(t *testing.T) {
 	if state.Enabled || state.HasDraft || state.CanCreate {
 		t.Fatalf("discard left temporary access: %+v", state)
 	}
-	f.request(f.admin, "PUT", review, 409, map[string]any{"enabled": true, "expectedEnabled": true, "reviewer": 1}, nil)
+	if got := f.settingsRevision(review); got != 2 {
+		t.Fatalf("one-time discard left settingsRevision %d, want 2", got)
+	}
+	f.request(f.admin, "PUT", review, 409, map[string]any{"expectedSettingsRevision": 2, "enabled": true, "expectedEnabled": true, "reviewer": 1}, nil)
 	var settings struct {
 		Enabled      bool
 		Duration     string
@@ -197,7 +203,7 @@ func TestPageReviewCreatorPolicyAndAnyRoundRace(t *testing.T) {
 	f.request(creator.client, "POST", "/api/pages", 201, Page{Space: space.ID, Title: "多人审阅"}, &page)
 	review := page.api() + "/review"
 	set := func(mode string, code int, ids ...int64) {
-		f.request(creator.client, "PUT", review, code, map[string]any{"enabled": true, "mode": mode, "reviewers": ids}, nil)
+		f.request(creator.client, "PUT", review, code, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "mode": mode, "reviewers": ids}, nil)
 	}
 	set("bad", 400, alice.id)
 	set("all", 400, alice.id, alice.id)
@@ -275,15 +281,20 @@ func TestPageReviewUpgradeRestoresExistingPendingRequest(t *testing.T) {
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "edit")
 	reviewer := addPermissionAccount(f, "legacy-reviewer", space.ID)
+	reader := addPermissionAccount(f, "legacy-draft-reader", space.ID)
 	page := f.page(space.ID, 0, "旧版送审")
+	setPermissionRows(f, page, "edit", pageGrant{User: reader.id, Role: "view"})
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{
+		"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id, "draftMemberIds": []int64{reader.id},
+	}, nil)
 	var state pageReviewStatus
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &state)
 	submit := pageReviewAction{Action: "submit", DraftID: state.Draft.ID, Revision: state.Draft.Revision}
 	f.request(f.admin, "POST", review+"/actions", 200, submit, &state)
 	// Recreate the legacy single-reviewer schema and its still-pending draft.
-	_, err := f.app.db.Exec(`DROP TABLE page_review_alert_rounds;
+	_, err := f.app.db.Exec(`DROP TABLE page_review_settings_versions;
+		DROP TABLE page_review_alert_rounds;
 		DROP TABLE page_review_round_votes;
 		DROP TABLE page_review_rounds;
 		ALTER TABLE page_review_settings DROP COLUMN mode;
@@ -302,10 +313,25 @@ func TestPageReviewUpgradeRestoresExistingPendingRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.start()
+	legacy := struct {
+		SettingsRevision, SettingsGeneration int64
+		DraftMembers                         []reviewPerson
+	}{SettingsRevision: -1, SettingsGeneration: -1}
+	f.request(f.admin, "GET", review+"/settings", 200, nil, &legacy)
+	f.request(reader.client, "GET", review+"/draft", 200, nil, nil)
+	if legacy.SettingsRevision != 0 || legacy.SettingsGeneration != 0 || len(legacy.DraftMembers) != 1 || legacy.DraftMembers[0].ID != reader.id {
+		t.Fatalf("legacy policy version: %+v", legacy)
+	}
 	var restored pageReviewStatus
 	f.request(reviewer.client, "GET", review, 200, nil, &restored)
 	if restored.Duration != "continuous" || restored.Mode != "any" || len(restored.Reviewers) != 1 || restored.Draft == nil || !restored.Draft.CanReview || restored.Draft.Revision != state.Draft.Revision {
 		t.Fatalf("lost legacy route: %+v", restored)
+	}
+	f.request(f.admin, "PUT", review, 200, map[string]any{
+		"expectedSettingsRevision": 0, "enabled": true, "reviewers": []int64{reviewer.id, 1},
+	}, nil)
+	if got := f.settingsRevision(review); got != 1 {
+		t.Fatalf("updated legacy policy revision: %d", got)
 	}
 	var alerts []notification
 	f.request(reviewer.client, "GET", "/api/notifications", 200, nil, &alerts)
@@ -313,4 +339,11 @@ func TestPageReviewUpgradeRestoresExistingPendingRequest(t *testing.T) {
 		t.Fatalf("lost legacy request: %+v", alerts)
 	}
 	f.request(reviewer.client, "POST", review+"/actions", 200, pageReviewAction{Action: "publish", DraftID: restored.Draft.ID, Revision: restored.Draft.Revision}, nil)
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	if got := f.settingsRevision(review); got != 1 {
+		t.Fatalf("updated settings revision after restart: %d", got)
+	}
 }

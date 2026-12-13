@@ -39,7 +39,7 @@ func TestDraftMemberSettingsUseEffectivePageRights(t *testing.T) {
 	member := reviewPerson{reader.id, "inherited-reader"}
 	enable := func(ids []int64, code int) {
 		t.Helper()
-		in := map[string]any{"enabled": true, "reviewer": 1}
+		in := map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": 1}
 		if ids != nil {
 			in["draftMemberIds"] = ids
 		}
@@ -57,7 +57,7 @@ func TestDraftMemberSettingsUseEffectivePageRights(t *testing.T) {
 	setPermissionRows(f, child, "inherit", pageGrant{User: reader.id, Role: "none"})
 	f.request(reader.client, "POST", review+"/draft", 404, nil, nil)
 	setPermissionRows(f, child, "inherit")
-	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": false}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": false}, nil)
 	enable(nil, 200)
 	checkSettings()
 	f.request(reader.client, "POST", review+"/draft", 404, nil, nil)
@@ -72,9 +72,9 @@ func TestDraftMembersShareContentAndSeeOnlyTheirReviewRecords(t *testing.T) {
 	page := f.page(space.ID, 0, "正式内容")
 	child := f.page(space.ID, page.ID, "另一份草稿")
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", child.api()+"/review", 200, map[string]any{"enabled": true, "reviewer": 1}, nil)
+	f.request(f.admin, "PUT", child.api()+"/review", 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": 1}, nil)
 	f.request(f.admin, "POST", child.api()+"/review/draft", 201, nil, nil)
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "duration": "continuous", "reviewer": 1, "draftMemberIds": []int64{owner.id, writer.id, observer.id}}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "duration": "continuous", "reviewer": 1, "draftMemberIds": []int64{owner.id, writer.id, observer.id}}, nil)
 	var status pageReviewStatus
 	f.request(owner.client, "GET", review, 200, nil, &status)
 	if !status.CanCreate || status.CanManage {
@@ -151,7 +151,7 @@ func TestDraftMembersShareContentAndSeeOnlyTheirReviewRecords(t *testing.T) {
 	if len(records) != 0 {
 		t.Fatalf("observer records: %+v", records)
 	}
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": []int64{}}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 1, "enabled": true, "reviewer": 1, "draftMemberIds": []int64{}}, nil)
 	for _, path := range []string{detail, compare, file["url"]} {
 		f.request(writer.client, "GET", path, 404, nil, nil)
 	}
@@ -170,7 +170,7 @@ func TestDraftMemberRevocationClosesCollaborationAndAllowsTransfer(t *testing.T)
 	review := page.api() + "/review"
 	configure := func(ids ...int64) {
 		t.Helper()
-		f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": ids}, nil)
+		f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": 1, "draftMemberIds": ids}, nil)
 	}
 	configure(owner.id, next.id)
 	var state pageReviewStatus
@@ -243,12 +243,12 @@ func TestDraftMemberFormerReviewerCannotVote(t *testing.T) {
 	reviewer := addPermissionAccount(f, "former-reviewer", space.ID)
 	page := f.page(space.ID, 0, "审批资格")
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
 	var state pageReviewStatus
 	f.request(f.admin, "POST", review+"/draft", 201, nil, &state)
 	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{Action: "submit", DraftID: state.Draft.ID, Revision: state.Draft.Revision}, &state)
 	setPermissionRows(f, page, "view")
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": []int64{reviewer.id}}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 1, "enabled": true, "reviewer": 1, "draftMemberIds": []int64{reviewer.id}}, nil)
 	state = pageReviewStatus{}
 	f.request(reviewer.client, "GET", review, 200, nil, &state)
 	if state.Draft == nil || state.Draft.CanReview {
@@ -277,7 +277,7 @@ func TestDraftMemberFirstDraftPreservesOfficialBaselineAuthor(t *testing.T) {
 	checkBaseline := func(page Page, wantAuthor string) {
 		t.Helper()
 		review := page.api() + "/review"
-		f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "draftMemberIds": []int64{reader.id}}, nil)
+		f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": 1, "draftMemberIds": []int64{reader.id}}, nil)
 		var status pageReviewStatus
 		f.request(reader.client, "POST", review+"/draft", 201, nil, &status)
 		f.request(reader.client, "POST", review+"/actions", 200, pageReviewAction{Action: "discard", DraftID: status.Draft.ID, Revision: status.Draft.Revision}, nil)

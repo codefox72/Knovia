@@ -32,25 +32,26 @@ import (
 var schema embed.FS
 
 type Server struct {
-	db             *sql.DB
-	readers        *sql.DB
-	metrics        sqliteMetrics
-	dataLock       *os.File
-	mux            *http.ServeMux
-	clean          *bluemonday.Policy
-	uploads        string
-	documents      string
-	documentWrites sync.RWMutex
-	collab         collaborationHub
-	draftCollab    collaborationHub
-	closed         chan struct{}
-	closeOnce      sync.Once
-	historyWake    chan struct{}
-	historyDone    chan struct{}
-	stopHistory    context.CancelFunc
-	basePath       string
-	secureCookie   bool
-	version        string
+	db                  *sql.DB
+	readers             *sql.DB
+	metrics             sqliteMetrics
+	dataLock            *os.File
+	mux                 *http.ServeMux
+	clean               *bluemonday.Policy
+	uploads             string
+	documents           string
+	documentWrites      sync.RWMutex
+	collab              collaborationHub
+	draftCollab         collaborationHub
+	closed              chan struct{}
+	closeOnce           sync.Once
+	historyWake         chan struct{}
+	historyDone         chan struct{}
+	attachmentIndexDone chan struct{}
+	stopHistory         context.CancelFunc
+	basePath            string
+	secureCookie        bool
+	version             string
 }
 
 type User struct {
@@ -180,6 +181,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	s.stopHistory = cancel
 	s.historyWake = make(chan struct{}, 1)
 	s.historyDone = make(chan struct{})
+	s.attachmentIndexDone = make(chan struct{})
+	go s.backfillAttachments(ctx)
 	go s.runHistory(ctx)
 	opened = true
 	return s, nil
@@ -191,6 +194,7 @@ func (s *Server) Close() error {
 		close(s.closed)
 		s.stopHistory()
 		<-s.historyDone
+		<-s.attachmentIndexDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
 	})
 	return err

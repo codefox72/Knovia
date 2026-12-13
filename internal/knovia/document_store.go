@@ -132,7 +132,7 @@ func (s *Server) storePage(tx *sql.Tx, id int64, title, html, body, state string
 	if err != nil {
 		return err
 	}
-	return pointDocument(tx, id, version)
+	return pointIndexedDocument(tx, id, version, attachmentIDs(html))
 }
 
 func (s *Server) migrateDocuments() error {
@@ -208,6 +208,9 @@ func (s *Server) migrateDocumentBatch(tx *sql.Tx, table, references, key, pageID
 			return 0, err
 		}
 		if _, err = tx.Exec("INSERT INTO "+references+"("+key+",version) VALUES(?,?)", item.id, version); err != nil {
+			return 0, err
+		}
+		if err = indexDocumentAttachments(tx, item.pageID, version, attachmentIDs(item.html)); err != nil {
 			return 0, err
 		}
 		body := ""
@@ -303,10 +306,12 @@ func attachmentReference(u *url.URL) string {
 
 var attachmentPath = regexp.MustCompile(`/files/([a-f0-9]{64})\b`)
 
-// Purging is uncommon. Walk the remaining committed document versions here
-// so file retention also works for historical records created by older builds.
+// A missing completion row requires checking the immutable file before deletion.
 func (s *Server) dropUnreferencedFiles(tx *sql.Tx) ([]string, error) {
-	rows, err := tx.Query("SELECT id FROM retained_files UNION SELECT id FROM detached_files")
+	rows, err := tx.Query(`WITH candidates AS (SELECT id FROM retained_files UNION SELECT id FROM detached_files),
+	live AS (` + liveDocuments + `)
+	SELECT id FROM candidates c WHERE NOT EXISTS (
+		SELECT 1 FROM document_attachment_refs r JOIN live USING(page_id,version) WHERE r.file_id=c.id)`)
 	if err != nil {
 		return nil, err
 	}
@@ -324,8 +329,7 @@ func (s *Server) dropUnreferencedFiles(tx *sql.Tx) ([]string, error) {
 	if err != nil || len(unused) == 0 {
 		return nil, err
 	}
-	rows, err = tx.Query(`SELECT page_id,version FROM page_documents
-		UNION SELECT page_id,version FROM history_documents JOIN history ON history.id=history_id`)
+	rows, err = tx.Query(unindexedDocuments)
 	if err != nil {
 		return nil, err
 	}

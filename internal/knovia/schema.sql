@@ -113,3 +113,20 @@ CREATE TABLE IF NOT EXISTS notification_email_preferences (
   mentions INTEGER NOT NULL DEFAULT 0,
   space_deletions INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS document_attachment_versions(
+ page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, version TEXT NOT NULL,
+ PRIMARY KEY(page_id,version)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS document_attachment_refs(
+ page_id INTEGER NOT NULL, version TEXT NOT NULL, file_id TEXT NOT NULL,
+ PRIMARY KEY(page_id,version,file_id),
+ FOREIGN KEY(page_id,version) REFERENCES document_attachment_versions(page_id,version) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS document_attachment_by_file ON document_attachment_refs(file_id,page_id,version);
+CREATE TRIGGER IF NOT EXISTS forget_obsolete_attachment_version AFTER UPDATE OF version ON page_documents
+WHEN OLD.version<>NEW.version BEGIN
+ DELETE FROM document_attachment_versions WHERE page_id=OLD.page_id AND version=OLD.version AND NOT EXISTS(
+  SELECT 1 FROM history h JOIN history_documents d ON d.history_id=h.id WHERE h.page_id=OLD.page_id AND d.version=OLD.version
+ );
+END;

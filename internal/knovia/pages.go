@@ -637,6 +637,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	refs := attachmentIDs(in.HTML)
 	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
@@ -670,7 +671,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = recordPageUpdate(tx, p.ID, u.ID); err != nil {
 		return err
 	}
-	if err = pointDocument(tx, p.ID, version); err != nil {
+	if err = pointIndexedDocument(tx, p.ID, version, refs); err != nil {
 		return err
 	}
 	if err = updateLinks(tx, p.ID, in.HTML); err != nil {
@@ -779,7 +780,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = recordPageUpdate(tx, p.ID, u.ID); err != nil {
 		return err
 	}
-	if err = pointDocument(tx, p.ID, version); err != nil {
+	if err = pointIndexedDocument(tx, p.ID, version, attachmentIDs(content.HTML)); err != nil {
 		return err
 	}
 	if err = updateLinks(tx, p.ID, content.HTML); err != nil {

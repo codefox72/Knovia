@@ -247,6 +247,15 @@ func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history 
 			}
 		}
 	}
+	if d.Parent != 0 {
+		ids := make([]int64, len(b.pages))
+		for i, p := range b.pages {
+			ids[i] = p.ID
+		}
+		if err = shareNewChapters(tx, d.Space, d.Parent, ids); err != nil {
+			return err
+		}
+	}
 	b.attempted = true
 	err = tx.Commit()
 	finish()

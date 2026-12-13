@@ -89,9 +89,57 @@ async function confirmRevoke(space, recordID, after) {
   ])
 }
 
+function chapterPickerTree(pages, direct, collapsed) {
+  const list = e('ul', { class: 'share-picker-tree', 'aria-label': '子页面层级' })
+  const labels = pageLabels(pages)
+  const groups = new Map()
+  for (const page of pages) {
+    const parent = page.treeParent ?? page.parent
+    if (labels.has(parent) && !groups.has(parent)) groups.set(parent, e('ul'))
+  }
+  for (const page of pages) {
+    const title = labels.get(page.id)
+    const children = groups.get(page.id)
+    const parent = page.treeParent ?? page.parent
+    const depth = page.depth || (labels.has(parent) ? 2 : 1)
+    const trail = page.parentTrail?.join(' › ') || (!labels.has(page.parent) && page.parentTitle)
+    const state = direct && page.state === 'available' ? '可加入' : shareState[page.state]
+    const details = e('span', { class: 'share-page-info' }, e('strong', {}, title),
+      e('small', {}, [page.author, state, trail && `上级「${trail}」`].filter(Boolean).join(' · ')))
+    const selectable = direct ? page.state !== 'included' : page.state === 'available'
+    const choice = selectable ? e('label', { class: 'share-page-choice' },
+      input('pages', { type: 'checkbox', value: page.id, 'aria-label': direct ? `选择《${title}》` : `邀请《${title}》的作者` }), details) : details
+    const row = e('div', { class: 'share-tree-row' })
+    row.style.setProperty('--level', Math.min(depth - 1, 6))
+    if (children) {
+      children.id = `share-children-${page.id}`
+      const toggle = button(icon('chevronRight'), () => {
+        if (collapsed.has(page.id)) collapsed.delete(page.id)
+        else collapsed.add(page.id)
+        syncToggle()
+      }, { class: 'icon-button share-tree-toggle', 'aria-controls': children.id })
+      function syncToggle() {
+        children.hidden = collapsed.has(page.id)
+        toggle.setAttribute('aria-expanded', String(!children.hidden))
+        toggle.setAttribute('aria-label', `${children.hidden ? '展开' : '收起'}《${title}》的子页面`)
+      }
+      syncToggle()
+      row.append(toggle)
+    } else {
+      row.append(e('span', { class: 'share-tree-marker', 'aria-hidden': true }))
+    }
+    row.append(choice)
+    const item = e('li', {}, row, children)
+    const parentList = groups.get(parent) || list
+    parentList.append(item)
+  }
+  return list
+}
+
 function shareCandidates(record, direct) {
   const path = `/api/shares/${record.id}/candidates`
   const body = e('div', {}, '正在读取子页面…')
+  const collapsed = new Set()
   async function load() {
     try { show((await api(path)).pages) } catch (error) { loadError(body, error, load) }
   }
@@ -100,22 +148,13 @@ function shareCandidates(record, direct) {
       body.replaceChildren(e('p', {}, direct ? '暂无可选择的子页面。' : '暂无其他成员创建的可邀请子页面。'))
       return
     }
-    const selectable = page => direct ? page.state !== 'included' : page.state === 'available'
-    const labels = pageLabels(pages)
-    const list = e('ul', { class: 'share-page-list' }, pages.map(page => {
-      const title = labels.get(page.id)
-      const parent = labels.get(page.parent) || page.parentTitle
-      const details = e('span', { class: 'share-page-info' }, e('strong', {}, title),
-        e('small', {}, [page.author, direct && page.state === 'available' ? '可加入' : shareState[page.state], parent && `上级「${parent}」`].filter(Boolean).join(' · ')))
-      return e('li', {}, selectable(page) ? e('label', { class: 'share-page-choice' },
-        input('pages', { type: 'checkbox', value: page.id, 'aria-label': direct ? `选择《${title}》` : `邀请《${title}》的作者` }), details) : details)
-    }))
-    if (!pages.some(selectable)) {
+    const list = chapterPickerTree(pages, direct, collapsed)
+    const choices = [...list.querySelectorAll('input[name=pages]')]
+    if (!choices.length) {
       body.replaceChildren(list)
       return
     }
     const all = direct && input('selectAll', { type: 'checkbox' })
-    const choices = [...list.querySelectorAll('input[name=pages]')]
     const errorText = e('p', { role: 'alert', hidden: true })
     const editor = form(async (_, data) => {
       const selected = data.getAll('pages').map(Number)
@@ -133,6 +172,17 @@ function shareCandidates(record, direct) {
     submit.disabled = true
     editor.addEventListener('change', event => {
       if (all && event.target === all) choices.forEach(choice => { choice.checked = all.checked })
+      if (direct && event.target.name === 'pages') {
+        let item = event.target.closest('li')
+        if (event.target.checked) {
+          while ((item = item.parentElement.closest('li'))) {
+            const ancestor = item.querySelector(':scope > .share-tree-row input')
+            if (ancestor) ancestor.checked = true
+          }
+        } else {
+          item.querySelectorAll('ul input').forEach(choice => { choice.checked = false })
+        }
+      }
       const count = choices.filter(choice => choice.checked).length
       if (all) {
         all.checked = count === choices.length
@@ -146,12 +196,13 @@ function shareCandidates(record, direct) {
   void load()
   const heading = direct ? '选择分享的子页面' : '子页面与邀请'
   return e('section', { class: 'share-candidates', 'aria-label': heading }, e('h3', {}, heading),
-    e('p', {}, direct ? '勾选页面后点击「加入分享」即可公开，无需邀请作者。分享多级子页时，请同时选择尚未公开的上级页面。' : '勾选其他成员创建的子页面，邀请作者加入分享。同一作者会收到一条邀请，并逐页决定。每一级上级页面都已纳入分享时，访客才能打开该章节。'), body)
+    e('p', {}, direct ? '选择深层子页会同时勾选它的上级。点击「加入分享」后，所选页面即可对外访问。' : '勾选其他成员的子页面，邀请作者逐页确认。沿途的上级页面都加入分享后，访客即可打开该章节。'), body)
 }
 
 export async function managePageShare(page) {
   const box = e('div', { class: 'page-share-settings' }, '正在读取分享设置…')
   const modal = dialog('页面分享', box)
+  modal.classList.add('page-sharing-dialog')
   const path = `/api/pages/${page.id}/share`
   async function load() {
     try { show(await api(path)) } catch (error) { loadError(box, error, load) }
@@ -163,14 +214,20 @@ export async function managePageShare(page) {
       return
     }
     const descendants = input('descendants', { type: 'checkbox', checked: record?.descendants, 'aria-describedby': 'share-children-help' })
+    const auto = canAddChapters && input('autoNewChildren', { type: 'checkbox', checked: record?.autoNewChildren,
+      disabled: !descendants.checked, 'aria-describedby': 'share-auto-help' })
+    if (auto) descendants.addEventListener('change', () => { auto.disabled = !descendants.checked })
     const indexable = input('indexable', { type: 'checkbox', checked: record?.indexable })
     const reset = e('p', { class: 'share-reset', role: 'status', hidden: true },
       canAddChapters ? '保存后会清除已选择的子页、邀请和授权。请按新的范围重新选择。' : '保存后，现有子页面邀请和授权都会清除。再次分享其他作者的页面时，需要重新邀请并取得同意。')
     const settings = form(async values => {
       const previous = record ? { id: record.id, expected: { descendants: record.descendants, indexable: record.indexable } }
         : { expectedAbsent: true }
+      if (record && (canAddChapters || record.autoNewChildren)) previous.expected.autoNewChildren = !!record.autoNewChildren
       try {
-        show(await api(path, { method: 'PUT', body: { ...previous, descendants: !!values.descendants, indexable: !!values.indexable } }))
+        const options = { ...previous, descendants: !!values.descendants, indexable: !!values.indexable }
+        if (canAddChapters) options.autoNewChildren = !!values.autoNewChildren
+        show(await api(path, { method: 'PUT', body: options }))
         void refreshShareBadge()
         notice(record ? '分享设置已保存' : '分享链接已生成')
       } catch (error) { loadError(box, error, load) }
@@ -178,9 +235,11 @@ export async function managePageShare(page) {
       field(canAddChapters ? '选择要分享的子页面' : (record?.selectedOnly && record.descendants ? '包含子页面' : '包含我创建的子页面'), descendants),
       e('small', { id: 'share-children-help' }, canAddChapters ? (record?.descendants && !record.selectedOnly
         ? '此链接已自动包含你创建的子页。其他子页可逐页直接加入。'
-        : '默认仅分享本页。开启并保存后，可选择现有子页。以后新增的子页需要另行选择。')
+        : '默认仅分享本页。开启并保存后，可逐页选择现有子页。')
         : record?.descendants && record.selectedOnly ? '已选子页中，你创建或已获作者授权的页面仍可访问。重新关闭再开启此选项，可自动包含你创建的子页。'
         : '默认仅分享本页。开启后，你创建且可阅读的子页面会随新增、移入或移出更新。其他作者创建的页面需逐页邀请并取得同意。'),
+      auto ? e('div', { class: 'share-auto-setting' }, field('自动加入新增子页面', auto),
+        e('small', { id: 'share-auto-help' }, '开启后，任何人在已分享页面下新建或复制的子页都会对外公开。之前未选的页面仍需手动加入。关闭后，已加入的子页会保留。')) : null,
       field('允许搜索引擎索引', indexable),
       reset,
     ], record ? '保存分享设置' : '生成分享链接')

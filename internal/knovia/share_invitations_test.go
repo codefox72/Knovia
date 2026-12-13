@@ -41,7 +41,7 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 		if page.Author != "writer" {
 			t.Fatalf("incorrect author: %+v", page)
 		}
-		if page.ID == b.ID && page.ParentTitle != own.Title {
+		if page.ID == b.ID && (page.TreeParent != root.ID || page.Depth != 2 || page.ParentTitle != own.Title || len(page.ParentTrail) != 1 || page.ParentTrail[0] != own.Title) {
 			t.Fatalf("missing readable parent of nested candidate: %+v", page)
 		}
 	}
@@ -292,6 +292,9 @@ func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
 			fresh := f.page(space.ID, root.ID, "New")
 			f.request(guest, "GET", publicChapterPath(record.Token, fresh.ID), 404, nil, nil)
 			ownLink := testShare(f, manager.client, ownedRoot, true, false)
+			f.request(manager.client, "PUT", ownedRoot.api()+"/share", 200, map[string]bool{"autoNewChildren": true}, nil)
+			auto := shareTestPage(f, writer.client, space.ID, ownedRoot.ID, "New public chapter")
+			f.request(guest, "GET", publicChapterPath(ownLink.Token, auto.ID), 200, nil, nil)
 			f.request(guest, "GET", publicChapterPath(ownLink.Token, own.ID), 404, nil, nil)
 			selectShareChapters(f, manager.client, ownLink.ID, own.ID, other.ID)
 			var n int
@@ -299,6 +302,8 @@ func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
 				t.Fatalf("unexpected invitations: %d, %v", n, err)
 			}
 			changeRole(false)
+			whileDemoted := shareTestPage(f, writer.client, space.ID, ownedRoot.ID, "Created after demotion")
+			f.request(guest, "GET", publicChapterPath(ownLink.Token, auto.ID), 404, nil, nil)
 			f.request(guest, "GET", "/api/public/"+record.Token, 404, nil, nil)
 			f.request(guest, "GET", fileURL, 404, nil, nil)
 			f.request(guest, "GET", publicChapterPath(ownLink.Token, own.ID), 200, nil, nil)
@@ -309,6 +314,8 @@ func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
 			if status.Shared {
 				t.Fatal("badge survived revocation")
 			}
+			changeRole(true)
+			f.request(guest, "GET", publicChapterPath(ownLink.Token, whileDemoted.ID), 404, nil, nil)
 		})
 	}
 }

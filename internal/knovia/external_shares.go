@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -83,11 +84,20 @@ func upgradeExternalShares(db *sql.DB) error {
 			return err
 		}
 	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('external_shares') WHERE name='auto_new_children')").Scan(&installed); err != nil {
+		return err
+	}
+	if !installed {
+		if _, err = tx.Exec("ALTER TABLE external_shares ADD COLUMN auto_new_children INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS share_selected_chapters (
 		share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
 		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
 		PRIMARY KEY(share_id,page_id)
-	); CREATE INDEX IF NOT EXISTS share_selected_by_page ON share_selected_chapters(page_id)`); err != nil {
+	); CREATE INDEX IF NOT EXISTS share_selected_by_page ON share_selected_chapters(page_id);
+	CREATE INDEX IF NOT EXISTS share_auto_children ON external_shares(space_id,page_id) WHERE auto_new_children AND descendants`); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -117,6 +127,7 @@ type shareRecord struct {
 	CreatorName                     string `json:"creatorName"`
 	Created                         int64  `json:"created"`
 	Descendants                     bool   `json:"descendants"`
+	AutoNewChildren                 bool   `json:"autoNewChildren"`
 	Indexable                       bool   `json:"indexable"`
 	Paused                          bool   `json:"paused"`
 	Token                           string `json:"token,omitempty"`
@@ -135,13 +146,13 @@ const shareableRoot = `(` + shareManager + ` OR EXISTS(SELECT 1 FROM page_creati
 	AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
 	AND NOT EXISTS(` + invalidShareAncestor + `)`
 
-const selectShare = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.descendants,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
+const selectShare = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
 	p.space_id=x.space_id AND ` + shareableRoot + `
 	FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id `
 
 func scanShare(row scanner) (shareRecord, error) {
 	var item shareRecord
-	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.Descendants, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible)
+	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible)
 	return item, err
 }
 
@@ -173,7 +184,10 @@ func canCreateShare(q reader, page, user int64) (bool, error) {
 	return allowed, err
 }
 
-func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, indexable *bool, create bool) error {
+func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, indexable, autoNewChildren *bool, create bool) error {
+	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
+		return problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
+	}
 	if create {
 		if _, err := tx.Exec("INSERT INTO external_shares(page_id,space_id,user_id) VALUES(?,?,?) ON CONFLICT(page_id,user_id) DO NOTHING", p.ID, p.Space, u.ID); err != nil {
 			return err
@@ -189,19 +203,21 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, indexable *bool, crea
 		}
 	}
 	_, err := tx.Exec(`UPDATE external_shares SET selected_only=CASE WHEN descendants=0 AND ?=1 THEN ? ELSE selected_only END,
-		descendants=coalesce(?,descendants),indexable=coalesce(?,indexable) WHERE page_id=? AND user_id=?`, descendants, p.ManagePermissions, descendants, indexable, p.ID, u.ID)
+		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
+		descendants=coalesce(?,descendants),indexable=coalesce(?,indexable) WHERE page_id=? AND user_id=?`,
+		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, indexable, p.ID, u.ID)
 	return err
 }
 
 type shareSettings struct {
-	Descendants, Indexable bool
+	Descendants, Indexable, AutoNewChildren bool
 }
 
 type shareChange struct {
-	ID                     *int64
-	Descendants, Indexable *bool
-	Expected               *shareSettings
-	ExpectedAbsent         bool
+	ID                                      *int64
+	Descendants, Indexable, AutoNewChildren *bool
+	Expected                                *shareSettings
+	ExpectedAbsent                          bool
 }
 
 func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
@@ -210,8 +226,8 @@ func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
 	}
 	var id int64
 	var saved shareSettings
-	err := tx.QueryRow("SELECT id,descendants,indexable FROM external_shares WHERE page_id=? AND user_id=?", page, user).
-		Scan(&id, &saved.Descendants, &saved.Indexable)
+	err := tx.QueryRow("SELECT id,descendants,indexable,auto_new_children FROM external_shares WHERE page_id=? AND user_id=?", page, user).
+		Scan(&id, &saved.Descendants, &saved.Indexable, &saved.AutoNewChildren)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		if change.ExpectedAbsent && change.ID == nil && change.Expected == nil {
@@ -256,7 +272,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if err := options.checkCurrent(tx, id, u.ID); err != nil {
 			return err
 		}
-		if err := saveOwnShare(tx, page, u, options.Descendants, options.Indexable, options.ID == nil); err != nil {
+		if err := saveOwnShare(tx, page, u, options.Descendants, options.Indexable, options.AutoNewChildren, options.ID == nil); err != nil {
 			return err
 		}
 	}
@@ -326,27 +342,31 @@ func hasActivePageShare(q reader, page, space int64) (bool, error) {
 		return false, err
 	}
 	for _, item := range items {
-		if !item.eligible {
-			continue
+		if included, err := item.includesChapter(q, page, path); err != nil || included {
+			return included, err
 		}
-		view, _, err := checkedPageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
-		if err != nil {
-			return false, err
-		}
-		if !view {
-			continue
-		}
-		if item.PageID == page {
+	}
+	return false, nil
+}
+
+func (item shareRecord) includesChapter(q reader, page int64, path string) (bool, error) {
+	if !item.eligible {
+		return false, nil
+	}
+	view, _, err := checkedPageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
+	if err != nil || !view {
+		return false, err
+	}
+	if item.PageID == page {
+		return true, nil
+	}
+	chapters, err := item.chaptersInScope(q, path)
+	if err != nil {
+		return false, err
+	}
+	for _, chapter := range chapters {
+		if chapter.ID == page {
 			return true, nil
-		}
-		chapters, err := item.chaptersInScope(q, path)
-		if err != nil {
-			return false, err
-		}
-		for _, chapter := range chapters {
-			if chapter.ID == page {
-				return true, nil
-			}
 		}
 	}
 	return false, nil
@@ -367,6 +387,40 @@ func listShares(q reader, where string, args ...any) ([]shareRecord, error) {
 		items = append(items, item)
 	}
 	return items, rows.Err()
+}
+
+// All pages in a creation batch are new and are attached below the same
+// destination parent. Record grants at creation so enabling the option later
+// or moving an existing page cannot retroactively add it to a link.
+func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
+	if parent == 0 || len(pages) == 0 {
+		return nil
+	}
+	items, err := listShares(tx, `WHERE x.space_id=? AND x.auto_new_children AND x.descendants
+		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager, space, parent)
+	if err != nil || len(items) == 0 {
+		return err
+	}
+	var path string
+	if err := tx.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", parent).Scan(&path); err != nil {
+		return err
+	}
+	ids, err := json.Marshal(pages)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		included, err := item.includesChapter(tx, parent, path)
+		if err != nil {
+			return err
+		}
+		if included {
+			if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u User) error {

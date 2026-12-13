@@ -771,7 +771,8 @@ func TestManagerUpgradePreservesExistingAuthorSubtree(t *testing.T) {
 	own := shareTestPage(f, author.client, space.ID, root.ID, "Own")
 	other := f.page(space.ID, root.ID, "Other")
 	link := testShare(f, author.client, root, true, false)
-	if _, err := f.app.db.Exec("DROP TABLE share_selected_chapters; ALTER TABLE external_shares DROP COLUMN selected_only"); err != nil {
+	if _, err := f.app.db.Exec(`DROP TABLE share_selected_chapters; DROP INDEX share_auto_children;
+		ALTER TABLE external_shares DROP COLUMN selected_only; ALTER TABLE external_shares DROP COLUMN auto_new_children`); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.app.Close(); err != nil {
@@ -784,4 +785,63 @@ func TestManagerUpgradePreservesExistingAuthorSubtree(t *testing.T) {
 	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 404, nil, nil)
 	selectShareChapters(f, author.client, link.ID, other.ID)
 	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 200, nil, nil)
+}
+
+func TestManagerAutoIncludesNewPagesOnlyBelowPublishedParents(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	writer := addPermissionAccount(f, "writer", space.ID)
+	create := func(parent int64, title string) Page {
+		return shareTestPage(f, writer.client, space.ID, parent, title)
+	}
+	root := create(0, "Root")
+	path := root.api() + "/share"
+	f.request(writer.client, "PUT", path, 403, map[string]bool{"descendants": true, "autoNewChildren": true}, nil)
+	private := create(root.ID, "Existing")
+	record := testShare(f, f.admin, root, true, false)
+	var result struct{ Share shareRecord }
+	toggle := func(on bool) {
+		t.Helper()
+		f.request(f.admin, "PUT", path, 200, map[string]bool{"autoNewChildren": on}, &result)
+		if result.Share.AutoNewChildren != on || result.Share.Token != record.Token {
+			t.Fatalf("incorrect updated link: %+v", result.Share)
+		}
+	}
+	guest := browser(t)
+	check := func(page Page, status int) {
+		t.Helper()
+		f.request(guest, "GET", publicChapterPath(record.Token, page.ID), status, nil, nil)
+	}
+	toggle(true)
+	f.request(f.admin, "PUT", path, 409, map[string]any{"id": record.ID, "expected": map[string]bool{"descendants": true, "autoNewChildren": false}, "autoNewChildren": false}, nil)
+	check(private, 404)
+	hidden := create(private.ID, "Unpublished branch")
+	check(hidden, 404)
+	selectShareChapters(f, f.admin, record.ID, private.ID)
+	check(hidden, 404)
+	fresh := create(private.ID, "Created while enabled")
+	check(fresh, 200)
+	moved := create(0, "Created elsewhere")
+	f.request(f.admin, "PATCH", moved.api(), 200, map[string]int64{"parent": root.ID}, nil)
+	check(moved, 404)
+	source := create(0, "Copy source")
+	create(source.ID, "Copy child")
+	var copy Page
+	f.request(writer.client, "POST", source.api()+"/copy", 201, bulkDestination{space.ID, fresh.ID}, &copy)
+	var child Page
+	if err := f.app.db.QueryRow("SELECT id FROM pages WHERE parent_id=?", copy.ID).Scan(&child.ID); err != nil {
+		t.Fatal(err)
+	}
+	check(copy, 200)
+	check(child, 200)
+	toggle(false)
+	check(child, 200)
+	off := create(fresh.ID, "Created while disabled")
+	toggle(true)
+	check(off, 404)
+	f.request(f.admin, "PUT", path, 200, map[string]bool{"descendants": false}, &result)
+	if result.Share.AutoNewChildren {
+		t.Fatal("root-only link retained automatic inclusion")
+	}
+	check(fresh, 404)
 }

@@ -4,15 +4,19 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 )
 
 type shareCandidate struct {
-	ID          int64  `json:"id"`
-	Parent      int64  `json:"parent"`
-	ParentTitle string `json:"parentTitle,omitempty"`
-	Title       string `json:"title"`
-	Author      string `json:"author"`
-	State       string `json:"state"`
+	ID          int64    `json:"id"`
+	Parent      int64    `json:"parent"`
+	TreeParent  int64    `json:"treeParent"`
+	Depth       int      `json:"depth"`
+	ParentTitle string   `json:"parentTitle,omitempty"`
+	ParentTrail []string `json:"parentTrail,omitempty"`
+	Title       string   `json:"title"`
+	Author      string   `json:"author"`
+	State       string   `json:"state"`
 	authorID    int64
 }
 
@@ -22,7 +26,7 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 		UNION ALL SELECT p.id,p.parent_id,t.depth+1 FROM tree t JOIN pages p ON p.parent_id=t.id
 			WHERE p.space_id=? AND p.deleted=0
 	)
-	SELECT t.id,t.parent,p.title,coalesce(u.id,0),coalesce(u.name,''),CASE WHEN ? AND g.page_id IS NOT NULL THEN 'included' ELSE coalesce(c.state,'available') END
+	SELECT t.id,t.parent,t.depth,p.title,coalesce(u.id,0),coalesce(u.name,''),CASE WHEN ? AND g.page_id IS NOT NULL THEN 'included' ELSE coalesce(c.state,'available') END
 	FROM tree t JOIN pages p ON p.id=t.id
 	LEFT JOIN page_creation pc ON pc.page_id=p.id LEFT JOIN users u ON u.id=pc.creator_id
 	LEFT JOIN share_selected_chapters g ON g.share_id=? AND g.page_id=p.id
@@ -32,14 +36,18 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 		return nil, err
 	}
 	defer rows.Close()
-	visible := map[int64]string{item.PageID: ""}
+	type visiblePage struct {
+		parent, listedAncestor int64
+		title                  string
+	}
+	visible := map[int64]visiblePage{item.PageID: {listedAncestor: item.PageID}}
 	pages := []shareCandidate{}
 	for rows.Next() {
 		var p shareCandidate
-		if err := rows.Scan(&p.ID, &p.Parent, &p.Title, &p.authorID, &p.Author, &p.State); err != nil {
+		if err := rows.Scan(&p.ID, &p.Parent, &p.Depth, &p.Title, &p.authorID, &p.Author, &p.State); err != nil {
 			return nil, err
 		}
-		parentTitle, ok := visible[p.Parent]
+		parent, ok := visible[p.Parent]
 		if !ok {
 			continue
 		}
@@ -52,11 +60,17 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 				continue
 			}
 		}
-		visible[p.ID] = p.Title
+		p.TreeParent = parent.listedAncestor
 		if (!item.manager && p.authorID == 0) || (p.authorID == user.ID && (!item.manager || !item.SelectedOnly)) {
+			visible[p.ID] = visiblePage{p.Parent, p.TreeParent, p.Title}
 			continue
 		}
-		p.ParentTitle = parentTitle
+		visible[p.ID] = visiblePage{p.Parent, p.ID, p.Title}
+		p.ParentTitle = parent.title
+		for id := p.Parent; id != p.TreeParent; id = visible[id].parent {
+			p.ParentTrail = append(p.ParentTrail, visible[id].title)
+		}
+		slices.Reverse(p.ParentTrail)
 		pages = append(pages, p)
 	}
 	return pages, rows.Err()

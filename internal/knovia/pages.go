@@ -340,6 +340,9 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = s.storePage(tx, in.ID, in.Title, "", "", ""); err != nil {
 		return err
 	}
+	if err = shareNewChapters(tx, in.Space, in.Parent, []int64{in.ID}); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -435,7 +438,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			if _, err := tx.Exec("DELETE FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID); err != nil {
 				return err
 			}
-		} else if err := saveOwnShare(tx, p, u, change.Descendants, change.Indexable, change.Public != nil); err != nil {
+		} else if err := saveOwnShare(tx, p, u, change.Descendants, change.Indexable, nil, change.Public != nil); err != nil {
 			return err
 		}
 		if shareOnly {

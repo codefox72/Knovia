@@ -812,7 +812,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await settings.getByRole('button', { name: '更新空间', exact: true }).click()
     await until(async () => !(await readSettings()).open, 'space settings did not accept disabling editing')
     await settings.getByRole('button', { name: '删除空间 临时测试空间已编辑', exact: true }).click()
-    await page.getByRole('button', { name: '确认删除空间', exact: true }).click()
+    await page.getByRole('button', { name: '移入空间回收站', exact: true }).click()
     await until(async () => !(await (await owner.request.get(scoped('/api/spaces'))).json()).some(space => space.id === removable.id), 'temporary space not deleted')
 
     const relay = await smtpInbox(t)

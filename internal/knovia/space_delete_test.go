@@ -77,8 +77,8 @@ func TestSpaceManagerDeletionWaitsForAdministratorDecision(t *testing.T) {
 	f.request(f.admin, "DELETE", approval, 409, nil, nil)
 	f.request(f.admin, "DELETE", cancel, 409, nil, nil)
 	approval = fmt.Sprintf("%s?deletionRequest=%d", path, second.ID)
-	if _, err := f.app.db.Exec(fmt.Sprintf(`CREATE TRIGGER reject_approval BEFORE DELETE ON spaces
-		WHEN old.id=%d BEGIN SELECT RAISE(ABORT, 'approval rejected by test'); END`, space.ID)); err != nil {
+	if _, err := f.app.db.Exec(fmt.Sprintf(`CREATE TRIGGER reject_approval BEFORE INSERT ON space_trash
+		WHEN new.space_id=%d BEGIN SELECT RAISE(ABORT, 'approval rejected by test'); END`, space.ID)); err != nil {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "DELETE", approval, 500, nil, nil)
@@ -182,6 +182,7 @@ func TestDeleteSpaceRemovesPagesAndTheirData(t *testing.T) {
 	path := fmt.Sprintf("/api/spaces/%d", space.ID)
 	f.request(f.admin, "DELETE", path, 200, nil, nil)
 	f.request(f.admin, "DELETE", path, 404, nil, nil)
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/admin/space-trash/%d", space.ID), 200, nil, nil)
 	f.request(browser(t), "GET", "/api/public/"+root.ShareID, 404, nil, nil)
 	for _, page := range []Page{root, child, trash} {
 		f.request(f.admin, "GET", page.api(), 404, nil, nil)
@@ -211,6 +212,7 @@ func TestDeleteSpaceRemovesPagesAndTheirData(t *testing.T) {
 func TestDeleteSpaceDoesNotReuseIDsAfterRestart(t *testing.T) {
 	f := setupFixture(t)
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, nil, nil)
 	var spaces []Space
 	f.request(f.admin, "GET", "/api/spaces", 200, nil, &spaces)
 	if len(spaces) != 0 {
@@ -248,6 +250,7 @@ func TestDeleteSpaceRetainsAttachmentsReferencedBySurvivingDocuments(t *testing.
 	f.request(f.member, "GET", kept.api(), 200, nil, nil)
 
 	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/%d", space.ID), 200, nil, nil)
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/admin/space-trash/%d", space.ID), 200, nil, nil)
 	for _, file := range []struct{ url, contents string }{
 		{current["url"], "current bytes"},
 		{historical["url"], "historical bytes"},
@@ -277,13 +280,16 @@ func TestDeleteSpaceRollsBackBeforeRemovingFiles(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'test rejection'); END`); err != nil {
 		t.Fatal(err)
 	}
-	f.request(f.admin, "DELETE", "/api/spaces/1", 500, nil, nil)
+	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 500, nil, nil)
+	f.request(f.admin, "POST", "/api/admin/space-trash/1/restore", 200, nil, nil)
 	f.request(f.admin, "GET", page.api(), 200, nil, nil)
 	f.request(f.admin, "GET", file["url"], 200, nil, nil)
 	if _, err := f.app.db.Exec("DROP TRIGGER reject_space_delete"); err != nil {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, nil, nil)
 }
 
 func TestDeleteSpaceRetriesFileCleanupAfterRestart(t *testing.T) {
@@ -302,6 +308,7 @@ func TestDeleteSpaceRetriesFileCleanupAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, nil, nil)
 	f.request(f.admin, "GET", file["url"], 404, nil, nil)
 	if err := f.app.Close(); err != nil {
 		t.Fatal(err)
@@ -316,4 +323,35 @@ func TestDeleteSpaceRetriesFileCleanupAfterRestart(t *testing.T) {
 	if _, err := os.Stat(upload); !os.IsNotExist(err) {
 		t.Errorf("attachment remains after cleanup retry: %v", err)
 	}
+}
+
+func TestOrdinaryMemberCanRequestButOnlyAdminConfirmsSpaceTrash(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	page := f.page(1, 0, "申请期间可访问")
+	f.request(f.member, "POST", "/api/spaces/1/deletion", 404, nil, nil)
+	f.allowDefaultPages(member, "view")
+	f.request(f.member, "GET", "/api/spaces/1/settings", 404, nil, nil)
+	var pending pendingSpaceDeletion
+	f.request(f.member, "POST", "/api/spaces/1/deletion", 202, nil, &pending)
+	if pending.RequestedBy != member || pending.ID == 0 {
+		t.Fatalf("request=%+v", pending)
+	}
+	approve := fmt.Sprintf("/api/spaces/1?deletionRequest=%d", pending.ID)
+	f.request(f.member, "DELETE", approve, 403, nil, nil)
+	f.request(f.member, "GET", page.api(), 200, nil, nil)
+	f.request(f.admin, "POST", "/api/admin/space-trash/1/restore", 404, nil, nil)
+	if _, err := f.app.db.Exec("UPDATE space_deletion_requests SET requested_at=1"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "DELETE", approve, 200, nil, nil)
+	f.request(f.member, "GET", page.api(), 404, nil, nil)
+	f.request(f.member, "POST", "/api/spaces/1/deletion", 404, nil, nil)
+	var remains int64
+	if err := f.app.db.QueryRow("SELECT expires_at-unixepoch() FROM space_trash WHERE space_id=1").Scan(&remains); err != nil || remains < 30*86400-5 {
+		t.Fatalf("approval must start retention: %d %v", remains, err)
+	}
+	f.request(f.admin, "POST", "/api/admin/space-trash/1/restore", 200, nil, nil)
+	f.request(f.member, "GET", page.api(), 200, nil, nil)
+	f.request(f.admin, "DELETE", approve, 409, nil, nil)
 }

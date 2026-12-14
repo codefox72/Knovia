@@ -13,6 +13,7 @@ import './comments.css'
 import { icon } from './icons.js'
 import { mountSource } from './source.js'
 import { showAdminSettings } from './admin-settings.js'
+import { requestSpaceDeletion, retentionNotice, trashDeadline } from './trash.js'
 import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
 import { reviewOverview } from './review-overview.js'
@@ -540,6 +541,10 @@ function renderWorkspace() {
   }
 }
 
+function trashReturnButton(space) {
+  return button([icon('back'), '返回'], () => visit(0, space.id), { class: 'has-icon trash-return' })
+}
+
 function showSpaceMenu(space, trigger) {
   popoverMenu(trigger, '空间菜单', [
     space.manageable && !state.trash ? button([icon('settings'), '空间设置'], () => showSettings('spaces')) : null,
@@ -547,6 +552,9 @@ function showSpaceMenu(space, trigger) {
     !state.trash ? button('导出空间', () => exportSpaceMenu(space)) : null,
     state.trash ? button([icon('home'), '返回页面'], () => visit(0, space.id))
       : button('回收站', () => visit(0, space.id, true)),
+    !space.manageable && !state.trash ? button(space.deletionPending ? '删除申请待确认' : '申请删除空间',
+      () => requestSpaceDeletion(space, shortDialog, () => { space.deletionPending = true }),
+      { disabled: space.deletionPending }) : null,
   ], 'end')?.classList.add('space-actions-menu')
 }
 
@@ -605,10 +613,11 @@ function renderOverview(host, space) {
         button([icon('link'), '站外分享'], () => dialog('站外分享', spaceShares(space)), { class: 'has-icon' })))
   }
   const trashList = () => e('section', { class: 'overview-list trash-list', 'aria-label': '已删除页面' },
+    e('p', { class: 'trash-retention' }, retentionNotice),
     byRecent.length ? e('ul', {}, byRecent.map(page => e('li', {},
       e('div', { class: 'trash-page' }, button([icon('file'), e('span', {}, page.title)], () => visit(page.id, 0, true)),
         e('small', { title: page.originalPath }, page.originalPath)),
-      updated(page),
+      trashDeadline(page.trashExpiresAt),
       space.writable ? iconButton('trash', `永久删除 ${page.title}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
       e('p', {}, '回收站为空。'))
   const options = space && state.user.admin && !state.trash ? iconButton('more', '空间操作', () => popoverMenu(options,
@@ -619,7 +628,7 @@ function renderOverview(host, space) {
     : !space && state.canCreateSpace ? button([icon('plus'), '新建空间'], createSpace, { class: 'primary has-icon' }) : null)
   host.append(e('section', { class: 'space-dashboard' },
     e('header', { class: 'space-dashboard-header' }, e('div', { class: 'space-heading' },
-      e('span', { class: 'space-symbol' }, icon(state.trash ? 'trash' : 'folder')),
+      state.trash && space ? trashReturnButton(space) : e('span', { class: 'space-symbol' }, icon('folder')),
       e('h1', {}, state.trash ? '回收站' : space?.name || '工作区')),
     e('div', { class: 'actions' }, create || null, options,
       state.trash && space?.writable && byRecent.length
@@ -637,6 +646,26 @@ function shortDialog(title, body) {
       button('取消', () => modal.close()), body.querySelector('[type=submit]')))
   }
   return modal
+}
+
+function confirmPageTrash(page) {
+  const confirm = button('移入回收站', async () => {
+    if (confirm.disabled) return
+    confirm.disabled = true
+    try {
+      if (!(await flushEditor())) return
+      await patch(page, { deleted: true })
+      modal.close()
+      await visit(0, page.space)
+      notice('页面已移入回收站')
+    } finally {
+      confirm.disabled = false
+    }
+  }, { class: 'danger' })
+  const modal = shortDialog('将页面移入回收站', e('div', { class: 'destructive-dialog' },
+    e('p', {}, '确定将「', e('strong', {}, page.title), '」及其子页面移入回收站吗？'),
+    e('p', {}, retentionNotice, '站外分享链接将失效。'),
+    e('div', { class: 'actions end-actions' }, button('取消', () => modal.close(), { autofocus: true }), confirm)))
 }
 
 function confirmTrashDeletion(space, page) {
@@ -664,7 +693,7 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
   const details = e('div')
   const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
   const refresh = button('刷新申请状态', loadRequest, { hidden: true })
-  const confirm = button('确认删除空间', async () => {
+  const confirm = button('移入空间回收站', async () => {
     if (confirm.disabled) return
     const currentSpace = state.space === space.id
     if (currentSpace && state.source && !(await state.source.prepareLeave())) return
@@ -701,9 +730,9 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
       state.spaces = await api('/api/spaces')
       syncSidebarSpaces()
     }
-    notice('空间已删除')
+    notice('空间已移入空间回收站')
   }, { class: 'danger', disabled: true })
-  const modal = openPanel('永久删除空间', e('div', { class: 'destructive-dialog' }, details, error,
+  const modal = openPanel('将空间移入回收站', e('div', { class: 'destructive-dialog' }, details, error,
     e('div', { class: 'actions end-actions' }, button('取消', () => modal.close()), refresh, confirm)))
   if (request) {
     const requestID = String(request.id)
@@ -716,7 +745,10 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
   }
 
   function render() {
-    details.replaceChildren(e('p', {}, '将永久删除空间「', e('strong', {}, space.name), '」中的页面、回收站和历史。'))
+    details.replaceChildren(
+      e('p', {}, '确定将「', e('strong', {}, space.name), '」移入空间回收站吗？'),
+      e('p', {}, retentionNotice, '期间系统管理员可恢复空间、页面、附件、历史版本和成员权限。'),
+      e('p', {}, '站外分享链接将失效。已在页面回收站中的内容仍按原到期时间清理。'))
     if (request) details.prepend(e('p', {}, `${request.requester} 于 ${time(request.requested_at)} 提交了删除申请。`))
     confirm.disabled = false
   }
@@ -938,9 +970,10 @@ function renderPage(host, page, space) {
     })
   }
   const header = e('header', { class: 'topbar' },
-    e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' }, button([icon('folder'), space?.name || '空间'],
+    e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' },
+    state.trash && space ? trashReturnButton(space) : button([icon('folder'), space?.name || '空间'],
       () => visit(0, page.space), { class: 'has-icon' }),
-    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id))]),
+    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id, 0, state.trash))]),
     e('span', { 'aria-hidden': 'true' }, '/'), currentCrumb, mobileMore),
     e('div', { class: 'page-actions' }, presence, status,
       mode, readingMode,
@@ -1036,11 +1069,11 @@ function renderPage(host, page, space) {
     doc.append(...[tools?.actions, editorHost, selection, source.panel].filter(Boolean))
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
-    doc.append(content(page.html))
-    if (page.deleted && page.writable) doc.append(button('恢复页面', async () => {
-      await patch(page, { deleted: false })
-      await visit(page.id)
-    }, { class: 'primary' }))
+    doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
+      page.writable ? button('恢复页面', async () => {
+        await patch(page, { deleted: false })
+        await visit(page.id)
+      }, { class: 'primary' }) : null), content(page.html))
   }
 }
 
@@ -1136,11 +1169,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   ] : []
   const deletion = !page.writable ? null : page.deleted
     ? button('永久删除', () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })
-    : button('移入回收站', async () => {
-      if (!(await flushEditor())) return
-      await patch(page, { deleted: true })
-      await visit(0)
-    }, { class: 'page-menu-destructive' })
+    : button('移入回收站', () => confirmPageTrash(page), { class: 'page-menu-destructive' })
   const metadata = pageMenuMetadata(page)
   if (mobile) {
     const source = state.source

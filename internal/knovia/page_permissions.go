@@ -170,11 +170,8 @@ func permittedPages(q reader, u User, pages []Page) []Page {
 }
 
 func canManagePagePermissions(q reader, u User, space int64) bool {
-	if u.Admin {
-		return true
-	}
-	var yes bool
-	return q.QueryRow("SELECT EXISTS(SELECT 1 FROM space_administrators WHERE space_id=? AND user_id=?)", space, u.ID).Scan(&yes) == nil && yes
+	_, manages, err := spaceAccess(q, u, space)
+	return err == nil && manages
 }
 
 type pageGrant struct {

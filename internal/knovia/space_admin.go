@@ -7,7 +7,7 @@ import (
 )
 
 const spacesWithAdministrator = `SELECT s.id,s.name,s.open=1 AS open,` + spaceRoleSQL + ` AS defaultRole,coalesce(a.user_id,0) AS admin_id
-	FROM spaces s LEFT JOIN space_administrators a ON a.space_id=s.id`
+	FROM active_spaces s LEFT JOIN space_administrators a ON a.space_id=s.id`
 
 type spaceSettingsChange struct {
 	Action, Name, DefaultRole string
@@ -18,7 +18,7 @@ type spaceSettingsChange struct {
 
 func requireSpaceManagement(q reader, user User, space int64) error {
 	var manager int64
-	err := q.QueryRow(`SELECT coalesce(a.user_id,0) FROM spaces s
+	err := q.QueryRow(`SELECT coalesce(a.user_id,0) FROM active_spaces s
 		LEFT JOIN space_administrators a ON a.space_id=s.id WHERE s.id=?`, space).Scan(&manager)
 	if err != nil {
 		return err

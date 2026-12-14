@@ -77,7 +77,7 @@ func (s *Server) Backup(destination string) error {
 			return err
 		}
 	}
-	pages, err := s.list(s.db, "SELECT "+pageFields+" FROM pages WHERE deleted=0 ORDER BY id")
+	pages, err := s.list(s.db, "SELECT "+pageFields+" FROM pages WHERE deleted=0 AND space_id IN (SELECT id FROM active_spaces) ORDER BY id")
 	if err != nil {
 		return err
 	}

@@ -30,7 +30,8 @@ func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u 
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	if err = requireSpaceManagement(tx, u, space); err != nil {
+	_, manages, err := spaceAccess(tx, u, space)
+	if err != nil {
 		return err
 	}
 	result, err := tx.Exec(`INSERT INTO space_deletion_requests(space_id,requested_by) VALUES(?,?)
@@ -59,6 +60,11 @@ func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u 
 	}
 	if inserted == 1 {
 		go s.mailSpaceDeletion(pending)
+	}
+	if !manages && pending.RequestedBy != u.ID {
+		// Ordinary members can see the pending status, not another applicant's details.
+		write(w, http.StatusAccepted, map[string]bool{"pending": true})
+		return nil
 	}
 	write(w, http.StatusAccepted, pending)
 	return nil
@@ -126,17 +132,87 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	var pendingID int64
 	if err = tx.QueryRow(`SELECT coalesce((SELECT id FROM space_deletion_requests WHERE space_id=spaces.id),0)
-		FROM spaces WHERE id=?`, space).Scan(&pendingID); err != nil {
+		FROM active_spaces spaces WHERE id=?`, space).Scan(&pendingID); err != nil {
 		return err
 	}
-	// Check the exact request in the same transaction as the permanent deletion.
+	// Check the exact request in the same transaction as moving the space into trash.
 	if approval != pendingID {
 		return problem{409, "删除申请已变更，请刷新后再操作"}
 	}
 
+	// As with page trash, a restore must never silently reactivate public links.
+	for _, statement := range []string{
+		"INSERT INTO space_trash(space_id) VALUES(?)",
+		"DELETE FROM external_shares WHERE space_id=?",
+		"DELETE FROM space_deletion_requests WHERE space_id=?",
+	} {
+		if _, err = tx.Exec(statement, space); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, nil)
+	return nil
+}
+
+func (s *Server) restoreSpace(w http.ResponseWriter, r *http.Request, u User) error {
+	return s.manageTrashedSpace(w, r, u, false)
+}
+
+func (s *Server) purgeSpace(w http.ResponseWriter, r *http.Request, u User) error {
+	return s.manageTrashedSpace(w, r, u, true)
+}
+
+func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u User, purge bool) error {
+	if !u.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	s.documentWrites.Lock()
+	defer s.documentWrites.Unlock()
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+		return err
+	}
+	space := pageID(r)
+	var expired bool
+	if err = tx.QueryRow("SELECT expires_at<=unixepoch() FROM space_trash WHERE space_id=?", space).Scan(&expired); err != nil {
+		return err
+	}
+	if purge {
+		if err = deleteSpaceData(tx, space); err != nil {
+			return err
+		}
+		if err = s.enqueueUnusedFiles(tx); err != nil {
+			return err
+		}
+	} else {
+		if expired {
+			return problem{409, "空间已过保留期，无法恢复"}
+		}
+		if _, err = tx.Exec("DELETE FROM space_trash WHERE space_id=?", space); err != nil {
+			return err
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if purge {
+		s.cleanupDeletedSpaceFiles()
+	}
+	write(w, http.StatusOK, nil)
+	return nil
+}
+
+func deleteSpaceData(tx *sql.Tx, space int64) error {
 	// Keep only attachments referenced by surviving documents or their history.
 	// Without the source space's permissions, those attachments are admin-only.
-	if _, err = tx.Exec(`INSERT INTO detached_files(id,name,mime)
+	if _, err := tx.Exec(`INSERT INTO detached_files(id,name,mime)
 		SELECT f.id,f.name,f.mime FROM files f JOIN pages p ON p.id=f.page_id WHERE p.space_id=?
 		UNION ALL SELECT id,name,mime FROM retained_files WHERE space_id=?`, space, space); err != nil {
 		return err
@@ -146,27 +222,13 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 		"DELETE FROM pages WHERE space_id=?",
 		"DELETE FROM retained_files WHERE space_id=?",
 	} {
-		if _, err = tx.Exec(statement, space); err != nil {
+		if _, err := tx.Exec(statement, space); err != nil {
 			return err
 		}
 	}
-	if err = tx.QueryRow("DELETE FROM spaces WHERE id=? RETURNING id", space).Scan(&space); err != nil {
+	if err := tx.QueryRow("DELETE FROM spaces WHERE id=? RETURNING id", space).Scan(&space); err != nil {
 		return err
 	}
-	unused, err := s.dropUnreferencedFiles(tx)
-	if err != nil {
-		return err
-	}
-	for _, id := range unused {
-		if _, err = tx.Exec("INSERT INTO deleted_space_files(kind,id) VALUES('upload',?)", id); err != nil {
-			return err
-		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.cleanupDeletedSpaceFiles()
-	write(w, 200, nil)
 	return nil
 }
 

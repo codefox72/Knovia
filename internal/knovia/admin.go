@@ -26,12 +26,14 @@ func (s *Server) adminListWithWarning(w http.ResponseWriter, r *http.Request, u 
 		"groups":       {statement: "SELECT id,name FROM groups ORDER BY id"},
 		"members":      {statement: "SELECT group_id,user_id FROM group_users"},
 		"spaces":       {statement: spacesWithAdministrator + " ORDER BY id"},
-		"spaceMembers": {statement: "SELECT space_id,user_id FROM space_memberships"},
+		"spaceMembers": {statement: "SELECT space_id,user_id FROM space_memberships WHERE space_id IN (SELECT id FROM active_spaces)"},
 		"invitations": {statement: `SELECT i.id,i.email,i.admin,i.expires,
 			(SELECT group_concat(g.name, '、') FROM invitation_groups ig JOIN groups g ON g.id=ig.group_id
 			WHERE ig.invitation_id=i.id) AS groups
 			FROM member_invitations i WHERE i.expires>unixepoch()
 			AND NOT EXISTS(SELECT 1 FROM users WHERE email=i.email) ORDER BY i.id DESC`},
+		"spaceTrash": {statement: `SELECT s.id,s.name,t.expires_at AS expiresAt
+			FROM space_trash t JOIN spaces s ON s.id=t.space_id ORDER BY t.expires_at DESC,s.id`},
 		"spaceDeletions": {statement: spaceDeletionDetails + " ORDER BY d.id"},
 	})
 	if err != nil {

@@ -3,6 +3,12 @@ CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT 
 CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS group_users(group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(group_id,user_id));
 CREATE TABLE IF NOT EXISTS spaces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, open INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS space_trash(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL DEFAULT (unixepoch() + 30 * 86400)
+);
+CREATE INDEX IF NOT EXISTS space_trash_expiry ON space_trash(expires_at);
+CREATE VIEW IF NOT EXISTS active_spaces AS SELECT * FROM spaces WHERE id NOT IN (SELECT space_id FROM space_trash);
 CREATE TABLE IF NOT EXISTS space_administrators(space_id INTEGER PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);
 CREATE INDEX IF NOT EXISTS space_administrators_user ON space_administrators(user_id,space_id);
 CREATE TABLE IF NOT EXISTS space_deletion_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,space_id INTEGER NOT NULL UNIQUE REFERENCES spaces(id) ON DELETE CASCADE,requested_by INTEGER NOT NULL REFERENCES users(id),requested_at INTEGER NOT NULL DEFAULT (unixepoch()));
@@ -36,6 +42,24 @@ CREATE TABLE IF NOT EXISTS retained_files(id TEXT PRIMARY KEY,space_id INTEGER N
 CREATE TABLE IF NOT EXISTS detached_files(id TEXT PRIMARY KEY,name TEXT NOT NULL,mime TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS deleted_space_files(kind TEXT NOT NULL CHECK(kind IN ('document','upload')), id TEXT NOT NULL, PRIMARY KEY(kind,id));
 CREATE TABLE IF NOT EXISTS page_favorites(user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE,PRIMARY KEY(user_id,page_id));
+CREATE TABLE IF NOT EXISTS page_trash(
+ page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+ expires_at INTEGER NOT NULL DEFAULT (unixepoch() + 30 * 86400)
+);
+CREATE INDEX IF NOT EXISTS page_trash_expiry ON page_trash(expires_at);
+-- Legacy trash has no reliable deletion time. Grant a full period once on upgrade.
+INSERT OR IGNORE INTO page_trash(page_id) SELECT id FROM pages WHERE deleted=1;
+CREATE TRIGGER IF NOT EXISTS start_page_retention AFTER UPDATE OF deleted ON pages
+ WHEN NEW.deleted=1 AND OLD.deleted=0 BEGIN
+ INSERT INTO page_trash(page_id) VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS import_page_retention AFTER INSERT ON pages WHEN NEW.deleted=1 BEGIN
+ INSERT INTO page_trash(page_id) VALUES(NEW.id);
+END;
+CREATE TRIGGER IF NOT EXISTS end_page_retention AFTER UPDATE OF deleted ON pages
+ WHEN NEW.deleted=0 AND OLD.deleted=1 BEGIN
+ DELETE FROM page_trash WHERE page_id=NEW.id;
+END;
 CREATE TABLE IF NOT EXISTS trash_paths(page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,path TEXT NOT NULL);
 WITH RECURSIVE paths(id,path) AS (
  SELECT p.id,s.name || ' / ' || p.title FROM pages p JOIN spaces s ON s.id=p.space_id

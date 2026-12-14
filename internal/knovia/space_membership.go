@@ -28,7 +28,7 @@ func spaceAccess(q reader, user User, space int64) (code int, manages bool, err 
 	if user.ID == 0 {
 		return 0, false, sql.ErrNoRows
 	}
-	err = q.QueryRow(`SELECT s.open,(? OR coalesce(a.user_id=?,0)) FROM spaces s
+	err = q.QueryRow(`SELECT s.open,(? OR coalesce(a.user_id=?,0)) FROM active_spaces s
 		LEFT JOIN space_administrators a ON a.space_id=s.id
 		WHERE s.id=? AND (? OR EXISTS(SELECT 1 FROM space_memberships m WHERE m.space_id=s.id AND m.user_id=?))`,
 		user.Admin, user.ID, space, user.Admin, user.ID).Scan(&code, &manages)

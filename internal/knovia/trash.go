@@ -7,6 +7,13 @@ import (
 
 func recordTrashPaths(tx *sql.Tx, page int64, deleted bool) error {
 	if !deleted {
+		var expired bool
+		if err := tx.QueryRow(subtree+"SELECT EXISTS(SELECT 1 FROM page_trash WHERE page_id IN (SELECT id FROM tree) AND expires_at<=unixepoch())", page).Scan(&expired); err != nil {
+			return err
+		}
+		if expired {
+			return problem{409, "页面或子页面已过保留期，请在自动清理后重试"}
+		}
 		_, err := tx.Exec(subtree+"DELETE FROM trash_paths WHERE page_id IN (SELECT id FROM tree)", page)
 		return err
 	}
@@ -66,6 +73,22 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 		prefix = subtree
 		filter = "id IN (SELECT id FROM tree) AND deleted=1"
 	}
+	if err = deleteTrashedPages(tx, prefix, filter, id, &u); err != nil {
+		return err
+	}
+	if err = s.enqueueUnusedFiles(tx); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.cleanupDeletedSpaceFiles()
+	write(w, 200, nil)
+	return nil
+}
+
+// Automatic expiry has no actor. Manual purges require edit rights for every page.
+func deleteTrashedPages(tx *sql.Tx, prefix, filter string, id int64, actor *User) error {
 	rows, err := tx.Query(prefix+"SELECT id,space_id FROM pages WHERE "+filter, id)
 	if err != nil {
 		return err
@@ -84,8 +107,10 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 		return err
 	}
 	for _, page := range pages {
-		if _, edit := pageRights(tx, u, page[0], page[1]); !edit {
-			return sql.ErrNoRows
+		if actor != nil {
+			if _, edit := pageRights(tx, *actor, page[0], page[1]); !edit {
+				return sql.ErrNoRows
+			}
 		}
 		limited, err := pageRestricted(tx, page[0])
 		if err != nil {
@@ -106,6 +131,10 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 			return err
 		}
 	}
+	return nil
+}
+
+func (s *Server) enqueueUnusedFiles(tx *sql.Tx) error {
 	unused, err := s.dropUnreferencedFiles(tx)
 	if err != nil {
 		return err
@@ -115,10 +144,5 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 			return err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.cleanupDeletedSpaceFiles()
-	write(w, 200, nil)
 	return nil
 }

@@ -107,6 +107,122 @@ test('the home page remembers each account’s last accessible space', { timeout
   await manager.getByText('暂无可访问的空间。').waitFor()
 })
 
+test('trash returns to the current space from the empty list and a mobile preview', { timeout: 60000 }, async t => {
+  const { workspace } = await openWorkspace(t)
+  const { request } = workspace
+  const setup = await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } })
+  assert.equal(setup.status(), 201)
+  const space = await (await request.post('/api/spaces', { data: { name: '归档空间' } })).json()
+  const page = await (await request.post('/api/pages', { data: { space: space.id, title: '项目手册' } })).json()
+  const main = workspace.getByRole('main')
+  const back = main.getByRole('button', { name: '返回', exact: true })
+  const checkReturn = async () => {
+    await back.click()
+    await main.getByRole('heading', { name: space.name, exact: true }).waitFor()
+    assert.equal(new URL(workspace.url()).search, `?space=${space.id}`)
+    assert.equal(await back.count(), 0)
+  }
+
+  await workspace.goto(`/?page=${page.id}`)
+  await workspace.getByRole('button', { name: '空间菜单', exact: true }).click()
+  await workspace.getByRole('menuitem', { name: '回收站', exact: true }).click()
+  await main.getByText('回收站为空。').waitFor()
+  assert.ok(await back.isVisible(), 'return must be visible without opening the space menu')
+  await checkReturn()
+
+  await workspace.goto(`/?page=${page.id}`)
+  const moveToTrash = async () => {
+    await workspace.getByRole('button', { name: '更多', exact: true }).click()
+    await workspace.getByRole('menuitem', { name: '移入回收站' }).click()
+    const confirm = workspace.getByRole('dialog', { name: '将页面移入回收站' })
+    await confirm.getByText(/保留 30 天.*自动永久删除/).waitFor()
+    return confirm
+  }
+  await (await moveToTrash()).getByRole('button', { name: '取消' }).click()
+  assert.equal((await (await request.get(`/api/pages/${page.id}`)).json()).deleted, false)
+  await (await moveToTrash()).getByRole('button', { name: '移入回收站', exact: true }).click()
+  await main.getByRole('heading', { name: space.name, exact: true }).waitFor()
+  await workspace.setViewportSize({ width: 375, height: 740 })
+  await workspace.goto(`/?space=${space.id}&trash=1`)
+  const expiry = main.getByRole('region', { name: '已删除页面' }).locator('time')
+  await expiry.waitFor()
+  assert.match(await expiry.textContent(), /自动清理/)
+  assert.ok(Date.parse(await expiry.getAttribute('datetime')) > Date.now() + 29 * 86400000)
+  await main.getByRole('button', { name: page.title, exact: true }).click()
+  await main.getByRole('button', { name: '恢复页面' }).waitFor()
+  await checkReturn()
+})
+
+test('space settings keep the selected space separate from edits and identify the deletion target on narrow screens', async t => {
+  const { workspace } = await openWorkspace(t)
+  const { request } = workspace
+  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } })).status(), 201)
+  const name = '产品设计与研发团队的项目资料和归档空间'
+  const created = await request.post('/api/spaces', { data: { name, defaultRole: 'view' } })
+  assert.equal(created.status(), 201)
+  const space = await created.json()
+  await workspace.goto('/?space=1&settings=spaces')
+  const main = workspace.getByRole('main')
+  const picker = main.getByRole('combobox', { name: '要修改的空间' })
+  await picker.waitFor()
+  assert.equal(await picker.evaluate(node => !!node.closest('form')), false, 'switching spaces is separate from saving changes')
+  const basic = main.getByRole('region', { name: '基本设置' })
+  const people = main.getByRole('region', { name: '成员与角色' })
+  const deletion = main.getByRole('region', { name: '删除空间', exact: true })
+  await chooseOption(picker, space.id)
+  assert.equal(await basic.getByLabel('名称', { exact: true }).inputValue(), name)
+  assert.equal(await basic.getByRole('combobox', { name: '页面默认权限' }).textContent(), '可查看')
+  await people.getByRole('region', { name: '空间管理员' }).waitFor()
+  await people.getByRole('button', { name: '管理空间成员' }).waitFor()
+  await basic.getByLabel('名称', { exact: true }).fill('尚未保存的新名称')
+  await deletion.getByText(name, { exact: false }).waitFor()
+  for (const width of [720, 390, 320]) {
+    await workspace.setViewportSize({ width, height: 700 })
+    assert.ok(await workspace.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `overflow at ${width}px`)
+  }
+  await deletion.getByRole('button', { name: `删除空间 ${name}` }).click()
+  const confirm = main.getByRole('region', { name: '将空间移入回收站' })
+  await confirm.getByText(name, { exact: true }).waitFor()
+  await confirm.getByText(/保留 30 天.*自动永久删除/).waitFor()
+  await confirm.getByRole('button', { name: '取消', exact: true }).click()
+  await basic.waitFor()
+  assert.equal(await basic.getByLabel('名称', { exact: true }).inputValue(), '尚未保存的新名称')
+})
+
+test('space trash can restore or permanently delete the last space', async t => {
+  const { workspace } = await openWorkspace(t)
+  const { request } = workspace
+  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } })).status(), 201)
+  const page = await (await request.post('/api/pages', { data: { space: 1, title: '空间文档' } })).json()
+  await workspace.setViewportSize({ width: 360, height: 740 })
+  await workspace.goto('/?space=1&settings=spaces')
+  const main = workspace.getByRole('main')
+  const trash = main.getByRole('region', { name: '空间回收站', exact: true })
+  const remove = async () => {
+    await main.getByRole('button', { name: '删除空间 知识库' }).click()
+    await main.getByRole('button', { name: '移入空间回收站', exact: true }).click()
+    await main.getByText('暂无空间', { exact: true }).waitFor()
+    await main.getByRole('button', { name: '空间回收站', exact: true }).click()
+    await trash.getByText(/自动清理/).waitFor()
+    assert.equal((await request.get(`/api/pages/${page.id}`)).status(), 404)
+    assert.ok(await workspace.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  }
+  await remove()
+  await trash.getByRole('button', { name: '恢复空间 知识库' }).click()
+  await trash.getByText('空间回收站为空。').waitFor()
+  assert.equal((await request.get(`/api/pages/${page.id}`)).status(), 200)
+  await trash.getByRole('button', { name: '返回', exact: true }).click()
+  await remove()
+  const purge = trash.getByRole('button', { name: '永久删除空间 知识库' })
+  await purge.click()
+  const confirmation = main.getByRole('region', { name: '永久删除空间', exact: true })
+  await confirmation.getByRole('button', { name: '取消' }).click()
+  await purge.click()
+  await confirmation.getByRole('button', { name: '永久删除', exact: true }).click()
+  await trash.getByText('空间回收站为空。').waitFor()
+  assert.equal((await request.post('/api/admin/space-trash/1/restore')).status(), 404)
+})
+
 test('a workspace admin delegates one space and its manager edits the space default', { timeout: 60000 }, async t => {
   const { workspace, manager, baseURL } = await openWorkspace(t)
   const request = workspace.request
@@ -250,6 +366,38 @@ test('a workspace admin delegates one space and its manager edits the space defa
   assert.equal(after.spaces.find(space => space.id === managed.id).admin_id, 0)
 })
 
+test('an ordinary space member can request deletion without receiving management rights', async t => {
+  const { workspace, manager: member, baseURL } = await openWorkspace(t)
+  const password = 'initial-password'
+  const request = workspace.request
+  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  const inviter = await memberInviter(t, request, baseURL)
+  const email = 'member@example.test'
+  const { users } = await inviter.add({ name: '普通成员', email, password })
+  const user = users.find(item => item.email === email).id
+  assert.equal((await request.post('/api/admin', { data: { action: 'spaceMember', space: 1, user } })).status(), 200)
+  assert.equal((await member.request.post('/api/login', { data: { email, password } })).status(), 200)
+  await member.goto('/?space=1')
+  await member.getByRole('button', { name: '空间菜单' }).click()
+  await member.getByRole('menuitem', { name: '申请删除空间' }).click()
+  const confirm = member.getByRole('dialog', { name: '申请删除空间' })
+  await confirm.getByText(/保留 30 天/).waitFor()
+  await confirm.getByRole('button', { name: '提交删除申请' }).click()
+  await confirm.waitFor({ state: 'hidden' })
+  await member.getByRole('button', { name: '空间菜单' }).click()
+  await member.getByRole('menuitem', { name: '删除申请待确认' }).waitFor()
+  assert.equal((await member.request.get('/api/spaces/1/settings')).status(), 404)
+  const pending = await (await request.get('/api/admin')).json()
+  assert.equal(pending.spaceTrash.length, 0)
+  assert.equal(pending.spaceDeletions[0].requested_by, user)
+  await workspace.goto('/?space=1&settings=spaces')
+  await workspace.getByRole('button', { name: '查看并确认删除 知识库' }).click()
+  await workspace.getByRole('button', { name: '移入空间回收站' }).click()
+  await workspace.getByText('暂无空间', { exact: true }).waitFor()
+  await workspace.getByRole('button', { name: '空间回收站', exact: true }).click()
+  await workspace.getByRole('button', { name: '恢复空间 知识库' }).waitFor()
+})
+
 test('the workspace admin can revoke or approve a space manager’s deletion request', { timeout: 60000 }, async t => {
   const { workspace, manager, baseURL } = await openWorkspace(t)
   const password = 'initial-password'
@@ -275,10 +423,12 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
   const scoped = manager.locator('.settings-layout')
   await scoped.getByRole('button', { name: '空间', exact: true }).click()
   const deletion = scoped.getByRole('region', { name: '删除空间' })
+  assert.equal(await scoped.getByRole('button', { name: '空间回收站', exact: true }).count(), 0)
   const apply = deletion.getByRole('button', { name: '申请删除空间', exact: true })
   const submit = async () => {
     await apply.click()
     const confirmation = manager.getByRole('region', { name: '申请删除空间' })
+    await confirmation.getByText(/保留 30 天/).waitFor()
     await confirmation.getByRole('button', { name: '提交删除申请' }).click()
     await confirmation.waitFor({ state: 'hidden' })
     await deletion.getByText('等待系统管理员确认', { exact: false }).waitFor()
@@ -296,7 +446,7 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
     .getByRole('button', { name: '许岚 申请删除空间「项目归档」', exact: true }).click()
   await workspace.getByRole('button', { name: '查看删除申请', exact: true }).click()
   const settings = workspace.locator('.settings-layout')
-  const confirmation = settings.getByRole('region', { name: '永久删除空间' })
+  const confirmation = settings.getByRole('region', { name: '将空间移入回收站' })
   await confirmation.getByText('许岚', { exact: false }).waitFor()
   await workspace.reload()
   await confirmation.getByText('许岚', { exact: false }).waitFor()
@@ -343,14 +493,14 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
   assert.equal(cancelled.status(), 200, await cancelled.text())
   await deletion.getByRole('button', { name: '刷新申请状态' }).click()
   await submit()
-  await confirmation.getByRole('button', { name: '确认删除空间' }).click()
+  await confirmation.getByRole('button', { name: '移入空间回收站' }).click()
   await confirmation.getByRole('alert').getByText('删除申请或空间状态已变更', { exact: false }).waitFor()
   assert.equal((await manager.request.get(`/api/pages/${page.id}`)).status(), 200)
   await confirmation.getByRole('button', { name: '刷新申请状态' }).click()
   await confirmation.waitFor({ state: 'hidden' })
 
   await approval.click()
-  await confirmation.getByRole('button', { name: '确认删除空间' }).click()
+  await confirmation.getByRole('button', { name: '移入空间回收站' }).click()
   await confirmation.waitFor({ state: 'hidden' })
   assert.equal((await workspace.request.get(`/api/pages/${page.id}`)).status(), 404)
   assert.equal((await manager.request.get(`/api/spaces/${space.id}/settings`)).status(), 404)

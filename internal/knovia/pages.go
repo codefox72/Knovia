@@ -33,6 +33,7 @@ type Page struct {
 	Creator           string `json:"creator,omitempty"`
 	CreatorHasAvatar  bool   `json:"creatorHasAvatar,omitempty"`
 	ShareID           string `json:"shareId,omitempty"`
+	TrashExpiresAt    int64  `json:"trashExpiresAt,omitempty"`
 	OriginalPath      string `json:"originalPath,omitempty"`
 	Writable          bool   `json:"writable"`
 	ManagePermissions bool   `json:"managePermissions,omitempty"`
@@ -43,12 +44,13 @@ type Page struct {
 	document          string
 }
 
-const trashPathField = "CASE WHEN deleted THEN coalesce((SELECT path FROM trash_paths WHERE page_id=pages.id),'') ELSE '' END"
+const trashFields = `CASE WHEN deleted THEN coalesce((SELECT path FROM trash_paths WHERE page_id=pages.id),'') ELSE '' END,
+	CASE WHEN deleted THEN coalesce((SELECT expires_at FROM page_trash WHERE page_id=pages.id),0) ELSE 0 END`
 const creationFields = `coalesce((SELECT created FROM page_creation WHERE page_id=pages.id),0),
 	coalesce((SELECT u.name FROM page_creation c JOIN users u ON u.id=c.creator_id WHERE c.page_id=pages.id),''),
 	EXISTS(SELECT 1 FROM page_creation c JOIN account_details a ON a.user_id=c.creator_id WHERE c.page_id=pages.id AND a.avatar IS NOT NULL)`
-const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashPathField + "," + creationFields
-const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashPathField + ",0,'',0"
+const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashFields + "," + creationFields
+const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0"
 
 type scanner interface{ Scan(...any) error }
 type reader interface {
@@ -58,7 +60,7 @@ type reader interface {
 
 func scanPage(row scanner) (Page, error) {
 	var p Page
-	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.Created, &p.Creator, &p.CreatorHasAvatar)
+	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar)
 	return p, err
 }
 
@@ -174,16 +176,19 @@ func (s *Server) live(q reader, u User, id int64, edit bool) (Page, error) {
 }
 
 type Space struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Open        bool   `json:"open"`
-	DefaultRole string `json:"defaultRole"`
-	Writable    bool   `json:"writable"`
-	Manageable  bool   `json:"manageable"`
+	ID              int64  `json:"id"`
+	Name            string `json:"name"`
+	Open            bool   `json:"open"`
+	DefaultRole     string `json:"defaultRole"`
+	Writable        bool   `json:"writable"`
+	Manageable      bool   `json:"manageable"`
+	DeletionPending bool   `json:"deletionPending,omitempty"`
 }
 
 func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
-	rows, err := s.db.Query("SELECT id,name,open=1," + spaceRoleSQL + " FROM spaces ORDER BY name,id")
+	rows, err := s.db.Query("SELECT id,name,open=1," + spaceRoleSQL + `,
+		EXISTS(SELECT 1 FROM space_deletion_requests WHERE space_id=active_spaces.id)
+		FROM active_spaces ORDER BY name,id`)
 	if err != nil {
 		return err
 	}
@@ -191,7 +196,7 @@ func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
 	all := []Space{}
 	for rows.Next() {
 		var sp Space
-		if err = rows.Scan(&sp.ID, &sp.Name, &sp.Open, &sp.DefaultRole); err != nil {
+		if err = rows.Scan(&sp.ID, &sp.Name, &sp.Open, &sp.DefaultRole, &sp.DeletionPending); err != nil {
 			return err
 		}
 		all = append(all, sp)

@@ -9,7 +9,31 @@
 dialog.short-dialog { width: min(calc(100vw - 28px), 400px); }
 .short-dialog .end-actions { margin-top: 6px; }
 .short-dialog .field input[type=file] { width: 100%; }
+.destructive-dialog { overflow-wrap: anywhere; }
+.trash-list .trash-retention { margin: 0 0 10px; font-size: 13px; }
+.trash-preview {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: var(--panel);
+  font-size: 14px;
+}
 .space-dashboard .trash-action { color: light-dark(#a83031, #efaca7); }
+.space-heading .trash-return, .breadcrumbs .trash-return {
+  justify-self: start;
+  flex-shrink: 0;
+  color: var(--tone);
+  background: var(--layer);
+  border: 1px solid var(--rule);
+  font-size: 14px;
+  font-weight: 600;
+}
+.trash-return:hover { background: var(--accent); }
 
 dialog.page-export-dialog {
   width: min(calc(100vw - 28px), 480px);
@@ -58,7 +82,8 @@ dialog.page-export-dialog > .dialog-content {
 @media (max-width: 500px) {
   .workspace-page .topbar { gap: 0; padding: 0 10px; }
   .workspace-page .breadcrumbs { flex-wrap: nowrap; gap: 5px; min-width: 0; }
-  .workspace-page .breadcrumbs > :not(.workspace-nav-controls, .breadcrumb-current, .mobile-document-more) { display: none; }
+  .workspace-page .breadcrumbs > :not(.workspace-nav-controls, .trash-return, .breadcrumb-current, .mobile-document-more) { display: none; }
+  .trash-return { min-height: 44px; }
   .workspace-page .breadcrumb-current {
     flex: 1; max-width: none; font-size: 15px; font-weight: 600; color: var(--ink);
   }

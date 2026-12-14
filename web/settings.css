@@ -95,7 +95,7 @@
 .settings-panel .workspace-settings-table :is(th, td) { padding-block: 8px; }
 .settings-panel .workspace-settings-search input { min-height: 38px; }
 .settings-panel .workspace-settings-deletions { padding: 14px 16px; background: var(--layer); border-radius: 12px; }
-.settings-panel :is(.workspace-settings-space-form, .workspace-settings-smtp-form, .workspace-settings-space-admin) {
+.settings-panel .workspace-settings-smtp-form {
   padding: clamp(14px, 2.4vw, 23px);
   background: var(--layer);
   border-radius: 12px;

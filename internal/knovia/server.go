@@ -50,6 +50,7 @@ type Server struct {
 	closeOnce           sync.Once
 	historyWake         chan struct{}
 	historyDone         chan struct{}
+	trashDone           chan struct{}
 	attachmentIndexDone chan struct{}
 	stopHistory         context.CancelFunc
 	basePath            string
@@ -164,7 +165,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("prune documents: %w", err)
 	}
-	s.cleanupDeletedSpaceFiles()
+	s.sweepTrash()
 	uri.RawQuery = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	s.readers, err = sql.Open("sqlite", uri.String())
 	if err == nil {
@@ -186,6 +187,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	s.historyDone = make(chan struct{})
 	s.attachmentIndexDone = make(chan struct{})
 	go s.backfillAttachments(ctx)
+	s.trashDone = make(chan struct{})
+	go s.runTrashCleanup(ctx)
 	go s.runHistory(ctx)
 	opened = true
 	return s, nil
@@ -197,6 +200,7 @@ func (s *Server) Close() error {
 		close(s.closed)
 		s.stopHistory()
 		<-s.historyDone
+		<-s.trashDone
 		<-s.attachmentIndexDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
 	})
@@ -420,6 +424,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/blocks/{id}/{block}", true, s.readBlock)
 	s.route("POST /api/spaces", true, s.createSpace)
 	s.route("DELETE /api/spaces/{id}", true, s.deleteSpace)
+	s.route("POST /api/admin/space-trash/{id}/restore", true, s.restoreSpace)
+	s.route("DELETE /api/admin/space-trash/{id}", true, s.purgeSpace)
 	s.route("POST /api/spaces/{id}/deletion", true, s.requestSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/deletion/{request}", true, s.cancelSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/trash", true, s.emptyTrash)

@@ -17,9 +17,9 @@ test('attachment drawers follow the displayed version and dropped files survive 
   const first = await context.newPage()
   const second = await context.newPage()
   const limit = 256 * 1024
-  const files = ['first.png', 'retry.txt', 'last.pdf', 'old.markdown', '归档.zip'].map((name, i) => ({
-    id: String(i + 1).repeat(64), name, mime: ['image/png', 'text/plain', 'application/pdf', 'text/markdown', 'application/zip'][i],
-    preview: ['image', 'text', 'pdf', 'markdown', 'zip'][i], size: i === 3 ? limit + 2 : 100,
+  const files = ['first.png', 'retry.txt', 'last.pdf', 'old.markdown', '归档.zip', '归档.7z', '归档.rar'].map((name, i) => ({
+    id: String(i + 1).repeat(64), name, mime: ['image/png', 'text/plain', 'application/pdf', 'text/markdown', 'application/zip', 'application/x-7z-compressed', 'application/x-rar-compressed'][i],
+    preview: ['image', 'text', 'pdf', 'markdown', 'zip', 'archive', 'archive'][i], size: i === 3 ? limit + 2 : 100,
   }))
   const imageSource = new URL('../public/assets/knovia-512.png', import.meta.url)
   await context.route('**/files/' + files[0].id + '*', route => route.fulfill({ path: imageSource.pathname, contentType: 'image/png' }))
@@ -35,7 +35,7 @@ test('attachment drawers follow the displayed version and dropped files survive 
   })
   let current = { id: 1, title: '附件版本', space: 1, writable: true, revision: 1, epoch: 0, html: '<h2>标题</h2><p>LEFT RIGHT</p><p>末段</p>' }
   const old = { ID: 8, Revision: 0, Created: 1, Title: current.title,
-    HTML: `<p><a href="/files/${files[3].id}">历史附件</a><a href="/files/${files[3].id}">同一文件</a><a href="/files/${files[4].id}">归档</a></p>` }
+    HTML: `<p><a href="/files/${files[3].id}">历史附件</a><a href="/files/${files[3].id}">同一文件</a>${files.slice(4).map(file => `<a href="/files/${file.id}">${file.name}</a>`).join('')}</p>` }
   let releaseFirst, releaseLast
   const firstUpload = new Promise(resolve => { releaseFirst = resolve })
   const lastUpload = new Promise(resolve => { releaseLast = resolve })
@@ -61,7 +61,7 @@ test('attachment drawers follow the displayed version and dropped files survive 
     }
     if (path === '/api/pages/1/history') json = { current, versions: [old] }
     if (path === '/api/files/metadata') json = req.postDataJSON().map(id => files.find(item => item.id === id)).filter(Boolean)
-    if (path === '/api/files/' + files[4].id + '/zip') {
+    if (files.slice(4).some(file => path === `/api/files/${file.id}/archive`)) {
       if (!directory) return route.fulfill({ status: 422, json: { error: '无法读取 ZIP 目录，文件可能不完整或格式不受支持。' } })
       json = directory
     }
@@ -175,7 +175,7 @@ test('attachment drawers follow the displayed version and dropped files survive 
   const history = first.getByRole('dialog', { name: '版本历史' })
   await history.getByRole('button', { name: '附件', exact: true }).click()
   await panel.getByRole('button', { name: 'old.markdown' }).waitFor()
-  assert.deepEqual(await panel.locator('.attachment-list li button').allTextContents(), ['old.markdown', '归档.zip'])
+  assert.deepEqual(await panel.locator('.attachment-list li button').allTextContents(), ['old.markdown', '归档.zip', '归档.7z', '归档.rar'])
   await panel.getByRole('button', { name: '归档.zip' }).click()
   const tree = preview.getByRole('region', { name: 'ZIP 文件结构' })
   await tree.getByText('3 个文件夹 · 3 个文件').waitFor()
@@ -192,6 +192,14 @@ test('attachment drawers follow the displayed version and dropped files survive 
   await tree.getByText('说明.txt', { exact: true }).waitFor({ state: 'hidden' })
   assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  for (const ext of ['7z', 'rar']) {
+    await panel.getByRole('button', { name: `归档.${ext}` }).click()
+    const listing = preview.getByRole('region', { name: `${ext.toUpperCase()} 文件结构` })
+    await listing.getByText('交付', { exact: true }).click()
+    await listing.getByText('文档', { exact: true }).click()
+    await listing.getByText('说明.txt', { exact: true }).waitFor()
+    await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  }
   directory = []
   await panel.getByRole('button', { name: '归档.zip' }).click()
   await preview.getByText('这个 ZIP 压缩包是空的。').waitFor()

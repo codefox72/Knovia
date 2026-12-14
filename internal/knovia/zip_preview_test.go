@@ -51,7 +51,7 @@ func TestZIPAttachmentDirectoryUsesExistingAccessAndLeavesDownloadsIntact(t *tes
 		t.Fatal(file)
 	}
 	path := "/api/files/" + id + "/zip"
-	var entries []zipEntry
+	var entries []archiveEntry
 	f.request(reader.client, "GET", path, 200, nil, &entries)
 	if len(entries) != 3 || entries[0].Name != "资料/章节/说明.txt" || entries[0].Size != 4 || !entries[1].Directory || entries[2].Name != "资料/归档.zip" {
 		t.Fatal(entries)
@@ -87,7 +87,7 @@ func TestZIPAttachmentDirectoryUsesExistingAccessAndLeavesDownloadsIntact(t *tes
 	}
 	buf.Reset()
 	writer = zip.NewWriter(&buf)
-	for range maxZipPreviewEntries + 1 {
+	for range maxArchiveEntries + 1 {
 		if _, err := writer.Create("folder/"); err != nil {
 			t.Fatal(err)
 		}

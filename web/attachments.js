@@ -2,7 +2,7 @@ import { api, appPath, button, dialog, documentPath, element as e, iconButton } 
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { icon } from './icons.js'
 import { textAttachmentPreview } from './text-attachment.js'
-import { zipAttachmentPreview } from './zip-attachment.js'
+import { archiveAttachmentPreview } from './archive-attachment.js'
 import './attachments.css'
 
 const attachmentPath = /^\/files\/([a-f0-9]{64})$/
@@ -128,15 +128,15 @@ function previewAttachment(id) {
     if (!modal.open) return
     if (!file) { showMessage('附件不存在或无权访问。'); return }
     const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
-    const kind = file.preview
-    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档', zip: '压缩包' }[kind]
+    const kind = file.preview === 'zip' ? 'archive' : file.preview
+    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档', archive: '压缩包' }[kind]
     title.textContent = title.title = file.name
     details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
-    mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', zip: 'folder' })[kind] || 'file'))
+    mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', archive: 'folder' })[kind] || 'file'))
     actions.prepend(downloadLink(file))
 
-    if (kind === 'text' || kind === 'markdown' || kind === 'zip') {
-      const content = kind === 'zip' ? await zipAttachmentPreview(file, request.signal, fileSize)
+    if (kind === 'text' || kind === 'markdown' || kind === 'archive') {
+      const content = kind === 'archive' ? await archiveAttachmentPreview(file, request.signal, fileSize)
         : await textAttachmentPreview(file, request.signal)
       if (modal.open) {
         stage.dataset.kind = kind
@@ -152,7 +152,7 @@ function previewAttachment(id) {
       if (player.canPlayType(file.mime)) media = player
     }
     if (!media) {
-      showMessage(suffix === 'ZIP' ? '无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。' : '此浏览器无法预览该格式，可下载原文件查看。')
+      showMessage(['ZIP', '7Z', 'RAR'].includes(suffix) ? `无法读取 ${suffix} 目录，文件可能不完整。可下载原文件查看。` : '此浏览器无法预览该格式，可下载原文件查看。')
       return
     }
     stage.replaceChildren()

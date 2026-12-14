@@ -7,7 +7,9 @@ make build
 ./knovia -listen 127.0.0.1:8080 -data ./data
 ```
 
-Go 二进制内嵌前端资源。生产机器只需部署 `knovia` 和可写的数据目录。运行时无需启动 Node.js、PostgreSQL 或 Redis。局域网访问可设置监听地址，公网访问可通过同源 HTTPS 反向代理提供。保留浏览器访问时的 Host，保证来源检查正常。
+Go 二进制内嵌前端资源。生产机器使用 `knovia` 和可写的数据目录启动服务。运行时无需启动 Node.js、PostgreSQL 或 Redis。局域网访问可设置监听地址，公网访问可通过同源 HTTPS 反向代理提供。保留浏览器访问时的 Host，保证来源检查正常。
+
+7z 和 RAR 的附件目录预览使用 `unar` 软件包中的 `lsar` 命令。Debian 和 Ubuntu 可运行 `sudo apt install unar`，macOS 可运行 `brew install unar`。将 `lsar` 放入运行 Knovia 的服务账号的 `PATH`。ZIP 目录预览由 Knovia 内置支持。
 
 默认监听本机。首次访问前应先完成管理员初始化，再对团队开放。
 

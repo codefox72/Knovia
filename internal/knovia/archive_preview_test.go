@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"archive/zip"
 	"bytes"
 	"net/http"
 	"net/http/httptest"
@@ -42,7 +43,11 @@ func TestArchiveAttachmentDirectory(t *testing.T) {
 			}
 			var files []fileMetadata
 			f.request(reader.client, "POST", "/api/files/metadata", 200, []string{id}, &files)
-			if len(files) != 1 || files[0].Preview != "archive" || files[0].MIME != archiveMIMEs[filepath.Ext(name)] {
+			wantPreview := "archive"
+			if toolErr != nil {
+				wantPreview = ""
+			}
+			if len(files) != 1 || files[0].Preview != wantPreview || files[0].MIME != archiveMIMEs[filepath.Ext(name)] {
 				t.Fatalf("metadata: %+v", files)
 			}
 			path := "/api/files/" + id + "/archive"
@@ -60,7 +65,7 @@ func TestArchiveAttachmentDirectory(t *testing.T) {
 				}
 			}
 			if toolErr != nil {
-				f.request(reader.client, "GET", path, 503, nil, nil)
+				f.request(reader.client, "GET", path, 422, nil, nil)
 				t.Skip("install unar to test directory contents")
 			}
 			var entries []archiveEntry
@@ -100,7 +105,7 @@ func TestArchiveAttachmentDirectory(t *testing.T) {
 		{"damaged.7z", sample("structure.7z")[:24], 422, "无法读取"},
 		{"fake.rar", sample("structure.7z"), 422, "不支持"},
 	} {
-		if toolErr != nil && tc.name != "fake.rar" && tc.name != "empty.7z" {
+		if toolErr != nil && tc.name != "fake.rar" {
 			continue
 		}
 		id := upload(tc.name, tc.data)
@@ -110,8 +115,21 @@ func TestArchiveAttachmentDirectory(t *testing.T) {
 		}
 	}
 
-	id := upload("缺少工具.rar", sample("structure5.rar"))
 	t.Setenv("PATH", t.TempDir())
-	f.request(reader.client, "GET", "/api/files/"+id+"/archive", 503, nil, nil)
-	f.request(reader.client, "GET", "/files/"+id+"?download=1", 200, nil, nil)
+	var emptyZip bytes.Buffer
+	if err := zip.NewWriter(&emptyZip).Close(); err != nil {
+		t.Fatal(err)
+	}
+	zipID := upload("内置.zip", emptyZip.Bytes())
+	f.request(reader.client, "GET", "/api/files/"+zipID+"/archive", 200, nil, nil)
+	for _, name := range []string{"structure5.rar", "structure.7z", "empty.7z"} {
+		id := upload(name, sample(name))
+		var files []fileMetadata
+		f.request(reader.client, "POST", "/api/files/metadata", 200, []string{id}, &files)
+		if len(files) != 1 || files[0].Preview != "" {
+			t.Fatalf("preview offered without lsar: %+v", files)
+		}
+		f.request(reader.client, "GET", "/api/files/"+id+"/archive", 422, nil, nil)
+		f.request(reader.client, "GET", "/files/"+id+"?download=1", 200, nil, nil)
+	}
 }

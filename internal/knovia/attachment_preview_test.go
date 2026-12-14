@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"archive/zip"
 	"bytes"
 	"mime"
 	"net/http"
@@ -73,5 +74,37 @@ func TestAttachmentMetadataAndInlinePreviewCheckCurrentAccess(t *testing.T) {
 	f.request(member.client, "POST", "/api/files/metadata", 200, []string{ids[2], strings.Repeat("a", 64), ids[0], ids[2]}, &metadata)
 	if len(metadata) != 2 || metadata[0].ID != ids[2] || metadata[1].ID != ids[0] {
 		t.Fatalf("file order: %+v", metadata)
+	}
+}
+
+func TestOfficePreviewChecksPackageContentsAndSize(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		part  string
+		size  uint64
+		flags uint16
+		want  bool
+	}{
+		{"document", "word/document.xml", 32, 0, true},
+		{"renamed workbook", "xl/workbook.xml", 32, 0, false},
+		{"encrypted document", "word/document.xml", 32, 1, false},
+		{"oversized document", "word/document.xml", 129 << 20, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writer := zip.NewWriter(&buf)
+			for _, part := range []string{"[Content_Types].xml", tc.part} {
+				_, err := writer.CreateRaw(&zip.FileHeader{Name: part, UncompressedSize64: tc.size, Flags: tc.flags})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if got := previewableOfficePackage(bytes.NewReader(buf.Bytes()), int64(buf.Len()), "word/document.xml"); got != tc.want {
+				t.Fatalf("previewable = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

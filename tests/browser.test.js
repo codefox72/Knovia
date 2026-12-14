@@ -1030,3 +1030,68 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   assert.equal(revoked.status(), 404)
   assert.ok((await guest.locator('body').textContent()).includes('此分享链接已失效或页面不可访问'))
 })
+
+test('Office attachments render inside an isolated viewer and archives download without lsar', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-office-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const binary = join(dir, 'knovia')
+  execFileSync('go', ['build', '-o', binary, '.'])
+  const listen = `127.0.0.1:${await port()}`
+  const baseURL = `http://${listen}/docs/`
+  const child = spawn(binary, ['-listen', listen, '-data', dir, '-base-path', '/docs'], { cwd: dir, env: { ...process.env, PATH: dir } })
+  t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
+    child.once('exit', resolve)
+    child.kill()
+  }))
+  await until(async () => (await fetch(baseURL + 'api/session')).ok, 'server did not start')
+  const browser = await launchBrowser()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ baseURL })
+  page.setDefaultTimeout(8000)
+  const req = page.request
+  const json = async pending => {
+    const res = await pending
+    assert.ok(res.ok(), await res.text())
+    return res.json()
+  }
+  await json(req.post('api/setup', { data: { email: 'office@example.test', name: '作者', password: 'preview password' } }))
+  const space = await json(req.post('api/spaces', { data: { name: '预览测试空间' } }))
+  const doc = await json(req.post('api/pages', { data: { space: space.id, title: 'Office 预览' } }))
+  const links = []
+  for (const name of ['sample.docx', 'sample.xls', 'sample.xlsx', 'sample.pptx', 'structure.7z', 'structure5.rar']) {
+    const files = name.startsWith('sample') ? './fixtures/office/' : '../internal/knovia/testdata/archive/'
+    const buffer = await readFile(new URL(files + name, import.meta.url))
+    const file = await json(req.post(`api/pages/${doc.id}/files`, { multipart: { file: { name, mimeType: 'application/octet-stream', buffer } } }))
+    const download = await req.get(`files/${file.id}?preview=1`)
+    assert.match(download.headers()['content-disposition'], /^attachment;/)
+    assert.deepEqual(await download.body(), buffer)
+    links.push(`<a href="${file.url}">${name}</a>`)
+  }
+  await json(req.put(`api/pages/${doc.id}`, { data: { ...doc, html: `<p>${links.join(' ')}</p>` } }))
+  const requests = []
+  page.on('request', request => requests.push(new URL(request.url()).pathname))
+  await page.goto(`?page=${doc.id}`)
+  const modal = page.getByRole('dialog', { name: '附件预览' })
+  for (const [ext, text] of [['docx', '文档预览样本'], ['xls', '年度汇总'], ['xlsx', '季度明细'], ['pptx', '演示文稿样本']]) {
+    await page.getByRole('link', { name: 'sample.' + ext, exact: true }).click()
+    const frame = modal.frameLocator('iframe')
+    await frame.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor()
+    if (ext === 'docx') await frame.locator('#document img[src]').first().evaluate(img => img.decode())
+    if (ext === 'xlsx' || ext === 'xls') {
+      await frame.getByText(ext === 'xlsx' ? '全年' : '明细', { exact: true }).filter({ visible: true }).first().click()
+    }
+    if (ext === 'pptx') await frame.getByText('第二张幻灯片', { exact: true }).first().waitFor()
+    assert.equal(await frame.locator('body').evaluate(() => window.origin), 'null')
+    await modal.getByRole('link', { name: '下载原文件' }).waitFor()
+    await modal.getByRole('button', { name: '关闭' }).click()
+  }
+  for (const name of ['structure.7z', 'structure5.rar']) {
+    const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('link', { name, exact: true }).click()])
+    assert.equal(download.suggestedFilename(), name)
+  }
+  await page.getByRole('button', { name: '附件', exact: true }).click()
+  const drawer = page.getByRole('dialog', { name: '附件', exact: true })
+  await drawer.getByRole('link', { name: 'structure5.rar', exact: true }).waitFor()
+  assert.equal(await modal.count(), 0)
+  assert.ok(requests.every(path => !path.endsWith('/archive')))
+})

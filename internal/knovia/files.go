@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -189,6 +190,12 @@ func attachmentMIME(data []byte, name string) string {
 		}
 	}
 	ext := strings.ToLower(filepath.Ext(name))
+	if office, ok := officeFormats[ext]; ok {
+		if (ext == ".xls" && bytes.HasPrefix(data, []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"))) ||
+			(ext != ".xls" && kind == "application/zip") {
+			return office.mime
+		}
+	}
 	switch {
 	case bytes.HasPrefix(data, []byte("7z\xbc\xaf\x27\x1c")):
 		return "application/x-7z-compressed"
@@ -251,12 +258,19 @@ func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fil
 	}
 	kind := attachmentMIME(header[:n], metadata.name)
 	result := fileMetadata{ID: metadata.id, Name: metadata.name, MIME: kind, Size: info.Size()}
-	// Match both signature and suffix. Office documents can also be ZIP containers.
-	if want, ok := archiveMIMEs[strings.ToLower(filepath.Ext(metadata.name))]; ok {
+	ext := strings.ToLower(filepath.Ext(metadata.name))
+	if office, ok := officeFormats[ext]; ok {
+		if kind == office.mime {
+			result.Preview = "office"
+		}
+		return file, info, result, nil
+	}
+	if want, ok := archiveMIMEs[ext]; ok {
 		if kind == want {
-			result.Preview = "archive"
 			if kind == "application/zip" {
 				result.Preview = "zip" // Used by existing clients.
+			} else if _, err := exec.LookPath("lsar"); err == nil {
+				result.Preview = "archive"
 			}
 		}
 		return file, info, result, nil
@@ -312,6 +326,12 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 		if err != nil {
 			return err
 		}
+		if item.Preview == "office" {
+			format := officeFormats[strings.ToLower(filepath.Ext(item.Name))]
+			if format.part != "" && !previewableOfficePackage(file, item.Size, format.part) {
+				item.Preview = ""
+			}
+		}
 		file.Close()
 		result = append(result, item)
 	}
@@ -326,7 +346,12 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadat
 	}
 	defer file.Close()
 	mode := "attachment"
-	if r.URL.Query().Get("download") != "1" && (item.Preview == "image" || (r.URL.Query().Get("preview") == "1" && item.Preview != "" && item.Preview != "zip" && item.Preview != "archive")) {
+	inline := item.Preview == "image"
+	switch item.Preview {
+	case "pdf", "audio", "video", "text", "markdown":
+		inline = r.URL.Query().Get("preview") == "1"
+	}
+	if r.URL.Query().Get("download") != "1" && inline {
 		mode = "inline"
 		if item.Preview == "pdf" {
 			w.Header().Set("X-Frame-Options", "SAMEORIGIN")

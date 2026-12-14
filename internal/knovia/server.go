@@ -468,6 +468,15 @@ func (s *Server) routes(assets fs.FS) {
 		files := http.FileServer(http.FS(assets))
 		s.mux.HandleFunc("GET /manifest.webmanifest", s.serveWebAppManifest)
 		s.mux.Handle("GET /assets/", files)
+		s.mux.HandleFunc("GET /assets/office/vendor/", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			files.ServeHTTP(w, r)
+		})
+		s.mux.HandleFunc("GET /assets/office/viewer.html", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+			w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src data: blob:; font-src data: blob:; media-src data: blob:; connect-src data: blob:; frame-ancestors 'self'; base-uri 'none'; form-action 'none'; sandbox allow-scripts")
+			files.ServeHTTP(w, r)
+		})
 		s.mux.HandleFunc("GET /assets/drawio/", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-cache")
 			w.Header().Set("X-Frame-Options", "SAMEORIGIN")

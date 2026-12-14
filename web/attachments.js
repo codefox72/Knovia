@@ -3,6 +3,7 @@ import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { icon } from './icons.js'
 import { textAttachmentPreview } from './text-attachment.js'
 import { archiveAttachmentPreview } from './archive-attachment.js'
+import { officeAttachmentPreview } from './office-attachment.js'
 import './attachments.css'
 
 const attachmentPath = /^\/files\/([a-f0-9]{64})$/
@@ -65,6 +66,10 @@ function fileDetails(file) {
   return `${file.mime.split(';')[0]} · ${fileSize(file)}`
 }
 
+function archiveDownloadOnly(file) {
+  return !file.preview && /\.(7z|rar)$/i.test(file.name)
+}
+
 function downloadLink(file, compact = false) {
   return e('a', { class: 'attachment-save', href: appPath(`/files/${file.id}?download=1`), download: file.name,
     'aria-label': compact ? `下载 ${file.name}` : null }, icon('download'), compact ? '下载' : '下载原文件')
@@ -117,7 +122,6 @@ function previewAttachment(id) {
   const request = new AbortController()
   modal.addEventListener('close', () => { request.abort(); modal.remove() }, { once: true })
   document.body.append(modal)
-  modal.showModal()
 
   function showMessage(message) {
     stage.dataset.kind = 'message'
@@ -125,19 +129,26 @@ function previewAttachment(id) {
       e('span', { class: 'preview-message-icon' }, icon('file')), e('p', {}, message)))
   }
   metadata([id], request.signal).then(async ([file]) => {
-    if (!modal.open) return
+    if (!modal.isConnected) return
+    if (file && archiveDownloadOnly(file)) {
+      modal.remove()
+      downloadAttachment(`/files/${file.id}`)
+      return
+    }
+    modal.showModal()
     if (!file) { showMessage('附件不存在或无权访问。'); return }
     const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
     const kind = file.preview === 'zip' ? 'archive' : file.preview
-    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档', archive: '压缩包' }[kind]
+    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档', archive: '压缩包', office: 'Office 文档' }[kind]
     title.textContent = title.title = file.name
     details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
     mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', archive: 'folder' })[kind] || 'file'))
     actions.prepend(downloadLink(file))
 
-    if (kind === 'text' || kind === 'markdown' || kind === 'archive') {
-      const content = kind === 'archive' ? await archiveAttachmentPreview(file, request.signal, fileSize)
-        : await textAttachmentPreview(file, request.signal)
+    const renderer = { text: textAttachmentPreview, markdown: textAttachmentPreview,
+      archive: archiveAttachmentPreview, office: officeAttachmentPreview }[kind]
+    if (renderer) {
+      const content = await renderer(file, request.signal, fileSize)
       if (modal.open) {
         stage.dataset.kind = kind
         stage.replaceChildren(content)
@@ -152,7 +163,9 @@ function previewAttachment(id) {
       if (player.canPlayType(file.mime)) media = player
     }
     if (!media) {
-      showMessage(['ZIP', '7Z', 'RAR'].includes(suffix) ? `无法读取 ${suffix} 目录，文件可能不完整。可下载原文件查看。` : '此浏览器无法预览该格式，可下载原文件查看。')
+      if (suffix === 'ZIP') showMessage('无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。')
+      else if (['DOCX', 'XLS', 'XLSX', 'PPTX'].includes(suffix)) showMessage('这份文档无法在线预览，可下载原文件查看。')
+      else showMessage('此浏览器无法预览该格式，可下载原文件查看。')
       return
     }
     stage.replaceChildren()
@@ -164,7 +177,9 @@ function previewAttachment(id) {
     media.addEventListener('error', () => showMessage('附件未能载入，可下载原文件查看。'), { once: true })
     media.src = appPath(`/files/${id}?preview=1`)
   }).catch(error => {
-    if (modal.open) showMessage([401, 403, 404].includes(error.status) ? '附件不存在或无权访问。' : error.message)
+    if (request.signal.aborted || !modal.isConnected) return
+    if (!modal.open) modal.showModal()
+    showMessage([401, 403, 404].includes(error.status) ? '附件不存在或无权访问。' : error.message)
   })
 }
 
@@ -201,7 +216,9 @@ export function showAttachments({ html, editor, host }) {
       if (current.signal.aborted || !panel.isConnected) return
       if (!files.length) { list.replaceChildren(e('p', {}, '暂无可访问的附件。')); return }
       list.replaceChildren(e('ul', {}, files.map(file => e('li', {},
-        e('div', {}, button(file.name, () => previewAttachment(file.id)), e('small', {}, fileDetails(file))),
+        e('div', {}, archiveDownloadOnly(file)
+          ? e('a', { href: appPath(`/files/${file.id}?download=1`), download: file.name }, file.name)
+          : button(file.name, () => previewAttachment(file.id)), e('small', {}, fileDetails(file))),
         downloadLink(file, true)))))
     }).catch(error => {
       if (!current.signal.aborted && panel.isConnected) {

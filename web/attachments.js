@@ -2,6 +2,7 @@ import { api, appPath, button, dialog, documentPath, element as e, iconButton } 
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { icon } from './icons.js'
 import { textAttachmentPreview } from './text-attachment.js'
+import { zipAttachmentPreview } from './zip-attachment.js'
 import './attachments.css'
 
 const attachmentPath = /^\/files\/([a-f0-9]{64})$/
@@ -128,14 +129,15 @@ function previewAttachment(id) {
     if (!file) { showMessage('附件不存在或无权访问。'); return }
     const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
     const kind = file.preview
-    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档' }[kind]
+    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档', zip: '压缩包' }[kind]
     title.textContent = title.title = file.name
     details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
-    mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio' })[kind] || 'file'))
+    mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', zip: 'folder' })[kind] || 'file'))
     actions.prepend(downloadLink(file))
 
-    if (kind === 'text' || kind === 'markdown') {
-      const content = await textAttachmentPreview(file, request.signal)
+    if (kind === 'text' || kind === 'markdown' || kind === 'zip') {
+      const content = kind === 'zip' ? await zipAttachmentPreview(file, request.signal, fileSize)
+        : await textAttachmentPreview(file, request.signal)
       if (modal.open) {
         stage.dataset.kind = kind
         stage.replaceChildren(content)
@@ -149,7 +151,10 @@ function previewAttachment(id) {
       const player = e(kind, { controls: true, preload: 'metadata', playsinline: true })
       if (player.canPlayType(file.mime)) media = player
     }
-    if (!media) { showMessage('此浏览器无法预览该格式，可下载原文件查看。'); return }
+    if (!media) {
+      showMessage(suffix === 'ZIP' ? '无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。' : '此浏览器无法预览该格式，可下载原文件查看。')
+      return
+    }
     stage.replaceChildren()
     stage.dataset.kind = kind
     if (kind === 'image') imagePreview(media, stage, modal)
@@ -158,7 +163,9 @@ function previewAttachment(id) {
     else stage.append(media)
     media.addEventListener('error', () => showMessage('附件未能载入，可下载原文件查看。'), { once: true })
     media.src = appPath(`/files/${id}?preview=1`)
-  }).catch(error => { if (modal.open) showMessage(error.message) })
+  }).catch(error => {
+    if (modal.open) showMessage([401, 403, 404].includes(error.status) ? '附件不存在或无权访问。' : error.message)
+  })
 }
 
 export function handleAttachmentClick(event) {

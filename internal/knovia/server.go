@@ -449,6 +449,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/pages/{id}/files", true, s.upload)
 	s.route("POST /api/pages/{id}/review/draft/files", true, s.uploadReviewDraftFile)
 	s.route("POST /api/files/metadata", true, s.fileMetadata)
+	s.route("GET /api/files/{id}/zip", true, s.zipDirectory)
 	s.rawRoute("GET /files/{id}", true, s.download)
 	s.registerExternalShareRoutes()
 	s.route("GET /api/search", true, s.searchDocuments)

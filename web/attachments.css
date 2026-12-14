@@ -55,6 +55,23 @@ dialog.attachment-preview-dialog > header {
 .preview-zoom button:hover { background: #434d49; }
 .preview-zoom button:disabled { opacity: .45; }
 .preview-status { margin: 0; color: var(--muted); }
+.zip-scroll { width: 100%; height: 100%; overflow: auto; overscroll-behavior: contain; padding: clamp(12px, 3vw, 40px); }
+.zip-directory { max-width: 64rem; margin: auto; border: 1px solid var(--rule); border-radius: 10px; background: var(--layer); overflow: hidden; }
+.zip-directory > header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px; padding: 14px 16px; }
+.zip-directory h3 { font-size: 16px; margin: 0; }
+.zip-directory header span, .zip-row small { color: var(--muted); font-size: 12px; }
+.zip-list { padding: 0; margin: 0; list-style: none; }
+.zip-row { display: grid; grid-template-columns: 14px 18px minmax(0,1fr) auto; align-items: center; gap: 7px;
+  min-height: 40px; padding: 5px 14px 5px calc(10px + var(--zip-depth) * clamp(8px, 2vw, 17px)); border-top: 1px solid var(--rule); }
+summary.zip-row { cursor: pointer; }
+summary.zip-row:hover { background: var(--wash); }
+summary.zip-row:focus-visible { outline: 2px solid var(--tone); outline-offset: -2px; }
+summary.zip-row::-webkit-details-marker { display: none; }
+.zip-row > .ui-icon { color: var(--muted); }
+summary.zip-row > .ui-icon:first-child { width: 13px; }
+.zip-list details[open] > summary > .ui-icon:first-child { transform: rotate(90deg); }
+.zip-file > .ui-icon { grid-column: 2; }
+.zip-name { overflow-wrap: anywhere; unicode-bidi: isolate; }
 .preview-text-scroll {
   width: 100%; height: 100%; min-height: 0; overflow: auto; overscroll-behavior: contain;
   padding: clamp(16px, 4vw, 48px); background: var(--layer);

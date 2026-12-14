@@ -190,6 +190,8 @@ func attachmentMIME(data []byte, name string) string {
 	}
 	ext := strings.ToLower(filepath.Ext(name))
 	switch {
+	case ext == ".zip" && bytes.HasPrefix(data, []byte("PK\x05\x06")):
+		return "application/zip" // An empty ZIP starts with the end-of-directory record.
 	case kind == "application/ogg":
 		if ext == ".ogv" || bytes.Contains(data, []byte("theora")) {
 			return "video/ogg"
@@ -247,6 +249,14 @@ func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fil
 	}
 	kind := attachmentMIME(header[:n], metadata.name)
 	result := fileMetadata{ID: metadata.id, Name: metadata.name, MIME: kind, Size: info.Size()}
+	// Other document formats can use the ZIP container too. Offer directory
+	// browsing only for ZIP attachments, and keep serving their bytes as downloads.
+	if strings.EqualFold(filepath.Ext(metadata.name), ".zip") {
+		if kind == "application/zip" {
+			result.Preview = "zip"
+		}
+		return file, info, result, nil
+	}
 	switch kind {
 	case "image/png", "image/jpeg", "image/gif", "image/webp", "image/avif", "image/bmp", "image/x-icon":
 		result.Preview = "image"
@@ -312,7 +322,7 @@ func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadat
 	}
 	defer file.Close()
 	mode := "attachment"
-	if r.URL.Query().Get("download") != "1" && (item.Preview == "image" || (r.URL.Query().Get("preview") == "1" && item.Preview != "")) {
+	if r.URL.Query().Get("download") != "1" && (item.Preview == "image" || (r.URL.Query().Get("preview") == "1" && item.Preview != "" && item.Preview != "zip")) {
 		mode = "inline"
 		if item.Preview == "pdf" {
 			w.Header().Set("X-Frame-Options", "SAMEORIGIN")

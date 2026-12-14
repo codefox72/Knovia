@@ -19,7 +19,7 @@ test('attachment drawers follow the displayed version and dropped files survive 
   const limit = 256 * 1024
   const files = ['first.png', 'retry.txt', 'last.pdf', 'old.markdown', '归档.zip'].map((name, i) => ({
     id: String(i + 1).repeat(64), name, mime: ['image/png', 'text/plain', 'application/pdf', 'text/markdown', 'application/zip'][i],
-    preview: ['image', 'text', 'pdf', 'markdown', ''][i], size: i === 3 ? limit + 2 : 100,
+    preview: ['image', 'text', 'pdf', 'markdown', 'zip'][i], size: i === 3 ? limit + 2 : 100,
   }))
   const imageSource = new URL('../public/assets/knovia-512.png', import.meta.url)
   await context.route('**/files/' + files[0].id + '*', route => route.fulfill({ path: imageSource.pathname, contentType: 'image/png' }))
@@ -40,6 +40,13 @@ test('attachment drawers follow the displayed version and dropped files survive 
   const firstUpload = new Promise(resolve => { releaseFirst = resolve })
   const lastUpload = new Promise(resolve => { releaseLast = resolve })
   let failed = false
+  let directory = [
+    { name: '交付/文档/说明.txt', size: 1024 },
+    { name: '交付/', directory: true, size: 0 },
+    { name: '空目录/', directory: true, size: 0 },
+    { name: '子包.zip', size: 500 },
+    { rawName: Buffer.from([0xd6, 0xd0, 0xce, 0xc4, 0x2e, 0x6d, 0x64]).toString('base64'), size: 0 },
+  ]
   await context.route('**/api/**', async route => {
     const req = route.request()
     const path = new URL(req.url()).pathname
@@ -54,6 +61,10 @@ test('attachment drawers follow the displayed version and dropped files survive 
     }
     if (path === '/api/pages/1/history') json = { current, versions: [old] }
     if (path === '/api/files/metadata') json = req.postDataJSON().map(id => files.find(item => item.id === id)).filter(Boolean)
+    if (path === '/api/files/' + files[4].id + '/zip') {
+      if (!directory) return route.fulfill({ status: 422, json: { error: '无法读取 ZIP 目录，文件可能不完整或格式不受支持。' } })
+      json = directory
+    }
     if (path === '/api/pages/1/files') {
       const file = files.find(item => req.postDataBuffer().includes(Buffer.from(item.name)))
       if (file.name === 'retry.txt' && !failed) {
@@ -166,8 +177,30 @@ test('attachment drawers follow the displayed version and dropped files survive 
   await panel.getByRole('button', { name: 'old.markdown' }).waitFor()
   assert.deepEqual(await panel.locator('.attachment-list li button').allTextContents(), ['old.markdown', '归档.zip'])
   await panel.getByRole('button', { name: '归档.zip' }).click()
-  await preview.getByText(/无法预览/).waitFor()
+  const tree = preview.getByRole('region', { name: 'ZIP 文件结构' })
+  await tree.getByText('3 个文件夹 · 3 个文件').waitFor()
+  await tree.getByText('中文.md', { exact: true }).waitFor()
+  await tree.getByText('子包.zip', { exact: true }).waitFor()
+  await tree.getByText('空文件夹', { exact: true }).waitFor()
+  await tree.getByText('交付', { exact: true }).click()
+  await tree.getByText('文档', { exact: true }).click()
+  await tree.getByText('说明.txt', { exact: true }).waitFor()
+  await tree.getByText('1.0 KiB', { exact: true }).waitFor()
+  await first.setViewportSize({ width: 375, height: 667 })
+  assert.ok(await tree.evaluate(el => el.scrollWidth === el.clientWidth))
+  await tree.getByText('交付', { exact: true }).click()
+  await tree.getByText('说明.txt', { exact: true }).waitFor({ state: 'hidden' })
+  assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  directory = []
+  await panel.getByRole('button', { name: '归档.zip' }).click()
+  await preview.getByText('这个 ZIP 压缩包是空的。').waitFor()
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  directory = null
+  await panel.getByRole('button', { name: '归档.zip' }).click()
+  await preview.getByText(/无法读取 ZIP 目录/).waitFor()
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  await first.setViewportSize({ width: 1440, height: 900 })
   await panel.getByRole('button', { name: '关闭', exact: true }).click()
   await history.getByRole('button', { name: '格式对照' }).click()
   await history.getByRole('link', { name: '历史附件', exact: true }).click()

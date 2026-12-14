@@ -98,6 +98,7 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 }
 
 func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) error {
+	w.Header().Set("X-Robots-Tag", "noindex")
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
@@ -110,14 +111,12 @@ func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	if !render.Indexable {
-		w.Header().Set("X-Robots-Tag", "noindex")
-	}
 	write(w, 200, map[string]any{"page": page, "rootId": render.PageID, "creatorName": render.CreatorName, "descendants": render.Descendants, "chapters": render.chapters})
 	return nil
 }
 
 func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) error {
+	w.Header().Set("X-Robots-Tag", "noindex")
 	if !documentVersion.MatchString(r.PathValue("file")) {
 		return publicError(sql.ErrNoRows)
 	}
@@ -142,9 +141,6 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) erro
 	query := r.URL.Query()
 	query.Del("preview")
 	r.URL.RawQuery = query.Encode()
-	if !render.Indexable {
-		w.Header().Set("X-Robots-Tag", "noindex")
-	}
 	return publicError(s.serveAttachment(w, r, file))
 }
 

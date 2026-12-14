@@ -438,7 +438,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			if _, err := tx.Exec("DELETE FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID); err != nil {
 				return err
 			}
-		} else if err := saveOwnShare(tx, p, u, change.Descendants, change.Indexable, nil, change.Public != nil); err != nil {
+		} else if err := saveOwnShare(tx, p, u, change.Descendants, nil, change.Public != nil); err != nil {
 			return err
 		}
 		if shareOnly {

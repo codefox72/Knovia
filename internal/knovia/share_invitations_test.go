@@ -118,12 +118,13 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 		t.Fatal("space filter included another space's invitations")
 	}
 	d := createInvitationPage(f, outsider.client, space.ID, root.ID, "另一位作者的章节")
-	f.request(owner.client, "PUT", root.api()+"/share", 200, map[string]any{"id": first.ID, "indexable": true}, nil)
+	f.request(owner.client, "PUT", root.api()+"/share", 200, map[string]any{"id": first.ID, "descendants": false}, nil)
+	f.request(owner.client, "PUT", root.api()+"/share", 200, map[string]any{"id": first.ID, "descendants": true}, nil)
 	f.request(owner.client, "POST", candidates, 200, selectPages(c.ID, d.ID), nil)
 	f.request(writer.client, "PATCH", invitation, 409, decide(view.InvitationID, shareDecision{c.ID, "approved"}), nil)
 	for client, expected := range map[*http.Client]int64{writer.client: c.ID, outsider.client: d.ID} {
 		f.request(client, "GET", invitation, 200, nil, &view)
-		if !view.Indexable || len(view.Pages) != 1 || view.Pages[0].ID != expected {
+		if view.Indexable || len(view.Pages) != 1 || view.Pages[0].ID != expected {
 			t.Fatalf("multi-author invitation exposed the wrong pages: %+v", view)
 		}
 	}
@@ -359,7 +360,7 @@ func TestAuthorAndAdministratorChapterGrantsStayIndependent(t *testing.T) {
 	check(direct, 404)
 	selectShareChapters(f, author.client, record.ID, direct.ID)
 	testShare(f, author.client, root, true, true)
-	check(approved, 404)
-	check(direct, 404)
+	check(approved, 200)
+	check(direct, 200)
 	check(own, 200)
 }

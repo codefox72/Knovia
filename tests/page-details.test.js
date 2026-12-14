@@ -45,10 +45,10 @@ test('page details, keyboard tag picker, heading indentation and sharing control
         const body = route.request().postDataJSON()
         shareWrites.push(body)
         if ((body.expectedAbsent && shareSettings) || (body.expected &&
-            (body.expected.descendants !== shareSettings?.descendants || body.expected.indexable !== shareSettings?.indexable))) {
+            body.expected.descendants !== shareSettings?.descendants)) {
           return route.fulfill({ status: 409, json: { error: '分享设置已变更' } })
         }
-        shareSettings = { id: 7, token: 'test-link', descendants: body.descendants, indexable: body.indexable }
+        shareSettings = { id: 7, token: 'test-link', descendants: body.descendants, indexable: false }
       }
       json = { share: shareSettings || null, canShare }
     }
@@ -158,7 +158,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await share.click()
   await settings.getByRole('button', { name: '生成分享链接' }).click()
   await settings.getByRole('link', { name: '打开公开页' }).waitFor()
-  assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false, indexable: false })
+  assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false })
   await settings.getByRole('button', { name: '关闭' }).click()
   await checkShareAppearance()
   await shareBadge.waitFor()
@@ -191,7 +191,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await settings.getByRole('button', { name: '保存分享设置' }).click()
   const candidates = settings.getByRole('region', { name: '子页面与邀请' })
   await candidates.getByText('编辑乙 · 已同意').waitFor()
-  assert.deepEqual(shareWrites[1], { id: 7, expected: { descendants: false, indexable: false }, descendants: true, indexable: false })
+  assert.deepEqual(shareWrites[1], { id: 7, expected: { descendants: false }, descendants: true })
   for (const id of [3, 4]) {
     const label = `部署记录（#${id}）`
     await candidates.getByText(label, { exact: true }).waitFor()
@@ -204,15 +204,12 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await descendants.check()
   await warning.waitFor({ state: 'hidden' })
   await candidates.waitFor()
-  await settings.getByLabel('允许搜索引擎索引').check()
-  await warning.waitFor()
-  await candidates.waitFor({ state: 'hidden' })
   shareSettings.descendants = false
   await settings.getByRole('button', { name: '保存分享设置' }).click()
   await settings.getByRole('alert').filter({ hasText: '分享设置已变更' }).waitFor()
   await settings.getByRole('button', { name: '重新加载' }).click()
   assert.equal(await descendants.isChecked(), false)
-  assert.equal(await settings.getByLabel('允许搜索引擎索引').isChecked(), false)
+  assert.equal(await settings.getByRole('checkbox', { name: /搜索引擎/ }).count(), 0)
   await settings.getByRole('button', { name: '关闭' }).click()
 
   await t.test('large chapter trees stay scrollable and keep branch selections for managers and authors', async () => {
@@ -305,9 +302,10 @@ test('page details, keyboard tag picker, heading indentation and sharing control
         }
       }
       return route.fulfill({ json: { shareId: 9, invitationId, title: '项目文档', sharer: '创建者丙',
-        indexable: invitationId === 37, pages: [
+        pages: [
           { id: 2, title: related.title, state: 'pending' }, { id: 3, title: related.title, state: 'pending' },
           { id: 4, title: '已无权查看的页面', state: 'approved', unreadable: true },
+          ...(invitationId === 37 ? [{ id: 5, title: '补充章节', state: 'pending' }] : []),
         ] } })
     })
     await page.setViewportSize({ width: 1440, height: 900 })
@@ -333,7 +331,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     await invite.getByRole('button', { name: '保存授权决定' }).click()
     await invite.getByRole('alert').filter({ hasText: '分享邀请已更新，请刷新后再试' }).waitFor()
     await invite.getByRole('button', { name: '重新加载' }).click()
-    await invite.getByText(/此链接允许搜索引擎索引/).waitFor()
+    await invite.getByRole('link', { name: '补充章节' }).waitFor()
     assert.equal(await choice.getByRole('radio', { name: '暂不处理' }).isChecked(), true)
     assert.equal(await invite.getByRole('button', { name: '保存授权决定' }).isDisabled(), true)
     assert.deepEqual(submitted, [{ invitationId: 36, decisions: [{ pageId: 2, state: 'approved' }] }])

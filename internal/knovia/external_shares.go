@@ -100,6 +100,10 @@ func upgradeExternalShares(db *sql.DB) error {
 	CREATE INDEX IF NOT EXISTS share_auto_children ON external_shares(space_id,page_id) WHERE auto_new_children AND descendants`); err != nil {
 		return err
 	}
+	// Retire the old per-link opt-in without replacing tokens or chapter grants.
+	if _, err := tx.Exec("UPDATE external_shares SET indexable=0 WHERE indexable<>0"); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -184,7 +188,7 @@ func canCreateShare(q reader, page, user int64) (bool, error) {
 	return allowed, err
 }
 
-func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, indexable, autoNewChildren *bool, create bool) error {
+func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
 	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
 		return problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
 	}
@@ -193,19 +197,18 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, indexable, autoNewChi
 			return err
 		}
 	}
-	// Consent is specific to the current indexing setting. A broader audience
-	// or a fresh opt-in to descendants requires a fresh invitation.
-	const reset = ` WHERE share_id IN (SELECT id FROM external_shares WHERE page_id=? AND user_id=?
-		AND ((descendants=1 AND ?=0) OR (indexable=0 AND ?=1)))`
-	for _, table := range []string{"share_page_consents", "share_invite_alerts", "share_selected_chapters"} {
-		if _, err := tx.Exec("DELETE FROM "+table+reset, p.ID, u.ID, descendants, indexable); err != nil {
-			return err
+	if descendants != nil && !*descendants {
+		const reset = " WHERE share_id IN (SELECT id FROM external_shares WHERE page_id=? AND user_id=? AND descendants=1)"
+		for _, table := range []string{"share_page_consents", "share_invite_alerts", "share_selected_chapters"} {
+			if _, err := tx.Exec("DELETE FROM "+table+reset, p.ID, u.ID); err != nil {
+				return err
+			}
 		}
 	}
 	_, err := tx.Exec(`UPDATE external_shares SET selected_only=CASE WHEN descendants=0 AND ?=1 THEN ? ELSE selected_only END,
 		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
-		descendants=coalesce(?,descendants),indexable=coalesce(?,indexable) WHERE page_id=? AND user_id=?`,
-		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, indexable, p.ID, u.ID)
+		descendants=coalesce(?,descendants) WHERE page_id=? AND user_id=?`,
+		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, p.ID, u.ID)
 	return err
 }
 
@@ -214,10 +217,10 @@ type shareSettings struct {
 }
 
 type shareChange struct {
-	ID                                      *int64
-	Descendants, Indexable, AutoNewChildren *bool
-	Expected                                *shareSettings
-	ExpectedAbsent                          bool
+	ID                           *int64
+	Descendants, AutoNewChildren *bool
+	Expected                     *shareSettings
+	ExpectedAbsent               bool
 }
 
 func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
@@ -272,7 +275,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if err := options.checkCurrent(tx, id, u.ID); err != nil {
 			return err
 		}
-		if err := saveOwnShare(tx, page, u, options.Descendants, options.Indexable, options.AutoNewChildren, options.ID == nil); err != nil {
+		if err := saveOwnShare(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil); err != nil {
 			return err
 		}
 	}
@@ -641,10 +644,7 @@ func (s *Server) shareEntryHeaders(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	defer tx.Rollback()
-	scope, err := readShareScope(tx, parts[0], chapter)
-	if err == nil && scope.Indexable {
-		w.Header().Del("X-Robots-Tag")
-	}
+	_, err = readShareScope(tx, parts[0], chapter)
 	return err
 }
 

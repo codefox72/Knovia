@@ -160,7 +160,7 @@ function shareCandidates(record, direct) {
       const selected = data.getAll('pages').map(Number)
       if (!selected.length) return
       try {
-        show((await api(path, { method: 'POST', body: { pages: selected, action: direct ? 'add' : 'invite', expectedIndexable: record.indexable } })).pages)
+        show((await api(path, { method: 'POST', body: { pages: selected, action: direct ? 'add' : 'invite' } })).pages)
         notice(direct ? '所选子页面已加入分享' : '分享邀请已发送')
         void refreshShareBadge()
       } catch (error) {
@@ -217,15 +217,14 @@ export async function managePageShare(page) {
     const auto = canAddChapters && input('autoNewChildren', { type: 'checkbox', checked: record?.autoNewChildren,
       disabled: !descendants.checked, 'aria-describedby': 'share-auto-help' })
     if (auto) descendants.addEventListener('change', () => { auto.disabled = !descendants.checked })
-    const indexable = input('indexable', { type: 'checkbox', checked: record?.indexable })
     const reset = e('p', { class: 'share-reset', role: 'status', hidden: true },
       canAddChapters ? '保存后会清除已选择的子页、邀请和授权。请按新的范围重新选择。' : '保存后，现有子页面邀请和授权都会清除。再次分享其他作者的页面时，需要重新邀请并取得同意。')
     const settings = form(async values => {
-      const previous = record ? { id: record.id, expected: { descendants: record.descendants, indexable: record.indexable } }
+      const previous = record ? { id: record.id, expected: { descendants: record.descendants } }
         : { expectedAbsent: true }
       if (record && (canAddChapters || record.autoNewChildren)) previous.expected.autoNewChildren = !!record.autoNewChildren
       try {
-        const options = { ...previous, descendants: !!values.descendants, indexable: !!values.indexable }
+        const options = { ...previous, descendants: !!values.descendants }
         if (canAddChapters) options.autoNewChildren = !!values.autoNewChildren
         show(await api(path, { method: 'PUT', body: options }))
         void refreshShareBadge()
@@ -240,7 +239,6 @@ export async function managePageShare(page) {
         : '默认仅分享本页。开启后，你创建且可阅读的子页面会随新增、移入或移出更新。其他作者创建的页面需逐页邀请并取得同意。'),
       auto ? e('div', { class: 'share-auto-setting' }, field('自动加入新增子页面', auto),
         e('small', { id: 'share-auto-help' }, '开启后，任何人在已分享页面下新建或复制的子页都会对外公开。之前未选的页面仍需手动加入。关闭后，已加入的子页会保留。')) : null,
-      field('允许搜索引擎索引', indexable),
       reset,
     ], record ? '保存分享设置' : '生成分享链接')
     box.replaceChildren(e('p', {}, '生成链接后，持有链接的人无需登录，即可阅读本页最新正式内容，即使本页在站内设有访问限制。'), settings)
@@ -256,8 +254,8 @@ export async function managePageShare(page) {
     const candidates = record.descendants && !record.paused ? shareCandidates(record, canAddChapters) : null
     if (candidates) box.append(candidates)
     settings.addEventListener('change', () => {
-      reset.hidden = !(record.descendants && (!descendants.checked || (!record.indexable && indexable.checked)))
-      if (candidates) candidates.hidden = !descendants.checked || indexable.checked !== record.indexable
+      reset.hidden = !record.descendants || descendants.checked
+      if (candidates) candidates.hidden = !descendants.checked
     })
   }
   await load()
@@ -292,8 +290,7 @@ export async function showShareInvitation(id, onClose) {
       return row
     }))
     box.replaceChildren(e('p', {}, `${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
-      e('p', {}, '同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。',
-        invitation.indexable ? '此链接允许搜索引擎索引。' : '此链接要求搜索引擎不索引页面。'))
+      e('p', {}, '同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。'))
     if (!list.querySelector('input')) { box.append(list); return }
     const editor = form(async (_, data) => {
       const decisions = []

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func publicChapterPath(token string, id int64) string {
@@ -418,7 +420,7 @@ func TestAttributedShareMigrationKeepsOnlyAuthorRootsAndRequiresNewDescendantOpt
 		CanShare bool
 	}
 	f.request(f.admin, "GET", root.api()+"/share", 200, nil, &settings)
-	if !settings.CanShare || settings.Share.ID != author.ID || settings.Share.Token != author.Token || settings.Share.Descendants || !settings.Share.Indexable {
+	if !settings.CanShare || settings.Share.ID != author.ID || settings.Share.Token != author.Token || settings.Share.Descendants || settings.Share.Indexable {
 		t.Fatalf("migration changed root identity, indexing, or subtree opt-in: %+v", settings)
 	}
 	f.request(guest, "GET", "/api/public/"+author.Token, 200, nil, nil)
@@ -578,7 +580,7 @@ func TestStaleShareSettingsCannotWidenIndexingOrClearConsents(t *testing.T) {
 	f.request(f.admin, "PUT", path, 200, map[string]any{"expectedAbsent": true, "indexable": true}, &result)
 	initial := result.Share
 	f.request(f.admin, "PUT", path, 200, map[string]any{
-		"id": initial.ID, "expected": map[string]bool{"descendants": false, "indexable": true},
+		"id": initial.ID, "expected": map[string]bool{"descendants": false, "indexable": false},
 		"descendants": true, "indexable": false,
 	}, nil)
 	if _, err := f.app.db.Exec("INSERT INTO share_page_consents VALUES(?,?,?,'approved')", initial.ID, chapter.ID, writer); err != nil {
@@ -609,7 +611,47 @@ func TestStaleShareSettingsCannotWidenIndexingOrClearConsents(t *testing.T) {
 	f.request(f.admin, "PUT", path, 200, map[string]any{
 		"id": initial.ID, "expected": map[string]bool{"descendants": true, "indexable": false}, "indexable": true,
 	}, nil)
-	f.request(guest, "GET", publicChapterPath(initial.Token, chapter.ID), 404, nil, nil)
+	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"indexable": true}, nil)
+	f.request(guest, "GET", publicChapterPath(initial.Token, chapter.ID), 200, nil, nil)
+	var indexable bool
+	if err := f.app.db.QueryRow("SELECT indexable FROM external_shares WHERE id=?", initial.ID).Scan(&indexable); err != nil || indexable {
+		t.Fatalf("legacy request enabled indexing: %v", err)
+	}
+}
+
+func TestPreviouslyIndexableShareKeepsTokenChaptersAndFiles(t *testing.T) {
+	f := setupFixture(t)
+	root := f.page(1, 0, "手册")
+	chapter := f.page(1, root.ID, "说明")
+	var file map[string]string
+	f.request(f.admin, "POST", chapter.api()+"/files", 201, uploadBody(t, "notes.txt", []byte("notes")), &file)
+	f.request(f.admin, "PUT", chapter.api(), 200, saveInput{Title: chapter.Title, HTML: `<a href="` + file["url"] + `">说明附件</a>`}, nil)
+	share := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, share.ID, chapter.ID)
+	if _, err := f.app.db.Exec("UPDATE external_shares SET indexable=1 WHERE id=?", share.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Open(filepath.Join(f.dir, "knovia.db"), fstest.MapFS{"index.html": {Data: []byte("<html></html>")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
+	var indexed bool
+	if err := app.db.QueryRow("SELECT indexable FROM external_shares WHERE id=?", share.ID).Scan(&indexed); err != nil || indexed {
+		t.Fatalf("stored link still allows indexing: %v", err)
+	}
+	chapterPath := publicChapterPath(share.Token, chapter.ID)
+	for _, path := range []string{"/share/" + share.Token, fmt.Sprintf("/share/%s/%d", share.Token, chapter.ID),
+		"/api/public/" + share.Token, chapterPath, chapterPath + file["url"]} {
+		w := httptest.NewRecorder()
+		app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != 200 || w.Header().Get("X-Robots-Tag") != "noindex" {
+			t.Errorf("%s: status %d, robots header %q", path, w.Code, w.Header().Get("X-Robots-Tag"))
+		}
+	}
 }
 
 func TestPublicDocumentNormalizesApplicationHostsAndProxyPrefix(t *testing.T) {

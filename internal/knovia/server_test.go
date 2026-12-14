@@ -184,12 +184,14 @@ func TestPermissionsSharingAndDiskAttachments(t *testing.T) {
 		t.Fatalf("attachment file: %q, %v", stored, err)
 	}
 	anonymous := browser(t)
-	f.request(anonymous, "GET", file["url"], 404, nil, nil)
+	f.request(anonymous, "GET", file["url"], 401, nil, nil)
 	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]bool{"restricted": false}, nil)
 	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true, "descendants": true}, &root)
-	f.request(anonymous, "GET", "/api/public/"+child.ShareID, 200, nil, nil)
+	record := testShare(f, f.admin, root, true, false)
+	selectShareChapters(f, f.admin, record.ID, child.ID)
+	f.request(anonymous, "GET", publicChapterPath(root.ShareID, child.ID), 200, nil, nil)
 	f.request(anonymous, "GET", "/api/public/"+fmt.Sprint(child.ID), 404, nil, nil)
-	f.request(anonymous, "GET", file["url"], 200, nil, nil)
+	f.request(anonymous, "GET", publicChapterPath(root.ShareID, child.ID)+file["url"], 404, nil, nil)
 	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]any{"restricted": true, "grants": []pageGrant{{Group: 1, Role: "none"}}}, nil)
 	f.request(f.member, "GET", child.api(), 404, nil, nil)
 	var hits []Page
@@ -198,7 +200,7 @@ func TestPermissionsSharingAndDiskAttachments(t *testing.T) {
 		t.Fatalf("private search result: %+v", hits)
 	}
 	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"deleted": true}, nil)
-	f.request(anonymous, "GET", file["url"], 404, nil, nil)
+	f.request(anonymous, "GET", file["url"], 401, nil, nil)
 	f.request(f.admin, "DELETE", root.api(), 200, nil, nil)
 	if _, err = os.Stat(filepath.Join(f.dir, "uploads", file["id"])); !os.IsNotExist(err) {
 		t.Fatalf("purged attachment remains: %v", err)
@@ -334,7 +336,7 @@ func TestMentionsAndSynchronizedBlocks(t *testing.T) {
 	if response["text"] != "共享内容" {
 		t.Fatalf("unexpected sync content: %+v", response)
 	}
-	f.request(browser(t), "GET", path, 404, nil, nil)
+	f.request(browser(t), "GET", path, 401, nil, nil)
 	var notifications []struct {
 		Page int64
 		Seen bool
@@ -509,6 +511,11 @@ func TestDataDirectoryRejectsConcurrentOpen(t *testing.T) {
 func TestConcurrentDocumentSavesCommitOneVersion(t *testing.T) {
 	f := setupFixture(t)
 	p := f.page(1, 0, "并发")
+	pageDir := filepath.Join(f.app.documents, fmt.Sprint(p.ID))
+	initial, err := os.ReadDir(pageDir)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var inputs = []string{"<p>甲</p>", "<p>乙</p>"}
 	results := make(chan int, len(inputs))
 	for _, input := range inputs {
@@ -533,6 +540,10 @@ func TestConcurrentDocumentSavesCommitOneVersion(t *testing.T) {
 	}
 	if counts[200] != 1 || counts[409] != 1 {
 		t.Fatalf("unexpected response codes: %v", counts)
+	}
+	versions, err := os.ReadDir(pageDir)
+	if err != nil || len(versions) != len(initial)+1 {
+		t.Fatalf("concurrent saves retained %d versions, want %d: %v", len(versions), len(initial)+1, err)
 	}
 	var saved Page
 	f.request(f.admin, "GET", p.api(), 200, nil, &saved)
@@ -574,7 +585,7 @@ func TestHistoricalAttachmentSurvivesPurgingItsOriginalPage(t *testing.T) {
 	f.request(f.admin, "PATCH", owner.api(), 200, map[string]bool{"deleted": true}, nil)
 	f.request(f.admin, "DELETE", owner.api(), 200, nil, nil)
 	f.request(f.admin, "GET", file["url"], 200, nil, nil)
-	f.request(browser(t), "GET", file["url"], 404, nil, nil)
+	f.request(browser(t), "GET", file["url"], 401, nil, nil)
 	var versions []Version
 	f.request(f.admin, "GET", ref.api()+"/history", 200, nil, &versions)
 	f.request(f.admin, "POST", ref.api()+"/restore", 200, map[string]int64{"id": versions[0].ID}, &ref)

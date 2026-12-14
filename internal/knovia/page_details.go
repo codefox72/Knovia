@@ -16,9 +16,10 @@ type pagePerson struct {
 }
 
 type linkedPage struct {
-	ID        int64  `json:"id"`
-	Title     string `json:"title"`
-	SpaceName string `json:"spaceName"`
+	ID        int64    `json:"id"`
+	Title     string   `json:"title"`
+	SpaceName string   `json:"spaceName"`
+	Path      []string `json:"path"`
 }
 
 func recordPageUpdate(tx *sql.Tx, page, user int64) error {
@@ -76,11 +77,15 @@ func (s *Server) pageDetails(w http.ResponseWriter, r *http.Request, u User) err
 	if err != nil {
 		return err
 	}
-	incoming, err := linkedPages(tx, u, p.ID, true)
+	site, err := s.pageLinkSite(tx, r)
 	if err != nil {
 		return err
 	}
-	outgoing, err := linkedPages(tx, u, p.ID, false)
+	incoming, err := linkedPages(tx, u, p.ID, true, site)
+	if err != nil {
+		return err
+	}
+	outgoing, err := linkedPages(tx, u, p.ID, false, site)
 	if err != nil {
 		return err
 	}
@@ -121,13 +126,13 @@ func (s *Server) pageDetailsAvatar(w http.ResponseWriter, r *http.Request, u Use
 	return writeAccountAvatar(w, data, mime)
 }
 
-func linkedPages(tx *sql.Tx, u User, id int64, incoming bool) ([]linkedPage, error) {
+func linkedPages(tx *sql.Tx, u User, id int64, incoming bool, site pageLinkSite) ([]linkedPage, error) {
 	relation := "SELECT target_id FROM links WHERE page_id=?"
 	if incoming {
 		relation = "SELECT page_id FROM links WHERE target_id=?"
 	}
-	rows, err := tx.Query(`SELECT p.id,p.title,p.space_id,s.name FROM pages p JOIN spaces s ON s.id=p.space_id
-		WHERE p.deleted=0 AND p.id<>? AND p.id IN (`+relation+") ORDER BY p.updated DESC,p.id DESC", id, id)
+	rows, err := tx.Query(`SELECT p.id,p.title,p.space_id,coalesce(p.parent_id,0),s.name FROM pages p JOIN spaces s ON s.id=p.space_id
+		WHERE p.deleted=0 AND p.id<>? AND p.id IN (`+relation+" AND site IN (SELECT value FROM json_each(?))) ORDER BY p.updated DESC,p.id DESC", id, id, site.indexQualifiers())
 	if err != nil {
 		return nil, err
 	}
@@ -135,11 +140,15 @@ func linkedPages(tx *sql.Tx, u User, id int64, incoming bool) ([]linkedPage, err
 	pages := []linkedPage{}
 	for rows.Next() {
 		var page linkedPage
-		var space int64
-		if err := rows.Scan(&page.ID, &page.Title, &space, &page.SpaceName); err != nil {
+		var space, parent int64
+		if err := rows.Scan(&page.ID, &page.Title, &space, &parent, &page.SpaceName); err != nil {
 			return nil, err
 		}
 		if allowed, _ := pageRights(tx, u, page.ID, space); allowed {
+			page.Path, err = documentSearchPath(tx, u, Page{ID: page.ID, Space: space, Parent: parent}, page.SpaceName)
+			if err != nil {
+				return nil, err
+			}
 			pages = append(pages, page)
 		}
 	}

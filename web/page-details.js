@@ -1,3 +1,4 @@
+import { openDrawerPane } from './page-drawer.js'
 import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
@@ -57,7 +58,10 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   const linkRows = [['传入链接', 'incoming'], ['传出链接', 'outgoing']].map(([label, direction]) => {
     const count = e('span')
     const control = button([label, e('span', { class: 'page-details-link-count' }, count, icon('chevronRight'))],
-      () => showLinkedPages(data, openPage, pageURL), { class: 'page-details-link-row', 'aria-haspopup': 'dialog', disabled: true })
+      async () => {
+        const latest = await refresh()
+        if (latest) showLinkedPages(latest, openPage, pageURL)
+      }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog', disabled: true })
     return { direction, count, control }
   })
   const links = e('div', { class: 'page-details-links' }, linkRows.map(row => row.control))
@@ -71,10 +75,9 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     aliasesDialog = showSearchAliases(path, page.title)
   }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog' })
   const aliasesSection = section('搜索别名', e('div', { class: 'page-details-links' }, manageAliases))
-  const panel = dialog('页面详情', [
+  const panel = openDrawerPane(host, 'page-details', '页面详情', [
     people, section('统计', stats), section('反向链接', links), tagsSection, aliasesSection, error,
-  ], host)
-  panel.id = 'page-details'
+  ], '详情')
   panel.classList.add('page-details')
   trigger.setAttribute('aria-expanded', 'true')
 
@@ -127,20 +130,21 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   }
 
   async function refresh() {
-    if (!panel.open) return
+    if (!panel.isConnected) return
     refreshRequest?.abort()
     const request = new AbortController()
     refreshRequest = request
     const version = writing ? null : tagVersion
     try {
       const latest = await api(`${path}/details`, { signal: request.signal })
-      if (request.signal.aborted || !panel.open || !panel.isConnected) return
+      if (request.signal.aborted || !panel.isConnected) return
       data = latest
       if (!writing && version === tagVersion) tags = latest.tags
       error.hidden = true
       render()
+      return latest
     } catch (failure) {
-      if (request.signal.aborted || !panel.open || !panel.isConnected) return
+      if (request.signal.aborted || !panel.isConnected) return
       if (failure.status === 401 || failure.status === 404) {
         data = {}
         tags = []
@@ -159,7 +163,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     const focused = remove && pills.contains(document.activeElement) ? document.activeElement : null
     try {
       tags = await api(`${path}/tags`, { method: 'PATCH', body: { name, remove } })
-      if (panel.open) {
+      if (panel.isConnected) {
         const restoreFocus = focused === document.activeElement
         renderTags()
         if (restoreFocus) add.focus({ preventScroll: true })
@@ -267,7 +271,7 @@ function showLinkedPages(data, openPage, pageURL) {
         event.preventDefault()
         modal.close()
         run(() => openPage(page.id))
-      } }, icon('file'), e('span', {}, e('strong', {}, page.title), e('small', {}, page.spaceName))))
+      } }, icon('file'), e('span', {}, e('strong', {}, page.title), e('small', {}, page.path?.join(' / ') || page.spaceName))))
       : e('p', { class: 'linked-page-empty' }, empty))))
   modal.classList.add('linked-pages-dialog')
 }

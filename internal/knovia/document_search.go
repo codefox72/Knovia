@@ -360,13 +360,17 @@ func documentSearchPath(q reader, u User, page Page, spaceName string) ([]string
 	path := []string{}
 	seen := map[int64]bool{page.ID: true}
 	for id := page.Parent; id != 0 && !seen[id]; {
-		if allowed, _ := pageRights(q, u, id, page.Space); !allowed {
+		allowed, _, err := checkedPageRights(q, u, id, page.Space)
+		if err != nil {
+			return nil, err
+		}
+		if !allowed {
 			break
 		}
 		seen[id] = true
 		var title string
 		var parent int64
-		err := q.QueryRow(`SELECT title,coalesce(parent_id,0) FROM pages WHERE id=? AND space_id=? AND deleted=0`, id, page.Space).Scan(&title, &parent)
+		err = q.QueryRow(`SELECT title,coalesce(parent_id,0) FROM pages WHERE id=? AND space_id=? AND deleted=0`, id, page.Space).Scan(&title, &parent)
 		if err == sql.ErrNoRows {
 			break
 		}
@@ -400,11 +404,16 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 	}
 	titleOnly := params.Get("titleOnly") == "1"
 	includeAttachments := len(terms) != 0 && !titleOnly && params.Get("kind") != "page"
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if u.ID != 0 {
+		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+			return err
+		}
+	}
 	result := make([]documentSearchHit, 0, maxSearchResults)
 	access := map[int64]bool{}
 	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
@@ -449,7 +458,10 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			}
 			allowed, checked := access[hit.ID]
 			if !checked {
-				allowed, _ = pageRights(tx, u, hit.ID, hit.Space)
+				allowed, _, err = checkedPageRights(tx, u, hit.ID, hit.Space)
+				if err != nil {
+					return err
+				}
 				access[hit.ID] = allowed
 			}
 			if !allowed {

@@ -18,7 +18,7 @@ func TestDiscardReviewKeepsOnlySubmittedSnapshotsAndPrivateFiles(t *testing.T) {
 	other := addPermissionAccount(f, "discard-other", space.ID)
 	page := f.page(space.ID, 0, "正式证书")
 	review := page.api() + "/review"
-	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": reviewer.id}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
 	var state pageReviewStatus
 	newDraft := func() {
 		state = pageReviewStatus{}
@@ -88,11 +88,11 @@ func TestDiscardReviewKeepsOnlySubmittedSnapshotsAndPrivateFiles(t *testing.T) {
 	f.request(reviewer.client, "GET", kept["url"], 200, nil, nil)
 	f.request(other.client, "GET", kept["url"], 404, nil, nil)
 	f.request(author.client, "GET", unsubmitted["url"], 404, nil, nil)
-	f.request(browser(t), "GET", kept["url"], 404, nil, nil)
+	f.request(browser(t), "GET", kept["url"], 401, nil, nil)
 	newDraft()
 	f.request(author.client, "GET", fmt.Sprintf("%s/draft?draftId=%d", review, id), 404, nil, nil)
 	act(author.client, "discard", 200, "")
-	f.request(f.admin, "PUT", review, 200, map[string]bool{"enabled": false}, nil)
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 1, "enabled": false}, nil)
 	f.request(author.client, "GET", page.api(), 200, nil, &official)
 	if !official.HasReviewRecords {
 		t.Fatal("records lost when review was disabled")
@@ -116,7 +116,8 @@ func TestReviewUpgradePreservesLegacyPendingSubmission(t *testing.T) {
 	staging := f.app.db
 	for _, stmt := range []string{
 		"DROP TABLE page_review_alert_rounds", "DROP TABLE page_review_round_votes", "DROP TABLE page_review_rounds",
-		"DROP TABLE page_review_reviewers", "ALTER TABLE page_review_settings DROP COLUMN mode",
+		"DROP TABLE page_review_draft_members", "DROP TABLE page_review_reviewers", "ALTER TABLE page_review_settings DROP COLUMN mode",
+		"ALTER TABLE page_review_settings DROP COLUMN duration",
 		"CREATE TABLE page_review_reviewers(page_id INTEGER PRIMARY KEY REFERENCES page_review_settings(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id))",
 		"DROP INDEX page_review_active_draft", "ALTER TABLE page_review_drafts DROP COLUMN abandoned_at",
 		"ALTER TABLE page_review_drafts DROP COLUMN abandoned_by", "ALTER TABLE page_review_drafts DROP COLUMN abandon_reason",
@@ -144,6 +145,11 @@ func TestReviewUpgradePreservesLegacyPendingSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.start()
+	var settings struct{ DraftMembers []reviewPerson }
+	f.request(f.admin, "GET", p.api()+"/review/settings", 200, nil, &settings)
+	if settings.DraftMembers == nil || len(settings.DraftMembers) != 0 {
+		t.Fatalf("unexpected upgraded draft members: %+v", settings.DraftMembers)
+	}
 	var state pageReviewStatus
 	f.request(f.member, "GET", p.api()+"/review", 200, nil, &state)
 	if state.Draft == nil || !state.Draft.CanReview || state.Draft.Round == nil || state.Draft.Round.Mode != "any" || len(state.Draft.Round.Reviewers) != 1 {

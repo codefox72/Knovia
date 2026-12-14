@@ -139,10 +139,16 @@ func (s *Server) pinHistorySnapshot(tx *sql.Tx, page Page, authorID int64) error
 	return nil
 }
 
-func captureHistory(tx *sql.Tx, page, author int64) error {
+// Pinning a baseline can be triggered by a reader. Prefer the saved official
+// attribution and keep the caller as a fallback for older pages without it.
+func captureHistory(tx *sql.Tx, page, fallbackAuthor int64) error {
 	res, err := tx.Exec(`INSERT INTO history(page_id,author_id,title,html,body,state,revision)
-		SELECT id,coalesce((SELECT author_id FROM history_pending WHERE page_id=pages.id),?),title,'','','',revision
-		FROM pages WHERE id=? AND NOT EXISTS(SELECT 1 FROM history WHERE page_id=pages.id AND revision=pages.revision)`, author, page)
+		SELECT id,coalesce(
+			(SELECT author_id FROM history_pending WHERE page_id=pages.id),
+			(SELECT user_id FROM page_updates WHERE page_id=pages.id),
+			(SELECT creator_id FROM page_creation WHERE page_id=pages.id),?
+		),title,'','','',revision
+		FROM pages WHERE id=? AND NOT EXISTS(SELECT 1 FROM history WHERE page_id=pages.id AND revision=pages.revision)`, fallbackAuthor, page)
 	if err != nil {
 		return err
 	}
@@ -316,6 +322,17 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	site, err := s.pageLinkSite(tx, r)
+	if err != nil {
+		return err
+	}
+	lookup := newPageTitleLookup(tx, u, site)
+	for i := range versions {
+		versions[i].HTML, err = lookup.project(versions[i].HTML)
+		if err != nil {
+			return err
+		}
+	}
 	if r.URL.Query().Get("compare") != "1" {
 		if err = tx.Commit(); err != nil {
 			return err
@@ -347,6 +364,11 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
+	p.HTML, err = lookup.project(p.HTML)
+	if err != nil {
+		return err
+	}
+	p.State = ""
 	if err = tx.Commit(); err != nil {
 		return err
 	}

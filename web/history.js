@@ -1,4 +1,5 @@
 import './history.css'
+import { showAttachments } from './attachments.js'
 import { canonicalLanguage, codeLanguages } from './code-highlight.js'
 import { button, dialog, element as e } from './dom.js'
 import { select } from './select.js'
@@ -196,7 +197,8 @@ function formattedPane(version, preview) {
   const body = preview(version)
   const label = description(version)
   const section = e('section', { 'aria-label': label, tabindex: 0 },
-    e('div', { class: 'history-format-heading' }, e('p', {}, label), title), body)
+    e('div', { class: 'history-format-heading' }, e('p', {}, label), title,
+      button('附件', () => showAttachments({ html: version.html }))), body)
   if (!version.html) {
     return { section, title, body, blocks: version.body ? [body] : [], keys: version.body ? [`body:${version.body}`] : [] }
   }
@@ -340,6 +342,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   const modes = e('div', { class: 'history-modes', role: 'group', 'aria-label': '对照方式' },
     button('文字差异', () => { mode = 'text'; render() }),
     button('格式对照', () => { mode = 'format'; render() }))
+  const attachments = button('附件', () => showAttachments({ html: snapshots[selected].html }))
   const position = e('span', { class: 'history-change-position', role: 'status' })
   const previousChange = button(changeArrow('up'), () => jumpChange(-1), { 'aria-label': '上一个差异', title: '上一个差异' })
   const nextChange = button(changeArrow('down'), () => jumpChange(1), { 'aria-label': '下一个差异', title: '下一个差异' })
@@ -376,7 +379,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     e('aside', { class: 'history-index', 'aria-label': '历史版本列表' }, e('h3', {}, '历史版本'), versionList),
     e('section', { class: 'history-detail', 'aria-label': '所选版本' },
       e('div', { class: 'history-toolbar' }, heading,
-        e('div', { class: 'history-controls' }, e('label', {}, e('span', {}, '比较版本'), compare), modes, changeNav), attribution),
+        e('div', { class: 'history-controls' }, e('label', {}, e('span', {}, '比较版本'), compare), modes, attachments, changeNav), attribution),
       view,
       restore ? e('footer', { class: 'history-footer' }, error, restore) : null)))
   modal.classList.add('history-dialog')
@@ -463,6 +466,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     heading.title = chosen.title
     for (const [index, row] of rows.entries()) row.setAttribute('aria-pressed', String(index === selected))
     modes.hidden = compare.value === 'preview'
+    attachments.hidden = mode === 'format' && !modes.hidden
     modes.children[0].setAttribute('aria-pressed', String(mode === 'text'))
     modes.children[1].setAttribute('aria-pressed', String(mode === 'format'))
     view.classList.toggle('history-format-view', mode === 'format' && !modes.hidden)

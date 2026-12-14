@@ -7,16 +7,19 @@ import (
 )
 
 type userPreferences struct {
-	Theme     string `json:"theme"`
-	FullWidth bool   `json:"fullWidth"`
-	EditMode  bool   `json:"editMode"`
-	Toolbar   bool   `json:"toolbar"`
+	Theme        string `json:"theme"`
+	FullWidth    bool   `json:"fullWidth"`
+	EditMode     bool   `json:"editMode"`
+	Toolbar      bool   `json:"toolbar"`
+	Outline      *bool  `json:"outline"`
+	LinkPreviews *bool  `json:"linkPreviews"`
 }
 
 func (s *Server) accountPreferences(w http.ResponseWriter, r *http.Request, user User) error {
 	var preferences userPreferences
-	err := s.db.QueryRowContext(r.Context(), "SELECT theme,full_width,edit_mode,toolbar FROM account_preferences WHERE user_id=?", user.ID).
-		Scan(&preferences.Theme, &preferences.FullWidth, &preferences.EditMode, &preferences.Toolbar)
+	err := s.db.QueryRowContext(r.Context(), `SELECT theme,full_width,edit_mode,toolbar,coalesce(outline,0),coalesce(link_previews,0)
+		FROM account_preferences LEFT JOIN account_reading_preferences USING(user_id) WHERE user_id=?`, user.ID).
+		Scan(&preferences.Theme, &preferences.FullWidth, &preferences.EditMode, &preferences.Toolbar, &preferences.Outline, &preferences.LinkPreviews)
 	if errors.Is(err, sql.ErrNoRows) {
 		write(w, http.StatusOK, nil)
 		return nil
@@ -50,6 +53,13 @@ func (s *Server) saveAccountPreferences(w http.ResponseWriter, r *http.Request, 
 		ON CONFLICT(user_id) DO UPDATE SET theme=excluded.theme,full_width=excluded.full_width,
 		edit_mode=excluded.edit_mode,toolbar=excluded.toolbar`, user.ID, preferences.Theme,
 		preferences.FullWidth, preferences.EditMode, preferences.Toolbar)
+	if err != nil {
+		return err
+	}
+	err = tx.QueryRow(`INSERT INTO account_reading_preferences(user_id,outline,link_previews) VALUES(?,coalesce(?,0),coalesce(?,0))
+		ON CONFLICT(user_id) DO UPDATE SET outline=coalesce(?,outline),link_previews=coalesce(?,link_previews)
+		RETURNING outline,link_previews`, user.ID, preferences.Outline, preferences.LinkPreviews, preferences.Outline, preferences.LinkPreviews).
+		Scan(&preferences.Outline, &preferences.LinkPreviews)
 	if err != nil {
 		return err
 	}

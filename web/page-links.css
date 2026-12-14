@@ -1,0 +1,7 @@
+.page-link-picker .dialog-content { display: grid; gap: .75rem; }
+.page-link-picker [role="status"]:empty { display: none; }
+.page-link-results { display: grid; gap: .2rem; max-height: min(40vh, 19rem); overflow: auto; }
+.page-link-results button { display: grid; gap: .15rem; text-align: left; padding: .5rem .75rem; }
+.page-link-results button[aria-selected="true"] { background: var(--wash); outline: 1px solid var(--rule); outline-offset: -1px; }
+.page-link-results small { color: var(--muted); }
+.prose .page-reference:not([href]) { color: inherit; text-decoration: none; cursor: text; }

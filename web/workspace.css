@@ -208,7 +208,6 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
   border-radius: 50%;
   background: var(--tone);
 }
-.share-action { background: var(--accent); color: var(--tone); font-weight: 650; }
 .document:not(.document-wide) { width: min(calc(100% - 56px), 780px); }
 .page-title { font-size: clamp(31px, 4vw, 48px); margin-bottom: 25px; letter-spacing: -.025em; }
 .prose { line-height: 1.82; }
@@ -343,13 +342,39 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
 }
 .profile-settings strong { overflow-wrap: anywhere; }
 .profile-settings span { color: var(--muted); }
-.fixed-editor-toolbar .editor-actions {
-  position: sticky;
-  top: 0;
-  z-index: 4;
-  padding-block: 5px;
-  background: var(--paper);
-  border-bottom: 1px solid var(--rule);
+.pinned-format-bar:not([hidden]) {
+  container: format-bar / inline-size;
+  position: sticky; top: 0; z-index: 3; display: flex; align-items: center; gap: 3px;
+  padding: 5px; border: 1px solid var(--rule); border-radius: 8px;
+  background: var(--layer); box-shadow: 0 2px 6px #17241b0c;
+}
+.workspace-page > .pinned-format-bar { width: 90%; margin: 8px auto 0; anchor-name: --page-format-tools; }
+.workspace-page:has(.document:not(.document-wide)) > .pinned-format-bar { width: min(calc(100% - 30px), 780px); }
+.pinned-format-bar button { display: inline-flex; white-space: nowrap; align-items: center; gap: 5px; padding: 5px 9px; font-size: 14px; }
+.pinned-format-bar button[aria-pressed=true] { background: var(--accent); color: var(--tone); }
+.pinned-format-bar .ui-icon { width: 12px; height: 12px; }
+.pinned-format-bar .format-more { display: none; }
+@container format-bar (max-width: 26rem) {
+  .pinned-format-bar .format-group { display: none; }
+  .pinned-format-bar .format-more { display: inline-flex; }
+}
+@media (max-width: 1099px) {
+  .workspace-main:has(> .side-panel[open]) .workspace-page > .pinned-format-bar {
+    max-width: max(212px, calc(100% - var(--drawer-width) - 20px)); margin-inline-start: 10px;
+  }
+  .workspace-main:has(.pinned-format-bar:not([hidden])) > .side-panel {
+    top: calc(var(--drawer-top, 62px) + 50px);
+  }
+  @supports (top: anchor(bottom)) {
+    .workspace-main:has(.pinned-format-bar:not([hidden])) > .side-panel {
+      position-anchor: --page-format-tools; top: clamp(0px, anchor(bottom), 60dvh);
+    }
+  }
+}
+.format-bold { font-weight: 700; }
+.format-italic { font-style: italic; }
+@media print {
+  .pinned-format-bar:not([hidden]) { display: none; }
 }
 
 :is(.account-avatar, .sidebar-avatar) { overflow: hidden; }

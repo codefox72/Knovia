@@ -13,13 +13,14 @@ import (
 )
 
 type revisionNotice struct {
-	Revision  int64    `json:"revision"`
-	Epoch     int64    `json:"epoch"`
-	Writable  bool     `json:"writable"`
-	Delta     string   `json:"delta,omitempty"`
-	StateHash string   `json:"stateHash,omitempty"`
-	Title     string   `json:"title,omitempty"`
-	Cursors   []cursor `json:"cursors"`
+	Revision      int64    `json:"revision"`
+	Epoch         int64    `json:"epoch"`
+	Writable      bool     `json:"writable"`
+	ReviewEnabled *bool    `json:"reviewEnabled,omitempty"`
+	Delta         string   `json:"delta,omitempty"`
+	StateHash     string   `json:"stateHash,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Cursors       []cursor `json:"cursors"`
 }
 
 type collaborationHub struct {
@@ -94,7 +95,7 @@ func (s *Server) room(r *http.Request) collaborationRoom {
 func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) {
 	var n revisionNotice
 	if room.draft {
-		if _, err := currentReviewEditor(q, room.page, u.ID); err != nil {
+		if _, err := currentDraftParticipant(q, room.page, u.ID); err != nil {
 			return n, err
 		}
 		err := q.QueryRow(`SELECT revision,epoch,state='draft' FROM page_review_drafts
@@ -110,10 +111,14 @@ func (room collaborationRoom) current(q reader, u User) (revisionNotice, error) 
 	if err != nil {
 		return n, err
 	}
-	view, edit := pageRights(q, u, room.page, space)
+	view, edit, err := checkedPageRights(q, u, room.page, space)
+	if err != nil {
+		return n, err
+	}
 	if !view {
 		return n, sql.ErrNoRows
 	}
+	n.ReviewEnabled = &formal
 	n.Writable = edit && !formal
 	return n, nil
 }
@@ -124,13 +129,17 @@ func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, p
 	if position != nil && (u.ID == 0 || len(position.Anchor) > 1024) {
 		return n, problem{400, "光标信息无效"}
 	}
-	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: position == nil})
+	pool := s.db
+	if position == nil {
+		pool = s.readers
+	}
+	tx, err := pool.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: position == nil})
 	if err != nil {
 		return n, err
 	}
 	defer tx.Rollback()
-	if room.draft {
-		if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+	if room.draft || u.ID != 0 {
+		if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 			return n, err
 		}
 	}
@@ -142,14 +151,25 @@ func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, p
 	if room.draft {
 		table, key = "review_draft_cursors", "draft_id"
 	}
-	moved := position != nil && position.Epoch == n.Epoch && (!room.draft || n.Writable)
-	if moved {
-		_, err = tx.Exec("INSERT INTO "+table+"("+key+`,user_id,anchor,epoch,expires) VALUES (?,?,?,?,unixepoch()+12)
-			ON CONFLICT DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
-			room.id, u.ID, position.Anchor, n.Epoch)
-		if err != nil {
+	announce := false
+	if position != nil && position.Epoch == n.Epoch && (!room.draft || n.Writable) {
+		var changed, renew bool
+		err = tx.QueryRow("SELECT anchor<>? OR epoch<>? OR expires<=unixepoch(), expires<=unixepoch()+6 FROM "+table+" WHERE "+key+"=? AND user_id=?",
+			position.Anchor, n.Epoch, room.id, u.ID).Scan(&changed, &renew)
+		if errors.Is(err, sql.ErrNoRows) {
+			changed = true
+		} else if err != nil {
 			return n, err
 		}
+		if changed || renew {
+			_, err = tx.Exec("INSERT INTO "+table+"("+key+`,user_id,anchor,epoch,expires) VALUES (?,?,?,?,unixepoch()+12)
+				ON CONFLICT DO UPDATE SET anchor=excluded.anchor,epoch=excluded.epoch,expires=excluded.expires`,
+				room.id, u.ID, position.Anchor, n.Epoch)
+			if err != nil {
+				return n, err
+			}
+		}
+		announce = changed
 	}
 	rows, err := tx.Query("SELECT u.id,u.name,c.anchor FROM users u JOIN "+table+" c ON c.user_id=u.id WHERE c."+key+
 		"=? AND c.expires>unixepoch() AND u.id<>? AND c.epoch=? ORDER BY u.name,u.id", room.id, u.ID, n.Epoch)
@@ -168,7 +188,7 @@ func (s *Server) roomPresence(r *http.Request, room collaborationRoom, u User, p
 	if err = rows.Err(); err != nil {
 		return n, err
 	}
-	if err = tx.Commit(); err == nil && moved {
+	if err = tx.Commit(); err == nil && announce {
 		room.hub.publish(room.id, revisionNotice{})
 	}
 	return n, err
@@ -214,7 +234,11 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 				if err := websocket.JSON.Receive(conn, &position); err != nil {
 					return
 				}
-				if _, err := s.roomPresence(r, room, s.user(r), &position); err != nil {
+				user, err := s.user(r)
+				if err != nil {
+					return
+				}
+				if _, err := s.roomPresence(r, room, user, &position); err != nil {
 					return
 				}
 			}
@@ -223,7 +247,10 @@ func (s *Server) collaboration(w http.ResponseWriter, r *http.Request, user User
 		defer heartbeat.Stop()
 		var change revisionNotice
 		for {
-			user := s.user(r)
+			user, err := s.user(r)
+			if err != nil {
+				return
+			}
 			notice, err := s.roomPresence(r, room, user, nil)
 			if err != nil {
 				return

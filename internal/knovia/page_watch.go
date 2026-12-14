@@ -113,12 +113,7 @@ func (s *Server) startPageWatch(tx *sql.Tx, page Page, userID int64) error {
 	if !hasSnapshot {
 		// A newly created page has no snapshot until its first edit. Preserve
 		// the public baseline now so that edit has a version to compare against.
-		var recorder int64
-		if err = tx.QueryRow(`SELECT coalesce((SELECT user_id FROM page_updates WHERE page_id=?),
-			(SELECT creator_id FROM page_creation WHERE page_id=?),?)`, page.ID, page.ID, userID).Scan(&recorder); err != nil {
-			return err
-		}
-		if err = captureHistory(tx, page.ID, recorder); err != nil {
+		if err = captureHistory(tx, page.ID, userID); err != nil {
 			return err
 		}
 	} else if pending {

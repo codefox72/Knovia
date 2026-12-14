@@ -143,6 +143,14 @@ function markdownFragment(tokens, options) {
     RETURN_DOM_FRAGMENT: true,
     USE_PROFILES: { html: true },
   })
+  for (const link of fragment.querySelectorAll('a[href]:empty')) {
+    const target = /^\/\?page=([1-9][0-9]*)$/.exec(link.getAttribute('href'))
+    if (target) {
+      const reference = document.createElement('span')
+      reference.dataset.pageRef = target[1]
+      link.replaceWith(reference)
+    }
+  }
   for (const list of fragment.querySelectorAll('ul')) {
     const items = [...list.children]
     const checkboxes = items.map(item => item.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"]'))

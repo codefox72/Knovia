@@ -1,0 +1,916 @@
+package knovia
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+)
+
+const shareUnavailable = "此分享链接已失效或页面不可访问"
+
+func upgradeExternalShares(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var installed bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='external_shares')").Scan(&installed); err != nil {
+		return err
+	}
+	// Old tokens had no known owner. Use a disjoint token format so an old
+	// anonymous address can never identify a newly created record.
+	if !installed {
+		_, err = tx.Exec(`DROP TRIGGER IF EXISTS page_share;
+		DROP TABLE IF EXISTS shares;
+		UPDATE pages SET public=0,descendants=0,indexable=0 WHERE public OR descendants OR indexable;
+		CREATE TABLE external_shares (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+			space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			token TEXT NOT NULL UNIQUE DEFAULT ('s_'||lower(hex(randomblob(32)))),
+			created INTEGER NOT NULL DEFAULT (unixepoch()),
+			descendants INTEGER NOT NULL DEFAULT 0,
+			indexable INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(page_id,user_id)
+		);
+		CREATE INDEX external_shares_space ON external_shares(space_id,user_id);`)
+		if err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='share_page_consents')").Scan(&installed); err != nil {
+		return err
+	}
+	// Only a recorded formal-page author may retain an old root token.
+	// Earlier subtree opt-ins excluded restricted pages and had no author consent.
+	if !installed {
+		_, err = tx.Exec(`DELETE FROM external_shares WHERE NOT EXISTS(
+		SELECT 1 FROM page_creation c WHERE c.page_id=external_shares.page_id AND c.creator_id=external_shares.user_id);
+		UPDATE external_shares SET descendants=0 WHERE descendants;
+		CREATE TABLE share_page_consents (
+			share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
+			page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+			author_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			state TEXT NOT NULL CHECK(state IN ('pending','approved','declined','withdrawn')),
+			PRIMARY KEY(share_id,page_id)
+		);
+		CREATE INDEX share_consents_author ON share_page_consents(author_id,share_id);
+		CREATE TABLE share_invite_alerts (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
+			user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			seen INTEGER NOT NULL DEFAULT 0,
+			created INTEGER NOT NULL DEFAULT(unixepoch()),
+			UNIQUE(share_id,user_id)
+		);`)
+		if err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS share_invite_alerts_recipient ON share_invite_alerts(user_id,seen,created DESC,id DESC)"); err != nil {
+		return err
+	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('external_shares') WHERE name='selected_only')").Scan(&installed); err != nil {
+		return err
+	}
+	if !installed {
+		if _, err = tx.Exec("ALTER TABLE external_shares ADD COLUMN selected_only INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('external_shares') WHERE name='auto_new_children')").Scan(&installed); err != nil {
+		return err
+	}
+	if !installed {
+		if _, err = tx.Exec("ALTER TABLE external_shares ADD COLUMN auto_new_children INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS share_selected_chapters (
+		share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
+		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+		PRIMARY KEY(share_id,page_id)
+	); CREATE INDEX IF NOT EXISTS share_selected_by_page ON share_selected_chapters(page_id);
+	CREATE INDEX IF NOT EXISTS share_auto_children ON external_shares(space_id,page_id) WHERE auto_new_children AND descendants`); err != nil {
+		return err
+	}
+	// Retire the old per-link opt-in without replacing tokens or chapter grants.
+	if _, err := tx.Exec("UPDATE external_shares SET indexable=0 WHERE indexable<>0"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Server) registerExternalShareRoutes() {
+	s.route("GET /api/pages/{id}/share", true, s.ownShare)
+	s.route("GET /api/pages/{id}/share-status", true, s.pageShareStatus)
+	s.route("PUT /api/pages/{id}/share", true, s.ownShare)
+	s.route("GET /api/shares/{id}/candidates", true, s.shareCandidates)
+	s.route("POST /api/shares/{id}/candidates", true, s.shareCandidates)
+	s.route("GET /api/shares/{id}/invitation", true, s.shareInvitation)
+	s.route("PATCH /api/shares/{id}/invitation", true, s.shareInvitation)
+	s.route("GET /api/share-invitations", true, s.myShareInvitations)
+	s.route("GET /api/spaces/{id}/shares", true, s.manageSpaceShares)
+	s.route("DELETE /api/spaces/{id}/shares/{record}", true, s.manageSpaceShares)
+	s.route("GET /api/public/{token}", false, s.publicPage)
+	s.route("GET /api/public/{token}/{chapter}", false, s.publicPage)
+	s.rawRoute("GET /api/public/{token}/{chapter}/files/{file}", false, s.publicFile)
+}
+
+type shareRecord struct {
+	ID                              int64  `json:"id"`
+	PageID                          int64  `json:"pageId,omitempty"`
+	Title                           string `json:"title"`
+	CreatorID                       int64  `json:"creatorId"`
+	CreatorName                     string `json:"creatorName"`
+	Created                         int64  `json:"created"`
+	Descendants                     bool   `json:"descendants"`
+	AutoNewChildren                 bool   `json:"autoNewChildren"`
+	Indexable                       bool   `json:"indexable"`
+	Paused                          bool   `json:"paused"`
+	Token                           string `json:"token,omitempty"`
+	space                           int64
+	SelectedOnly                    bool `json:"selectedOnly,omitempty"`
+	creatorAdmin, manager, eligible bool
+}
+
+// Recheck the entire path to the root even when a token names an individual
+// chapter. Permanent revocation is performed in the tree mutation transaction.
+const invalidShareAncestor = pageAncestorsByID + "p.id" + followPageAncestors + ` SELECT 1 FROM ancestors a JOIN pages parent ON parent.id=a.id
+	WHERE parent.deleted OR parent.space_id<>p.space_id`
+
+const shareManager = `(u.admin OR EXISTS(SELECT 1 FROM space_administrators a WHERE a.space_id=p.space_id AND a.user_id=u.id))`
+const shareableRoot = `(` + shareManager + ` OR EXISTS(SELECT 1 FROM page_creation c WHERE c.page_id=p.id AND c.creator_id=u.id))
+	AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
+	AND NOT EXISTS(` + invalidShareAncestor + `)`
+
+const selectShare = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
+	p.space_id=x.space_id AND ` + shareableRoot + `
+	FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id `
+
+func scanShare(row scanner) (shareRecord, error) {
+	var item shareRecord
+	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible)
+	return item, err
+}
+
+func (item shareRecord) active(q reader) bool {
+	if !item.eligible {
+		return false
+	}
+	view, _ := pageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
+	return view
+}
+
+func (item shareRecord) forManager(q reader, u User) shareRecord {
+	item.Paused = !item.active(q)
+	if item.Paused || item.CreatorID != u.ID {
+		item.Token = ""
+	}
+	if view, _ := pageRights(q, u, item.PageID, item.space); !view {
+		item.Title = "已无权查看的页面"
+		item.PageID = 0
+		item.Token = ""
+	}
+	return item
+}
+
+// The caller checks authenticated read access in the same transaction.
+func canCreateShare(q reader, page, user int64) (bool, error) {
+	var allowed bool
+	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM pages p JOIN users u ON u.id=? WHERE p.id=? AND "+shareableRoot+")", user, page).Scan(&allowed)
+	return allowed, err
+}
+
+func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
+	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
+		return problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
+	}
+	if create {
+		if _, err := tx.Exec("INSERT INTO external_shares(page_id,space_id,user_id) VALUES(?,?,?) ON CONFLICT(page_id,user_id) DO NOTHING", p.ID, p.Space, u.ID); err != nil {
+			return err
+		}
+	}
+	if descendants != nil && !*descendants {
+		const reset = " WHERE share_id IN (SELECT id FROM external_shares WHERE page_id=? AND user_id=? AND descendants=1)"
+		for _, table := range []string{"share_page_consents", "share_invite_alerts", "share_selected_chapters"} {
+			if _, err := tx.Exec("DELETE FROM "+table+reset, p.ID, u.ID); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := tx.Exec(`UPDATE external_shares SET selected_only=CASE WHEN descendants=0 AND ?=1 THEN ? ELSE selected_only END,
+		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
+		descendants=coalesce(?,descendants) WHERE page_id=? AND user_id=?`,
+		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, p.ID, u.ID)
+	return err
+}
+
+type shareSettings struct {
+	Descendants, Indexable, AutoNewChildren bool
+}
+
+type shareChange struct {
+	shareSelection
+	ID                           *int64
+	Descendants, AutoNewChildren *bool
+	Expected                     *shareSettings
+	ExpectedAbsent               bool
+}
+
+func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
+	if change.ID == nil && change.Expected == nil && !change.ExpectedAbsent {
+		return nil
+	}
+	var id int64
+	var saved shareSettings
+	err := tx.QueryRow("SELECT id,descendants,indexable,auto_new_children FROM external_shares WHERE page_id=? AND user_id=?", page, user).
+		Scan(&id, &saved.Descendants, &saved.Indexable, &saved.AutoNewChildren)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		if change.ExpectedAbsent && change.ID == nil && change.Expected == nil {
+			return nil
+		}
+	case err != nil:
+		return err
+	case !change.ExpectedAbsent && change.ID != nil && *change.ID == id && (change.Expected == nil || *change.Expected == saved):
+		return nil
+	}
+	return problem{409, "分享设置已变化，请刷新后重新确认"}
+}
+
+func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
+	var options shareChange
+	db := s.readers
+	if r.Method == http.MethodPut {
+		db = s.db
+		if err := read(w, r, &options); err != nil {
+			return err
+		}
+	}
+	tx, err := db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	id := pageID(r)
+	page, err := s.live(tx, u, id, false)
+	if err != nil {
+		return err
+	}
+	allowed, err := canCreateShare(tx, id, u.ID)
+	if err != nil {
+		return err
+	}
+	if r.Method == http.MethodPut {
+		if !allowed {
+			return problem{403, "只有页面作者、工作区管理员或本空间管理员可以分享此页"}
+		}
+		if err := options.checkCurrent(tx, id, u.ID); err != nil {
+			return err
+		}
+		if err := saveOwnShare(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil); err != nil {
+			return err
+		}
+	}
+	var result struct {
+		pageShareSources
+		Share    *shareRecord     `json:"share"`
+		CanShare bool             `json:"canShare"`
+		Direct   bool             `json:"canAddChapters"`
+		Pages    []shareCandidate `json:"pages,omitempty"`
+	}
+	result.CanShare = allowed
+	result.Direct = allowed && page.ManagePermissions
+	if allowed {
+		item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", id, u.ID))
+		switch {
+		case err == nil:
+			item = item.forManager(tx, u)
+			result.Share = &item
+		case errors.Is(err, sql.ErrNoRows):
+			item = shareRecord{PageID: id, space: page.Space, manager: result.Direct}
+		default:
+			return err
+		}
+		preview := r.Method == http.MethodGet && r.URL.Query().Get("candidates") == "1"
+		if preview || options.Action != "" || len(options.Pages) > 0 {
+			if item.Paused || !preview && !item.Descendants {
+				return problem{409, "请重新确认当前分享范围"}
+			}
+			if preview || len(options.Pages) > 0 {
+				scope := item
+				// Enabling descendants takes the sharer's current selection mode.
+				if !scope.Descendants {
+					scope.SelectedOnly = result.Direct
+				}
+				result.Pages, err = readShareCandidates(tx, scope, u)
+				if err != nil {
+					return err
+				}
+			}
+			if !preview {
+				if err := options.apply(tx, item, result.Pages); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	result.pageShareSources, err = readPageShareSources(tx, id, page.Space, u)
+	if err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, 200, result)
+	return nil
+}
+
+func (s *Server) pageShareStatus(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	id := pageID(r)
+	var space int64
+	if err := tx.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", id).Scan(&space); err != nil {
+		return err
+	}
+	view, _, err := checkedPageRights(tx, u, id, space)
+	if err != nil {
+		return err
+	}
+	if !view {
+		return sql.ErrNoRows
+	}
+	details := r.URL.Query().Get("details") == "1"
+	items, err := activePageShares(tx, id, space, !details)
+	if err != nil {
+		return err
+	}
+	result := struct {
+		Shared  bool              `json:"shared"`
+		Sources *shareSourceTrail `json:"sources,omitempty"`
+	}{Shared: len(items) > 0}
+	if details {
+		result.Sources, err = visibleShareSourceTrail(tx, u, id, space, items)
+		if err != nil {
+			return err
+		}
+	}
+	write(w, http.StatusOK, result)
+	return nil
+}
+
+// Test only roots and chapters on the path to this page, using the same
+// rules that admit chapters to an anonymous reader's view.
+func sharesOnPagePath(q reader, page, space int64) (string, []shareRecord, error) {
+	var path string
+	if err := q.QueryRow(pageAncestors+"SELECT json_group_array(id ORDER BY depth) FROM ancestors", page).Scan(&path); err != nil {
+		return "", nil, err
+	}
+	items, err := listShares(q, `JOIN json_each(?) branch ON branch.value=x.page_id
+		WHERE p.space_id=? AND (x.page_id=? OR x.descendants) ORDER BY branch.key,x.id`, path, space, page)
+	return path, items, err
+}
+
+func activePageShares(q reader, page, space int64, firstOnly bool) ([]shareRecord, error) {
+	path, items, err := sharesOnPagePath(q, page, space)
+	if err != nil {
+		return nil, err
+	}
+	var active []shareRecord
+	for _, item := range items {
+		included, err := item.includesChapter(q, page, path)
+		if err != nil {
+			return nil, err
+		}
+		if included {
+			active = append(active, item)
+			if firstOnly {
+				break
+			}
+		}
+	}
+	return active, nil
+}
+
+type shareSourceStep struct {
+	Title      string `json:"title,omitempty"`
+	SharedHere bool   `json:"sharedHere,omitempty"`
+}
+
+type shareSourceTrail struct {
+	Trail      []shareSourceStep `json:"trail,omitempty"`
+	Restricted bool              `json:"restricted,omitempty"`
+}
+
+// All sources lie on the same path. Return that path once without any public
+// tokens, marking only the roots whose active links include the requested page.
+func visibleShareSourceTrail(q reader, u User, page, space int64, items []shareRecord) (*shareSourceTrail, error) {
+	result := &shareSourceTrail{}
+	if len(items) == 0 {
+		return result, nil
+	}
+	roots := make(map[int64]bool, len(items))
+	for _, item := range items {
+		roots[item.PageID] = true
+	}
+	// sharesOnPagePath orders roots from nearest to farthest.
+	rows, err := q.Query(pageAncestors+`SELECT p.id,p.title FROM ancestors a JOIN pages p ON p.id=a.id
+		WHERE a.depth <= (SELECT depth FROM ancestors WHERE id=?) ORDER BY a.depth DESC`, page, items[len(items)-1].PageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return nil, err
+		}
+		view, _, err := checkedPageRights(q, u, id, space)
+		if err != nil {
+			return nil, err
+		}
+		if !view {
+			result.Restricted = result.Restricted || roots[id]
+			// Collapse consecutive unreadable steps, including their count.
+			if n := len(result.Trail); n > 0 && result.Trail[n-1].Title != "" {
+				result.Trail = append(result.Trail, shareSourceStep{})
+			}
+		} else if roots[id] || len(result.Trail) > 0 {
+			result.Trail = append(result.Trail, shareSourceStep{Title: title, SharedHere: roots[id]})
+		}
+	}
+	return result, rows.Err()
+}
+
+type ancestorShare struct {
+	Title string `json:"title,omitempty"`
+	Token string `json:"token,omitempty"`
+}
+
+type pageShareSources struct {
+	AncestorShares   []ancestorShare `json:"ancestorShares,omitempty"`
+	OtherDirectShare bool            `json:"otherDirectShare,omitempty"`
+}
+
+func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSources, error) {
+	var result pageShareSources
+	items, err := activePageShares(q, page, space, false)
+	if err != nil {
+		return result, err
+	}
+	// Several people can share the same root. Show the root once, with a
+	// chapter link only when this viewer's own share actually includes it.
+	byRoot := map[int64]int{}
+	for _, item := range items {
+		if item.PageID == page {
+			result.OtherDirectShare = result.OtherDirectShare || item.CreatorID != viewer.ID
+			continue
+		}
+		view, _, err := checkedPageRights(q, viewer, item.PageID, space)
+		if err != nil {
+			return result, err
+		}
+		key := item.PageID
+		var source ancestorShare
+		if view {
+			source.Title = item.Title
+			if item.CreatorID == viewer.ID {
+				source.Token = item.Token
+			}
+		} else {
+			// Report coverage without revealing inaccessible ancestors or their count.
+			key = 0
+		}
+		if index, seen := byRoot[key]; !seen {
+			byRoot[key] = len(result.AncestorShares)
+			result.AncestorShares = append(result.AncestorShares, source)
+		} else if source.Token != "" {
+			result.AncestorShares[index].Token = source.Token
+		}
+	}
+	return result, nil
+}
+
+func (item shareRecord) includesChapter(q reader, page int64, path string) (bool, error) {
+	if !item.eligible {
+		return false, nil
+	}
+	view, _, err := checkedPageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
+	if err != nil || !view {
+		return false, err
+	}
+	if item.PageID == page {
+		return true, nil
+	}
+	chapters, err := item.chaptersInScope(q, path)
+	if err != nil {
+		return false, err
+	}
+	for _, chapter := range chapters {
+		if chapter.ID == page {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func listShares(q reader, where string, args ...any) ([]shareRecord, error) {
+	rows, err := q.Query(selectShare+where, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []shareRecord{}
+	for rows.Next() {
+		item, err := scanShare(rows)
+		if err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// All pages in a creation batch are new and are attached below the same
+// destination parent. Record grants at creation so enabling the option later
+// or moving an existing page cannot retroactively add it to a link.
+func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
+	if parent == 0 || len(pages) == 0 {
+		return nil
+	}
+	items, err := listShares(tx, `WHERE x.space_id=? AND x.auto_new_children AND x.descendants
+		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager, space, parent)
+	if err != nil || len(items) == 0 {
+		return err
+	}
+	var path string
+	if err := tx.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", parent).Scan(&path); err != nil {
+		return err
+	}
+	ids, err := json.Marshal(pages)
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		included, err := item.includesChapter(tx, parent, path)
+		if err != nil {
+			return err
+		}
+		if included {
+			if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u User) error {
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	space := pageID(r)
+	_, manager, err := spaceAccess(tx, u, space)
+	if err != nil {
+		return err
+	}
+	if r.Method == http.MethodDelete {
+		result, err := tx.Exec("DELETE FROM external_shares WHERE space_id=? AND id=? AND (user_id=? OR ?)", space, parseID(r.PathValue("record")), u.ID, manager)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n == 0 {
+			return sql.ErrNoRows
+		}
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		write(w, 200, nil)
+		return nil
+	}
+	items, err := listShares(tx, "WHERE x.space_id=? AND (x.user_id=? OR ?) ORDER BY x.created DESC,x.id DESC", space, u.ID, manager)
+	if err != nil {
+		return err
+	}
+	for i := range items {
+		items[i] = items[i].forManager(tx, u)
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"shares": items})
+	return nil
+}
+
+func revokeSubtreeShares(tx *sql.Tx, id int64) error {
+	// A trashed chapter or a cross-space move also retires its individual
+	// approvals on links rooted elsewhere.
+	for _, table := range []string{"share_page_consents", "share_selected_chapters"} {
+		if _, err := tx.Exec(subtree+"DELETE FROM "+table+" WHERE page_id IN (SELECT id FROM tree)", id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec(`DELETE FROM share_invite_alerts AS a WHERE NOT EXISTS(
+		SELECT 1 FROM share_page_consents c WHERE c.share_id=a.share_id AND c.author_id=a.user_id)`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(subtree+"DELETE FROM external_shares WHERE page_id IN (SELECT id FROM tree)", id)
+	return err
+}
+
+type publicChapter struct {
+	ID     int64  `json:"id"`
+	Parent int64  `json:"parent"`
+	Title  string `json:"title"`
+}
+
+type shareScope struct {
+	shareRecord
+	current  publicChapter
+	chapters []publicChapter
+	byID     map[int64]publicChapter
+}
+
+// Recheck the sharer's current authority and admit chapters through visible parents.
+// Manager selections and author consents are independent grants.
+func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapter, error) {
+	root := publicChapter{ID: item.PageID, Title: item.Title}
+	chapters := []publicChapter{root}
+	if !item.Descendants {
+		return chapters, nil
+	}
+	rows, err := q.Query(`WITH RECURSIVE branches(id,depth,direct) AS (
+		SELECT ?1,0,0
+		UNION ALL SELECT p.id,b.depth+1,?6 AND g.page_id IS NOT NULL
+		FROM branches b JOIN pages p ON p.parent_id=b.id AND p.space_id=?2 AND p.deleted=0
+		LEFT JOIN page_creation pc ON pc.page_id=p.id
+		LEFT JOIN share_selected_chapters g ON g.share_id=?4 AND g.page_id=p.id
+		WHERE (?5='' OR p.id IN (SELECT value FROM json_each(nullif(?5,''))))
+		AND ((?6 AND g.page_id IS NOT NULL) OR (
+			pc.creator_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM suspended_users su WHERE su.user_id=pc.creator_id)
+			AND ((pc.creator_id=?3 AND (NOT ?7 OR g.page_id IS NOT NULL)) OR EXISTS(
+				SELECT 1 FROM share_page_consents c WHERE c.share_id=?4 AND c.page_id=p.id AND c.author_id=pc.creator_id AND c.state='approved'))))
+	) SELECT p.id,p.parent_id,p.title,coalesce(u.id,0),coalesce(u.admin,0),b.direct,EXISTS(SELECT 1 FROM page_restrictions WHERE page_id=p.id)
+	FROM branches b JOIN pages p ON p.id=b.id LEFT JOIN page_creation pc ON pc.page_id=p.id
+	LEFT JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, item.PageID, item.space, item.CreatorID, item.ID, pageIDs, item.manager, item.SelectedOnly)
+	if err != nil {
+		return nil, err
+	}
+	type candidate struct {
+		publicChapter
+		author             User
+		direct, localRules bool
+	}
+	var candidates []candidate
+	for rows.Next() {
+		var c candidate
+		if err := rows.Scan(&c.ID, &c.Parent, &c.Title, &c.author.ID, &c.author.Admin, &c.direct, &c.localRules); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		candidates = append(candidates, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	// Each admitted page inherits its nearest explicit rules, falling back to
+	// the root's effective rules. Siblings with the same author can reuse that
+	// author's read decision within this snapshot.
+	ruleSource := map[int64]int64{item.PageID: item.PageID}
+	type authorRule struct{ author, page int64 }
+	authorReads := map[authorRule]bool{}
+	owner := User{ID: item.CreatorID, Admin: item.creatorAdmin}
+	for _, c := range candidates {
+		source, admitted := ruleSource[c.Parent]
+		if !admitted {
+			continue
+		}
+		// Without a local rule, the owner's effective role is inherited
+		// from the parent we just admitted.
+		if c.localRules {
+			view, _, err := checkedPageRights(q, owner, c.ID, item.space)
+			if err != nil {
+				return nil, err
+			}
+			if !view {
+				continue
+			}
+			source = c.ID
+		}
+		if !c.direct && c.author.ID != owner.ID {
+			key := authorRule{c.author.ID, source}
+			view, checked := authorReads[key]
+			if !checked {
+				view, _, err = checkedPageRights(q, c.author, source, item.space)
+				if err != nil {
+					return nil, err
+				}
+				authorReads[key] = view
+			}
+			if !view {
+				continue
+			}
+		}
+		ruleSource[c.ID] = source
+		chapters = append(chapters, c.publicChapter)
+	}
+	return chapters, nil
+}
+
+func readShareScope(q reader, token, chapter string) (shareScope, error) {
+	var scope shareScope
+	item, err := scanShare(q.QueryRow(selectShare+"WHERE x.token=?", token))
+	if err != nil {
+		return scope, err
+	}
+	if !item.active(q) {
+		return scope, sql.ErrNoRows
+	}
+	scope.shareRecord = item
+	id := item.PageID
+	if chapter != "" {
+		id, err = strconv.ParseInt(chapter, 10, 64)
+		if err != nil || id <= 0 {
+			return scope, sql.ErrNoRows
+		}
+	}
+	scope.chapters, err = item.chaptersInScope(q, "")
+	if err != nil {
+		return scope, err
+	}
+	scope.byID = make(map[int64]publicChapter, len(scope.chapters))
+	for _, page := range scope.chapters {
+		scope.byID[page.ID] = page
+	}
+	if page, ok := scope.byID[id]; ok {
+		scope.current = page
+		return scope, nil
+	}
+	return scope, sql.ErrNoRows
+}
+
+func publicError(err error) error {
+	if errors.Is(err, sql.ErrNoRows) {
+		return problem{404, shareUnavailable}
+	}
+	return err
+}
+
+func (s *Server) shareEntryHeaders(w http.ResponseWriter, r *http.Request) error {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("X-Robots-Tag", "noindex")
+	w.Header().Set("Cache-Control", "no-store")
+	parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/share/"), "/")
+	if len(parts) > 2 || parts[0] == "" || len(parts) == 2 && parts[1] == "" {
+		return sql.ErrNoRows
+	}
+	chapter := ""
+	if len(parts) == 2 {
+		chapter = parts[1]
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = readShareScope(tx, parts[0], chapter)
+	return err
+}
+
+func (s shareScope) chapterPath(base string, id int64) string {
+	root := base + "/share/" + s.Token
+	if id == s.PageID {
+		return root
+	}
+	return fmt.Sprintf("%s/%d", root, id)
+}
+
+type shareImpact struct {
+	RevokedLinks int `json:"revokedLinks,omitempty"`
+	PausedLinks  int `json:"pausedLinks,omitempty"`
+	ResumedLinks int `json:"resumedLinks,omitempty"`
+	RemovedLinks int `json:"removedLinks,omitempty"`
+	AddedLinks   int `json:"addedLinks,omitempty"`
+}
+
+type previewShare struct {
+	Active   bool
+	Chapters map[int64]bool
+}
+
+type sharePreviewRegion struct {
+	pages   string
+	subtree map[int64]bool
+}
+
+// Compute both paths before simulating a move. The two snapshots then include
+// the same possible roots, even when the old and new branches are disjoint.
+func selectSharePreviewRegion(q reader, scope permissionScope, pages []permissionPreviewPage) (sharePreviewRegion, error) {
+	var region sharePreviewRegion
+	if scope.Page == 0 {
+		return region, nil
+	}
+	region.subtree = make(map[int64]bool, len(pages))
+	for _, p := range pages {
+		region.subtree[p.ID] = true
+	}
+	err := q.QueryRow(subtree+`, ancestors(id,parent) AS (
+		SELECT id,parent_id FROM pages WHERE id IN (?,?)
+		UNION SELECT p.id,p.parent_id FROM ancestors a JOIN pages p ON p.id=a.parent
+	) SELECT json_group_array(id) FROM (SELECT id FROM tree UNION SELECT id FROM ancestors)`,
+		scope.Page, scope.Page, scope.DestinationParent).Scan(&region.pages)
+	return region, err
+}
+
+// Snapshot the actual public chapter IDs so permission and tree changes
+// count each affected link once, including links whose roots stay readable.
+func previewShareScopes(q reader, scope permissionScope, region sharePreviewRegion) (map[int64]previewShare, error) {
+	where := "WHERE x.space_id IN (?,?)"
+	args := []any{scope.Space, scope.Destination}
+	if region.pages != "" {
+		where += " AND x.page_id IN (SELECT value FROM json_each(?))"
+		args = append(args, region.pages)
+	}
+	items, err := listShares(q, where, args...)
+	if err != nil {
+		return nil, err
+	}
+	snapshot := make(map[int64]previewShare, len(items))
+	for _, item := range items {
+		if region.subtree != nil && !region.subtree[item.PageID] && !item.Descendants {
+			continue
+		}
+		state := previewShare{Active: item.active(q)}
+		if state.Active {
+			chapters, err := item.chaptersInScope(q, region.pages)
+			if err != nil {
+				return nil, err
+			}
+			state.Chapters = make(map[int64]bool, len(chapters))
+			for _, chapter := range chapters {
+				if region.subtree == nil || region.subtree[chapter.ID] {
+					state.Chapters[chapter.ID] = true
+				}
+			}
+		}
+		snapshot[item.ID] = state
+	}
+	return snapshot, nil
+}
+
+func compareShareScopes(before, after map[int64]previewShare) shareImpact {
+	var result shareImpact
+	for id, prev := range before {
+		curr, exists := after[id]
+		switch {
+		case !exists:
+			result.RevokedLinks++
+		case prev.Active && !curr.Active:
+			result.PausedLinks++
+		case !prev.Active && curr.Active:
+			result.ResumedLinks++
+		case prev.Active && curr.Active:
+			for chapter := range prev.Chapters {
+				if !curr.Chapters[chapter] {
+					result.RemovedLinks++
+					break
+				}
+			}
+			for chapter := range curr.Chapters {
+				if !prev.Chapters[chapter] {
+					result.AddedLinks++
+					break
+				}
+			}
+		}
+	}
+	return result
+}

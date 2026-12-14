@@ -13,18 +13,14 @@ CREATE TRIGGER IF NOT EXISTS track_space_number AFTER INSERT ON spaces BEGIN
  UPDATE space_number SET latest=max(latest,new.id) WHERE singleton=1;
 END;
 CREATE TABLE IF NOT EXISTS pages(id INTEGER PRIMARY KEY, space_id INTEGER NOT NULL REFERENCES spaces(id), parent_id INTEGER REFERENCES pages(id), title TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 0, descendants INTEGER NOT NULL DEFAULT 0, indexable INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', html TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT (unixepoch()));
-CREATE TABLE IF NOT EXISTS shares(page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE, token TEXT NOT NULL UNIQUE DEFAULT (lower(hex(randomblob(24)))));
-CREATE TRIGGER IF NOT EXISTS page_share AFTER INSERT ON pages BEGIN INSERT INTO shares(page_id) VALUES(new.id); END;
-INSERT OR IGNORE INTO shares(page_id) SELECT id FROM pages;
 CREATE INDEX IF NOT EXISTS pages_space_parent ON pages(space_id,parent_id,sort);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, author_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, html TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE INDEX IF NOT EXISTS history_page ON history(page_id,id DESC);
 CREATE TABLE IF NOT EXISTS comments(id INTEGER PRIMARY KEY,page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id), reply_to INTEGER REFERENCES comments(id) ON DELETE CASCADE, quote TEXT NOT NULL DEFAULT '', body TEXT NOT NULL,resolved INTEGER NOT NULL DEFAULT 0,created INTEGER NOT NULL DEFAULT (unixepoch()));
+CREATE INDEX IF NOT EXISTS comments_page ON comments(page_id);
 CREATE TABLE IF NOT EXISTS comment_anchors(comment_id INTEGER PRIMARY KEY REFERENCES comments(id) ON DELETE CASCADE, anchor TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS files(id TEXT PRIMARY KEY,page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,name TEXT NOT NULL,mime TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS cursors(page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, anchor TEXT NOT NULL, epoch INTEGER NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(page_id,user_id));
-CREATE TABLE IF NOT EXISTS links(page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE, target_id INTEGER REFERENCES pages(id) ON DELETE CASCADE, PRIMARY KEY(page_id,target_id));
-CREATE INDEX IF NOT EXISTS links_target ON links(target_id,page_id);
 CREATE TABLE IF NOT EXISTS mentions(page_id INTEGER REFERENCES pages(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(page_id,user_id));
 CREATE TABLE IF NOT EXISTS notifications(id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, actor_id INTEGER NOT NULL REFERENCES users(id), seen INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE INDEX IF NOT EXISTS notifications_user ON notifications(user_id,seen,id DESC);
@@ -83,6 +79,10 @@ CREATE TABLE IF NOT EXISTS account_preferences (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   theme TEXT NOT NULL, full_width INTEGER NOT NULL, edit_mode INTEGER NOT NULL, toolbar INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS account_reading_preferences (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  outline INTEGER NOT NULL DEFAULT 0, link_previews INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS account_details (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   job_title TEXT NOT NULL DEFAULT '', bio TEXT NOT NULL DEFAULT '', avatar BLOB, avatar_type TEXT
@@ -114,3 +114,20 @@ CREATE TABLE IF NOT EXISTS notification_email_preferences (
   mentions INTEGER NOT NULL DEFAULT 0,
   space_deletions INTEGER NOT NULL DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS document_attachment_versions(
+ page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, version TEXT NOT NULL,
+ PRIMARY KEY(page_id,version)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS document_attachment_refs(
+ page_id INTEGER NOT NULL, version TEXT NOT NULL, file_id TEXT NOT NULL,
+ PRIMARY KEY(page_id,version,file_id),
+ FOREIGN KEY(page_id,version) REFERENCES document_attachment_versions(page_id,version) ON DELETE CASCADE
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS document_attachment_by_file ON document_attachment_refs(file_id,page_id,version);
+CREATE TRIGGER IF NOT EXISTS forget_obsolete_attachment_version AFTER UPDATE OF version ON page_documents
+WHEN OLD.version<>NEW.version BEGIN
+ DELETE FROM document_attachment_versions WHERE page_id=OLD.page_id AND version=OLD.version AND NOT EXISTS(
+  SELECT 1 FROM history h JOIN history_documents d ON d.history_id=h.id WHERE h.page_id=OLD.page_id AND d.version=OLD.version
+ );
+END;

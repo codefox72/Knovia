@@ -11,8 +11,13 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { absolutePositionToRelativePosition, initProseMirrorDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
+import { icon } from './icons.js'
+import { internalPageLink } from './page-link-routes.js'
+import { PageReference, configurePageLinks, insertPageLink, pageLinkBookmark, pageLinkShortcut, pageLinkView } from './page-links.js'
 import { markdownSlice } from './markdown-paste.js'
-import { attachmentDownloadURL, downloadAttachment } from './attachments.js'
+import { installWebsitePreviews } from './website-previews.js'
+import { attachmentDownloadURL, handleAttachmentClick } from './attachments.js'
+import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
 import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
 import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu } from './dom.js'
@@ -33,9 +38,11 @@ const LocalImage = Image.extend({
 
 const LocalLink = Link.extend({
   addMarkView() {
-    return ({ HTMLAttributes }) => {
+    return ({ editor, HTMLAttributes }) => {
       const attrs = { ...this.options.HTMLAttributes, ...HTMLAttributes }
       const href = contentURL(attrs.href)
+      const target = internalPageLink(href)
+      if (target) return pageLinkView(editor, target.id, target.href, false, attrs.target)
       const dom = element('a', {
         ...attrs, href: isAllowedUri(href, this.options.protocols) ? href : null,
         rel: 'noopener noreferrer',
@@ -132,7 +139,7 @@ const Mention = Node.create({
   renderHTML({ node }) { return ['span', { 'data-mention': node.attrs.id, class: 'mention' }, `@${node.attrs.label}`] },
   renderText({ node }) { return `@${node.attrs.label}` },
 })
-schemaExtensions.push(Block, Footnote, Mention)
+schemaExtensions.push(Block, Footnote, Mention, PageReference)
 const schema = getSchema(schemaExtensions)
 const localOrigin = Symbol('draft')
 const remoteOrigin = Symbol('remote')
@@ -253,7 +260,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const editor = new Editor({
     element: host,
     extensions: [
-      ...schemaExtensions, CursorOverlay,
+      ...schemaExtensions, CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
       Collaboration.configure({ document: doc, field: 'content' }),
     ],
     editable: editable(),
@@ -261,13 +268,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': '文档正文', 'data-placeholder': '开始写作，或输入 / 插入内容…' },
       handleDOMEvents: {
         click(_view, event) {
-          const link = event.target instanceof Element ? event.target.closest('a[href]') : null
-          if (link?.hasAttribute('download')) return false
-          if (!link || !downloadAttachment(link.getAttribute('href'))) return false
-          event.preventDefault()
-          return true
+          if (editor.isEditable && event.target instanceof HTMLImageElement) return false
+          return handleAttachmentClick(event)
         },
       },
+      handleTextInput(_view, from, to, text) { return pageLinkShortcut(editor, from, to, text) },
       clipboardTextParser(text, context, plain) {
         return plain ? undefined : markdownSlice(text, context)
       },
@@ -277,7 +282,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         const image = [...clipboard.files].find(file => /^image\/(png|jpeg|gif|webp|avif)$/.test(file.type))
         if (image) {
           event.preventDefault()
-          uploadAttachment(editor, page.id, image).catch(error => notice(error.message))
+          queueAttachments(editor, attachmentEndpoint(editor, page.id), [image])
           return true
         }
         const markdown = clipboard.getData('text/markdown')
@@ -298,6 +303,9 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     },
   })
   if (draft?.attachments) editorAttachmentEndpoints.set(editor, draft.attachments)
+  installWebsitePreviews(editor)
+
+  configurePageLinks(editor, page.space)
 
   function changed() {
     if (closed || !editable()) return
@@ -345,7 +353,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   async function fetchCurrent() {
     const remote = await api(path)
     if (!closed && merge(remote)) {
-      if (editor.isEditable !== editable()) editor.setEditable(editable())
+      if (editor.isEditable !== editable()) {
+        editor.setEditable(editable())
+        installWebsitePreviews(editor)
+      }
       title.readOnly = !editable()
       status(editable() ? (dirty ? '有待保存的修改' : '已保存') : (dirty ? '只读 · 草稿保存在此浏览器' : '只读'))
     }
@@ -379,6 +390,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         }
         if (!merge(saved) || !dirty) return
       } catch (error) {
+        if (closed) return
         if (error.status === 404 || error.status === 401) return fetchCurrent()
         if (error.status !== 409 || !error.value?.id) throw error
         if (!merge(error.value)) return
@@ -387,19 +399,23 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     status('等待合并')
   }
 
+  function handleSyncError(error) {
+    if (closed) return
+    if (error.status === 401 || error.status === 404) {
+      keepDraft()
+      page = { ...page, writable: false }
+      editor.setEditable(false)
+      title.readOnly = true
+      status('访问权限已变更')
+      onAccessLost?.()
+    } else if (error.status === 503 && error.value?.code === 'database_busy') {
+      status(dirty ? '数据库暂忙，修改待保存' : '数据库暂忙，正在等待同步')
+    } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
+  }
+
   function sync() {
     if (!running && !closed && !sourceSave) {
-      running = attempt().catch(error => {
-        if (closed) return
-        if (error.status === 401 || error.status === 404) {
-          keepDraft()
-          page = { ...page, writable: false }
-          editor.setEditable(false)
-          title.readOnly = true
-          status('访问权限已变更')
-          onAccessLost?.()
-        } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
-      }).finally(() => { running = undefined })
+      running = attempt().catch(handleSyncError).finally(() => { running = undefined })
     }
     return running
   }
@@ -443,17 +459,23 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       lastNotice = Date.now()
       const remote = JSON.parse(event.data)
       if (remote.epoch === epoch && remote.cursors) renderCursors(remote.cursors)
-      if (remote.revision > revision || remote.epoch !== epoch || remote.writable !== canWrite()) {
-        if (remote.writable !== canWrite()) checkPermission = true
+      const accessChanged = () => remote.writable !== canWrite() || (!draft && typeof remote.reviewEnabled === 'boolean' &&
+        remote.reviewEnabled !== Boolean(page.reviewEnabled))
+      if (remote.revision > revision || remote.epoch !== epoch || accessChanged()) {
+        if (accessChanged()) checkPermission = true
         if (running) await running
-        if (closed || (remote.epoch === epoch && remote.revision <= revision && remote.writable === canWrite())) return
-        if (await applyDelta(remote)) return
+        if (closed || (remote.epoch === epoch && remote.revision <= revision && !accessChanged())) return
+        if (!accessChanged() && await applyDelta(remote)) return
         sync()
       }
     })
     socket.addEventListener('close', () => {
       lastNotice = 0
-      if (!closed) reconnect = setTimeout(connect, 3000)
+      if (closed) return
+      // Losing a draft connection can mean its reader grant was just revoked.
+      // Check access even when an earlier autosave is still in flight.
+      if (draft) void fetchCurrent().catch(handleSyncError)
+      reconnect = setTimeout(connect, 3000)
     })
   }
 
@@ -581,10 +603,16 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     sync()
   }, 0)
 
+  async function waitForUploads() {
+    const pending = editor.storage.attachmentDrop.pending
+    while (pending.size) await Promise.all(pending)
+  }
+
   function sourceState() {
     if (closed || editor.isDestroyed) return null
+    const { pending, failed } = editor.storage.attachmentDrop
     return {
-      revision, epoch, writable: canWrite(), pending: dirty, document: editor.state.doc,
+      revision, epoch, writable: canWrite(), pending: dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
       localDraft: canWrite() && hasLocalDraft(),
     }
   }
@@ -651,10 +679,19 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   return {
-    editor, sync, sourceState, saveSource,
+    editor, sync, sourceState, saveSource, waitForUploads,
+    pageLinkAction() {
+      const bookmark = pageLinkBookmark(editor)
+      return () => insertPageLink(editor, bookmark)
+    },
     async flush() {
-      await sync()
-      if (dirty) await sync()
+      const { pending, failed } = editor.storage.attachmentDrop
+      do {
+        await waitForUploads()
+        await sync()
+        if (dirty) await sync()
+      } while (pending.size && !closed)
+      if (failed.size) throw new Error(`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
       if (dirty || closed) throw new Error('草稿尚未保存，请等待同步后重试。')
       return page
     },
@@ -865,19 +902,6 @@ function openInsertMenu(editor, pageID) {
   query.focus({ preventScroll: true })
 }
 
-async function insertPageLink(editor) {
-  const results = element('div', { class: 'menu' })
-  const modal = dialog('引用页面', [form(({ q }) => load(q), [field('页面名称', input('q'))], '搜索'), results])
-  async function load(query) {
-    const pages = await api(`/api/search?${new URLSearchParams({ q: query, kind: 'page' })}`)
-    results.replaceChildren(...pages.map(page => button(page.title, () => {
-      editor.chain().focus().insertContent({ type: 'text', text: page.title, marks: [{ type: 'link', attrs: { href: `/?page=${page.id}` } }] }).run()
-      modal.close()
-    })))
-  }
-  await load('')
-}
-
 function tableMenu(editor, trigger) {
   const groups = [
     ['行', [
@@ -928,51 +952,80 @@ function insertLink(editor) {
   }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
 }
 
-async function uploadAttachment(editor, pageID, file) {
-  const body = new FormData()
-  body.append('file', file)
-  const result = await api(attachmentEndpoint(editor, pageID), { method: 'POST', body })
-  if (editor.isDestroyed || !editor.isEditable) return
-  const chain = editor.chain().focus()
-  if (/^image\/(png|jpeg|gif|webp|avif)$/.test(result.mime)) chain.setImage({ src: result.url, alt: result.name }).run()
-  else chain.insertContent({ type: 'text', text: result.name, marks: [{ type: 'link', attrs: { href: result.url } }] }).run()
-}
-
-export function editorToolbar(controller, pageID) {
+export function editorToolbar(controller, pageID, { pinned = false, inReview = false } = {}) {
   const { editor } = controller
-  const upload = input('file', { type: 'file', hidden: true })
+  const upload = input('file', { type: 'file', multiple: true, hidden: true })
   upload.addEventListener('change', () => {
-    const file = upload.files[0]
-    if (file) uploadAttachment(editor, pageID, file).catch(error => notice(error.message)).finally(() => { upload.value = '' })
+    if (editor.isEditable) queueAttachments(editor, attachmentEndpoint(editor, pageID), upload.files)
+    upload.value = ''
   })
-  const insert = button('＋', () => {
-    popoverMenu(insert, '插入与排版', [
-      menuGroup('排版', [
-        button('列表', () => editor.chain().focus().toggleBulletList().run()),
-        button('待办', () => editor.chain().focus().toggleTaskList().run()),
-        button('引用', () => editor.chain().focus().toggleBlockquote().run()),
-        button('代码', () => codeMenu(editor)),
-        button('表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()),
-      ]),
-      menuGroup('链接与引用', [
-        button('链接', () => insertLink(editor)),
-        button('引用页面', () => insertPageLink(editor)),
-        button('脚注', () => insertFootnote(editor)),
-        button('@成员', () => insertMention(editor)),
-      ]),
-      menuGroup('图表与附件', [
-        button('Draw.io', () => openDrawing(editor, pageID, 'drawio')),
-        button('Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')),
-        button('附件', () => upload.click()),
-      ]),
-    ], 'end', 'grouped-menu')
-  }, { class: 'editor-insert', 'aria-label': '插入与排版', 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: '插入与排版' })
+  const marks = [
+    ['加粗', () => editor.chain().focus().toggleBold().run(), 'bold'],
+    ['斜体', () => editor.chain().focus().toggleItalic().run(), 'italic'],
+  ]
+  const groups = [
+    ['排版', [
+      ['列表', () => editor.chain().focus().toggleBulletList().run()],
+      ['待办', () => editor.chain().focus().toggleTaskList().run()],
+      ['引用块', () => editor.chain().focus().toggleBlockquote().run()],
+      ['代码块', () => codeMenu(editor)],
+    ]],
+    ['链接与引用', [
+      ['网页链接', () => insertLink(editor)],
+      ['链接到空间页面', () => insertPageLink(editor)],
+      ['脚注', () => insertFootnote(editor)],
+      ['@成员', () => insertMention(editor)],
+    ]],
+    ['插入', [
+      ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
+      ['上传附件', () => upload.click()],
+      ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
+      ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
+    ]],
+  ]
+
+  function menuButton(label, face, sections, className) {
+    const grouped = sections.length > 1
+    const trigger = button(face, () => {
+      if (!editor.isEditable) return
+      const items = sections.map(([title, commands]) => {
+        const buttons = commands.map(([name, action]) => button(name, () => editor.isEditable && action()))
+        return grouped ? menuGroup(title, buttons) : buttons
+      })
+      popoverMenu(trigger, label, items, pinned ? 'start' : 'end', grouped ? 'grouped-menu' : '')
+    }, { class: className, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false', title: label })
+    return trigger
+  }
+
+  let bar, insert
+  if (pinned) {
+    const markButtons = marks.map(([name, action, mark]) => button(name, () => editor.isEditable && action(), {
+      class: `format-${mark}`, 'data-mark': mark,
+    }))
+    const menus = groups.map(group => menuButton(group[0], [group[0], icon('chevron')], [group], 'format-group'))
+    const more = menuButton('更多工具', ['更多工具', icon('chevron')], groups, 'format-more')
+    bar = element('div', { class: 'pinned-format-bar', role: 'toolbar', 'aria-label': '常用格式',
+      onmousedown: event => { if (event.target.closest('button')) event.preventDefault() },
+    }, markButtons, menus, more)
+    function updateFormat() {
+      for (const control of bar.children) {
+        control.disabled = !editor.isEditable
+        if (control.dataset.mark) control.setAttribute('aria-pressed', String(editor.isActive(control.dataset.mark)))
+      }
+    }
+    editor.on('transaction', updateFormat)
+    editor.on('update', updateFormat)
+    updateFormat()
+  } else {
+    const face = inReview ? [icon('plus'), element('span', {}, '插入')] : '＋'
+    insert = menuButton('插入与排版', face, [['文字格式', marks], ...groups], 'editor-insert')
+  }
   const tableActions = iconButton('table', '表格操作', () => tableMenu(editor, tableActions), {
     class: 'editor-context icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true,
   })
   const position = () => {
     tableActions.hidden = true
-    insert.disabled = !editor.isEditable
+    if (insert) insert.disabled = !editor.isEditable
     if (!editor.isEditable || !editor.isActive('table')) return
     const { selection } = editor.state
     const { node } = editor.view.domAtPos(selection.from)
@@ -1001,5 +1054,6 @@ export function editorToolbar(controller, pageID) {
     window.removeEventListener('resize', position)
   })
   requestAnimationFrame(() => { if (!editor.isDestroyed) position() })
-  return element('div', { class: 'editor-actions', role: 'toolbar', 'aria-label': '格式工具' }, insert, tableActions, upload)
+  const actions = element('div', { class: 'editor-actions', role: pinned ? null : 'toolbar', 'aria-label': pinned ? null : '格式工具' }, insert, tableActions, upload)
+  return { actions, bar }
 }

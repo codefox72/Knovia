@@ -27,21 +27,20 @@ type permissionChange struct {
 }
 
 type permissionImpact struct {
-	Preview     string             `json:"preview"`
-	Changed     bool               `json:"changed"`
-	Changes     []permissionChange `json:"changes,omitempty"`
-	Kept        []permissionChange `json:"kept,omitempty"`
-	PublicLinks int                `json:"publicLinks,omitempty"`
+	Preview string             `json:"preview"`
+	Changed bool               `json:"changed"`
+	Changes []permissionChange `json:"changes,omitempty"`
+	Kept    []permissionChange `json:"kept,omitempty"`
+	shareImpact
 }
 
 type permissionScope struct {
-	Page, Space, Destination int64
+	Page, Space, Destination, DestinationParent int64
 }
 
 type permissionPreviewPage struct {
 	ID, Space, Parent int64
 	Title, Rules      string
-	Public            bool
 	Roles             map[int64]string
 	TreeEntries       map[int64]bool
 }
@@ -136,7 +135,6 @@ func permissionPreviewPages(q reader, scope permissionScope, users []permissionP
 	}
 	for i := range pages {
 		page := &pages[i]
-		page.Public, _ = visible(q, page.ID)
 		page.Roles = make(map[int64]string)
 		space := spaces[page.Space]
 		for _, user := range users {
@@ -194,9 +192,6 @@ func comparePermissions(scope permissionScope, users []permissionPreviewMember, 
 	rootBefore := previous[scope.Page].Roles
 	for _, page := range after {
 		prior := previous[page.ID]
-		if prior.Public && !page.Public {
-			impact.PublicLinks++
-		}
 		for _, user := range users {
 			change := permissionChange{
 				UserID: user.ID, UserName: user.Name, PageID: page.ID, PageTitle: page.Title,
@@ -214,7 +209,7 @@ func comparePermissions(scope permissionScope, users []permissionPreviewMember, 
 			}
 		}
 	}
-	impact.Changed = len(impact.Changes) != 0 || impact.PublicLinks != 0
+	impact.Changed = len(impact.Changes) != 0
 	return impact
 }
 
@@ -228,6 +223,14 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 		return permissionImpact{}, err
 	}
 	before, err := permissionPreviewPages(tx, scope, users, membership)
+	if err != nil {
+		return permissionImpact{}, err
+	}
+	region, err := selectSharePreviewRegion(tx, scope, before)
+	if err != nil {
+		return permissionImpact{}, err
+	}
+	sharesBefore, err := previewShareScopes(tx, scope, region)
 	if err != nil {
 		return permissionImpact{}, err
 	}
@@ -250,6 +253,10 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	if err == nil {
 		after, err = permissionPreviewPages(tx, scope, users, membership)
 	}
+	var sharesAfter map[int64]previewShare
+	if err == nil {
+		sharesAfter, err = previewShareScopes(tx, scope, region)
+	}
 	if _, rollbackErr := tx.Exec("ROLLBACK TO permission_preview"); rollbackErr != nil {
 		return permissionImpact{}, rollbackErr
 	}
@@ -260,8 +267,10 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 		return permissionImpact{}, err
 	}
 	impact := comparePermissions(scope, users, before, after, defaults)
+	impact.shareImpact = compareShareScopes(sharesBefore, sharesAfter)
+	impact.Changed = impact.Changed || impact.shareImpact != (shareImpact{})
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
-	if err = json.NewEncoder(mac).Encode([]any{actor.ID, kind, scope, mutation, before, after, defaults.before, defaults.after, impact}); err != nil {
+	if err = json.NewEncoder(mac).Encode([]any{actor.ID, kind, scope, mutation, before, after, defaults.before, defaults.after, sharesBefore, sharesAfter, impact}); err != nil {
 		return permissionImpact{}, err
 	}
 	impact.Preview = hex.EncodeToString(mac.Sum(nil))
@@ -297,11 +306,11 @@ func (s *Server) previewPagePermissions(w http.ResponseWriter, r *http.Request, 
 	if err := read(w, r, &change); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -337,11 +346,11 @@ func (s *Server) previewSpaceDefault(w http.ResponseWriter, r *http.Request, act
 	if err := read(w, r, &change); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -371,11 +380,17 @@ func (s *Server) previewSpacePermissionPolicy(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Request, actor User, preview bool) error {
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	var change struct{ Preview string }
+	if r.Method != http.MethodGet {
+		if err := read(w, r, &change); err != nil {
+			return err
+		}
+	}
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -390,10 +405,6 @@ func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Requ
 	if r.Method == http.MethodGet {
 		write(w, 200, map[string]bool{"legacy": legacy})
 		return nil
-	}
-	var change struct{ Preview string }
-	if err := read(w, r, &change); err != nil {
-		return err
 	}
 	impact, err := permissionImpactPreview(tx, actor, "space policy", permissionScope{Space: space}, legacy, func() error {
 		return activatePermissionPolicy(tx, space)
@@ -418,34 +429,21 @@ func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Requ
 	return nil
 }
 
-func restrictedMoveDestination(q reader, page Page, space, parent int64) (bool, error) {
-	if parent == 0 || parent == page.Parent && space == page.Space {
-		return false, nil
-	}
-	return pageRestricted(q, parent)
-}
-
-func applyMovedPageSharing(tx *sql.Tx, page Page, space int64, restrictedDestination bool) error {
-	switch {
-	case space != page.Space:
-		_, err := tx.Exec(subtree+"UPDATE pages SET space_id=?,public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", page.ID, space)
-		return err
-	case restrictedDestination:
-		_, err := tx.Exec(subtree+"UPDATE pages SET public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", page.ID)
-		return err
-	default:
+func applyMovedPageSharing(tx *sql.Tx, page Page, space int64) error {
+	if space == page.Space {
 		return nil
 	}
+	if err := revokeSubtreeShares(tx, page.ID); err != nil {
+		return err
+	}
+	_, err := tx.Exec(subtree+"UPDATE pages SET space_id=? WHERE id IN (SELECT id FROM tree)", page.ID, space)
+	return err
 }
 
 func movePermissionImpact(tx *sql.Tx, actor User, page Page, space, parent int64) (permissionImpact, error) {
-	scope := permissionScope{Page: page.ID, Space: page.Space, Destination: space}
-	restricted, err := restrictedMoveDestination(tx, page, space, parent)
-	if err != nil {
-		return permissionImpact{}, err
-	}
+	scope := permissionScope{Page: page.ID, Space: page.Space, Destination: space, DestinationParent: parent}
 	return permissionImpactPreview(tx, actor, "move", scope, [2]int64{space, parent}, func() error {
-		if err := applyMovedPageSharing(tx, page, space, restricted); err != nil {
+		if err := applyMovedPageSharing(tx, page, space); err != nil {
 			return err
 		}
 		_, err := tx.Exec("UPDATE pages SET parent_id=nullif(?,0) WHERE id=?", parent, page.ID)
@@ -461,11 +459,11 @@ func (s *Server) previewMovePermissions(w http.ResponseWriter, r *http.Request, 
 	if err := validateMovePreviewChange(change); err != nil {
 		return err
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	defer finish()
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
@@ -482,7 +480,7 @@ func (s *Server) previewMovePermissions(w http.ResponseWriter, r *http.Request, 
 		return err
 	}
 	if !canManagePagePermissions(tx, actor, page.Space) || !canManagePagePermissions(tx, actor, space) {
-		impact = permissionImpact{Preview: impact.Preview, Changed: impact.Changed}
+		impact.Changes, impact.Kept = nil, nil
 	}
 	write(w, 200, impact)
 	return nil

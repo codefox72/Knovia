@@ -40,9 +40,17 @@ func upgradePageReviewRounds(db *sql.DB) error {
 	if _, err = tx.Exec(reviewRoundSchema); err != nil {
 		return err
 	}
-	var hasMode bool
-	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('page_review_settings') WHERE name='mode')").Scan(&hasMode); err != nil {
+	var hasMode, hasDuration bool
+	if err = tx.QueryRow(`SELECT count(*) FILTER (WHERE name='mode'), count(*) FILTER (WHERE name='duration')
+		FROM pragma_table_info('page_review_settings')`).Scan(&hasMode, &hasDuration); err != nil {
 		return err
+	}
+	if !hasDuration {
+		// Pages that already required review keep their existing publication policy.
+		if _, err = tx.Exec(`ALTER TABLE page_review_settings ADD COLUMN duration TEXT NOT NULL DEFAULT 'continuous'
+			CHECK(duration IN ('once','continuous'))`); err != nil {
+			return err
+		}
 	}
 	if !hasMode {
 		_, err = tx.Exec(`ALTER TABLE page_review_settings ADD COLUMN mode TEXT NOT NULL DEFAULT 'any' CHECK(mode IN ('any','all'));
@@ -136,14 +144,15 @@ func canManagePageReview(q reader, page Page, user User) bool {
 }
 
 type reviewPolicy struct {
+	Duration  string         `json:"duration,omitempty"`
 	Mode      string         `json:"mode"`
 	Reviewers []reviewPerson `json:"reviewers"`
 	Reviewer  *reviewPerson  `json:"reviewer,omitempty"`
 }
 
 func configuredReviewPolicy(q reader, pageID int64) (reviewPolicy, error) {
-	policy := reviewPolicy{Mode: "any", Reviewers: []reviewPerson{}}
-	err := q.QueryRow("SELECT mode FROM page_review_settings WHERE page_id=?", pageID).Scan(&policy.Mode)
+	policy := reviewPolicy{Duration: "once", Mode: "any", Reviewers: []reviewPerson{}}
+	err := q.QueryRow("SELECT duration,mode FROM page_review_settings WHERE page_id=?", pageID).Scan(&policy.Duration, &policy.Mode)
 	if errors.Is(err, sql.ErrNoRows) {
 		return policy, nil
 	}

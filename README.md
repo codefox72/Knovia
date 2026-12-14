@@ -4,7 +4,7 @@ Knovia 由 Know 和 via 组成，意为「知识之路」。它是面向个人�
 
 ## 本地运行
 
-构建需要 Go 1.26.4 和 Node.js 22.12 或更新版本。运行产物只需要 Go 二进制和可写的数据目录。
+构建需要 Go 1.26.4 和 Node.js 22.12 或更新版本。启动服务需要 Go 二进制和可写的数据目录。Office 附件预览已内置。安装 `unar` 可启用 7z 和 RAR 附件目录预览，未安装时可直接下载原件。
 
 ```sh
 make build
@@ -24,6 +24,8 @@ make build
 ```
 
 产物为 `release/knovia-linux-amd64.tar.gz`，包含内嵌前端的可执行文件、JSON 配置和 systemd unit。[部署步骤](docs/04-deployment.md#linux-amd64-发布包)
+
+运行 `./script/build_install_deb.sh` 可生成 `release/knovia_<版本>_amd64.deb`，也可传入输出目录。安装后，主程序位于 `/opt/knovia/bin/knovia`，配置和服务样例分别位于 `/opt/knovia/config/knovia.json.sample` 和 `/opt/knovia/service/knovia.service.sample`。
 
 ## 验证
 

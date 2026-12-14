@@ -228,7 +228,7 @@ func (s *Server) sendPasswordReset(r *http.Request, email string) error {
 }
 
 func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request, _ User) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 4<<10)
+	r.Body = maxRequestBody(w, r.Body, 4<<10)
 	var in struct{ Email string }
 	if err := read(w, r, &in); err != nil {
 		return err

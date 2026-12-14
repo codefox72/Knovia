@@ -59,8 +59,13 @@ const reviewRecordVisibility = `d.page_id=?1 AND (?3 OR d.author_id=?2 OR d.init
 const closedReviewRecord = "(d.state='published' OR d.abandoned_at IS NOT NULL)"
 
 func canSeeReviewRecord(q reader, page Page, user User, draftID int64) (bool, error) {
-	if !page.Writable || page.Deleted {
+	if page.Deleted {
 		return false, nil
+	}
+	if err := requireReviewContent(q, page, user.ID); errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	} else if err != nil {
+		return false, err
 	}
 	var allowed bool
 	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_review_drafts d WHERE "+reviewRecordVisibility+" AND d.id=?4)",
@@ -163,7 +168,7 @@ func (s *Server) archivedDraftFileAccess(q reader, u User, draftID int64) error 
 	if err := q.QueryRow("SELECT page_id FROM page_review_drafts d WHERE d.id=? AND "+closedReviewRecord, draftID).Scan(&pageID); err != nil {
 		return err
 	}
-	p, err := s.live(q, u, pageID, true)
+	p, err := s.live(q, u, pageID, false)
 	if err != nil {
 		return err
 	}
@@ -270,6 +275,15 @@ func (s *Server) reviewRecords(w http.ResponseWriter, r *http.Request, u User) e
 			if err = s.loadPage(&snapshot); err != nil {
 				return err
 			}
+			site, err := s.pageLinkSite(tx, r)
+			if err != nil {
+				return err
+			}
+			snapshot.HTML, err = newPageTitleLookup(tx, user, site).project(snapshot.HTML)
+			if err != nil {
+				return err
+			}
+			snapshot.State = ""
 			result["published"] = snapshot
 		} else if !errors.Is(err, sql.ErrNoRows) {
 			return err

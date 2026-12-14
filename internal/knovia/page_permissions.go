@@ -20,16 +20,24 @@ func pageRestricted(q reader, id int64) (bool, error) {
 }
 
 func pageRights(q reader, u User, page, space int64) (view, edit bool) {
+	view, edit, _ = checkedPageRights(q, u, page, space)
+	return
+}
+
+func checkedPageRights(q reader, u User, page, space int64) (bool, bool, error) {
 	defaultCode, manages, err := spaceAccess(q, u, space)
+	if err == sql.ErrNoRows {
+		return false, false, nil
+	}
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	if manages {
-		return true, true
+		return true, true, nil
 	}
 	legacy, err := spacePermissionLegacy(q, space)
 	if err != nil {
-		return false, false
+		return false, false, err
 	}
 	spaceRole := "none"
 	switch defaultCode {
@@ -39,7 +47,7 @@ func pageRights(q reader, u User, page, space int64) (view, edit bool) {
 		spaceRole = "view"
 	}
 	role, err := effectivePageRole(q, u.ID, page, spaceRole, legacy)
-	return err == nil && (role == "view" || role == "edit"), err == nil && role == "edit"
+	return role == "view" || role == "edit", role == "edit", err
 }
 
 func spacePermissionLegacy(q reader, space int64) (bool, error) {
@@ -206,7 +214,11 @@ type pagePermissionDetails struct {
 }
 
 func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User) error {
+	var change pagePermissions
 	if r.Method == http.MethodPut {
+		if err := read(w, r, &change); err != nil {
+			return err
+		}
 		s.documentWrites.Lock()
 		defer s.documentWrites.Unlock()
 	}
@@ -227,10 +239,6 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		return sql.ErrNoRows
 	}
 	if r.Method == http.MethodPut {
-		var change pagePermissions
-		if err := read(w, r, &change); err != nil {
-			return err
-		}
 		if change.Preview != "" {
 			if err := s.checkPagePermissionPreview(tx, u, id, space, change); err != nil {
 				return err
@@ -322,8 +330,7 @@ func applyPagePermissions(tx *sql.Tx, id, space int64, change pagePermissions) e
 			return err
 		}
 	}
-	_, err = tx.Exec(subtree+"UPDATE pages SET public=0,descendants=0,indexable=0 WHERE id IN (SELECT id FROM tree)", id)
-	return err
+	return nil
 }
 
 func readPagePermissions(q reader, u User, id, space, parent int64) (pagePermissionDetails, error) {

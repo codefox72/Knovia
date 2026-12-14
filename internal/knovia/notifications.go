@@ -48,8 +48,12 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 		FROM page_review_alerts n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
 		LEFT JOIN page_review_alert_rounds ar ON ar.alert_id=n.id
 		WHERE n.user_id=? AND p.deleted=0 AND (NOT ? OR n.seen=0)
+		UNION ALL
+		SELECT n.id,0,0,x.id,n.created,'',u.name,'shareInvite',n.seen,0,0,'',0,0
+		FROM share_invite_alerts n JOIN external_shares x ON x.id=n.share_id JOIN users u ON u.id=x.user_id
+		WHERE n.user_id=? AND (NOT ? OR n.seen=0)
 		ORDER BY 9, 5 DESC, 1 DESC`, user.ID, unreadOnly, user.ID, user.Admin, unreadOnly,
-		user.ID, unreadOnly, user.ID, unreadOnly)
+		user.ID, unreadOnly, user.ID, unreadOnly, user.ID, unreadOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +65,20 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 			&alert.Actor, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round); err != nil {
 			return nil, err
 		}
-		if !notificationVisible(tx, user, alert) {
+		if alert.Kind == "shareInvite" {
+			item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", alert.Request))
+			if err != nil {
+				return nil, err
+			}
+			invitation, err := readShareInvitation(tx, item, user, true)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			alert.Title = invitation.Title
+		} else if !notificationVisible(tx, user, alert) {
 			continue
 		}
 		alerts = append(alerts, alert)
@@ -101,6 +118,7 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request, user User
 			"UPDATE space_deletion_notifications SET seen=1 WHERE user_id=? AND seen=0",
 			"UPDATE page_watch_digests SET seen=1 WHERE user_id=? AND seen=0 AND available_at<=unixepoch()",
 			"UPDATE page_review_alerts SET seen=1 WHERE user_id=? AND seen=0",
+			"UPDATE share_invite_alerts SET seen=1 WHERE user_id=? AND seen=0",
 		} {
 			if _, err = tx.Exec(query, user.ID); err != nil {
 				return err
@@ -145,6 +163,8 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	case "reviewInvite", "reviewRequest", "reviewResult":
 		query = "UPDATE page_review_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=?"
 		args = append(args, kind)
+	case "shareInvite":
+		query = "UPDATE share_invite_alerts SET seen=1 WHERE id=? AND user_id=?"
 	default:
 		return sql.ErrNoRows
 	}

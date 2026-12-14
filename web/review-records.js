@@ -15,27 +15,64 @@ const time = seconds => new Date(seconds * 1000).toLocaleString('zh-CN', { hour1
 
 export function showReviewRecords(page, renderContent, { draftId, roundId } = {}) {
   const path = `/api/pages/${page.id}/review`
-  const body = e('div', { class: 'review-records-body' })
+  const index = e('nav', { class: 'review-record-index', 'aria-label': '全部审阅记录' })
+  const pane = e('div', { class: 'review-record-pane' })
+  const body = e('div', { class: 'review-records-body' }, index, pane)
   const modal = dialog('审阅记录', body)
   modal.classList.add('review-records-dialog')
+  const narrow = matchMedia('(max-width: 650px)')
   let request = 0
-
-  function load(view) {
+  let activeId = draftId
+  let records = []
+  function showIndex() {
+    body.classList.remove('has-detail')
+    index.querySelector('[aria-current=true]')?.focus({ preventScroll: true })
+    if (!index.contains(document.activeElement)) index.focus()
+  }
+  index.tabIndex = -1
+  const back = button('全部审阅记录', showIndex, { class: 'review-record-back' })
+  const output = e('div', { class: 'review-record-output', tabindex: -1 })
+  pane.append(back, output)
+  function markSelected() {
+    for (const item of index.querySelectorAll('[data-draft]')) item.setAttribute('aria-current', String(Number(item.dataset.draft) === activeId))
+  }
+  function openRecord(id, round, focus = false) {
+    activeId = id
+    markSelected()
+    body.classList.add('has-detail')
+    if (focus) (narrow.matches ? back : output).focus({ preventScroll: true })
     const token = ++request
-    body.replaceChildren(e('p', { role: 'status' }, '正在读取审阅记录…'))
-    Promise.resolve().then(view).then(node => {
-      if (modal.open && request === token) body.replaceChildren(node)
+    output.replaceChildren(e('p', { role: 'status' }, '正在读取审阅记录…'))
+    detail(id, round).then(node => {
+      if (modal.open && request === token) {
+        output.replaceChildren(node)
+        output.scrollTop = 0
+        if (focus && round) node.querySelector('select')?.focus({ preventScroll: true })
+      }
     }).catch(error => {
-      if (modal.open && request === token) body.replaceChildren(e('p', { role: 'alert' }, error.message), button('重试', () => load(view)))
+      if (modal.open && request === token) output.replaceChildren(e('p', { role: 'alert' }, error.message),
+        button('重试', () => openRecord(id, round, true)))
     })
   }
 
   async function list() {
-    const records = await api(path + '/records')
-    if (!records.length) return e('p', {}, '暂无已结束的审阅记录。')
-    return e('div', { class: 'review-record-list' }, records.map(record =>
-      button([e('strong', {}, record.title), e('span', {}, states[record.state]),
-        e('small', {}, `${record.author} · ${time(record.updated)}`)], () => load(() => detail(record.draftId)))))
+    index.replaceChildren(e('p', { role: 'status' }, '正在读取审阅记录…'))
+    try {
+      records = await api(path + '/records')
+      if (!modal.open) return
+      if (!records.length) {
+        index.replaceChildren(e('p', {}, '暂无已结束的审阅记录。'))
+        return
+      }
+      index.replaceChildren(e('div', { class: 'review-record-list' }, records.map(record =>
+        button([e('strong', {}, record.title), e('span', {}, states[record.state]),
+          e('small', {}, `${record.author} · ${time(record.updated)}`)], () => openRecord(record.draftId, undefined, true),
+        { 'data-draft': record.draftId }))))
+      markSelected()
+      openFirstOnDesktop()
+    } catch (error) {
+      if (modal.open) index.replaceChildren(e('p', { role: 'alert' }, error.message), button('重试', list))
+    }
   }
 
   async function detail(id, selected) {
@@ -43,12 +80,11 @@ export function showReviewRecords(page, renderContent, { draftId, roundId } = {}
     const current = selected ? rounds.find(round => round.id === selected) : rounds[0]
     if (selected && !current) throw new Error('找不到这次送审的记录')
     const result = e('section', {},
-      button('全部审阅记录', () => load(list)),
       e('h3', {}, record.title),
       e('p', {}, `${states[record.state]} · 基于正式版 V${record.baseRevision} · 负责人 ${record.author}`),
       record.state === 'abandoned' ? e('p', {}, `${record.actor} 于 ${time(record.updated)} 放弃本稿。原因：${record.reason}`) : null)
     if (current) {
-      const picker = e('select', { 'aria-label': '送审轮次', onchange: () => load(() => detail(id, Number(picker.value))) },
+      const picker = e('select', { 'aria-label': '送审轮次', onchange: () => openRecord(id, Number(picker.value), true) },
         rounds.map((round, i) => e('option', { value: round.id }, `第 ${rounds.length - i} 轮 · ${states[round.state]} · ${time(round.created)}`)))
       picker.value = String(current.id)
       result.append(picker)
@@ -82,6 +118,15 @@ export function showReviewRecords(page, renderContent, { draftId, roundId } = {}
     }
     return result
   }
-  load(draftId ? () => detail(draftId, roundId) : list)
+  function openFirstOnDesktop() {
+    if (!narrow.matches && !activeId && records.length) openRecord(records[0].draftId)
+  }
+  narrow.addEventListener('change', openFirstOnDesktop)
+  modal.addEventListener('close', () => narrow.removeEventListener('change', openFirstOnDesktop), { once: true })
+  void list()
+  if (draftId) openRecord(draftId, roundId)
+  modal.addEventListener('cancel', event => {
+    if (narrow.matches && body.classList.contains('has-detail')) { event.preventDefault(); showIndex() }
+  })
   return modal
 }

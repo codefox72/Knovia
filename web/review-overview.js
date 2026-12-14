@@ -33,7 +33,7 @@ function draftList(items, scope, openDraft) {
 
 export function reviewOverview(space, openDraft) {
   const path = `/api/spaces/${space.id}/review-drafts`
-  const section = e('section', { class: 'review-overview', 'aria-label': heading, hidden: true })
+  const section = e('section', { class: 'overview-task', 'aria-label': heading, hidden: true })
   function hide() {
     section.hidden = true
     section.replaceChildren()
@@ -49,10 +49,8 @@ export function reviewOverview(space, openDraft) {
     try {
       const result = await api(path)
       if (!result.canEdit) return hide()
-      section.replaceChildren(e('header', {},
-        e('h2', {}, icon('check'), heading, e('span', { class: 'review-overview-count' }, String(result.total))),
-        button('查看全部', showAll, { class: 'review-overview-more' })),
-      draftList(result.drafts, 'all', open))
+      section.replaceChildren(button([heading, e('span', {}, `${result.total} 项`), icon('chevronRight')], showAll,
+        { class: 'overview-task-button', 'aria-haspopup': 'dialog' }))
       section.hidden = false
     } catch (error) {
       hide()

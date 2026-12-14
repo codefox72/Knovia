@@ -1,14 +1,14 @@
-import { api, button, element as e, field, form, iconButton, input, notice } from './dom.js'
+import { api, button, element as e, field, form, input, notice } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
-import { settingsPanel } from './settings.js'
+import { settingsLink, settingsPanel } from './settings.js'
 import { saveWithPermissionPreview } from './permission-ui.js'
 import './admin-settings.css'
 
 const personColumns = [['姓名'], ['邮箱', 'email']]
 const accountRoles = [['member', '成员'], ['admin', '管理员']]
 const roles = [['edit', '可编辑'], ['view', '可查看'], ['none', '不可查看']]
-const pageSize = 50
+const pageSize = 10
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
 const searchText = item => `${item.name} ${item.email || ''}`.toLocaleLowerCase()
@@ -19,9 +19,8 @@ const rowButton = (label, name, action, key) => button(label, action, {
   class: 'workspace-settings-row-button', 'aria-label': name, 'data-row-action': key,
 })
 
-function nameCell(item, { stackEmail = false } = {}) {
-  return e('th', { scope: 'row' }, e('span', { class: 'workspace-settings-clip', title: item.name }, item.name),
-    stackEmail && item.email ? e('small', { class: 'workspace-settings-inline-email', title: item.email }, item.email) : null)
+function nameCell(item) {
+  return e('th', { scope: 'row' }, e('span', { class: 'workspace-settings-clip', title: item.name }, item.name))
 }
 
 const emailCell = user => e('td', { class: 'workspace-settings-email' },
@@ -56,7 +55,7 @@ function directory({ label, search, columns, entries, row, empty, noMatches, fil
   const table = e('table', { class: 'workspace-settings-table', 'aria-label': label },
     e('thead', {}, e('tr', {}, columns.map(([title, className]) =>
       e('th', { scope: 'col', class: className ? `workspace-settings-${className}` : null }, title)))), body)
-  const frame = e('div', { class: 'workspace-settings-table-frame', tabindex: '0', role: 'region', 'aria-label': `${label}表格` }, table)
+  const frame = e('div', { class: 'workspace-settings-table-frame' }, table)
   const pageLabel = e('span', { class: 'workspace-settings-count' })
   const previous = button('上一页', () => goToPage(currentPage - 1))
   const next = button('下一页', () => goToPage(currentPage + 1))
@@ -67,7 +66,6 @@ function directory({ label, search, columns, entries, row, empty, noMatches, fil
 
   function goToPage(page) {
     currentPage = page
-    frame.scrollTop = 0
     render()
   }
 
@@ -122,7 +120,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     return
   }
 
-  const subpage = (title, fields) => settingsPanel(host, title, [errorMessage(), fields])
+  const subpage = (title, fields, options) => settingsPanel(host, title, [errorMessage(), fields], options)
   let data
   try {
     data = await api(endpoint)
@@ -136,7 +134,6 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   let saving = false
   let refresh
   let requests = deletionApplications(data)
-  let selectedGroup = null
   let selectedSpace = spaceID
   const userFilter = { query: '' }
   const groupFilter = { query: '' }
@@ -183,8 +180,9 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     showError(host)
     try {
       const { password } = await api(endpoint, { method: 'POST', body })
-      host.close()
-      after?.()
+      if (!host.isConnected) return
+      await host.close()
+      await after?.()
       const value = input('generatedPassword', { value: password, readonly: true, autocomplete: 'off', spellcheck: 'false' })
       const result = subpage('随机密码', [
         e('p', {}, email, ' 的密码已生成。请复制后私下交给用户，关闭后无法再次查看。'),
@@ -241,10 +239,10 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     const list = directory({
       label: '工作区成员', search: '搜索成员', columns: [...personColumns, ['角色', 'short'], ['状态', 'short'], ['操作', 'action']],
       entries: data.users, filterState: userFilter, empty: '暂无成员', noMatches: '没有匹配的成员',
-      row: user => e('tr', {}, nameCell(user, { stackEmail: true }), emailCell(user), e('td', {}, user.admin ? '管理员' : '成员'),
+      row: user => e('tr', {}, nameCell(user), emailCell(user), e('td', {}, user.admin ? '管理员' : '成员'),
         e('td', {}, e('span', { class: `workspace-settings-state${user.suspended ? ' is-suspended' : ''}` }, user.suspended ? '已停用' : '正常')),
         e('td', {}, user.id === currentUserID ? e('span', { class: 'workspace-settings-muted' }, '当前账号') :
-          rowButton('管理', `管理 ${user.name}`, () => manageMember(user, list), `manage-${user.id}`))),
+          settingsLink(`manage-${user.id}`, '管理', () => manageMember(user, list), { class: 'workspace-settings-row-button', 'aria-label': `管理 ${user.name}`, 'data-row-action': `manage-${user.id}` }))),
     })
     const pending = e('section', { class: 'workspace-settings-deletions', 'aria-label': '待接受邀请' })
     function renderInvitations() {
@@ -253,10 +251,10 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
         ? e('ul', { class: 'invitation-list' }, entries.map(item => e('li', {},
           e('div', {}, e('strong', {}, item.email),
             e('small', {}, [item.admin ? '管理员' : '成员', item.groups, dateTime.format(item.expires * 1000) + ' 到期'].filter(Boolean).join(' · '))),
-          e('div', { class: 'actions' }, button('审批通过', () => approveInvitation(item)),
-            button('撤销邀请', () => revokeInvitation(item)))))) : e('p', { class: 'workspace-settings-muted' }, '暂无待接受邀请'))
+          e('div', { class: 'actions' }, settingsLink(`approve-${item.id}`, '审批通过', () => approveInvitation(item)),
+            settingsLink(`revoke-${item.id}`, '撤销邀请', () => revokeInvitation(item)))))) : e('p', { class: 'workspace-settings-muted' }, '暂无待接受邀请'))
     }
-    content.replaceChildren(heading('成员', button([icon('plus'), '邀请成员'], inviteMember, { class: 'primary' })), list.node, pending)
+    content.replaceChildren(heading('成员', settingsLink('invite', [icon('plus'), '邀请成员'], inviteMember, { class: 'primary' })), list.node, pending)
     renderInvitations()
     refresh = () => {
       list.update(data.users)
@@ -292,8 +290,8 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   }
 
   function manageMember(user, list) {
-    function closeManagement() {
-      editor.close()
+    async function closeManagement() {
+      await editor.close()
       list.focusRow(`manage-${user.id}`)
     }
 
@@ -304,7 +302,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       form(async ({ role }) => {
         if (await change({ action: 'role', user: user.id, role }, editor)) closeManagement()
       }, [field('角色', rolePicker)], '保存角色'),
-      user.suspended ? null : button('重置密码', () => {
+      user.suspended ? null : settingsLink('reset-password', '重置密码', () => {
         const confirm = subpage('重置密码', [
           e('p', {}, '系统将为 ', user.email, ' 生成新密码。旧密码和现有登录会话会失效。'),
           e('div', { class: 'actions end-actions' }, button('取消', () => confirm.close(), { autofocus: true }),
@@ -316,13 +314,13 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
         e('span', {}, user.suspended ? '账号已停用' : '账号正常'),
         user.suspended ? button('启用账号', async () => {
           if (await change({ action: 'status', user: user.id, suspended: false }, editor)) closeManagement()
-        }) : button('停用账号', () => {
+        }) : settingsLink('suspend', '停用账号', () => {
           const confirm = subpage('停用账号', [e('p', {}, '停用后，', e('strong', {}, user.name), ' 将退出登录且无法重新登录。'),
             e('div', { class: 'actions end-actions' }, button('取消', () => confirm.close(), { autofocus: true }),
               button('确认停用', async () => {
                 if (await change({ action: 'status', user: user.id, suspended: true }, confirm)) {
-                  confirm.close()
-                  closeManagement()
+                  await confirm.close()
+                  await closeManagement()
                 }
               }, { class: 'danger' }))])
         }, { class: 'workspace-settings-suspend' })),
@@ -330,11 +328,6 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   }
 
   function renderGroups() {
-    const group = data.groups.find(entry => entry.id === selectedGroup)
-    if (group) {
-      renderGroup(group)
-      return
-    }
     const withCounts = () => {
       const counts = new Map()
       for (const member of data.members) counts.set(member.group_id, (counts.get(member.group_id) || 0) + 1)
@@ -343,13 +336,12 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     const list = directory({
       label: '工作区用户组', search: '搜索用户组', columns: [['组名'], ['成员数', 'short'], ['操作', 'action']],
       entries: withCounts(), filterState: groupFilter, empty: '暂无用户组', noMatches: '没有匹配的用户组',
-      row: entry => e('tr', {}, nameCell(entry), e('td', {}, entry.count), e('td', {},
-        rowButton('管理成员', `管理 ${entry.name} 成员`, () => {
-          selectedGroup = entry.id
-          renderGroup(entry)
-        }, `group-${entry.id}`))),
+      row: entry => e('tr', {}, nameCell(entry), e('td', {}, `${entry.count} 位成员`), e('td', {},
+        settingsLink(`group-${entry.id}`, '管理成员', () => renderGroup(entry), {
+          'aria-label': `管理 ${entry.name} 成员`, class: 'workspace-settings-row-button',
+        }))),
     })
-    content.replaceChildren(heading('用户组', button([icon('plus'), '创建用户组'], () => {
+    content.replaceChildren(heading('用户组', settingsLink('create-group', [icon('plus'), '创建用户组'], () => {
       const editor = subpage('创建用户组', form(async values => {
         if (await change({ action: 'group', ...values }, editor)) editor.close()
       }, [field('组名', input('name', { required: true, autofocus: true }))], '创建组'))
@@ -365,28 +357,25 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     const list = directory({
       label: '组成员', search: '搜索组成员', columns: [...personColumns, ['操作', 'action']], entries: members(true),
       empty: '暂无组成员', noMatches: '没有匹配的成员',
-      row: user => e('tr', {}, nameCell(user, { stackEmail: true }), emailCell(user), e('td', {},
+      row: user => e('tr', {}, nameCell(user), emailCell(user), e('td', {},
         rowButton('移出', `移出 ${user.name}`, () => change({ action: 'member', group: group.id, user: user.id, remove: true }), `remove-${user.id}`))),
     })
-    const back = button('‹ 用户组', () => {
-      selectedGroup = null
-      renderGroups()
-      content.querySelector(`[data-row-action="group-${group.id}"]`)?.focus()
-    }, { class: 'workspace-settings-back', 'aria-label': '返回用户组' })
-    content.replaceChildren(back, heading(group.name, button([icon('plus'), '添加组成员'], () => {
+    const add = settingsLink('add-group-member', [icon('plus'), '添加组成员'], () => {
       const picker = directory({
         label: '可添加成员', search: '搜索成员', columns: [...personColumns, ['操作', 'action']], entries: members(false),
         empty: '暂无可添加的成员', noMatches: '没有匹配的成员',
-        row: user => e('tr', {}, nameCell(user, { stackEmail: true }), emailCell(user), e('td', {},
+        row: user => e('tr', {}, nameCell(user), emailCell(user), e('td', {},
           rowButton('添加', `添加 ${user.name}`, async () => {
             if (await change({ action: 'member', group: group.id, user: user.id }, editor)) picker.update(members(false))
           }, `add-${user.id}`))),
       })
       const editor = subpage('添加组成员', picker.node)
       picker.node.querySelector('input').focus()
-    }, { class: 'primary' })), list.node)
-    refresh = () => list.update(members(true))
-    back.focus({ preventScroll: true })
+    }, { class: 'primary' })
+    const parentRefresh = refresh
+    const panel = subpage(group.name, [add, list.node], { backLabel: '返回用户组' })
+    refresh = () => { parentRefresh(); list.update(members(true)) }
+    panel.addEventListener('close', () => { refresh = parentRefresh }, { once: true })
   }
 
   function renderSpaces() {
@@ -399,7 +388,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     const policy = e('p', { id: 'workspace-space-policy', class: 'workspace-settings-muted workspace-settings-policy' })
     const permission = select('defaultRole', roles, { 'aria-describedby': policy.id })
     const selected = () => data.spaces.find(space => space.id === selectedSpace) || data.spaces[0]
-    const trash = !scoped && onDeleteSpace ? iconButton('trash', '删除空间', () => viewDeletion(selected()),
+    const trash = !scoped && onDeleteSpace ? settingsLink('delete-space', icon('trash'), () => viewDeletion(selected()),
       { class: 'icon-button workspace-settings-delete' }) : null
     const settings = form(values => change({ action: 'space', space: selectedSpace, name: values.name, defaultRole: values.defaultRole }),
       [picker ? field('空间', picker) : null, field('名称', name), field('页面默认权限', permission)], '更新空间')
@@ -421,6 +410,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       if (trash) {
         trash.setAttribute('aria-label', `删除空间 ${space.name}`)
         trash.title = `删除空间 ${space.name}`
+        trash.dataset.settingsLink = `delete-space-${space.id}`
         syncDeleteButton()
       }
       administrator?.sync()
@@ -474,7 +464,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
             showError(modal, error.message)
           }
         },
-        openPanel: (title, fields) => settingsPanel(host, title, fields),
+        openPanel: (title, fields) => settingsPanel(host, title, fields, request ? { key: `deletion-${request.id}` } : {}),
       })
     }
 
@@ -508,7 +498,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   function spaceMembership(selected) {
     const count = e('p', { role: 'status' })
     const node = e('section', { class: 'settings-card', 'aria-label': '空间成员' },
-      e('h2', {}, '空间成员'), count, button('管理空间成员', manage))
+      e('h2', {}, '空间成员'), count, settingsLink('space-members', '管理空间成员', manage))
     let updateList
 
     function members(space) {
@@ -517,6 +507,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     }
 
     function sync() {
+      node.querySelector('button').dataset.settingsLink = `space-members-${selected().id}`
       count.textContent = `${members(selected().id).length} 位成员`
       updateList?.()
     }
@@ -538,7 +529,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       })
       const panel = subpage('空间成员', [
         e('p', { class: 'workspace-settings-muted' }, space.name),
-        e('div', { class: 'workspace-settings-heading' }, button([icon('plus'), '添加空间成员'], add, { class: 'primary' })),
+        e('div', { class: 'workspace-settings-heading' }, settingsLink('add-space-member', [icon('plus'), '添加空间成员'], add, { class: 'primary' })),
         roster.node,
       ])
       updateList = () => roster.update(members(space.id))
@@ -566,11 +557,12 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
 
   function spaceDeletionApplication(selected) {
     const status = e('p', { class: 'workspace-settings-muted', role: 'status' })
-    const apply = button('申请删除空间', () => applyForDeletion(selected()), { class: 'workspace-settings-delete' })
+    const apply = settingsLink('apply-deletion', '申请删除空间', () => applyForDeletion(selected()), { class: 'workspace-settings-delete' })
     const reload = refreshDeletionButton()
     const node = deletionSection('删除空间', e('div', { class: 'actions' }, reload, apply), status)
 
     function sync() {
+      apply.dataset.settingsLink = `apply-deletion-${selected().id}`
       const pending = requests.some(request => request.space_id === selected().id)
       const active = document.activeElement
       status.textContent = pending ? '等待系统管理员确认。此空间和页面仍可使用。' : '系统管理员确认申请后，此空间及其页面将被永久删除。'
@@ -631,7 +623,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       }, { 'aria-label': `撤销删除申请 ${space.name}` })
       return e('li', {}, e('div', {}, e('strong', {}, space.name),
         e('small', { class: 'workspace-settings-muted' }, `${request.requester} · ${dateTime.format(new Date(request.requested_at * 1000))}`)),
-      e('div', { class: 'actions' }, button('查看并确认', () => viewDeletion(space, request), { 'aria-label': `查看并确认删除 ${space.name}` }), revoke))
+      e('div', { class: 'actions' }, settingsLink(`deletion-${request.id}`, '查看并确认', () => viewDeletion(space, request), { 'aria-label': `查看并确认删除 ${space.name}` }), revoke))
     }
 
     function sync() {
@@ -645,7 +637,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   function spaceAdministrator(selected) {
     const title = '空间管理员'
     const identity = e('div', { class: 'workspace-settings-admin-identity', 'aria-live': 'polite' })
-    const choose = button('', () => showSpaceAdminPicker(selected(), choose.textContent))
+    const choose = settingsLink('space-admin', '', () => showSpaceAdminPicker(selected(), choose.textContent))
     const remove = button('移除空间管理员', async () => {
       if (await change({ action: 'spaceAdmin', space: selected().id, user: 0 })) choose.focus({ preventScroll: true })
     })
@@ -653,6 +645,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       e('div', {}, e('h3', {}, title), identity), e('div', { class: 'actions' }, choose, remove))
 
     function sync() {
+      choose.dataset.settingsLink = `space-admin-${selected().id}`
       const { admin_id: adminID } = selected()
       const user = data.users.find(entry => entry.id === adminID)
       identity.replaceChildren(e('span', {}, user?.name || '未设置'))
@@ -669,7 +662,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       label: '可选成员', search: '搜索成员', columns: [...personColumns, ['操作', 'action']],
       entries: data.users.filter(user => !user.suspended && user.id !== space.admin_id),
       empty: '暂无可选成员', noMatches: '没有匹配的成员',
-      row: user => e('tr', {}, nameCell(user, { stackEmail: true }), emailCell(user), e('td', {},
+      row: user => e('tr', {}, nameCell(user), emailCell(user), e('td', {},
         rowButton('设为管理员', `设为管理员 ${user.name}`, async () => {
           if (await change({ action: 'spaceAdmin', space: space.id, user: user.id }, editor)) editor.close()
         }, `assign-${user.id}`))),

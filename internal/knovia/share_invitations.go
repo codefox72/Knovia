@@ -110,7 +110,7 @@ func requestShareConsents(tx *sql.Tx, shareID int64, candidates []shareCandidate
 	return nil
 }
 
-func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, selected []int64) error {
+func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, selected []int64, expectedAvailable bool) error {
 	candidates := make(map[int64]*shareCandidate, len(pages))
 	for i := range pages {
 		candidates[pages[i].ID] = &pages[i]
@@ -122,6 +122,9 @@ func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, s
 		}
 		if p.State == "included" {
 			continue
+		}
+		if expectedAvailable && p.State != "available" {
+			return problem{409, "子页面的分享状态已变化，请重新加载后选择"}
 		}
 		if _, err := tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) VALUES(?,?)", item.ID, id); err != nil {
 			return err
@@ -145,8 +148,9 @@ func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, s
 }
 
 type shareSelection struct {
-	Pages  []int64
-	Action string
+	Pages             []int64
+	Action            string
+	ExpectedAvailable bool `json:"expectedAvailable,omitempty"`
 }
 
 func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandidate) error {
@@ -156,7 +160,7 @@ func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandid
 			return problem{403, "需要工作区管理员或本空间管理员权限"}
 		}
 		if len(in.Pages) > 0 {
-			return addSelectedChapters(tx, item, pages, in.Pages)
+			return addSelectedChapters(tx, item, pages, in.Pages, in.ExpectedAvailable)
 		}
 	case "", "invite":
 		if item.manager {

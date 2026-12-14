@@ -2,20 +2,113 @@ import { button, element as e } from './dom.js'
 import { icon } from './icons.js'
 import './settings.css'
 
-export function settingsPanel(host, title, content) {
-  const previous = host.lastElementChild
-  const restore = document.activeElement
-  const heading = e('h1', { tabindex: -1 }, title)
-  const panel = e('section', { class: 'settings-panel', 'aria-label': title },
-    button([icon('back'), '返回'], () => panel.close(), { class: 'settings-panel-back has-icon' }),
-    heading, content)
+const narrow = window.matchMedia('(max-width: 700px)')
+export const compactSettings = () => narrow.matches
+const route = () => history.state?.settingsNavigation || { workspace: null, home: null, details: [] }
+const advance = value => value == null ? null : value + 1
 
-  panel.close = () => {
-    if (!panel.isConnected) return
+function write(method, url, entry) {
+  history[method]({ ...history.state, settingsNavigation: entry }, '', url)
+}
+
+function settingsURL(section) {
+  const url = new URL(location.href)
+  url.searchParams.set('settings', section)
+  url.searchParams.delete('deletionRequest')
+  return url
+}
+
+// A direct category link still has a settings home on compact screens. Keep the
+// original referrer behind that home, and never insert it again on refresh.
+export function prepareSettingsHistory(section) {
+  const current = route()
+  if (compactSettings() && section !== 'home' && current.home == null && !current.details.length) {
+    const target = location.href
+    write('replaceState', settingsURL('home'), { ...current, home: 0 })
+    write('pushState', target, { ...current, workspace: advance(current.workspace), home: 1 })
+  }
+}
+
+let traversal
+function back(steps) {
+  if (!traversal) {
+    traversal = new Promise(resolve => {
+      window.addEventListener('popstate', () => { traversal = null; resolve() }, { once: true })
+    })
+    history.go(-steps)
+  }
+  return traversal
+}
+
+export function navigateSettings(section, deletionRequest) {
+  const existing = new URL(location.href).searchParams.get('settings')
+  const url = settingsURL(section)
+  if (deletionRequest) url.searchParams.set('deletionRequest', deletionRequest)
+  const current = route()
+  if (section === 'home' && current.home > 0) return back(current.home)
+  if (existing === section && url.href === location.href) {
+    return current.details.length ? back(current.details.length) : null
+  }
+  const workspace = existing ? advance(current.workspace) : 1
+  const home = section === 'home' ? 0 : existing ? advance(current.home) : null
+  const replace = existing && section === 'home' && current.home == null
+  write(replace ? 'replaceState' : 'pushState', url, { workspace: replace ? current.workspace : workspace, home, details: [] })
+  return null
+}
+
+export function leaveSettingsHistory() {
+  if (route().workspace > 0) return back(route().workspace)
+  const url = new URL(location.href)
+  url.searchParams.delete('settings')
+  url.searchParams.delete('deletionRequest')
+  history.replaceState(null, '', url)
+  return null
+}
+
+let opener
+let restoring = false
+export function settingsLink(key, label, action, attrs = {}) {
+  const node = button(label, () => node.openSettings(), { ...attrs, 'data-settings-link': key })
+  node.openSettings = () => {
+    opener = node
+    try { return action() } finally { opener = null }
+  }
+  return node
+}
+
+export function settingsPanel(host, title, content, options = {}) {
+  const previous = host.lastElementChild
+  const restore = opener || document.activeElement
+  const scroll = window.scrollY
+  const layout = host.closest('.settings-layout')
+  if (!restoring && layout?.hasAttribute('data-settings-home')) {
+    // On desktop the home also displays the default category. Record that
+    // category before opening one of its details so it survives rotation.
+    navigateSettings(layout.dataset.active)
+    layout.removeAttribute('data-settings-home')
+    host.dataset.url = location.href
+    markCurrent(layout)
+  }
+  const key = options.key || opener?.dataset.settingsLink || 'result'
+  const heading = e('h1', { tabindex: -1 }, title)
+  const panel = e('section', { class: 'settings-panel', 'aria-label': title, 'data-settings-detail': key },
+    button([icon('back'), '返回'], () => panel.close(), { class: 'settings-panel-back has-icon', 'aria-label': options.backLabel }),
+    heading, content)
+  const entry = route()
+  if (!restoring && entry.details[host.querySelectorAll('[data-settings-detail]').length] !== key) {
+    const target = new URL(location.href)
+    if (target.searchParams.has('deletionRequest')) write('replaceState', settingsURL('spaces'), entry)
+    write('pushState', target, { workspace: advance(entry.workspace), home: advance(entry.home), details: [...entry.details, key] })
+  }
+  panel.close = () => panel.isConnected && !panel.hidden ? back(1) : null
+  panel.dismiss = () => {
     panel.remove()
     if (previous) previous.hidden = false
     panel.dispatchEvent(new Event('close'))
-    if (restore?.isConnected) restore.focus({ preventScroll: true })
+    const replacement = restore?.dataset.settingsLink && previous?.querySelector(`[data-settings-link="${CSS.escape(restore.dataset.settingsLink)}"]`)
+    const focus = restore?.isConnected ? restore : replacement || previous?.querySelector('button, input')
+    focus?.focus({ preventScroll: true })
+    window.scrollTo(0, scroll)
   }
   if (previous) previous.hidden = true
   host.append(panel)
@@ -25,17 +118,59 @@ export function settingsPanel(host, title, content) {
   return panel
 }
 
-export function settingsShell(groups, active, visit, back) {
+// Forward reopens only a navigation control still available to this account.
+// History stores identifiers. Passwords and mutation callbacks never enter it.
+export function restoreSettingsPanels(view) {
+  if (!view?.isConnected || view.dataset.loading) return
+  const entry = route()
+  const panels = [...view.querySelectorAll(':scope > [data-settings-detail]')]
+  let common = 0
+  while (common < panels.length && panels[common].dataset.settingsDetail === entry.details[common]) common++
+  for (const panel of panels.slice(common).reverse()) panel.dismiss()
+  restoring = true
+  try {
+    for (const key of entry.details.slice(common)) {
+      const link = view.lastElementChild?.querySelector(`[data-settings-link="${CSS.escape(key)}"]`)
+      if (!link?.openSettings || link.disabled || !link.getClientRects().length) {
+        // A one-time result or an object that is no longer available.
+        back(entry.details.length - common)
+        break
+      }
+      link.openSettings()
+      common++
+    }
+  } finally { restoring = false }
+}
+
+function markCurrent(layout) {
+  const home = layout.hasAttribute('data-settings-home')
+  for (const link of layout.querySelectorAll('.settings-nav button')) {
+    if (link.dataset.section === layout.dataset.active && !(compactSettings() && home)) link.setAttribute('aria-current', 'page')
+    else link.removeAttribute('aria-current')
+  }
+}
+
+narrow.addEventListener('change', () => {
+  const layout = document.querySelector('.settings-layout')
+  if (!layout) return
+  markCurrent(layout)
+  prepareSettingsHistory(new URL(location.href).searchParams.get('settings'))
+})
+
+export function settingsShell(groups, active, visit, back, home) {
   const nav = e('nav', { class: 'settings-nav', 'aria-label': '设置导航' },
     groups.map(([group, entries]) => e('section', { 'aria-label': group },
-      e('h2', {}, group), entries.map(([key, label, glyph]) => button([icon(glyph), label],
-        () => visit(key), { 'aria-current': key === active ? 'page' : null })))))
+      e('h2', {}, group), entries.map(([key, label, glyph]) => button([icon(glyph), label, icon('chevronRight')],
+        () => visit(key), { 'data-section': key })))))
   const sidebar = e('aside', { class: 'settings-sidebar' },
     button([icon('back'), '返回 Knovia'], back, { class: 'settings-return has-icon' }),
-    e('p', { class: 'settings-name' }, '设置'), nav)
+    e('h1', { class: 'settings-name', tabindex: -1 }, '设置'), nav)
   const main = e('main', { class: 'settings-main', 'aria-label': '设置' })
   const currentGroup = groups.find(([, entries]) => entries.some(([key]) => key === active))
   const view = e('div', { class: 'settings-view' })
-  main.append(e('div', { class: 'settings-context' }, '设置', e('span', { 'aria-hidden': 'true' }, '/'), currentGroup[0]), view)
-  return { node: e('div', { class: 'settings-layout' }, sidebar, main), view }
+  main.append(button([icon('back'), '设置首页'], () => visit('home'), { class: 'settings-home-back has-icon', 'aria-label': '返回设置首页' }),
+    e('div', { class: 'settings-context' }, '设置', e('span', { 'aria-hidden': 'true' }, '/'), currentGroup[0]), view)
+  const node = e('div', { class: 'settings-layout', 'data-settings-home': home, 'data-active': active }, sidebar, main)
+  markCurrent(node)
+  return { node, view }
 }

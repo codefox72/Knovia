@@ -150,8 +150,8 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   const checkShareAppearance = async () => {
     await page.mouse.move(0, 0)
     const background = node => getComputedStyle(node).backgroundColor
-    const attachments = page.getByRole('button', { name: '附件', exact: true })
-    assert.equal(await share.evaluate(background), await attachments.evaluate(background))
+    const comment = page.getByRole('button', { name: '评论', exact: true })
+    assert.equal(await share.evaluate(background), await comment.evaluate(background))
   }
   await checkShareAppearance()
   await shareBadge.waitFor({ state: 'hidden' })
@@ -196,16 +196,22 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await page.getByRole('button', { name: '评论', exact: true }).click()
   assert.deepEqual(await comments.boundingBox(), narrowBounds)
   await comments.getByRole('button', { name: '关闭', exact: true }).click()
-  await page.getByRole('button', { name: '目录', exact: true }).click()
+  const openMobileTool = async action => {
+    await page.getByRole('button', { name: '更多', exact: true }).click()
+    const tools = page.getByRole('dialog', { name: '更多工具' })
+    assert.equal(await tools.getByRole('button', { name: '页面管理' }).count(), 0)
+    await tools.getByRole('button', { name: '目录、详情与附件' }).click()
+    await page.getByRole('dialog', { name: '目录、详情与附件' }).getByRole('button', { name: action, exact: true }).click()
+  }
+  await openMobileTool('目录')
   assert.deepEqual(await outline.boundingBox(), narrowBounds)
-  await page.getByRole('button', { name: '附件', exact: true }).click()
+  await openMobileTool('附件')
   await page.getByRole('tab', { name: '目录' }).click()
   await outline.getByRole('button', { name: '部署', exact: true }).waitFor()
 
   current.restricted = true
   await page.reload()
-  await page.getByRole('button', { name: '更多', exact: true }).click()
-  await page.getByRole('menuitem', { name: '站外分享', exact: true }).click()
+  await share.click()
   await settings.getByRole('link', { name: '打开公开页' }).waitFor()
   const descendants = settings.getByRole('radio', { name: '包含子页面' })
   assert.equal(await descendants.isChecked(), false)
@@ -240,7 +246,11 @@ test('page details, keyboard tag picker, heading indentation and sharing control
       id: i + 2, parent: 1, depth: 1, title: '章节' + i, author: '编辑乙', state: 'available',
     }))
     pages.push({ id: 122, parent: 2, depth: 2, title: '附录', author: '编辑乙', state: 'available' },
-      { id: 123, parent: 122, depth: 3, title: '明细', author: '编辑乙', state: 'available' })
+      { id: 123, parent: 122, depth: 3, title: '明细', author: '编辑乙', state: 'available' },
+      { id: 124, parent: 122, depth: 3, title: '检查项', author: '编辑乙', state: 'available' },
+      { id: 125, parent: 2, depth: 2, title: '等待中的邀请', author: '编辑乙', state: 'pending' },
+      { id: 126, parent: 125, depth: 3, title: '后续讨论', author: '编辑丙', state: 'available' },
+      { id: 127, parent: 2, depth: 2, title: '作者已授权', author: '编辑丙', state: 'approved' })
     pages[2].title = 'Word'.repeat(90)
     let manager = true
     let submitted
@@ -261,9 +271,29 @@ test('page details, keyboard tag picker, heading indentation and sharing control
         assert.equal(await tree.getByRole('listitem').count(), pages.length)
         const label = title => direct ? `选择《${title}》` : `邀请《${title}》的作者`
         const choice = title => tree.getByRole('checkbox', { name: label(title), exact: true })
+        const mixed = target => target.evaluate(input => input.indeterminate)
+        assert.equal(await choice('等待中的邀请').count(), 0)
+        assert.equal(await choice('作者已授权').count(), 0)
+        assert.equal(await choice('后续讨论').isDisabled(), direct)
         await choice('明细').check()
-        assert.equal(await choice('章节0').isChecked(), direct)
-        assert.equal(await choice('附录').isChecked(), direct)
+        assert.ok(await mixed(choice('章节0')))
+        assert.ok(await mixed(choice('附录')))
+        const toggle = tree.getByRole('button', { name: '收起《章节0》的子页面' })
+        await toggle.click()
+        await choice('章节0').focus()
+        await page.keyboard.press('Space')
+        assert.ok(await choice('章节0').isChecked())
+        await tree.getByRole('button', { name: '展开《章节0》的子页面' }).click()
+        assert.ok(await choice('检查项').isChecked())
+        await tree.getByRole('button', { name: '仅选本页：章节0' }).click()
+        assert.ok(await mixed(choice('章节0')))
+        assert.equal(await choice('明细').isChecked(), false)
+        await choice('章节0').click()
+        await choice('章节0').uncheck()
+        assert.equal(await mixed(choice('章节0')), false)
+        assert.equal(await choice('检查项').isChecked(), false)
+        assert.equal(await choice('附录').isChecked(), false)
+        await choice('明细').check()
         const geometry = await tree.evaluate(node => ({
           bounded: node.clientHeight < node.scrollHeight && node.clientWidth >= node.scrollWidth,
           indents: [...node.querySelectorAll('.share-tree-row')].slice(0, 3).map(row => parseFloat(getComputedStyle(row).paddingInlineStart)),
@@ -338,13 +368,16 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     await page.setViewportSize({ width: 1440, height: 900 })
     await page.getByRole('button', { name: '通知', exact: true }).click()
     const alerts = page.getByRole('dialog', { name: '通知', exact: true })
-    await alerts.waitFor()
+    await alerts.getByRole('button', { name: /提及你/ }).waitFor()
     assert.equal(await alerts.getByRole('button', { name: /提及你/ }).count(), 1)
     await alerts.getByText('此版本无法显示这条通知，请刷新页面后查看。').waitFor()
     const originalURL = page.url()
+    const inboxNode = await alerts.elementHandle()
     await alerts.getByRole('button', { name: /站外分享邀请.*创建者丙.*项目文档/ }).click()
     assert.equal(page.url(), originalURL)
     const invite = page.getByRole('dialog', { name: '站外分享邀请' })
+    assert.equal(await invite.evaluate((node, previous) => node === previous, inboxNode), true)
+    await inboxNode.dispose()
     for (const id of [2, 3]) {
       const label = `发布记录（#${id}）`
       assert.equal(await invite.getByRole('link', { name: label, exact: true }).getAttribute('href'), `/?page=${id}`)
@@ -371,7 +404,8 @@ test('page details, keyboard tag picker, heading indentation and sharing control
       { shareId: 9, title: '站外分享', sharer: '创建者丙', pages: [{ id: 4, state: 'approved' }] },
     ] } }))
     await page.goto('/?settings=profile')
-    await page.getByRole('region', { name: '收到的分享邀请' }).getByRole('button', { name: '处理邀请' }).click()
+    await page.getByRole('button', { name: '收到的分享邀请' }).click()
+    await page.getByRole('dialog', { name: '通知', exact: true }).getByRole('button', { name: /站外分享.*创建者丙/ }).click()
     const invite = page.getByRole('dialog', { name: '站外分享邀请' })
     await invite.getByRole('radiogroup', { name: '《已无权查看的页面》的授权决定' }).getByRole('radio', { name: '撤回授权' }).check()
     const decision = page.waitForRequest(request => request.url().endsWith('/api/shares/9/invitation') && request.method() === 'PATCH')

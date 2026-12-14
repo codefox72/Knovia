@@ -1,0 +1,29 @@
+dialog.inbox-dialog[open] {
+  display: flex;
+  flex-direction: column;
+  width: min(540px, calc(100% - 24px));
+  height: min(510px, 86dvh);
+}
+.inbox-dialog .dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.inbox-dialog .inbox-filters {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--rule);
+  padding-bottom: 10px;
+}
+.inbox-dialog .inbox-filters[hidden] { display: none; }
+.inbox-filters button[aria-pressed=true] { color: var(--tone); background: var(--accent); font-weight: 650; }
+.inbox-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 2px; }
+.inbox-space, .inbox-empty, .notification-list small, .inbox-detail p { color: var(--muted); }
+.inbox-space, .notification-list small { font-size: 12px; }
+.notification-list button { min-height: 42px; }
+.notification-list button span { min-width: 0; overflow-wrap: anywhere; }
+.notification-list small { display: block; }
+.inbox-detail h3 { font-size: 18px; }
+.inbox-back { margin-bottom: 10px; color: var(--tone); }
+.inbox-footer { display: flex; justify-content: flex-end; padding-top: 10px; border-top: 1px solid var(--rule); }
+.inbox-footer:empty { display: none; }
+
+.inbox-read-status:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-block: 5px; }
+.inbox-read-status [role=alert] { overflow-wrap: anywhere; }
+.inbox-read-status button { color: var(--tone); }

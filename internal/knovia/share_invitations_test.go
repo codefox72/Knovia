@@ -400,6 +400,11 @@ func TestAuthorAndAdministratorChapterGrantsStayIndependent(t *testing.T) {
 	}
 	manager(author.id)
 	check(direct, 404)
+	// A picker opened before consent changed must not turn the author's grant into a manager grant.
+	f.request(author.client, "POST", candidates, 409, map[string]any{
+		"action": "add", "expectedAvailable": true, "pages": []int64{direct.ID, approved.ID},
+	}, nil)
+	check(direct, 404)
 	selectShareChapters(f, author.client, record.ID, approved.ID, direct.ID)
 	manager(0)
 	check(own, 200)

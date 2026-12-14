@@ -33,19 +33,36 @@ export function isLocalDraftKey(key, path, userID) {
 }
 
 const lastSpaceKey = (path, userID) => `${prefix}last-space${path}:${userID}`
+const lastPageKey = (path, userID, spaceID) => `${prefix}last-page${path}:${userID}:${spaceID}`
 
-export function readLastSpace(storage, path, userID) {
+function readID(storage, key) {
   try {
-    return Number(storage.getItem(lastSpaceKey(path, userID))) || 0
+    return Number(storage.getItem(key)) || 0
   } catch {
     return 0
   }
 }
 
-export function saveLastSpace(storage, path, userID, spaceID) {
+function saveID(storage, key, id) {
   try {
-    storage.setItem(lastSpaceKey(path, userID), String(spaceID))
+    storage.setItem(key, String(id))
   } catch {
     // A storage quota or browser policy should not interrupt navigation.
   }
+}
+
+export function readLastSpace(storage, path, userID) {
+  return readID(storage, lastSpaceKey(path, userID))
+}
+
+export function saveLastSpace(storage, path, userID, spaceID) {
+  saveID(storage, lastSpaceKey(path, userID), spaceID)
+}
+
+export function readLastPage(storage, path, userID, spaceID) {
+  return readID(storage, lastPageKey(path, userID, spaceID))
+}
+
+export function saveLastPage(storage, path, userID, spaceID, pageID) {
+  saveID(storage, lastPageKey(path, userID, spaceID), pageID)
 }

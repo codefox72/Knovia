@@ -1,5 +1,5 @@
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
-import { api, button, dialog, element as e, field, form, run } from './dom.js'
+import { api, button, element as e, field, form, run } from './dom.js'
 
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
 
@@ -23,6 +23,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
   let all = comments
   let updatedByMutation = false
   let requestTail = Promise.resolve()
+  const replyForms = new Map()
 
   const filters = [false, true].map(resolved => button('', () => {
     showResolved = resolved
@@ -90,11 +91,31 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
   }
 
   function showReply(comment) {
-    const reply = dialog('回复评论', form(async ({ body }) => {
-      await mutate({ body, replyTo: comment.ID })
-      reply.close()
-      render()
-    }, [field('回复内容', e('textarea', { name: 'body', rows: 3, required: true }))], '发送'))
+    let editor = replyForms.get(comment.ID)
+    if (!editor) {
+      const textarea = e('textarea', { name: 'body', rows: 2, required: true })
+      const finish = () => {
+        const restoreFocus = editor.contains(document.activeElement)
+        replyForms.delete(comment.ID)
+        render()
+        if (restoreFocus) threads.querySelector(`[data-comment-id="${comment.ID}"] [data-comment-action="reply"]`)?.focus()
+      }
+      const cancel = button('取消', () => { if (!editor.dataset.busy) finish() })
+      editor = form(async ({ body }) => {
+        cancel.disabled = textarea.readOnly = true
+        try {
+          await mutate({ body, replyTo: comment.ID })
+          finish()
+        } finally { cancel.disabled = textarea.readOnly = false }
+      }, [field('回复内容', textarea)], '发送回复')
+      editor.classList.add('comment-reply-form')
+      editor.setAttribute('aria-label', `回复${comment.Name}的评论`)
+      const send = editor.querySelector('[type=submit]')
+      editor.append(e('div', { class: 'actions end-actions' }, cancel, send))
+      replyForms.set(comment.ID, editor)
+      threads.querySelector(`[data-comment-id="${comment.ID}"]`)?.append(editor)
+    }
+    editor.elements.body.focus()
   }
 
   function threadView(comment, replies) {
@@ -116,7 +137,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
         canResolve ? button(comment.Resolved ? '重新打开' : '标记解决', async () => {
           await mutate({ id: comment.ID, resolved: !comment.Resolved })
           render()
-        }, { 'data-comment-action': 'resolve' }) : null))
+        }, { 'data-comment-action': 'resolve' }) : null), replyForms.get(comment.ID))
   }
 
   function render() {
@@ -147,7 +168,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
       [e('p', { class: 'comment-empty' }, emptyMessage)]))
     if (threadID) {
       const replacement = threads.querySelector(`[data-comment-id="${threadID}"]`)
-      const nextFocus = (action ? replacement?.querySelector(`[data-comment-action="${action}"]`) : replacement)
+      const nextFocus = (focused.isConnected && focused) || (action ? replacement?.querySelector(`[data-comment-action="${action}"]`) : replacement)
         || filters[Number(showResolved)]
       nextFocus.focus({ preventScroll: true })
     }

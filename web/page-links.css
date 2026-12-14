@@ -1,6 +1,9 @@
-.page-link-picker .dialog-content { display: grid; gap: .75rem; }
+dialog:is(.page-link-picker, .member-mention-picker)[open] { display: flex; flex-direction: column; width: min(540px, calc(100vw - 24px)); height: min(440px, calc(100dvh - 24px)); max-height: none; }
+:is(.page-link-picker, .member-mention-picker) .dialog-content { display: flex; flex: 1; min-height: 0; flex-direction: column; gap: .65rem; overflow-y: auto; }
+:is(.page-link-results, .member-mention-list) { flex: 1; min-height: 2.5rem; align-content: start; overflow-y: auto; }
+.page-link-picker [role=status] { margin: 0; }
 .page-link-picker [role="status"]:empty { display: none; }
-.page-link-results { display: grid; gap: .2rem; max-height: min(40vh, 19rem); overflow: auto; }
+.page-link-results { display: grid; gap: .2rem; overflow: auto; }
 .page-link-results button { display: grid; gap: .15rem; text-align: left; padding: .5rem .75rem; }
 .page-link-results button[aria-selected="true"] { background: var(--wash); outline: 1px solid var(--rule); outline-offset: -1px; }
 .page-link-results small { color: var(--muted); }

@@ -2,6 +2,7 @@ import { api, appPath, button, dialog, element as e, form, htmlView, input, noti
 import { renderBlocks } from './editor.js'
 import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
+import { mountShareNavigation } from './share-navigation.js'
 import './external-shares.css'
 
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
@@ -98,7 +99,7 @@ function chapterPickerTree(pages, direct, collapsed) {
     const parent = page.treeParent ?? page.parent
     const depth = page.depth || (labels.has(parent) ? 2 : 1)
     const trail = page.parentTrail?.join(' › ') || (!labels.has(page.parent) && page.parentTitle)
-    const selectable = direct ? page.state !== 'included' : page.state === 'available'
+    const selectable = page.state === 'available'
     const state = direct && page.state === 'included' ? '已分享' : direct && page.state === 'available' ? '' : shareState[page.state]
     const details = e('span', { class: 'share-page-info' }, e('strong', {}, title), trail ? e('small', {}, `上级「${trail}」`) : null)
     const status = e('span', { class: 'share-tree-status' },
@@ -108,7 +109,7 @@ function chapterPickerTree(pages, direct, collapsed) {
       input('pages', { type: 'checkbox', value: page.id, 'aria-label': direct ? `选择《${title}》` : `邀请《${title}》的作者` }), details, status)
       : e('div', { class: 'share-page-choice' }, details, status)
     const row = e('div', { class: 'share-tree-row' })
-    row.style.setProperty('--level', Math.min(depth - 1, 6))
+    row.style.setProperty('--level', Math.max(depth - 1, 0))
     if (children) {
       children.id = `share-children-${page.id}`
       const toggle = button(icon('chevronRight'), () => {
@@ -127,7 +128,7 @@ function chapterPickerTree(pages, direct, collapsed) {
       row.append(e('span', { class: 'share-tree-marker', 'aria-hidden': true }))
     }
     row.append(choice)
-    const item = e('li', {}, row, children)
+    const item = e('li', { 'aria-level': depth, 'data-unavailable-ancestor': direct && ['pending', 'withdrawn', 'declined'].includes(page.state) ? shareState[page.state] : null }, row, children)
     const parentList = groups.get(parent) || list
     parentList.append(item)
   }
@@ -143,29 +144,75 @@ function shareChapterPicker(pages, direct, onSelection) {
     return section
   }
   const list = chapterPickerTree(pages, direct, new Set())
-  const choices = [...list.querySelectorAll('input[name=pages]')]
-  const all = direct && choices.length ? input('selectAll', { type: 'checkbox' }) : null
-  if (all) header.append(e('label', { class: 'share-select-all' }, all, '全选可加入的子页'))
+  // Published ancestors allow selection below them. Unpublished ancestors with a consent decision do not.
+  for (const box of list.querySelectorAll('[data-unavailable-ancestor] ul input[name=pages]')) {
+    box.disabled = true
+    box.closest('label').querySelector('.share-tree-status').textContent = '上级页面' + box.closest('[data-unavailable-ancestor]').dataset.unavailableAncestor
+  }
+  const items = new Map()
+  for (const row of list.querySelectorAll('.share-tree-row')) {
+    const item = row.parentElement
+    const checkbox = row.querySelector('input:enabled')
+    items.set(item, { item, row, checkbox, parent: items.get(item.parentElement.closest('li')), eligible: checkbox ? 1 : 0, explicit: false })
+  }
+  // Include collapsed rows and traverse through read-only rows without making them selectable.
+  const bottomUp = [...items.values()].reverse()
+  for (const node of bottomUp) {
+    if (node.parent) node.parent.eligible += node.eligible
+  }
+  const total = [...items.values()].filter(node => node.checkbox).length
+  const all = total ? input('selectAll', { type: 'checkbox' }) : null
+  const summary = e('span', { class: 'share-selection-count', 'aria-live': 'polite', title: '仅统计本次可选择的子页面' })
+  const selectionLabel = direct ? '待加入' : '待邀请'
+  if (all) {
+    all.setAttribute('aria-label', direct ? '全选可加入的子页' : '全选可邀请的子页')
+    summary.textContent = `${selectionLabel} 0 / ${total} 页`
+    header.append(e('div', { class: 'share-tree-tools' }, e('label', { class: 'share-select-all' }, all, '全选'), summary))
+  }
   section.append(list)
-  section.addEventListener('change', ({ target }) => {
-    if (all && target === all) choices.forEach(choice => { choice.checked = all.checked })
-    if (direct && target.name === 'pages') {
-      let item = target.closest('li')
-      if (target.checked) {
-        while ((item = item.parentElement.closest('li'))) {
-          const ancestor = item.querySelector(':scope > .share-tree-row input')
-          if (ancestor) ancestor.checked = true
-        }
-      } else {
-        item.querySelectorAll('ul input').forEach(choice => { choice.checked = false })
+
+  function refreshSelection() {
+    const ids = []
+    for (const node of bottomUp) node.selectedBelow = 0
+    for (const node of bottomUp) {
+      const included = node.checkbox && (node.explicit || (direct && node.selectedBelow > 0))
+      const selected = node.selectedBelow + Number(Boolean(included))
+      if (included) ids.push(Number(node.checkbox.value))
+      if (node.checkbox) {
+        node.checkbox.checked = selected === node.eligible
+        node.checkbox.indeterminate = selected > 0 && selected < node.eligible
+        node.row.toggleAttribute('data-pending', Boolean(included))
       }
+      if (node.parent) node.parent.selectedBelow += selected
     }
-    const selected = choices.filter(choice => choice.checked)
     if (all) {
-      all.checked = selected.length === choices.length
-      all.indeterminate = selected.length > 0 && selected.length < choices.length
+      all.checked = ids.length === total
+      all.indeterminate = ids.length > 0 && ids.length < total
+      summary.textContent = `${selectionLabel} ${ids.length} / ${total} 页`
     }
-    onSelection(selected.map(choice => Number(choice.value)))
+    onSelection(ids.reverse())
+  }
+
+  function setBranch(root, checked) {
+    for (const box of root.querySelectorAll('input[name=pages]:enabled')) {
+      const node = items.get(box.closest('li'))
+      // An invitation targets an author explicitly. Direct sharing also includes the ancestors of selected pages.
+      node.explicit = checked && (!direct || node.eligible === 1)
+    }
+  }
+
+  for (const node of bottomUp) {
+    if (!node.checkbox || node.eligible < 2) continue
+    const title = node.row.querySelector('.share-page-info strong').textContent
+    node.row.append(button('仅选本页', () => {
+      setBranch(node.item, false)
+      node.explicit = true
+      refreshSelection()
+    }, { class: 'share-only-page', 'aria-label': '仅选本页：' + title, title: '仅选择本页，清除该分支下的待选项' }))
+  }
+  section.addEventListener('change', ({ target }) => {
+    setBranch(target === all ? list : target.closest('li'), target.checked)
+    refreshSelection()
   })
   return section
 }
@@ -178,6 +225,8 @@ export async function managePageShare(page) {
   const title = e('div', { class: 'share-heading' })
   heading.replaceWith(title)
   title.append(heading, e('strong', {}, page.title))
+  const close = modal.querySelector('header button')
+  close.prepend(e('span', { class: 'share-mobile-back', 'aria-hidden': true }, '‹ 关闭'))
   const path = `/api/pages/${page.id}/share`
   async function load() {
     try { show(await api(path)) } catch (error) { loadError(box, error, load) }
@@ -186,6 +235,7 @@ export async function managePageShare(page) {
     if (!modal.open) return
     const { share: record, canShare, canAddChapters: direct, pages, ancestorShares = [], otherDirectShare } = settings
     const inherited = ancestorShares.length > 0
+    modal.querySelector('header .share-link-section')?.remove()
     const body = e('div', { class: 'share-form-body' })
     if (feedback) body.append(e('p', { class: 'share-help', role: 'status' }, feedback))
     if (inherited) body.append(ancestorShareSection(ancestorShares, page.id))
@@ -205,26 +255,28 @@ export async function managePageShare(page) {
       return
     }
     const editor = e('form', { class: 'page-share-form' })
+    let visitorHint
     if (record?.token && !record.paused) {
       const url = shareURL(record.token)
-      body.append(e('div', { class: 'share-link-section' }, e('h3', {}, inherited ? '本页的独立分享' : '公开链接'),
+      close.before(e('div', { class: 'share-link-section' }, e('h3', {}, inherited ? '本页的独立分享' : '公开链接'),
         e('div', { class: 'share-link-bar' }, icon('link'), input('address', { readonly: true, value: url, 'aria-label': '分享地址' }),
           button('复制链接', () => copyLink(record.token)),
           e('a', { href: url, target: '_blank', rel: 'noopener', 'aria-label': '打开公开页' }, '打开 ↗'))))
     } else {
       if (inherited) body.append(e('h3', {}, '本页的独立分享'))
-      body.append(e('p', { class: 'share-help' }, record?.paused ? '这条分享链接已暂停。' : '访客通过链接即可阅读本页最新正式内容，无需登录。'))
+      visitorHint = e('p', { class: 'share-help' }, record?.paused ? '这条分享链接已暂停。' : '访客通过链接即可阅读本页最新正式内容，无需登录。')
+      body.append(visitorHint)
     }
     const rootOnly = input('scope', { type: 'radio', value: 'root', checked: !record?.descendants })
     const include = input('scope', { type: 'radio', value: 'children', checked: record?.descendants })
     body.append(e('fieldset', { class: 'share-scope' }, e('legend', {}, '分享范围'),
       e('div', { class: 'share-scope-options' }, e('label', {}, rootOnly, '仅当前页面'), e('label', {}, include, '包含子页面'))))
-    const picker = e('div')
+    const picker = e('div', { class: 'share-picker-host' })
     const children = e('div', { class: 'share-children-settings' })
     let help
-    if (direct) help = record?.descendants && !record.selectedOnly ? '此链接已包含你创建的子页。勾选其他子页可直接加入分享。' : '勾选深层子页时，会同时选中它的上级页面。'
+    if (direct) help = record?.descendants && !record.selectedOnly ? '此链接已包含你创建的子页。勾选其他子页可直接加入分享。' : '勾选父页面会选中其下所有可选页面。所选页面及其上级的正式内容将公开。'
     else help = record?.descendants && record.selectedOnly ? '已选子页中，你创建或已获作者授权的页面仍可访问。' : '你创建且可阅读的子页会随分享加入。其他成员的子页须由作者同意。'
-    children.append(e('p', { class: 'share-help' }, help), picker)
+    children.append(e('p', { class: 'share-help share-tree-help' }, help), picker)
     const auto = direct ? input('autoNewChildren', { type: 'checkbox', role: 'switch', checked: record?.autoNewChildren, 'aria-describedby': 'share-auto-help' }) : null
     if (auto) children.append(e('div', { class: 'share-auto-setting' },
       e('label', {}, '自动加入新增子页面', auto),
@@ -234,11 +286,10 @@ export async function managePageShare(page) {
     const errorBox = e('div', { class: 'share-error', role: 'alert', hidden: true })
     body.append(children, warning, errorBox)
     const submit = e('button', { type: 'submit', class: 'primary' })
-    const count = e('span', { class: 'share-selection-count', 'aria-live': 'polite' })
     const cancel = record ? button(inherited ? '取消独立分享' : '取消分享', () => confirmRevoke(page.space, record,
       (fresh, message) => fresh ? show(fresh, false, message) : load()), { class: 'share-revoke' })
       : button(inherited ? '返回' : '取消', () => inherited ? show(settings) : modal.close(), { class: 'share-cancel' })
-    const footer = e('footer', { class: 'share-footer' }, record ? cancel : null, count, record ? null : cancel, submit)
+    const footer = e('footer', { class: 'share-footer' }, cancel, submit)
     editor.append(body, footer)
     box.replaceChildren(editor)
     let selected = []
@@ -254,10 +305,10 @@ export async function managePageShare(page) {
       const withChildren = include.checked
       const n = withChildren ? selected.length : 0
       children.hidden = !withChildren
+      if (visitorHint) visitorHint.hidden = withChildren && !record?.paused
       warning.hidden = !record?.descendants || withChildren
       const dirty = !record || withChildren !== record.descendants || n > 0 ||
         (withChildren && auto && auto.checked !== !!record.autoNewChildren)
-      count.textContent = n ? `${n} 个子页待${direct ? '加入' : '邀请'}` : ''
       submit.textContent = n && !direct ? (record ? '保存并发送邀请' : '创建链接并发送邀请')
         : record ? '保存更改' : inherited ? '创建独立分享链接' : '创建分享链接'
       submit.disabled = saving || stale || !dirty || (withChildren && !ready)
@@ -289,6 +340,7 @@ export async function managePageShare(page) {
       if (auto) options.autoNewChildren = include.checked && auto.checked
       if (include.checked) {
         options.action = direct ? 'add' : 'invite'
+        if (direct && selected.length) options.expectedAvailable = true
         options.pages = selected
       }
       saving = true
@@ -314,16 +366,14 @@ export async function managePageShare(page) {
   await load()
 }
 
-export async function showShareInvitation(id, onClose) {
+export function shareInvitationDetails(id) {
   const path = `/api/shares/${id}/invitation`
   const box = e('div', { class: 'share-invitation' }, '正在读取分享邀请…')
-  const modal = dialog('站外分享邀请', box)
-  if (onClose) modal.addEventListener('close', onClose, { once: true })
   async function load() {
     try { show(await api(path)) } catch (error) { loadError(box, error, load) }
   }
   function show(invitation) {
-    if (!modal.open) return
+    if (!box.isConnected) return
     const labels = pageLabels(invitation.pages)
     const list = e('ul', { class: 'share-page-list' }, invitation.pages.map(page => {
       const title = labels.get(page.id)
@@ -362,37 +412,12 @@ export async function showShareInvitation(id, onClose) {
     editor.addEventListener('change', () => { submit.disabled = !list.querySelector('input:checked:not([value=""])') })
     box.append(editor)
   }
-  await load()
-}
-
-function shareInvitationList(space) {
-  const list = e('div', { class: 'space-share-list' }, '正在读取邀请…')
-  async function refresh() {
-    try {
-      const { invitations } = await api(space ? `/api/share-invitations?space=${space.id}` : '/api/share-invitations')
-      list.replaceChildren(...invitations.map(item => e('article', { class: 'space-share-row' }, e('div', {},
-        e('strong', {}, item.title), e('small', {}, `${item.sharer} · ${item.pages.length} 个页面`)),
-      button('处理邀请', () => showShareInvitation(item.shareId, refresh)))))
-      if (!invitations.length) list.append(e('p', {}, '暂无收到的分享邀请'))
-    } catch (error) { loadError(list, error, refresh) }
-  }
-  void refresh()
-  return list
-}
-
-export function receivedShareInvitations(space) {
-  return e('section', { class: space ? 'overview-list' : 'settings-card', 'aria-label': '收到的分享邀请' },
-    e('h2', {}, '收到的分享邀请'), shareInvitationList(space))
-}
-
-export function showReceivedShareInvitations() {
-  dialog('收到的分享邀请', shareInvitationList())
+  void load()
+  return box
 }
 
 export function spaceShares(space) {
-  const box = e('section', { class: 'overview-list space-shares', 'aria-label': '站外分享' })
   const list = e('div', { class: 'space-share-list' })
-  box.append(e('h2', {}, '站外分享'), list)
   async function refresh() {
     try {
       const { shares } = await api(`/api/spaces/${space.id}/shares`)
@@ -410,7 +435,7 @@ export function spaceShares(space) {
     } catch (error) { list.replaceChildren(e('p', {}, error.message), button('重试', refresh)) }
   }
   void refresh()
-  return box
+  return list
 }
 
 function watermark(name) {
@@ -434,21 +459,22 @@ function watermark(name) {
 }
 
 function chapterTree(token, root, current, chapters) {
-  const list = e('ul')
+  const list = e('ul', { class: 'share-file-list' })
   const branches = new Map(chapters.map(chapter => [chapter.id, e('ul')]))
   for (const chapter of chapters) {
     const href = sharePath(token, chapter.id === root ? 0 : chapter.id)
     const target = chapter.id === root ? list : branches.get(chapter.parent)
     target?.append(e('li', {}, e('a', { href, 'aria-current': chapter.id === current ? 'page' : null }, chapter.title), branches.get(chapter.id)))
   }
-  return e('nav', { class: 'share-chapters', 'aria-label': '章节目录' }, e('h2', {}, '章节目录'), list)
+  return list
 }
 
 export async function openPublicPage(host, path, brand) {
   const match = /^\/share\/([\w-]+)(?:\/(\d+))?\/?$/.exec(path)
   const unavailable = () => {
-    document.title = '分享不可用 · Knovia'
-    host.replaceChildren(e('main', { class: 'public-document' }, brand(), e('h1', {}, '此分享链接已失效或页面不可访问')))
+    document.title = '分享链接不可用 · Knovia'
+    host.replaceChildren(e('main', { class: 'public-share-unavailable' }, brand(), e('h1', {}, '分享链接不可用'),
+      e('p', {}, '请联系分享人，重新获取可用的链接。')))
   }
   if (!match) { unavailable(); return }
   const [, token, chapter] = match
@@ -461,8 +487,10 @@ export async function openPublicPage(host, path, brand) {
     }, '返回上级页面') : null
     const documentBody = e('article', { class: 'public-document' }, brand(), parent, e('h1', {}, page.title),
       e('p', { class: 'share-byline' }, `分享者：${creatorName}`), body)
-    host.replaceChildren(e('main', { class: 'public-reading' }, descendants ? chapterTree(token, rootId, page.id, chapters) : null,
-      documentBody, watermark(creatorName)))
+    const files = descendants ? chapterTree(token, rootId, page.id, chapters) : null
+    const reading = e('main', { class: 'public-reading' }, documentBody, watermark(creatorName))
+    host.replaceChildren(reading)
+    mountShareNavigation(reading, files, body)
     document.title = `${page.title} · Knovia`
   } catch { unavailable() }
 }

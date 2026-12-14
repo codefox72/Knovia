@@ -724,6 +724,23 @@ func TestPreviouslyIndexableShareKeepsTokenChaptersAndFiles(t *testing.T) {
 			t.Errorf("%s: status %d, robots header %q", path, w.Code, w.Header().Get("X-Robots-Tag"))
 		}
 	}
+	app.basePath = "/team/kb"
+	w := httptest.NewRecorder()
+	app.ServeHTTP(w, httptest.NewRequest(http.MethodGet, app.basePath+"/share/"+share.Token+"/999999", nil))
+	if w.Code != http.StatusNotFound || w.Header().Get("X-Robots-Tag") != "noindex" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("unavailable share response: status %d, headers %v", w.Code, w.Header())
+	}
+	body := w.Body.String()
+	for _, want := range []string{`<base href="/team/kb/">`, "分享链接不可用", "请联系分享人"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("unavailable share missing %q", want)
+		}
+	}
+	for _, private := range []string{share.Token, root.Title, chapter.Title, "notes.txt"} {
+		if strings.Contains(body, private) {
+			t.Errorf("unavailable share disclosed %q", private)
+		}
+	}
 }
 
 func TestPublicDocumentNormalizesApplicationHostsAndProxyPrefix(t *testing.T) {

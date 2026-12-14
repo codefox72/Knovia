@@ -838,14 +838,33 @@ function insertFootnote(editor) {
     editor.chain().focus().insertContent({ type: 'footnote', attrs: { text } }).run()
     modal.close()
   }, [field('脚注内容', element('textarea', { name: 'text', required: true }))], '插入'))
+  modal.classList.add('short-dialog')
 }
 
 async function insertMention(editor) {
   const members = await api('/api/members')
-  const modal = dialog('提及成员', element('div', { class: 'menu' }, members.map(member => button(member.name, () => {
-    editor.chain().focus().insertContent([{ type: 'mention', attrs: { id: member.id, label: member.name } }, { type: 'text', text: ' ' }]).run()
-    modal.close()
-  }))))
+  const query = input('member-name', { type: 'search', autocomplete: 'off' })
+  const list = element('div', { class: 'menu member-mention-list' })
+  const modal = dialog('提及成员', [field('搜索成员', query), list])
+  modal.classList.add('member-mention-picker')
+  function render() {
+    const term = query.value.trim().toLocaleLowerCase()
+    const matches = members.filter(member => member.name.toLocaleLowerCase().includes(term))
+    list.replaceChildren(...matches.map(member => button(member.name, () => {
+      editor.chain().focus().insertContent([{ type: 'mention', attrs: { id: member.id, label: member.name } }, { type: 'text', text: ' ' }]).run()
+      modal.close()
+    })))
+    if (!matches.length) list.append(element('p', { class: 'muted', role: 'status' }, '没有匹配的成员'))
+  }
+  query.addEventListener('input', render)
+  query.addEventListener('keydown', event => {
+    if (!event.isComposing && event.key === 'ArrowDown') {
+      event.preventDefault()
+      list.querySelector('button')?.focus()
+    }
+  })
+  render()
+  query.focus()
 }
 
 function openInsertMenu(editor, pageID) {
@@ -938,6 +957,7 @@ function codeMenu(editor) {
     else chain.setCodeBlock({ language: values.language || null }).run()
     panel.close()
   }, [field('语言', language)], editor.isActive('codeBlock') ? '应用' : '插入代码块'))
+  panel.classList.add('short-dialog')
 }
 
 function insertLink(editor) {
@@ -950,6 +970,7 @@ function insertLink(editor) {
     } else editor.chain().focus().setLink({ href: url }).run()
     modal.close()
   }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
+  modal.classList.add('short-dialog')
 }
 
 export function editorToolbar(controller, pageID, { pinned = false, inReview = false } = {}) {

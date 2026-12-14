@@ -1,15 +1,31 @@
-dialog.review-records-dialog {
-  width: min(880px, calc(100vw - 32px));
-  max-height: 90dvh;
+dialog.review-records-dialog[open] {
+  display: flex; flex-direction: column; width: min(980px, calc(100vw - 28px)); height: min(680px, calc(100dvh - 32px)); overflow: hidden;
+  --inserted-bg: color-mix(in srgb, #4bbd59 24%, var(--layer));
+  --deleted-bg: color-mix(in srgb, #ef7378 24%, var(--layer));
 }
-.review-records-body h3 { margin-block: 1em .4em; }
-.review-records-body select { max-width: 100%; }
-.review-record-list { display: grid; gap: 6px; }
+dialog.review-records-dialog[open] > .dialog-content { flex: 1; min-height: 0; padding: 0; }
+.review-records-body { display: grid; grid-template-columns: clamp(190px, 28%, 270px) minmax(0, 1fr); height: 100%; min-height: 0; }
+.review-record-index, .review-record-output { overflow: auto; overscroll-behavior: contain; min-width: 0; }
+.review-record-index { padding: 8px; background: var(--panel); border-inline-end: 1px solid var(--rule); }
+.review-record-list { display: grid; gap: 3px; }
 .review-record-list > button {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline;
-  padding: 10px; gap: 3px 12px; text-align: start;
+  padding: 10px; gap: 3px 8px; text-align: start;
 }
+.review-record-list > button[aria-current=true] { background: var(--accent); border-color: var(--tone); }
 .review-record-list small { grid-column: 1 / -1; color: var(--muted); }
-.review-record-content { margin-block: 12px; overflow-wrap: anywhere; }
+.review-record-list strong, .review-record-list small, .review-record-content { overflow-wrap: anywhere; }
+.review-record-list span { color: var(--muted); font-size: 13px; }
+.review-record-pane { display: flex; flex-direction: column; min-height: 0; min-width: 0; }
+.review-record-output { flex: 1; padding: 16px 20px; }
+.review-record-back { display: none; }
+.review-records-body h3 { margin-block: 0 .4em; }
+.review-records-body select { max-width: 100%; }
+.review-record-content { margin-block: 12px; }
 .review-record-events { padding-inline-start: 1.5em; }
 .review-record-events p { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 650px) {
+  .review-records-body { grid-template-columns: minmax(0, 1fr); }
+  .review-record-back { display: block; align-self: start; margin: 6px 10px; color: var(--tone); }
+  .review-records-body.has-detail .review-record-index, .review-records-body:not(.has-detail) .review-record-pane { display: none; }
+}

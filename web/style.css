@@ -45,11 +45,11 @@ p { margin: 0 0 1em; }
 .brand-mark { display: block; width: 34px; height: 34px; border-radius: 10px; }
 .auth-layout { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(340px, 1fr); min-height: 100vh; }
 .auth-intro { background: #213e32; color: #f6faed; padding: clamp(26px, 6vw, 90px); display: flex; flex-direction: column; justify-content: space-between; gap: 70px; }
-.auth-heading h1 { font: 700 clamp(46px, 7vw, 112px)/1.13 "Songti SC", "Noto Serif SC", serif; margin: 0 0 25px; }
+.auth-headline { font: 700 clamp(46px, 7vw, 112px)/1.13 "Songti SC", "Noto Serif SC", serif; margin: 0 0 25px; }
 .auth-heading p { color: #d4e4d8; }
 .auth-panel { display: grid; place-items: center; padding: 35px; }
 .auth-panel > div { width: min(100%, 340px); }
-.auth-panel h2 { font-size: 30px; margin: 0 0 30px; }
+.auth-panel h1 { font-size: 30px; margin: 0 0 30px; }
 .auth-link { margin: 20px 0 0; }
 .password-hint { color: var(--muted); }
 .check-line { display: flex; align-items: center; gap: 7px; cursor: pointer; }

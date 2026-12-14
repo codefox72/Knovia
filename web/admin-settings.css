@@ -10,7 +10,6 @@
 .workspace-settings-heading > h1 { min-width: 0; overflow-wrap: anywhere; }
 .workspace-settings-heading .primary { padding: 5px 9px; font-size: 13px; }
 .workspace-settings-heading h3, .workspace-settings-system > h3 { margin: 0; font-size: 15px; }
-.workspace-settings-back { margin: -2px 0 6px -5px; padding: 2px 5px; color: var(--tone); font-size: 13px; }
 .workspace-settings-directory { min-width: 0; }
 .workspace-settings-toolbar { margin-bottom: 7px; }
 .workspace-settings-count, .workspace-settings-muted { color: var(--muted); font-size: 12px; }
@@ -29,13 +28,10 @@
 }
 
 .workspace-settings-table-frame {
-  max-height: min(44dvh, 22rem);
-  overflow: auto;
   border: 1px solid var(--rule);
   border-radius: 8px;
 }
 
-.workspace-settings-table-frame:focus-visible { outline: 2px solid var(--tone); outline-offset: 2px; }
 .workspace-settings-table { width: 100%; border-spacing: 0; table-layout: fixed; font-size: 13px; }
 .workspace-settings-table :is(th, td) { padding: 3px 10px; text-align: left; border-bottom: 1px solid var(--rule); }
 .workspace-settings-table thead th {
@@ -55,10 +51,9 @@
 .workspace-settings-short { width: 4.5rem; }
 .workspace-settings-role { width: 6rem; }
 .workspace-settings-action { width: 6rem; }
-.workspace-settings-clip, .workspace-settings-inline-email { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.workspace-settings-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-settings-clip { display: block; }
-.workspace-settings-email, .workspace-settings-inline-email { color: var(--muted); }
-.workspace-settings-inline-email { display: none; font-size: 11px; font-weight: 400; }
+.workspace-settings-email { color: var(--muted); }
 .workspace-settings-table td.workspace-settings-empty { padding: 18px 10px; text-align: center; color: var(--muted); }
 .workspace-settings-state { color: var(--tone); white-space: nowrap; }
 .workspace-settings-state.is-suspended, .workspace-settings-suspend, .workspace-settings-delete { color: light-dark(#922f32, #efaca7); }
@@ -104,13 +99,35 @@
 .workspace-settings-smtp-form[data-busy] button { opacity: .65; pointer-events: none; }
 .workspace-settings-smtp-form small { display: block; margin-top: 3px; }
 
-@media (max-width: 580px) {
-  .workspace-settings-table :is(th, td) { padding-inline: 6px; }
-  .workspace-settings-table .workspace-settings-email { display: none; }
-  .workspace-settings-inline-email { display: block; }
-  .workspace-settings-short { width: 3.55rem; }
-  .workspace-settings-role { width: 4.25rem; }
-  .workspace-settings-action { width: 4.8rem; }
+@media (max-width: 700px) {
+  .workspace-settings-table thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .workspace-settings-table tbody { display: block; }
+  .workspace-settings-table tbody tr {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 2px 8px;
+    padding: 10px;
+    border-top: 1px solid var(--rule);
+  }
+  .workspace-settings-table tbody tr:first-child { border: 0; }
+  .settings-panel .workspace-settings-table tbody :is(th, td) {
+    min-width: 0;
+    padding: 0;
+    border: 0;
+  }
+  .workspace-settings-table [scope=row], .workspace-settings-table .workspace-settings-email { grid-column: 1 / 3; }
+  .workspace-settings-table .workspace-settings-email { grid-row: 2; font-size: 12px; }
+  .workspace-settings-table td { color: var(--muted); }
+  .workspace-settings-table td:last-child { grid-area: 1 / 3 / 4 / 4; }
+  .workspace-settings-table td.workspace-settings-empty { grid-column: 1 / -1; }
+  .workspace-settings-table .workspace-settings-row-button { min-height: 40px; padding-inline: 8px; }
 }
 
 @media (max-width: 420px) {

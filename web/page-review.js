@@ -122,8 +122,14 @@ export function editReviewPolicy(page, afterChange) {
   const label = page.reviewEnabled ? '审阅设置' : '启用审阅发布'
   const path = reviewPath(page)
   return loadedReviewDialog(label, async modal => {
+    modal.classList.add('review-settings-dialog')
+    if (!modal.querySelector('.review-settings-page')) {
+      const name = e('span', { class: 'review-settings-page', title: page.title }, page.title)
+      modal.querySelector('header h2').after(name)
+    }
     const opened = await api(path + '/settings')
-    const host = e('div')
+    const host = e('div', { class: 'review-settings-host' })
+    let active = 'rules'
     async function finish() {
       modal.close()
       await afterChange?.()
@@ -164,19 +170,30 @@ export function editReviewPolicy(page, afterChange) {
 
     function render(base, values, message, conflicts = {}) {
       const { enabled, candidates, selfId, draftMemberCandidates } = base
-      const durationField = e('fieldset', { class: 'review-rule' }, e('legend', {}, '审阅何时结束'),
-        enabled ? e('p', {}, e('strong', {}, durations[base.duration][0]), e('small', {}, durations[base.duration][1])) :
-          Object.entries(durations).map(([value, [name, help]]) => e('label', {},
-            input('duration', { type: 'radio', value, checked: value === values.duration }),
-            e('span', {}, e('strong', {}, name), e('small', {}, help)))))
-      const rule = e('fieldset', { class: 'review-rule' }, e('legend', {}, '发布规则'),
-        Object.entries(modeNames).map(([key, name]) => e('label', {},
-          input('mode', { type: 'radio', value: key, checked: key === values.mode }),
-          e('span', {}, e('strong', {}, name), e('small', {}, rules[key])))))
+      const duration = select('duration', Object.entries(durations).map(([value, [name]]) => [value, name]), { 'aria-label': '审阅何时结束' })
+      duration.value = enabled ? base.duration : values.duration
+      const mode = select('mode', Object.entries(modeNames), { 'aria-label': '发布规则' })
+      mode.value = values.mode
+      const summary = e('span', { class: 'review-settings-summary', role: 'status' })
+      const durationHelp = e('p')
+      const ruleHelp = e('p')
+      const rule = e('section', { class: 'review-setting' }, e('h3', {}, '发布规则'), mode, ruleHelp)
+      const durationField = e('section', { class: 'review-setting' }, e('h3', {}, '审阅何时结束'),
+        enabled ? e('strong', {}, durations[base.duration][0]) : duration, durationHelp)
+      let reviewerCount = 0
+      function updateSummary(count = reviewerCount) {
+        reviewerCount = count
+        mode.hidden = count < 2
+        durationHelp.textContent = durations[duration.value][1]
+        ruleHelp.textContent = count > 1 ? rules[mode.value] : count ? '当前仅一位审阅人，由该成员处理送审。' : '请先在“成员”中添加审阅人。'
+        summary.textContent = count ? `${count} 位审阅人 · ${count > 1 ? modeNames[mode.value] : '一人处理'}` : '至少需要 1 位审阅人'
+      }
+      duration.addEventListener('change', () => updateSummary())
+      mode.addEventListener('change', () => updateSummary())
       const reviewerList = memberPicker({
         legend: '页面审阅人', candidates, people: values.reviewers, addLabel: '添加审阅人',
         empty: '当前没有具备本页编辑权限的成员。', self: candidates.find(person => person.id === selfId),
-        onChange: count => { rule.hidden = count < 2 },
+        onChange: updateSummary,
       })
       const readerList = memberPicker({
         legend: '可参与草稿的只读成员', candidates: draftMemberCandidates, people: values.draftMembers, addLabel: '添加草稿成员',
@@ -185,22 +202,54 @@ export function editReviewPolicy(page, afterChange) {
       const conflict = message && e('div', { role: 'status' }, e('strong', {}, message), latestPolicySummary(base))
       if (conflicts.reviewerConflict) conflict.append(button('采用最新审阅人和发布规则', () => {
         reviewerList.setPeople(base.reviewers)
-        rule.querySelector(`input[value="${base.mode}"]`).checked = true
+        mode.value = base.mode
+        updateSummary()
       }))
       if (conflicts.memberConflict) conflict.append(button('采用最新草稿成员', () => readerList.setPeople(base.draftMembers)))
       const submit = enabled ? (message ? '确认保存设置' : '保存设置') : (message ? '确认启用审阅发布' : '启用审阅发布')
-      const settings = reviewForm(async fields => {
-        if (!reviewerList.selected.size) throw new Error('请选择成员作为页面审阅人')
+      const prefix = modal.getAttribute('aria-labelledby')
+      const ruleTab = button('规则', () => setTab('rules'), { role: 'tab', id: prefix + '-rules', 'aria-controls': prefix + '-rule-panel' })
+      const memberTab = button('成员', () => setTab('members'), { role: 'tab', id: prefix + '-members', 'aria-controls': prefix + '-member-panel' })
+      const tabList = e('div', { class: 'review-settings-tabs', role: 'tablist', 'aria-label': '审阅设置' }, ruleTab, memberTab)
+      const rulesPanel = e('section', { role: 'tabpanel', id: prefix + '-rule-panel', 'aria-labelledby': ruleTab.id },
+        durationField, rule, e('p', {}, enabled ? '审阅人和发布规则从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
+        enabled ? button('关闭审阅发布', () => confirmReviewClosure(path, base, finish), { class: 'review-disable' }) : null)
+      const membersPanel = e('section', { role: 'tabpanel', id: prefix + '-member-panel', 'aria-labelledby': memberTab.id },
+        reviewerList.field, readerList.field)
+      const scroll = e('div', { class: 'review-settings-scroll' }, conflict, rulesPanel, membersPanel)
+      function setTab(next) {
+        active = next
+        for (const [key, tab, panel] of [['rules', ruleTab, rulesPanel], ['members', memberTab, membersPanel]]) {
+          tab.setAttribute('aria-selected', String(key === next))
+          tab.tabIndex = key === next ? 0 : -1
+          panel.hidden = key !== next
+        }
+        scroll.scrollTop = 0
+      }
+      tabList.addEventListener('keydown', event => {
+        const next = { ArrowRight: active === 'rules' ? 'members' : 'rules', ArrowLeft: active === 'rules' ? 'members' : 'rules',
+          Home: 'rules', End: 'members' }[event.key]
+        if (!next) return
+        event.preventDefault()
+        setTab(next)
+        const selectedTab = next === 'rules' ? ruleTab : memberTab
+        selectedTab.focus()
+      })
+      setTab(active)
+      const settings = reviewForm(async () => {
+        if (!reviewerList.selected.size) {
+          setTab('members')
+          memberTab.focus()
+          throw new Error('请选择成员作为页面审阅人')
+        }
         const reviewers = [...reviewerList.selected.values()]
-        const mode = reviewers.length > 1 || samePeople(reviewers, base.reviewers) ? fields.mode : 'any'
         await save(base, {
-          reviewers, mode,
-          draftMembers: [...readerList.selected.values()], duration: fields.duration ?? base.duration,
+          reviewers, mode: reviewers.length > 1 || samePeople(reviewers, base.reviewers) ? mode.value : 'any',
+          draftMembers: [...readerList.selected.values()], duration: duration.value,
         }, true)
-      }, [conflict, durationField,
-        e('p', {}, enabled ? '审阅人和发布规则从下次送审起生效。' : '启用后，成员在共享草稿中编辑，审阅通过后更新正式版。'),
-        reviewerList.field, rule, readerList.field], submit)
-      if (enabled) settings.append(button('关闭审阅发布', () => confirmReviewClosure(path, base, finish), { class: 'review-disable' }))
+      }, [tabList, scroll], submit)
+      const submitButton = settings.lastElementChild
+      settings.append(e('footer', { class: 'review-settings-footer' }, summary, submitButton))
       host.replaceChildren(settings)
     }
 
@@ -382,7 +431,7 @@ export async function showPageReview(page, user, {
   let recordsOpen = Boolean(state.draft?.canReview && !narrow.matches)
   let controller, version, pending, busy = false
   let returnDialog, transferDialog
-  const transferAction = button('转交草稿', showTransfer)
+  const transferAction = button('转交草稿', showTransfer, { class: 'review-secondary' })
   let lastRound = state.draft?.round
   let comparison = 'previous'
   let pollRunning = false
@@ -610,10 +659,11 @@ export async function showPageReview(page, user, {
     stateLabel.hidden = false
     saveStatus.hidden = !isEditing
     saveStatus.textContent = isEditing ? '已保存' : ''
+    const discard = () => discardForm(draft, state.duration, details => act('discard', details))
     controls.replaceChildren(...[
       transfer ? transferAction : null,
       draft.canWithdraw ? button('撤回送审', () => act('withdraw')) : null,
-      draft.canSubmit ? button('放弃本稿', () => discardForm(draft, state.duration, details => act('discard', details))) : null,
+      draft.canSubmit ? button('放弃本稿', discard, { class: 'review-secondary' }) : null,
       draft.canSubmit ? button('提交审阅', submitForReview, { class: 'primary' }) : null,
       draft.canReview ? button('退回修改', () => {
         returnDialog = feedbackForm(version, details => act('return', details))
@@ -651,7 +701,19 @@ export async function showPageReview(page, user, {
     }
     const attachments = button([icon('clip'), '附件'], () => showAttachments({ editor: controller?.editor, html: version.html }),
       { class: 'has-icon', 'aria-haspopup': 'dialog' })
-    const tools = e('div', { class: 'review-tools' }, attachments, iconButton('refresh', '刷新状态', refresh), toggle)
+    const refreshButton = iconButton('refresh', '刷新状态', refresh, { class: 'icon-button review-secondary' })
+    attachments.classList.add('review-secondary')
+    const more = iconButton('more', '更多', () => {
+      const items = [button('附件', () => attachments.click())]
+      if (narrow.matches) {
+        items.push(button('刷新状态', refresh))
+        if (state.transfer?.draftId === draft.id) items.push(button('转交草稿', showTransfer))
+        if (draft.canSubmit) items.push(button('放弃本稿', discard))
+      }
+      if (isEditing && controller?.editor.isEditable) items.push(button('插入页面链接', controller.pageLinkAction()))
+      popoverMenu(more, '草稿操作', items, 'end')
+    }, { class: `icon-button${isEditing ? '' : ' review-mobile-more'}`, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+    const tools = e('div', { class: 'review-tools' }, attachments, refreshButton, toggle, more)
     const bar = e('div', { class: 'review-view-bar' }, nav, tools)
     const canvas = e('div', { class: 'review-canvas', 'data-view': tab })
     const layout = e('div', { class: 'review-layout' }, canvas, aside)
@@ -713,11 +775,7 @@ export async function showPageReview(page, user, {
       })
       const toolbar = editorToolbar(controller, page.id, { pinned: fixedToolbar, inReview: true })
       if (toolbar.bar) tools.before(toolbar.bar)
-      const more = iconButton('more', '更多', () => {
-        if (controller?.editor.isEditable) popoverMenu(more, '草稿操作', [button('附件', () => attachments.click()), button('插入页面链接', controller.pageLinkAction())], 'end')
-      }, { 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
       tools.prepend(toolbar.actions)
-      tools.append(more)
       if (selection && previousEpoch === version.epoch) {
         controller.editor.commands.setTextSelection({ from: selection.from, to: selection.to })
       }

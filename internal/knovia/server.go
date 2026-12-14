@@ -31,6 +31,9 @@ import (
 //go:embed schema.sql
 var schema embed.FS
 
+//go:embed share_unavailable.html
+var shareUnavailablePage []byte
+
 type Server struct {
 	db                  *sql.DB
 	readers             *sql.DB
@@ -488,9 +491,12 @@ func (s *Server) routes(assets fs.FS) {
 				http.NotFound(w, r)
 				return
 			}
+			base := []byte(`<base href="` + s.basePath + `/">`)
 			if strings.HasPrefix(r.URL.Path, "/share/") {
 				if err := s.shareEntryHeaders(w, r); err != nil {
-					http.Error(w, shareUnavailable, http.StatusNotFound)
+					w.Header().Set("Content-Type", "text/html; charset=utf-8")
+					w.WriteHeader(http.StatusNotFound)
+					w.Write(bytes.Replace(shareUnavailablePage, []byte(`<base href="/">`), base, 1))
 					return
 				}
 			}
@@ -501,7 +507,6 @@ func (s *Server) routes(assets fs.FS) {
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Header().Set("Cache-Control", "no-cache")
-			base := []byte(`<base href="` + s.basePath + `/">`)
 			w.Write(bytes.Replace(b, []byte(`<base href="/">`), base, 1))
 		})
 	}

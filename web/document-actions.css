@@ -1,0 +1,95 @@
+.workspace-page .mobile-document-more, .mobile-reading-mode { display: none; }
+.page-actions :is(.mode-switch, .mobile-reading-mode, .has-icon)[hidden] { display: none; }
+.public-share-unavailable { max-width: calc(30rem + 44px); margin: 0 auto; padding: clamp(26px, 9vh, 90px) 22px; }
+.public-share-unavailable h1 { font-size: 26px; margin: 32px 0 10px; }
+.public-share-unavailable p { color: var(--muted); }
+.auth-form-error { margin: 0; color: light-dark(#a83031, #efaca7); font-size: 14px; overflow-wrap: anywhere; }
+.auth-panel input[aria-invalid=true] { border-color: light-dark(#a83031, #efaca7); }
+
+dialog.short-dialog { width: min(calc(100vw - 28px), 400px); }
+.short-dialog .end-actions { margin-top: 6px; }
+.short-dialog .field input[type=file] { width: 100%; }
+.space-dashboard .trash-action { color: light-dark(#a83031, #efaca7); }
+
+dialog.page-export-dialog {
+  width: min(calc(100vw - 28px), 480px);
+  height: min(400px, calc(100dvh - 28px));
+}
+dialog.page-export-dialog[open], .page-export-dialog .form {
+  display: flex;
+  flex-direction: column;
+}
+dialog.page-export-dialog > .dialog-content {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+}
+.page-export-dialog .form { height: 100%; gap: 0; }
+.export-options {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+  padding: 12px 18px;
+}
+.export-options .check-line { min-height: 24px; }
+.export-options .export-layout { margin: 0; }
+.export-options .export-layout .check-line + .check-line { margin: 0; }
+.export-result { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.page-export-dialog footer { border-top: 1px solid var(--rule); padding: 9px 18px; }
+
+@media (max-width: 760px) {
+  .auth-layout { display: block; min-height: 100dvh; }
+  .auth-intro, .auth-panel {
+    width: min(100%, 430px);
+    margin: 0 auto;
+    padding: 26px 22px 0;
+  }
+  .auth-intro { min-height: 0; color: var(--ink); background: none; }
+  .auth-heading { display: none; }
+  .auth-panel { display: block; padding-block: 30px 24px; }
+  .auth-panel h1 { font-size: 25px; margin-bottom: 21px; }
+  .auth-panel .form :is(input, button[type=submit]) { min-height: 44px; }
+}
+
+@media (max-width: 500px) {
+  .workspace-page .topbar { gap: 0; padding: 0 10px; }
+  .workspace-page .breadcrumbs { flex-wrap: nowrap; gap: 5px; min-width: 0; }
+  .workspace-page .breadcrumbs > :not(.workspace-nav-controls, .breadcrumb-current, .mobile-document-more) { display: none; }
+  .workspace-page .breadcrumb-current {
+    flex: 1; max-width: none; font-size: 15px; font-weight: 600; color: var(--ink);
+  }
+  .workspace-page .mobile-document-more { display: inline-grid; }
+  .workspace-page :is(.mobile-document-more, .mobile-nav-toggle) { width: 44px; height: 44px; }
+  .workspace-page .page-actions {
+    flex: 1 1 100%; gap: 4px; padding-inline: 4px; flex-wrap: wrap;
+  }
+  .workspace-page .page-actions > :is(.desktop-document-more, .presence, .page-source-actions, .document-outline-trigger),
+  .workspace-page .page-actions > .save-status:not(.save-status-attention) { display: none; }
+  .workspace-page .page-actions > .save-status-attention { order: 1; flex-basis: 100%; padding-block-end: 5px; }
+  .workspace-page .page-actions button { min-height: 44px; padding: 5px 9px; }
+  .workspace-page .page-actions .has-icon .ui-icon { display: inline-block; }
+  .mobile-reading-mode { display: inline-block; padding-inline: 9px; color: var(--muted); }
+}
+
+dialog.document-tool-sheet {
+  position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none;
+  height: min(360px, 80dvh); max-height: 100dvh;
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+  border-radius: 15px 15px 0 0; border-width: 1px 0 0;
+}
+dialog.document-tool-sheet[open] { display: flex; flex-direction: column; }
+.document-tool-sheet header { position: static; min-height: 50px; gap: 7px; padding-block: 3px; }
+.document-tool-sheet header h2 { flex: 1; }
+.document-tool-sheet header .icon-button { min-width: 44px; min-height: 44px; }
+.document-tool-sheet header [hidden] { display: none; }
+dialog.document-tool-sheet .dialog-content { min-height: 0; padding: 5px 12px; overflow-y: auto; overscroll-behavior: contain; }
+.document-tool-list { display: grid; }
+.document-tool-list button { display: flex; align-items: center; gap: 10px; text-align: start; min-height: 46px; padding-inline: 12px; }
+.document-tool-list button:disabled { color: var(--muted); opacity: .65; }
+.document-tool-list button[aria-pressed=true] { color: var(--tone); background: var(--accent); }
+.document-tool-group > .ui-icon { margin-inline-start: auto; }
+.document-tool-list .page-menu-destructive { margin-top: 6px; border-top: 1px solid var(--rule); color: light-dark(#a83031, #efaca7); }

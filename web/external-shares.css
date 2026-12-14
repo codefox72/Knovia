@@ -24,9 +24,15 @@ dialog.page-sharing-dialog[open] > .dialog-content { padding: 0; overflow: hidde
 dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-form { display: flex; flex-direction: column; min-height: 0; }
 .share-form-body { padding: 19px 22px; min-height: 0; overflow: auto; overscroll-behavior: contain; }
 .share-form-body > :not([hidden]) ~ :not([hidden]) { margin-top: 16px; }
-.share-message { padding: 18px 22px; }
 .share-help, .share-selection-count { font-size: 13px; color: var(--muted); }
 .share-form-body h3, .share-scope legend, .share-auto-setting label { margin: 0; font-size: 14px; font-weight: 650; }
+.share-sources { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--wash); }
+.share-sources ul { margin: 6px 0 0; padding: 0; list-style: none; max-height: 23dvh; overflow: auto; }
+.share-sources li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; padding-block: 4px; overflow-wrap: anywhere; }
+.share-sources li + li { border-top: 1px solid var(--rule); }
+.share-sources button { flex: none; font-size: 13px; color: var(--tone); }
+.share-sources .share-help { margin-top: 7px; }
+.share-independent { display: grid; justify-items: start; gap: 8px; }
 .share-scope { border: 0; padding: 0; margin: 0; min-width: 0; }
 .share-scope legend { padding: 0; }
 .share-scope-options { margin-top: 7px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }

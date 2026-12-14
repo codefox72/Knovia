@@ -170,7 +170,7 @@ func (item shareRecord) active(q reader) bool {
 
 func (item shareRecord) forManager(q reader, u User) shareRecord {
 	item.Paused = !item.active(q)
-	if item.Paused {
+	if item.Paused || item.CreatorID != u.ID {
 		item.Token = ""
 	}
 	if view, _ := pageRights(q, u, item.PageID, item.space); !view {
@@ -283,6 +283,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		}
 	}
 	var result struct {
+		pageShareSources
 		Share    *shareRecord     `json:"share"`
 		CanShare bool             `json:"canShare"`
 		Direct   bool             `json:"canAddChapters"`
@@ -324,6 +325,10 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 			}
 		}
 	}
+	result.pageShareSources, err = readPageShareSources(tx, id, page.Space, u)
+	if err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -362,13 +367,18 @@ func (s *Server) pageShareStatus(w http.ResponseWriter, r *http.Request, u User)
 
 // Test only roots and chapters on the path to this page, using the same
 // rules that admit chapters to an anonymous reader's view.
-func hasActivePageShare(q reader, page, space int64) (bool, error) {
+func sharesOnPagePath(q reader, page, space int64) (string, []shareRecord, error) {
 	var path string
-	if err := q.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", page).Scan(&path); err != nil {
-		return false, err
+	if err := q.QueryRow(pageAncestors+"SELECT json_group_array(id ORDER BY depth) FROM ancestors", page).Scan(&path); err != nil {
+		return "", nil, err
 	}
-	items, err := listShares(q, `WHERE x.space_id=? AND x.page_id IN (SELECT value FROM json_each(?))
-		AND (x.page_id=? OR x.descendants) ORDER BY (x.page_id=?) DESC`, space, path, page, page)
+	items, err := listShares(q, `JOIN json_each(?) branch ON branch.value=x.page_id
+		WHERE p.space_id=? AND (x.page_id=? OR x.descendants) ORDER BY branch.key,x.id`, path, space, page)
+	return path, items, err
+}
+
+func hasActivePageShare(q reader, page, space int64) (bool, error) {
+	path, items, err := sharesOnPagePath(q, page, space)
 	if err != nil {
 		return false, err
 	}
@@ -378,6 +388,65 @@ func hasActivePageShare(q reader, page, space int64) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+type ancestorShare struct {
+	Title string `json:"title,omitempty"`
+	Token string `json:"token,omitempty"`
+}
+
+type pageShareSources struct {
+	AncestorShares   []ancestorShare `json:"ancestorShares,omitempty"`
+	OtherDirectShare bool            `json:"otherDirectShare,omitempty"`
+}
+
+func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSources, error) {
+	var result pageShareSources
+	path, items, err := sharesOnPagePath(q, page, space)
+	if err != nil {
+		return result, err
+	}
+	// Several people can share the same root. Show the root once, with a
+	// chapter link only when this viewer's own share actually includes it.
+	byRoot := map[int64]int{}
+	for _, item := range items {
+		if item.PageID == page && item.CreatorID == viewer.ID {
+			continue
+		}
+		included, err := item.includesChapter(q, page, path)
+		if err != nil {
+			return result, err
+		}
+		if !included {
+			continue
+		}
+		if item.PageID == page {
+			result.OtherDirectShare = true
+			continue
+		}
+		view, _, err := checkedPageRights(q, viewer, item.PageID, space)
+		if err != nil {
+			return result, err
+		}
+		key := item.PageID
+		var source ancestorShare
+		if view {
+			source.Title = item.Title
+			if item.CreatorID == viewer.ID {
+				source.Token = item.Token
+			}
+		} else {
+			// Report coverage without revealing inaccessible ancestors or their count.
+			key = 0
+		}
+		if index, seen := byRoot[key]; !seen {
+			byRoot[key] = len(result.AncestorShares)
+			result.AncestorShares = append(result.AncestorShares, source)
+		} else if source.Token != "" {
+			result.AncestorShares[index].Token = source.Token
+		}
+	}
+	return result, nil
 }
 
 func (item shareRecord) includesChapter(q reader, page int64, path string) (bool, error) {

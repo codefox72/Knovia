@@ -4,7 +4,7 @@ import { icon } from './icons.js'
 import './external-shares.css'
 
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
-const shareURL = token => new URL(sharePath(token), location.origin).href
+const shareURL = (token, page) => new URL(sharePath(token, page), location.origin).href
 const managerPath = (space, record) => `/api/spaces/${space}/shares/${record.id}`
 const shareState = {
   included: '已加入分享', available: '可邀请', pending: '等待答复', approved: '已同意', declined: '已拒绝', withdrawn: '已撤回',
@@ -48,8 +48,8 @@ function pageLabels(pages) {
   return new Map(pages.map(({ id, title }) => [id, counts.get(title) > 1 ? `${title}（#${id}）` : title]))
 }
 
-async function copyLink(token) {
-  const url = shareURL(token)
+async function copyLink(token, page) {
+  const url = shareURL(token, page)
   try {
     await navigator.clipboard.writeText(url)
     notice('分享链接已复制')
@@ -60,15 +60,29 @@ async function copyLink(token) {
   }
 }
 
-async function confirmRevoke(space, recordID, after) {
-  const { shares } = await api(`/api/spaces/${space}/shares`)
-  const record = shares.find(item => item.id === recordID)
-  if (!record) {
-    void refreshShareBadge()
-    await after()
-    notice('这条分享已取消')
-    return
+function revocationMessage(settings) {
+  const sources = settings?.ancestorShares || []
+  if (sources.length) {
+    const named = sources.find(source => source.title)
+    const via = named ? `《${named.title}》${sources.length > 1 ? '等上级页面' : ''}` : '上级页面的分享'
+    return `独立分享已取消，本页仍通过${via}对外公开。`
   }
+  return settings?.otherDirectShare || settings?.share?.token
+    ? '这条分享已取消，本页仍通过其他独立链接对外公开。' : '分享已取消'
+}
+
+async function confirmRevoke(space, original, after) {
+  const { shares } = await api(`/api/spaces/${space}/shares`)
+  const record = shares.find(item => item.id === original.id)
+  async function refresh() {
+    void refreshShareBadge()
+    const id = (record || original).pageId
+    const settings = id ? await api(`/api/pages/${id}/share`).catch(() => null) : null
+    const message = revocationMessage(settings)
+    await after(settings, message)
+    notice(message)
+  }
+  if (!record) return refresh()
   const confirm = button('确认取消分享', async () => {
     if (confirm.disabled) return
     confirm.disabled = true
@@ -79,14 +93,22 @@ async function confirmRevoke(space, recordID, after) {
       if (error.status !== 404) throw error
     }
     modal.close()
-    void refreshShareBadge()
-    await after()
-    notice('分享已取消')
+    await refresh()
   }, { class: 'primary' })
   const modal = dialog('取消站外分享', [
     e('p', {}, `取消 ${record.creatorName} 对「${record.title}」的分享？这条链接及其章节地址将立即失效。`),
     e('div', { class: 'actions end-actions' }, button('返回', () => modal.close()), confirm),
   ])
+}
+
+function ancestorShareSection(sources, pageId) {
+  return e('section', { class: 'share-sources', 'aria-label': '上级页面分享' },
+    e('h3', {}, '上级页面分享'),
+    e('ul', {}, sources.map(source => e('li', {},
+      e('span', {}, source.title ? `本页已包含在《${source.title}》的站外分享中。` : '本页已通过上级页面对外公开。'),
+      source.token ? button('复制本页的章节链接', () => copyLink(source.token, pageId)) : null))),
+    sources.some(source => source.token) ? e('p', { class: 'share-help' },
+      '章节链接会直接打开本页。持有链接的人也能浏览这份上级分享中的其他章节。') : null)
 }
 
 function chapterPickerTree(pages, direct, collapsed) {
@@ -187,21 +209,37 @@ export async function managePageShare(page) {
   async function load() {
     try { show(await api(path)) } catch (error) { loadError(box, error, load) }
   }
-  function show({ share: record, canShare, canAddChapters: direct, pages }) {
+  function show(settings, configuring = false, feedback = '') {
     if (!modal.open) return
-    if (!canShare) {
-      box.replaceChildren(e('p', { class: 'share-message' }, '页面作者、工作区管理员和本空间管理员可以发起站外分享。'))
+    const { share: record, canShare, canAddChapters: direct, pages, ancestorShares = [], otherDirectShare } = settings
+    const inherited = ancestorShares.length > 0
+    const body = e('div', { class: 'share-form-body' })
+    if (feedback) body.append(e('p', { class: 'share-help', role: 'status' }, feedback))
+    if (inherited) body.append(ancestorShareSection(ancestorShares, page.id))
+    if (otherDirectShare) body.append(e('p', { class: 'share-help' }, '其他分享者也创建了本页的独立链接。'))
+    if (!canShare || (inherited && !record && !configuring)) {
+      if (canShare) {
+        body.append(e('section', { class: 'share-independent' }, e('h3', {}, '本页的独立分享'),
+          e('p', { class: 'share-help' }, '使用单独的链接分享本页及选定的子页面，可独立撤销。'),
+          button('创建独立分享', () => {
+            show(settings, true)
+            box.querySelector('input[name=scope]:checked')?.focus()
+          })))
+      } else {
+        body.append(e('p', { class: 'share-help' }, '页面作者、工作区管理员和本空间管理员可以发起站外分享。'))
+      }
+      box.replaceChildren(body)
       return
     }
     const editor = e('form', { class: 'page-share-form' })
-    const body = e('div', { class: 'share-form-body' })
     if (record?.token && !record.paused) {
       const url = shareURL(record.token)
-      body.append(e('div', { class: 'share-link-section' }, e('h3', {}, '公开链接'),
+      body.append(e('div', { class: 'share-link-section' }, e('h3', {}, inherited ? '本页的独立分享' : '公开链接'),
         e('div', { class: 'share-link-bar' }, icon('link'), input('address', { readonly: true, value: url, 'aria-label': '分享地址' }),
           button('复制链接', () => copyLink(record.token)),
           e('a', { href: url, target: '_blank', rel: 'noopener', 'aria-label': '打开公开页' }, '打开 ↗'))))
     } else {
+      if (inherited) body.append(e('h3', {}, '本页的独立分享'))
       body.append(e('p', { class: 'share-help' }, record?.paused ? '这条分享链接已暂停。' : '访客通过链接即可阅读本页最新正式内容，无需登录。'))
     }
     const rootOnly = input('scope', { type: 'radio', value: 'root', checked: !record?.descendants })
@@ -224,8 +262,9 @@ export async function managePageShare(page) {
     body.append(children, warning, errorBox)
     const submit = e('button', { type: 'submit', class: 'primary' })
     const count = e('span', { class: 'share-selection-count', 'aria-live': 'polite' })
-    const cancel = record ? button('取消分享', () => confirmRevoke(page.space, record.id, load), { class: 'share-revoke' })
-      : button('取消', () => modal.close(), { class: 'share-cancel' })
+    const cancel = record ? button(inherited ? '取消独立分享' : '取消分享', () => confirmRevoke(page.space, record,
+      (fresh, message) => fresh ? show(fresh, false, message) : load()), { class: 'share-revoke' })
+      : button(inherited ? '返回' : '取消', () => inherited ? show(settings) : modal.close(), { class: 'share-cancel' })
     const footer = e('footer', { class: 'share-footer' }, record ? cancel : null, count, record ? null : cancel, submit)
     editor.append(body, footer)
     box.replaceChildren(editor)
@@ -246,7 +285,8 @@ export async function managePageShare(page) {
       const dirty = !record || withChildren !== record.descendants || n > 0 ||
         (withChildren && auto && auto.checked !== !!record.autoNewChildren)
       count.textContent = n ? `${n} 个子页待${direct ? '加入' : '邀请'}` : ''
-      submit.textContent = n && !direct ? (record ? '保存并发送邀请' : '创建链接并发送邀请') : (record ? '保存更改' : '创建分享链接')
+      submit.textContent = n && !direct ? (record ? '保存并发送邀请' : '创建链接并发送邀请')
+        : record ? '保存更改' : inherited ? '创建独立分享链接' : '创建分享链接'
       submit.disabled = saving || stale || !dirty || (withChildren && !ready)
     }
     async function preview() {
@@ -391,7 +431,7 @@ export function spaceShares(space) {
         const row = e('article', { class: 'space-share-row' }, e('div', {},
           e('strong', {}, record.title), e('small', {}, details.join(' · '))))
         if (record.token && !record.paused) row.append(button('复制链接', () => copyLink(record.token)))
-        row.append(button('取消分享', () => confirmRevoke(space.id, record.id, refresh)))
+        row.append(button('取消分享', () => confirmRevoke(space.id, record, refresh)))
         return row
       }))
     } catch (error) { list.replaceChildren(e('p', {}, error.message), button('重试', refresh)) }

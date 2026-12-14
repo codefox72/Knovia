@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -74,6 +75,53 @@ func TestPageShareStatusFollowsAnyPublicLink(t *testing.T) {
 	revoke(main)
 	check(root, false)
 	check(own, false)
+}
+
+func TestPageShareSourcesMatchActiveScopeAndHideForeignLinks(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	owner := addPermissionAccount(f, "owner", space.ID)
+	reader := addPermissionAccount(f, "reader", space.ID)
+	book := shareTestPage(f, owner.client, space.ID, 0, "产品手册")
+	part := shareTestPage(f, owner.client, space.ID, book.ID, "入门")
+	leaf := shareTestPage(f, owner.client, space.ID, part.ID, "安装")
+	memberBook := testShare(f, owner.client, book, true, false)
+	managerBook := testShare(f, f.admin, book, true, false)
+	managerPart := testShare(f, f.admin, part, true, false)
+	selectShareChapters(f, f.admin, managerPart.ID, leaf.ID)
+	check := func(user *http.Client, want ...ancestorShare) {
+		t.Helper()
+		var result pageShareSources
+		f.request(user, "GET", leaf.api()+"/share", 200, nil, &result)
+		if !slices.Equal(result.AncestorShares, want) {
+			t.Fatalf("unexpected coverage: got %+v, want %+v", result.AncestorShares, want)
+		}
+	}
+	check(f.admin, ancestorShare{part.Title, managerPart.Token}, ancestorShare{Title: book.Title})
+	selectShareChapters(f, f.admin, managerBook.ID, part.ID, leaf.ID)
+	check(f.admin, ancestorShare{part.Title, managerPart.Token}, ancestorShare{book.Title, managerBook.Token})
+	check(owner.client, ancestorShare{Title: part.Title}, ancestorShare{book.Title, memberBook.Token})
+	check(reader.client, ancestorShare{Title: part.Title}, ancestorShare{Title: book.Title})
+	list := f.request(f.admin, "GET", fmt.Sprintf("/api/spaces/%d/shares", space.ID), 200, nil, nil)
+	if strings.Contains(string(list), memberBook.Token) || !strings.Contains(string(list), managerBook.Token) {
+		t.Fatal("manager listing disclosed a foreign link or omitted the manager's own link")
+	}
+	rootLink := testShare(f, f.admin, leaf, false, false)
+	var other pageShareSources
+	body := f.request(owner.client, "GET", leaf.api()+"/share", 200, nil, &other)
+	if !other.OtherDirectShare || strings.Contains(string(body), rootLink.Token) {
+		t.Fatal("another independent link should be reported without its address")
+	}
+	// Only the child is readable. Group both private ancestors in one anonymous notice.
+	setPermissionRows(f, leaf, "view")
+	setPermissionRows(f, book, "none")
+	check(reader.client, ancestorShare{})
+	f.request(f.admin, "PUT", part.api()+"/share", 200, map[string]bool{"descendants": false}, nil)
+	f.request(f.admin, "PUT", book.api()+"/share", 200, map[string]bool{"descendants": false}, nil)
+	check(reader.client)
+	guest := browser(t)
+	f.request(guest, "GET", publicChapterPath(managerBook.Token, leaf.ID), 404, nil, nil)
+	f.request(guest, "GET", "/api/public/"+rootLink.Token, 200, nil, nil)
 }
 
 func TestAttributedSharesAndManagerVisibility(t *testing.T) {

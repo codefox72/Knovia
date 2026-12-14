@@ -25,7 +25,7 @@ make build
 
 产物为 `release/knovia-linux-amd64.tar.gz`，包含内嵌前端的可执行文件、JSON 配置和 systemd unit。[部署步骤](docs/04-deployment.md#linux-amd64-发布包)
 
-运行 `./script/build_install_deb.sh` 可生成 `release/knovia_<版本>_amd64.deb`，也可传入输出目录。安装后，主程序位于 `/opt/knovia/bin/knovia`，配置和服务样例分别位于 `/opt/knovia/config/knovia.json.sample` 和 `/opt/knovia/service/knovia.service.sample`。
+运行 `./scripts/build_install_deb.sh` 可生成 `release/knovia_<版本>_amd64.deb`，也可传入输出目录。安装后，主程序位于 `/opt/knovia/bin/knovia`，配置和服务样例分别位于 `/opt/knovia/config/knovia.json.sample` 和 `/opt/knovia/service/knovia.service.sample`。
 
 ## 验证
 

@@ -1162,20 +1162,35 @@ async function downloadPage(page, query) {
 }
 
 function exportMenu(page, includeChildren = false) {
+  const format = select('format', [['markdown', 'Markdown'], ['html', 'HTML']])
+  const descendants = input('children', { type: 'checkbox', checked: includeChildren })
+  const layout = e('fieldset', { class: 'export-layout' },
+    e('legend', {}, '子页面导出方式'),
+    e('label', { class: 'check-line' }, input('layout', { type: 'radio', value: 'separate', checked: true }), '每页单独导出'),
+    e('label', { class: 'check-line' }, input('layout', { type: 'radio', value: 'combined', 'aria-describedby': 'export-combined-help' }), '合并为一份文档'),
+    e('p', { id: 'export-combined-help' }, '按页面树顺序将子页面排成章节。包含附件时，文档和附件会一起打包为 ZIP。'))
+  const updateLayout = () => {
+    layout.hidden = layout.disabled = format.value !== 'markdown' || !descendants.checked
+  }
+  format.addEventListener('change', updateLayout)
+  descendants.addEventListener('change', updateLayout)
+  updateLayout()
   const modal = dialog('导出页面', form(async values => {
     const children = Boolean(values.children)
     const attachments = Boolean(values.attachments)
     const options = new URLSearchParams({ format: values.format })
     if (children || attachments) {
-      options.set('zip', '1')
+      if (values.layout === 'combined') options.set('layout', 'combined')
+      else options.set('zip', '1')
       options.set('children', Number(children))
       options.set('attachments', Number(attachments))
     }
     await downloadPage(page, `?${options}`)
     modal.close()
   }, [
-    field('文件格式', select('format', [['markdown', 'Markdown'], ['html', 'HTML']])),
-    e('label', { class: 'check-line' }, input('children', { type: 'checkbox', checked: includeChildren }), '包含子页面'),
+    field('文件格式', format),
+    e('label', { class: 'check-line' }, descendants, '包含子页面'),
+    layout,
     e('label', { class: 'check-line' }, input('attachments', { type: 'checkbox' }), '包含附件'),
   ], '导出'))
   return modal

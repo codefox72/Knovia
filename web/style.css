@@ -53,6 +53,11 @@ p { margin: 0 0 1em; }
 .auth-link { margin: 20px 0 0; }
 .password-hint { color: var(--muted); }
 .check-line { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+.export-layout { min-width: 0; margin: 0 0 0 5px; padding: 8px 12px; border: 1px solid var(--rule); border-radius: 6px; }
+.export-layout legend { padding: 0 4px; font-size: 13px; color: var(--muted); }
+.export-layout .check-line + .check-line { margin-top: 6px; }
+.export-layout input { accent-color: var(--tone); }
+.export-layout p { margin: 4px 0 0 24px; font-size: 13px; line-height: 1.5; color: var(--muted); }
 .account-layout { display: grid; gap: 18px; }
 .account-profile {
   display: flex; align-items: center; gap: 13px; padding: 14px;

@@ -389,6 +389,11 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 	releaseDocuments := sync.OnceFunc(s.documentWrites.RUnlock)
 	defer releaseDocuments()
 	ctx := r.Context()
+	options := r.URL.Query()
+	markdown := options.Get("format") == "markdown"
+	if markdown && options.Get("children") == "1" && options.Get("layout") == "combined" {
+		return s.exportCombinedMarkdown(w, r, u, releaseDocuments)
+	}
 	q := exportQueries{ctx, s.db}
 	p, err := s.live(q, u, pageID(r), false)
 	if err != nil {
@@ -398,8 +403,6 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err != nil {
 		return err
 	}
-	options := r.URL.Query()
-	markdown := options.Get("format") == "markdown"
 	if options.Get("zip") != "1" {
 		if err := s.loadPage(&p); err != nil {
 			return err
@@ -494,6 +497,10 @@ func markdownConverter() *converter.Converter {
 }
 
 func exportSourceMarkdown(source string) (string, error) {
+	return editorMarkdownConverter().ConvertString(source)
+}
+
+func editorMarkdownConverter() *converter.Converter {
 	conv := markdownConverter()
 	conv.Register.PreRenderer(func(_ converter.Context, doc *html.Node) {
 		for node := range doc.Descendants() {
@@ -509,7 +516,7 @@ func exportSourceMarkdown(source string) (string, error) {
 		}
 	}, converter.PriorityEarly)
 	conv.Register.RendererFor("p", converter.TagTypeBlock, renderSourceTask, converter.PriorityEarly)
-	return conv.ConvertString(source)
+	return conv
 }
 
 func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html.Node) converter.RenderStatus {
@@ -544,6 +551,12 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 }
 
 func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+	return serveExportZip(ctx, w, releaseDocuments, name, func(archive *zip.Writer) error {
+		return s.writeReadingArchive(ctx, archive, "", pages, markdown, includeAttachments, u, site)
+	})
+}
+
+func serveExportZip(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, writeArchive func(*zip.Writer) error) error {
 	file, err := os.CreateTemp("", "knovia-export-*.zip")
 	if err != nil {
 		return err
@@ -551,7 +564,7 @@ func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, relea
 	defer os.Remove(file.Name())
 	defer file.Close()
 	archive := zip.NewWriter(file)
-	if err = s.writeReadingArchive(ctx, archive, "", pages, markdown, includeAttachments, u, site); err != nil {
+	if err = writeArchive(archive); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {
@@ -570,24 +583,12 @@ func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, relea
 func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	q := exportQueries{ctx, s.db}
 	byID := make(map[int64]Page, len(pages))
-	attachmentNames := map[string]string{}
-	var allFiles []attachment
+	files, err := s.collectExportAttachments(q, u, pages, includeAttachments)
+	if err != nil {
+		return err
+	}
 	for _, page := range pages {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		byID[page.ID] = page
-		if !includeAttachments {
-			continue
-		}
-		files, err := attachments(q, page.ID)
-		if err != nil {
-			return err
-		}
-		for _, file := range files {
-			attachmentNames[file.id] = "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
-			allFiles = append(allFiles, file)
-		}
 	}
 	ext := ".html"
 	if markdown {
@@ -649,26 +650,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 			if err != nil || parsed.Host != "" || parsed.Scheme != "" || !strings.HasPrefix(parsed.Path, "/") {
 				return ref, nil
 			}
-			if id := attachmentReference(parsed); includeAttachments && id != "" {
-				name, ok := attachmentNames[id]
-				if !ok {
-					file, err := s.attachmentAccess(q, id, u)
-					if errors.Is(err, sql.ErrNoRows) {
-						attachmentNames[id] = ""
-						return ref, nil
-					}
-					if err != nil {
-						return "", err
-					}
-					name = "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
-					attachmentNames[id] = name
-					allFiles = append(allFiles, file)
-				}
-				if name != "" {
-					return prefix + name, nil
-				}
-			}
-			return ref, nil
+			return files.reference(parsed, ref, prefix)
 		})
 		if err != nil {
 			return err
@@ -685,9 +667,74 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 			return err
 		}
 	}
-	for _, file := range allFiles {
+	return files.write(ctx, archive, root)
+}
+
+type exportAttachments struct {
+	server *Server
+	q      reader
+	user   User
+	names  map[string]string
+	files  []attachment
+}
+
+func (s *Server) collectExportAttachments(q reader, u User, pages []Page, include bool) (*exportAttachments, error) {
+	if !include {
+		return nil, nil
+	}
+	set := &exportAttachments{server: s, q: q, user: u, names: map[string]string{}}
+	for _, page := range pages {
+		files, err := attachments(q, page.ID)
+		if err != nil {
+			return nil, err
+		}
+		for _, file := range files {
+			set.add(file)
+		}
+	}
+	return set, nil
+}
+
+func (set *exportAttachments) add(file attachment) string {
+	if name, ok := set.names[file.id]; ok {
+		return name
+	}
+	name := "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
+	set.names[file.id] = name
+	set.files = append(set.files, file)
+	return name
+}
+
+func (set *exportAttachments) reference(parsed *url.URL, original, prefix string) (string, error) {
+	id := attachmentReference(parsed)
+	if set == nil || id == "" {
+		return original, nil
+	}
+	name, ok := set.names[id]
+	if !ok {
+		file, err := set.server.attachmentAccess(set.q, id, set.user)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			set.names[id] = ""
+		case err != nil:
+			return "", err
+		default:
+			name = set.add(file)
+		}
+	}
+	if name == "" {
+		return original, nil
+	}
+	return prefix + name + preserveFragment(parsed), nil
+}
+
+func (set *exportAttachments) write(ctx context.Context, archive *zip.Writer, root string) error {
+	if set == nil {
+		return nil
+	}
+	for _, file := range set.files {
 		name := root + "files/" + file.id + "/" + safeFilename(file.name)
-		if err := addArchiveFile(ctx, archive, name, filepath.Join(s.uploads, file.id)); err != nil {
+		if err := addArchiveFile(ctx, archive, name, filepath.Join(set.server.uploads, file.id)); err != nil {
 			return err
 		}
 	}

@@ -357,11 +357,22 @@ func (s *Server) pageShareStatus(w http.ResponseWriter, r *http.Request, u User)
 	if !view {
 		return sql.ErrNoRows
 	}
-	shared, err := hasActivePageShare(tx, id, space)
+	details := r.URL.Query().Get("details") == "1"
+	items, err := activePageShares(tx, id, space, !details)
 	if err != nil {
 		return err
 	}
-	write(w, http.StatusOK, map[string]bool{"shared": shared})
+	result := struct {
+		Shared  bool              `json:"shared"`
+		Sources *shareSourceTrail `json:"sources,omitempty"`
+	}{Shared: len(items) > 0}
+	if details {
+		result.Sources, err = visibleShareSourceTrail(tx, u, id, space, items)
+		if err != nil {
+			return err
+		}
+	}
+	write(w, http.StatusOK, result)
 	return nil
 }
 
@@ -377,17 +388,76 @@ func sharesOnPagePath(q reader, page, space int64) (string, []shareRecord, error
 	return path, items, err
 }
 
-func hasActivePageShare(q reader, page, space int64) (bool, error) {
+func activePageShares(q reader, page, space int64, firstOnly bool) ([]shareRecord, error) {
 	path, items, err := sharesOnPagePath(q, page, space)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
+	var active []shareRecord
 	for _, item := range items {
-		if included, err := item.includesChapter(q, page, path); err != nil || included {
-			return included, err
+		included, err := item.includesChapter(q, page, path)
+		if err != nil {
+			return nil, err
+		}
+		if included {
+			active = append(active, item)
+			if firstOnly {
+				break
+			}
 		}
 	}
-	return false, nil
+	return active, nil
+}
+
+type shareSourceStep struct {
+	Title      string `json:"title,omitempty"`
+	SharedHere bool   `json:"sharedHere,omitempty"`
+}
+
+type shareSourceTrail struct {
+	Trail      []shareSourceStep `json:"trail,omitempty"`
+	Restricted bool              `json:"restricted,omitempty"`
+}
+
+// All sources lie on the same path. Return that path once without any public
+// tokens, marking only the roots whose active links include the requested page.
+func visibleShareSourceTrail(q reader, u User, page, space int64, items []shareRecord) (*shareSourceTrail, error) {
+	result := &shareSourceTrail{}
+	if len(items) == 0 {
+		return result, nil
+	}
+	roots := make(map[int64]bool, len(items))
+	for _, item := range items {
+		roots[item.PageID] = true
+	}
+	// sharesOnPagePath orders roots from nearest to farthest.
+	rows, err := q.Query(pageAncestors+`SELECT p.id,p.title FROM ancestors a JOIN pages p ON p.id=a.id
+		WHERE a.depth <= (SELECT depth FROM ancestors WHERE id=?) ORDER BY a.depth DESC`, page, items[len(items)-1].PageID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var title string
+		if err := rows.Scan(&id, &title); err != nil {
+			return nil, err
+		}
+		view, _, err := checkedPageRights(q, u, id, space)
+		if err != nil {
+			return nil, err
+		}
+		if !view {
+			result.Restricted = result.Restricted || roots[id]
+			// Collapse consecutive unreadable steps, including their count.
+			if n := len(result.Trail); n > 0 && result.Trail[n-1].Title != "" {
+				result.Trail = append(result.Trail, shareSourceStep{})
+			}
+		} else if roots[id] || len(result.Trail) > 0 {
+			result.Trail = append(result.Trail, shareSourceStep{Title: title, SharedHere: roots[id]})
+		}
+	}
+	return result, rows.Err()
 }
 
 type ancestorShare struct {
@@ -402,7 +472,7 @@ type pageShareSources struct {
 
 func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSources, error) {
 	var result pageShareSources
-	path, items, err := sharesOnPagePath(q, page, space)
+	items, err := activePageShares(q, page, space, false)
 	if err != nil {
 		return result, err
 	}
@@ -410,18 +480,8 @@ func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSo
 	// chapter link only when this viewer's own share actually includes it.
 	byRoot := map[int64]int{}
 	for _, item := range items {
-		if item.PageID == page && item.CreatorID == viewer.ID {
-			continue
-		}
-		included, err := item.includesChapter(q, page, path)
-		if err != nil {
-			return result, err
-		}
-		if !included {
-			continue
-		}
 		if item.PageID == page {
-			result.OtherDirectShare = true
+			result.OtherDirectShare = result.OtherDirectShare || item.CreatorID != viewer.ID
 			continue
 		}
 		view, _, err := checkedPageRights(q, viewer, item.PageID, space)

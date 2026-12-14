@@ -164,6 +164,28 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await shareBadge.waitFor()
   const badgeBounds = await shareBadge.boundingBox()
   assert.ok(badgeBounds.x >= 0 && badgeBounds.x + badgeBounds.width <= 390)
+  await t.test('a long source path scrolls inside the mobile popover and can be retried', async () => {
+    const endpoint = '**/api/pages/1/share-status?details=1'
+    const trail = Array.from({ length: 32 }, (_, i) => ({ title: '章节' + i, sharedHere: i % 4 === 0 }))
+    trail.at(-1).title = current.title
+    let attempts = 0
+    await page.route(endpoint, route => ++attempts === 1
+      ? route.fulfill({ status: 503, json: { error: '暂时不可用' } })
+      : route.fulfill({ json: { shared: true, sources: { trail } } }))
+    await shareBadge.click()
+    const origin = page.getByRole('dialog', { name: '分享来源' })
+    await origin.getByRole('button', { name: '重试' }).click()
+    await origin.getByText(current.title, { exact: true }).waitFor({ state: 'attached' })
+    const scroller = origin.locator('.share-origin-body')
+    assert.ok(await scroller.evaluate(el => el.tabIndex === 0 && el.scrollHeight > el.clientHeight))
+    await scroller.focus()
+    await page.keyboard.press('End')
+    await origin.getByText(current.title, { exact: true }).scrollIntoViewIfNeeded()
+    assert.ok(await scroller.evaluate(el => el.scrollTop > 0))
+    await page.keyboard.press('Escape')
+    await origin.waitFor({ state: 'hidden' })
+    await page.unroute(endpoint)
+  })
   await trigger.click()
   await details.getByRole('button', { name: '查看标签 新-标签' }).waitFor()
   assert.equal(await details.getByRole('button', { name: '添加标签' }).count(), 0)

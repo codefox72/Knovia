@@ -70,6 +70,8 @@ func TestPageShareStatusFollowsAnyPublicLink(t *testing.T) {
 	check(root, false)
 	f.request(f.member, "GET", own.api()+"/share-status", 404, nil, nil)
 	f.request(browser(t), "GET", root.api()+"/share-status", 401, nil, nil)
+	f.request(f.member, "GET", own.api()+"/share-status?details=1", 404, nil, nil)
+	f.request(browser(t), "GET", root.api()+"/share-status?details=1", 401, nil, nil)
 	setPermissionRows(f, root, "edit")
 	check(own, true)
 	revoke(main)
@@ -107,6 +109,24 @@ func TestPageShareSourcesMatchActiveScopeAndHideForeignLinks(t *testing.T) {
 		t.Fatal("manager listing disclosed a foreign link or omitted the manager's own link")
 	}
 	rootLink := testShare(f, f.admin, leaf, false, false)
+	checkDetail := func(client *http.Client, restricted bool, trail ...shareSourceStep) {
+		t.Helper()
+		var detail struct {
+			Shared  bool
+			Sources shareSourceTrail
+		}
+		raw := f.request(client, "GET", leaf.api()+"/share-status?details=1", 200, nil, &detail)
+		for _, link := range []shareRecord{memberBook, managerBook, managerPart, rootLink} {
+			if strings.Contains(string(raw), link.Token) {
+				t.Fatal("share source disclosed a public link")
+			}
+		}
+		if !detail.Shared || detail.Sources.Restricted != restricted || !slices.Equal(detail.Sources.Trail, trail) {
+			t.Fatalf("unexpected source path: %s", raw)
+		}
+	}
+	checkDetail(reader.client, false, shareSourceStep{book.Title, true}, shareSourceStep{part.Title, true}, shareSourceStep{leaf.Title, true})
+	checkDetail(f.admin, false, shareSourceStep{book.Title, true}, shareSourceStep{part.Title, true}, shareSourceStep{leaf.Title, true})
 	var other pageShareSources
 	body := f.request(owner.client, "GET", leaf.api()+"/share", 200, nil, &other)
 	if !other.OtherDirectShare || strings.Contains(string(body), rootLink.Token) {
@@ -114,11 +134,15 @@ func TestPageShareSourcesMatchActiveScopeAndHideForeignLinks(t *testing.T) {
 	}
 	// Only the child is readable. Group both private ancestors in one anonymous notice.
 	setPermissionRows(f, leaf, "view")
+	setPermissionRows(f, part, "none")
+	checkDetail(reader.client, true, shareSourceStep{book.Title, true}, shareSourceStep{}, shareSourceStep{leaf.Title, true})
 	setPermissionRows(f, book, "none")
 	check(reader.client, ancestorShare{})
+	checkDetail(reader.client, true, shareSourceStep{leaf.Title, true})
 	f.request(f.admin, "PUT", part.api()+"/share", 200, map[string]bool{"descendants": false}, nil)
 	f.request(f.admin, "PUT", book.api()+"/share", 200, map[string]bool{"descendants": false}, nil)
 	check(reader.client)
+	checkDetail(reader.client, false, shareSourceStep{leaf.Title, true})
 	guest := browser(t)
 	f.request(guest, "GET", publicChapterPath(managerBook.Token, leaf.ID), 404, nil, nil)
 	f.request(guest, "GET", "/api/public/"+rootLink.Token, 200, nil, nil)

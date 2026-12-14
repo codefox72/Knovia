@@ -217,6 +217,7 @@ type shareSettings struct {
 }
 
 type shareChange struct {
+	shareSelection
 	ID                           *int64
 	Descendants, AutoNewChildren *bool
 	Expected                     *shareSettings
@@ -246,12 +247,14 @@ func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
 
 func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
 	var options shareChange
+	db := s.readers
 	if r.Method == http.MethodPut {
+		db = s.db
 		if err := read(w, r, &options); err != nil {
 			return err
 		}
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, err := db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
 	}
@@ -280,9 +283,10 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		}
 	}
 	var result struct {
-		Share    *shareRecord `json:"share"`
-		CanShare bool         `json:"canShare"`
-		Direct   bool         `json:"canAddChapters"`
+		Share    *shareRecord     `json:"share"`
+		CanShare bool             `json:"canShare"`
+		Direct   bool             `json:"canAddChapters"`
+		Pages    []shareCandidate `json:"pages,omitempty"`
 	}
 	result.CanShare = allowed
 	result.Direct = allowed && page.ManagePermissions
@@ -292,8 +296,32 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		case err == nil:
 			item = item.forManager(tx, u)
 			result.Share = &item
-		case !errors.Is(err, sql.ErrNoRows):
+		case errors.Is(err, sql.ErrNoRows):
+			item = shareRecord{PageID: id, space: page.Space, manager: result.Direct}
+		default:
 			return err
+		}
+		preview := r.Method == http.MethodGet && r.URL.Query().Get("candidates") == "1"
+		if preview || options.Action != "" || len(options.Pages) > 0 {
+			if item.Paused || !preview && !item.Descendants {
+				return problem{409, "请重新确认当前分享范围"}
+			}
+			if preview || len(options.Pages) > 0 {
+				scope := item
+				// Enabling descendants takes the sharer's current selection mode.
+				if !scope.Descendants {
+					scope.SelectedOnly = result.Direct
+				}
+				result.Pages, err = readShareCandidates(tx, scope, u)
+				if err != nil {
+					return err
+				}
+			}
+			if !preview {
+				if err := options.apply(tx, item, result.Pages); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {

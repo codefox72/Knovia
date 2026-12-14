@@ -14,6 +14,58 @@ func createInvitationPage(f *fixture, client *http.Client, space, parent int64, 
 	return page
 }
 
+func TestShareFormPreviewsAndCommitsSettingsWithChapters(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	author := addPermissionAccount(f, "author", space.ID)
+	writer := addPermissionAccount(f, "writer", space.ID)
+	root := shareTestPage(f, author.client, space.ID, 0, "手册")
+	own := shareTestPage(f, author.client, space.ID, root.ID, "作者附录")
+	chapter := shareTestPage(f, writer.client, space.ID, own.ID, "其他作者的附录")
+	path := root.api() + "/share"
+	type response struct {
+		CanShare bool
+		Share    *shareRecord
+		Pages    []shareCandidate
+	}
+	preview := func(client *http.Client) response {
+		t.Helper()
+		var result response
+		f.request(client, "GET", path+"?candidates=1", 200, nil, &result)
+		return result
+	}
+	if got := preview(writer.client); got.CanShare || len(got.Pages) != 0 {
+		t.Fatal("a non-author received the share picker")
+	}
+	if got := preview(author.client); got.Share != nil || len(got.Pages) != 1 || got.Pages[0].ID != chapter.ID {
+		t.Fatalf("unexpected author preview: %+v", got)
+	}
+	if got := preview(f.admin); got.Share != nil || len(got.Pages) != 2 {
+		t.Fatalf("unexpected manager preview: %+v", got)
+	}
+	payload := map[string]any{"expectedAbsent": true, "descendants": true, "action": "add", "pages": []int64{chapter.ID}}
+	f.request(f.admin, "PUT", path, 409, payload, nil) // Missing the chapter's parent.
+	f.request(author.client, "PUT", path, 403, payload, nil)
+	if preview(f.admin).Share != nil || preview(author.client).Share != nil {
+		t.Fatal("failed selection created a link")
+	}
+	payload["action"] = "invite"
+	f.request(author.client, "PUT", path, 200, payload, nil)
+	var view shareInvitationView
+	record := preview(author.client).Share
+	f.request(writer.client, "GET", fmt.Sprintf("/api/shares/%d/invitation", record.ID), 200, nil, &view)
+	if len(view.Pages) != 1 || view.Pages[0].State != "pending" {
+		t.Fatalf("unexpected invitation: %+v", view)
+	}
+	f.request(browser(t), "GET", publicChapterPath(record.Token, chapter.ID), 404, nil, nil)
+	// An invalid change to an existing root-only link also rolls back the scope.
+	manager := testShare(f, f.admin, root, false, false)
+	f.request(f.admin, "PUT", path, 409, map[string]any{"id": manager.ID, "descendants": true, "autoNewChildren": true, "action": "add", "pages": []int64{chapter.ID}}, nil)
+	if got := preview(f.admin).Share; got.Descendants || got.AutoNewChildren || got.Token != manager.Token {
+		t.Fatal("failed selection changed the existing link")
+	}
+}
+
 func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "edit")

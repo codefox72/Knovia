@@ -144,10 +144,34 @@ func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, s
 	return nil
 }
 
+type shareSelection struct {
+	Pages  []int64
+	Action string
+}
+
+func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandidate) error {
+	switch in.Action {
+	case "add":
+		if !item.manager {
+			return problem{403, "需要工作区管理员或本空间管理员权限"}
+		}
+		if len(in.Pages) > 0 {
+			return addSelectedChapters(tx, item, pages, in.Pages)
+		}
+	case "", "invite":
+		if item.manager {
+			return problem{409, "当前身份可以直接加入子页面，请重新打开分享设置"}
+		}
+		return requestShareConsents(tx, item.ID, pages, in.Pages)
+	default:
+		return problem{400, "子页分享操作无效"}
+	}
+	return nil
+}
+
 func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user User) error {
 	var in struct {
-		Pages             []int64
-		Action            string
+		shareSelection
 		ExpectedIndexable *bool
 	}
 	if r.Method == http.MethodPost {
@@ -178,21 +202,7 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 		if in.ExpectedIndexable != nil && *in.ExpectedIndexable != item.Indexable {
 			return problem{409, "分享的索引设置已变化，请重新打开分享设置"}
 		}
-		switch in.Action {
-		case "add":
-			if !item.manager {
-				return problem{403, "需要工作区管理员或本空间管理员权限"}
-			}
-			err = addSelectedChapters(tx, item, pages, in.Pages)
-		case "", "invite":
-			if item.manager {
-				return problem{409, "当前身份可以直接加入子页面，请重新打开分享设置"}
-			}
-			err = requestShareConsents(tx, item.ID, pages, in.Pages)
-		default:
-			return problem{400, "子页分享操作无效"}
-		}
-		if err != nil {
+		if err := in.apply(tx, item, pages); err != nil {
 			return err
 		}
 	}

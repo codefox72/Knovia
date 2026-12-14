@@ -52,11 +52,11 @@ test('page details, keyboard tag picker, heading indentation and sharing control
       }
       json = { share: shareSettings || null, canShare }
     }
-    if (pathname === '/api/shares/7/candidates') json = { pages: [
+    if (pathname === '/api/pages/1/share' && searchParams.has('candidates')) json.pages = [
       { id: 2, parent: 1, author: '编辑乙', title: related.title, state: 'approved' },
       { id: 3, parent: 1, author: '编辑乙', title: '部署记录', state: 'available' },
       { id: 4, parent: 1, author: '编辑乙', title: '部署记录', state: 'available' },
-    ] }
+    ]
     if (pathname === '/api/pages/1/details') json = {
       creator: { name: '作者甲' }, lastUpdatedBy: { name: '编辑乙' },
       created: 1796806800, updated: 1796810400, tags, writable: current.writable, incoming: [], outgoing: [related],
@@ -156,7 +156,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await checkShareAppearance()
   await shareBadge.waitFor({ state: 'hidden' })
   await share.click()
-  await settings.getByRole('button', { name: '生成分享链接' }).click()
+  await settings.getByRole('button', { name: '创建分享链接' }).click()
   await settings.getByRole('link', { name: '打开公开页' }).waitFor()
   assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false })
   await settings.getByRole('button', { name: '关闭' }).click()
@@ -185,27 +185,28 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await page.getByRole('button', { name: '更多', exact: true }).click()
   await page.getByRole('menuitem', { name: '站外分享', exact: true }).click()
   await settings.getByRole('link', { name: '打开公开页' }).waitFor()
-  const descendants = settings.getByLabel('包含我创建的子页面')
+  const descendants = settings.getByRole('radio', { name: '包含子页面' })
   assert.equal(await descendants.isChecked(), false)
   await descendants.check()
-  await settings.getByRole('button', { name: '保存分享设置' }).click()
-  const candidates = settings.getByRole('region', { name: '子页面与邀请' })
+  await settings.getByRole('button', { name: '保存更改' }).click()
+  const candidates = settings.getByRole('region', { name: '邀请其他作者的子页面' })
   await candidates.getByText('编辑乙 · 已同意').waitFor()
-  assert.deepEqual(shareWrites[1], { id: 7, expected: { descendants: false }, descendants: true })
+  assert.deepEqual(shareWrites[1], { id: 7, expected: { descendants: false, autoNewChildren: false }, descendants: true, action: 'invite', pages: [] })
   for (const id of [3, 4]) {
     const label = `部署记录（#${id}）`
     await candidates.getByText(label, { exact: true }).waitFor()
     assert.equal(await candidates.getByRole('checkbox', { name: `邀请《${label}》的作者` }).inputValue(), String(id))
   }
   const warning = settings.getByText(/现有子页面邀请和授权都会清除/)
-  await descendants.uncheck()
+  await settings.getByRole('radio', { name: '仅当前页面' }).check()
   await warning.waitFor()
   await candidates.waitFor({ state: 'hidden' })
   await descendants.check()
   await warning.waitFor({ state: 'hidden' })
   await candidates.waitFor()
+  await settings.getByRole('radio', { name: '仅当前页面' }).check()
   shareSettings.descendants = false
-  await settings.getByRole('button', { name: '保存分享设置' }).click()
+  await settings.getByRole('button', { name: '保存更改' }).click()
   await settings.getByRole('alert').filter({ hasText: '分享设置已变更' }).waitFor()
   await settings.getByRole('button', { name: '重新加载' }).click()
   assert.equal(await descendants.isChecked(), false)
@@ -221,13 +222,12 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     pages[2].title = 'Word'.repeat(90)
     let manager = true
     let submitted
-    const ownPath = '**/api/pages/1/share'
-    const chaptersPath = '**/api/shares/7/candidates'
-    await page.route(ownPath, route => route.fulfill({ json: { canShare: true, canAddChapters: manager,
-      share: { id: 7, token: 'test-link', descendants: true, selectedOnly: manager, indexable: false } } }))
-    await page.route(chaptersPath, route => {
-      if (route.request().method() === 'POST') submitted = route.request().postDataJSON().pages
-      return route.fulfill({ json: { pages } })
+    const ownPath = '**/api/pages/1/share*'
+    await page.route(ownPath, route => {
+      if (route.request().method() === 'PUT') submitted = route.request().postDataJSON().pages
+      return route.fulfill({ json: { canShare: true, canAddChapters: manager,
+        share: { id: 7, token: 'test-link', descendants: true, selectedOnly: manager, indexable: false },
+        pages: new URL(route.request().url()).searchParams.has('candidates') ? pages : undefined } })
     })
     try {
       for (const direct of [true, false]) {
@@ -252,15 +252,21 @@ test('page details, keyboard tag picker, heading indentation and sharing control
         await choice('明细').waitFor({ state: 'hidden' })
         await choice('章节119').check()
         assert.ok(await tree.evaluate(node => node.scrollTop > 0))
-        const submit = settings.getByRole('button', { name: direct ? '加入分享' : '发送分享邀请' })
-        await submit.scrollIntoViewIfNeeded()
+        const submit = settings.getByRole('button', { name: direct ? '保存更改' : '保存并发送邀请' })
+        assert.ok(await submit.evaluate(button => {
+          const body = button.closest('form').querySelector('.share-form-body')
+          const before = button.getBoundingClientRect()
+          body.scrollTop = body.scrollHeight
+          const after = button.getBoundingClientRect()
+          return before.top === after.top && after.top >= 0 && after.bottom <= innerHeight
+        }))
         assert.ok(await settings.evaluate(node => {
           const box = node.getBoundingClientRect()
           return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
             node.querySelector('.dialog-content').scrollWidth <= node.querySelector('.dialog-content').clientWidth
         }))
         const [response] = await Promise.all([
-          page.waitForResponse(res => res.url().endsWith('/candidates') && res.request().method() === 'POST'),
+          page.waitForResponse(res => res.url().endsWith('/share') && res.request().method() === 'PUT'),
           submit.click(),
         ])
         assert.equal(response.status(), 200)
@@ -269,7 +275,6 @@ test('page details, keyboard tag picker, heading indentation and sharing control
       }
     } finally {
       await page.unroute(ownPath)
-      await page.unroute(chaptersPath)
     }
   })
 
@@ -281,7 +286,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await page.reload()
   await share.click()
   await settings.getByText('页面作者、工作区管理员和本空间管理员可以发起站外分享。').waitFor()
-  assert.equal(await settings.getByRole('button', { name: '生成分享链接' }).count(), 0)
+  assert.equal(await settings.getByRole('button', { name: '创建分享链接' }).count(), 0)
   await settings.getByRole('button', { name: '关闭' }).click()
 
   await t.test('changing an invitation requires reviewing its new scope before resubmission', async () => {

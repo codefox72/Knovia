@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { element as e, openFloatingPanel } from './dom.js'
 import { icon } from './icons.js'
 import './select.css'
@@ -23,7 +24,7 @@ export function select(name, initialChoices, attributes = {}) {
   function setValue(next) {
     const picked = choices.find(([key]) => key === String(next))
     value.value = picked?.[0] ?? ''
-    text.textContent = picked?.[1] ?? '无可用选项'
+    text.textContent = picked?.[1] ?? t('无可用选项')
   }
 
   control.setChoices = (items, selected = items[0]?.[0]) => {

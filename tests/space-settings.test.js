@@ -46,7 +46,7 @@ test('verified self-registration needs workspace admin approval before login', {
   const email = 'pending@example.test'
   const password = 'signup test password'
   const request = workspace.request
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const register = applicant.getByRole('link', { name: '注册账号' })
   await workspace.goto('/?settings=system')
   assert.ok(await workspace.getByLabel('自行注册需工作区管理员审批').isChecked())
@@ -111,7 +111,7 @@ test('the home page remembers each account’s last accessible space', { timeout
     assert.equal(response.status(), status, await response.text())
     return response.json()
   }
-  await successful(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } }), 201)
+  await successful(request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } }), 201)
   const createSpace = name => successful(request.post('/api/spaces', { data: { name, defaultRole: 'view' } }), 201)
   const first = await createSpace('01 默认空间')
   const recent = await createSpace('02 上次空间')
@@ -171,7 +171,7 @@ test('the home page remembers each account’s last accessible space', { timeout
 test('trash returns to the current space from the empty list and a mobile preview', { timeout: 60000 }, async t => {
   const { workspace } = await openWorkspace(t)
   const { request } = workspace
-  const setup = await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } })
+  const setup = await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'initial-password' } })
   assert.equal(setup.status(), 201)
   const space = await (await request.post('/api/spaces', { data: { name: '归档空间' } })).json()
   const page = await (await request.post('/api/pages', { data: { space: space.id, title: '项目手册' } })).json()
@@ -217,7 +217,7 @@ test('trash returns to the current space from the empty list and a mobile previe
 test('space settings keep the selected space separate from edits and identify the deletion target on narrow screens', async t => {
   const { workspace } = await openWorkspace(t)
   const { request } = workspace
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'initial-password' } })).status(), 201)
   const name = '产品设计与研发团队的项目资料和归档空间'
   const created = await request.post('/api/spaces', { data: { name, defaultRole: 'view' } })
   assert.equal(created.status(), 201)
@@ -253,7 +253,7 @@ test('space settings keep the selected space separate from edits and identify th
 test('space trash can restore or permanently delete the last space', async t => {
   const { workspace } = await openWorkspace(t)
   const { request } = workspace
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'initial-password' } })).status(), 201)
   const page = await (await request.post('/api/pages', { data: { space: 1, title: '空间文档' } })).json()
   await workspace.setViewportSize({ width: 360, height: 740 })
   await workspace.goto('/?space=1&settings=spaces')
@@ -288,7 +288,7 @@ test('a workspace admin delegates one space and its manager edits the space defa
   const { workspace, manager, baseURL } = await openWorkspace(t)
   const request = workspace.request
   const password = 'initial-password'
-  const setup = await request.post('/api/setup', { data: { name: '周凡', email: 'admin@example.test', password } })
+  const setup = await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '周凡', email: 'admin@example.test', password } })
   assert.equal(setup.status(), 201, await setup.text())
   const change = async data => {
     const response = await request.post('/api/admin', { data })
@@ -438,7 +438,7 @@ test('members can switch between their own spaces without changing the workspace
   const password = 'initial-password'
   const email = 'manager@example.test'
   const admin = workspace.request
-  assert.equal((await admin.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await admin.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const inviter = await memberInviter(t, admin, baseURL)
   await inviter.add({ name: '项目负责人', email, password })
   assert.equal((await manager.request.post('/api/login', { data: { email, password } })).status(), 200)
@@ -501,7 +501,7 @@ test('an ordinary space member can request deletion without receiving management
   const { workspace, manager: member, baseURL } = await openWorkspace(t)
   const password = 'initial-password'
   const request = workspace.request
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const inviter = await memberInviter(t, request, baseURL)
   const email = 'member@example.test'
   const { users } = await inviter.add({ name: '普通成员', email, password })
@@ -540,7 +540,7 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
     assert.equal(result.status(), status, await result.text())
     return result.json()
   }
-  await post(workspace.request, '/api/setup', { name: '周凡', email: 'admin@example.test', password }, 201)
+  await post(workspace.request, '/api/setup', { defaultLanguage: 'zh-CN', name: '周凡', email: 'admin@example.test', password }, 201)
   const inviter = await memberInviter(t, workspace.request, baseURL)
   await inviter.add({ name: '许岚', email: 'manager@example.test', password })
   await post(manager.request, '/api/login', { email: 'manager@example.test', password }, 200)
@@ -644,7 +644,7 @@ test('page permissions grant inherited read access while an author share stays a
   const { workspace, manager, baseURL } = await openWorkspace(t)
   const password = 'initial-password'
   const request = workspace.request
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const inviter = await memberInviter(t, request, baseURL)
   const { users } = await inviter.add({ name: '成员', email: 'member@example.test', password })
   const member = users.find(user => user.email === 'member@example.test')
@@ -765,7 +765,7 @@ test('a separately shared child opens at the top of the normal page tree', { tim
     return result.json()
   }
 
-  await successful(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } }), 201)
+  await successful(request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } }), 201)
   const { id: space } = await successful(request.post('/api/spaces', { data: { name: '工资测试空间', defaultRole: 'none' } }), 201)
   const inviter = await memberInviter(t, request, baseURL)
   const addMember = async (name, email, joined) => {
@@ -888,7 +888,7 @@ test('notification settings separate admin options and reply links open the righ
   const request = workspace.request
   const password = 'settings-password'
   const email = 'subscriber@example.test'
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   await workspace.goto('/?settings=email')
   const mailPrompt = workspace.getByText('工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。', { exact: true })
   await mailPrompt.waitFor()
@@ -957,7 +957,7 @@ test('workspace admins can restrict self-registration by email domain and clear 
   const { workspace, manager: applicant, baseURL } = await openWorkspace(t)
   const request = workspace.request
   const password = 'domain-test-password'
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const { relay } = await memberInviter(t, request, baseURL)
   await workspace.setViewportSize({ width: 375, height: 800 })
   await workspace.goto('/?settings=system')
@@ -996,7 +996,7 @@ test('member space creation follows the displayed global value unless explicitly
   const request = workspace.request
   const password = 'space-creation-password'
   const email = 'creator@example.test'
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const inviter = await memberInviter(t, request, baseURL)
   const { users } = await inviter.add({ name: '研发成员', email, password })
   const id = users.find(item => item.email === email).id
@@ -1071,7 +1071,7 @@ test('members can search component copyrights and open local license texts', asy
   const password = 'member-password'
   const email = 'member@example.test'
   const request = workspace.request
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const inviter = await memberInviter(t, request, baseURL)
   await inviter.add({ name: '普通成员', email, password })
   assert.equal((await member.request.post('/api/login', { data: { email, password } })).status(), 200)
@@ -1093,4 +1093,82 @@ test('members can search component copyrights and open local license texts', asy
   }
   await search.fill('no-such-component')
   await member.getByText('没有匹配的组件').waitFor()
+})
+
+test('English defaults, workspace language and account overrides survive reloads', async t => {
+  const { workspace, manager: guest } = await openWorkspace(t)
+  await workspace.goto('/')
+  await workspace.getByRole('heading', { name: 'Create workspace' }).waitFor()
+  assert.equal(await workspace.getByRole('combobox', { name: 'Default language' }).textContent(), 'English')
+  const request = workspace.request
+  assert.equal((await request.post('/api/setup', { data: {
+    name: '保存', email: 'admin@example.test', password: 'admin test password',
+  } })).status(), 201)
+  await guest.goto('/')
+  await guest.getByRole('heading', { name: 'Sign in to Knovia' }).waitFor()
+  await guest.getByLabel('Email').fill('admin@example.test')
+  await guest.getByLabel('Password').fill('invalid-password')
+  await guest.getByRole('button', { name: 'Sign in', exact: true }).click()
+  await guest.getByText('Incorrect email or password').waitFor()
+  await workspace.goto('/?settings=system')
+  await chooseOption(workspace.getByRole('combobox', { name: 'Default language' }), 'zh-TW')
+  await workspace.getByRole('button', { name: 'Save default language' }).click()
+  await workspace.getByRole('heading', { name: '系統設定' }).waitFor()
+  assert.equal(await workspace.locator('html').getAttribute('lang'), 'zh-TW')
+  await guest.reload()
+  await guest.getByRole('heading', { name: '登入 Knovia' }).waitFor()
+  await workspace.goto('/?settings=preferences')
+  await chooseOption(workspace.getByRole('combobox', { name: '介面語言' }), 'zh-CN')
+  await workspace.getByRole('button', { name: '儲存偏好' }).click()
+  await workspace.getByRole('heading', { name: '偏好设置' }).waitFor()
+  await workspace.goto('/?settings=system')
+  await chooseOption(workspace.getByRole('combobox', { name: '默认语言' }), 'en')
+  await workspace.getByRole('button', { name: '保存默认语言' }).click()
+  await workspace.getByText('默认语言已保存').waitFor()
+  await workspace.goto('/?settings=preferences')
+  await chooseOption(workspace.getByRole('combobox', { name: '界面语言' }), '')
+  await workspace.getByRole('button', { name: '保存偏好' }).click()
+  await workspace.getByRole('heading', { name: 'Preferences' }).waitFor()
+  await workspace.reload()
+  assert.equal(await workspace.getByRole('combobox', { name: 'Interface language' }).textContent(), 'Workspace default (English)')
+  await workspace.goto('/')
+  await workspace.getByRole('button', { name: '保存', exact: true }).waitFor()
+  await workspace.getByRole('button', { name: 'New page' }).last().click()
+  await workspace.getByText('Untitled page', { exact: true }).first().waitFor()
+})
+
+test('returning members follow the workspace language without losing unsaved preferences', async t => {
+  const { workspace, manager: member, baseURL } = await openWorkspace(t)
+  const request = workspace.request
+  const password = 'member-password'
+  const email = 'member@example.test'
+  assert.equal((await request.post('/api/setup', { data: { name: 'Admin', email: 'admin@example.test', password } })).status(), 201)
+  const inviter = await memberInviter(t, request, baseURL)
+  await inviter.add({ name: 'Member', email, password })
+  assert.equal((await member.request.post('/api/login', { data: { email, password } })).status(), 200)
+  const changeDefault = async defaultLanguage => {
+    assert.equal((await request.put('/api/admin/language', { data: { defaultLanguage } })).status(), 200)
+    await member.evaluate(() => window.dispatchEvent(new Event('focus')))
+  }
+
+  await member.goto('/?settings=preferences')
+  await member.getByRole('heading', { name: 'Preferences' }).waitFor()
+  await changeDefault('zh-CN')
+  await member.getByRole('heading', { name: '偏好设置' }).waitFor()
+  const language = member.getByRole('combobox', { name: '界面语言' })
+  assert.equal(await language.textContent(), '跟随工作区（简体中文）')
+
+  const theme = member.getByRole('combobox', { name: '外观主题' })
+  await chooseOption(theme, 'dark')
+  await changeDefault('zh-TW')
+  await language.getByText('跟随工作区（繁體中文）').waitFor()
+  assert.equal(await theme.textContent(), '深色')
+  await member.getByRole('button', { name: '保存偏好' }).click()
+  await member.getByRole('heading', { name: '偏好設定' }).waitFor()
+  assert.equal((await (await member.request.get('/api/account/preferences')).json()).theme, 'dark')
+
+  await member.goto('/')
+  await member.getByRole('button', { name: '設定', exact: true }).waitFor()
+  await changeDefault('zh-CN')
+  await member.getByRole('button', { name: '设置', exact: true }).waitFor()
 })

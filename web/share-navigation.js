@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { button, dialog, element as e } from './dom.js'
 import { documentHeadings } from './document-headings.js'
 import { icon } from './icons.js'
@@ -64,7 +65,7 @@ function headingList(headings, body) {
 }
 
 function openDrawer(sections, trigger) {
-  const tabs = e('div', { class: 'share-nav-tabs', role: 'tablist', 'aria-label': '阅读导航' })
+  const tabs = e('div', { class: 'share-nav-tabs', role: 'tablist', 'aria-label': t('阅读导航') })
   const panels = sections.map(({ label, list }) => {
     const id = list.id + '-panel'
     const tab = button(label, () => select(tab), { role: 'tab', id: id + '-tab', 'aria-controls': id })
@@ -89,7 +90,7 @@ function openDrawer(sections, trigger) {
     event.preventDefault()
     select(tabs.children[next])
   })
-  const drawer = dialog('阅读导航', [tabs, ...panels])
+  const drawer = dialog(t('阅读导航'), [tabs, ...panels])
   drawer.classList.add('share-nav-drawer')
   drawer.setAttribute('closedby', 'any')
   trigger.setAttribute('aria-expanded', 'true')
@@ -112,19 +113,19 @@ export function mountShareNavigation(reading, files, body) {
   const sections = []
   if (files) {
     files.id = 'share-files'
-    sections.push({ label: '文件', list: files, nav: section('文件列表', files, headings.length > 0) })
+    sections.push({ label: t('文件'), list: files, nav: section(t('文件列表'), files, headings.length > 0) })
   }
   if (headings.length) {
     const list = headingList(headings, body)
     list.id = 'share-headings'
-    sections.push({ label: '本文目录', list, nav: section('本文目录', list) })
+    sections.push({ label: t('本文目录'), list, nav: section(t('本文目录'), list) })
   }
   if (!sections.length) return
-  const sidebar = e('aside', { id: 'share-navigation', class: 'share-chapters', 'aria-label': '阅读导航' }, sections.map(item => item.nav))
-  const trigger = button([icon('list'), '阅读导航'], () => openDrawer(sections, trigger), {
+  const sidebar = e('aside', { id: 'share-navigation', class: 'share-chapters', 'aria-label': t('阅读导航') }, sections.map(item => item.nav))
+  const trigger = button([icon('list'), t('阅读导航')], () => openDrawer(sections, trigger), {
     class: 'share-nav-trigger', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
   })
   reading.prepend(trigger, sidebar)
-  enableSidebarResize(reading, sidebar, { key: 'knovia-share-chapters-width', label: '调整阅读导航宽度' })
+  enableSidebarResize(reading, sidebar, { key: 'knovia-share-chapters-width', label: t('调整阅读导航宽度') })
   if (files) revealCurrent(files)
 }

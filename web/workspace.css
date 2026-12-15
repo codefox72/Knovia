@@ -120,6 +120,8 @@
 }
 .space-picker .custom-select { min-width: 0; flex: 1; }
 .space-picker .select-trigger { min-height: 36px; padding: 4px 7px; border-color: transparent; background: transparent; font-weight: 650; }
+:lang(en) .space-picker .select-trigger { gap: 4px; padding-inline: 3px; font-size: 14px; }
+:lang(en) .space-picker .select-value { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
 .space-picker .select-trigger > .ui-icon { width: 20px; height: 20px; }
 .space-picker .select-trigger:is(:hover, [aria-expanded=true]) { background: var(--wash); }
 .sidebar-label { margin-top: 11px; font-weight: 650; }

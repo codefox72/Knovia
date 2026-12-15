@@ -607,11 +607,11 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 		return "pages/" + result + ext
 	}
 	if root != "" && markdown {
-		index, err := archive.Create(root + "目录.md")
+		index, err := archive.Create(root + u.lang.text("目录.md"))
 		if err != nil {
 			return err
 		}
-		if _, err := io.WriteString(index, "# 文档目录\n\n"); err != nil {
+		if _, err := io.WriteString(index, u.lang.text("# 文档目录\n\n")); err != nil {
 			return err
 		}
 		for _, page := range pages {

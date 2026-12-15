@@ -1,7 +1,8 @@
+import { t, locale } from './i18n.js'
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { api, button, element as e, field, form, run } from './dom.js'
 
-const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
+const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })
 
 function dateLabel(created) {
   const date = new Date(created * 1000)
@@ -29,7 +30,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
     showResolved = resolved
     render()
   }))
-  const threads = e('div', { class: 'comment-threads', role: 'region', 'aria-label': '评论列表', tabindex: 0 })
+  const threads = e('div', { class: 'comment-threads', role: 'region', 'aria-label': t('评论列表'), tabindex: 0 })
   const attachment = e('blockquote', { class: 'comment-quote comment-attachment', hidden: !quote }, quote)
   const composer = form(async ({ body }) => {
     await mutate({ body, quote, anchor })
@@ -39,13 +40,13 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
     quote = ''
     showResolved = false
     render()
-  }, [attachment, field('评论内容', e('textarea', {
-    name: 'body', rows: 2, required: true, placeholder: '写一条评论',
-  }))], '发送评论')
+  }, [attachment, field(t('评论内容'), e('textarea', {
+    name: 'body', rows: 2, required: true, placeholder: t('写一条评论'),
+  }))], t('发送评论'))
   composer.classList.add('comment-composer')
 
-  const modal = openDrawerPane(host, 'page-comments', '评论', e('div', { class: 'comment-panel-body' },
-    e('div', { class: 'comment-filters', role: 'group', 'aria-label': '评论状态' }, filters),
+  const modal = openDrawerPane(host, 'page-comments', t('评论'), e('div', { class: 'comment-panel-body' },
+    e('div', { class: 'comment-filters', role: 'group', 'aria-label': t('评论状态') }, filters),
     threads, composer))
   modal.classList.add('comment-panel')
   modal.querySelector('.dialog-content').removeAttribute('tabindex')
@@ -100,16 +101,16 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
         render()
         if (restoreFocus) threads.querySelector(`[data-comment-id="${comment.ID}"] [data-comment-action="reply"]`)?.focus()
       }
-      const cancel = button('取消', () => { if (!editor.dataset.busy) finish() })
+      const cancel = button(t('取消'), () => { if (!editor.dataset.busy) finish() })
       editor = form(async ({ body }) => {
         cancel.disabled = textarea.readOnly = true
         try {
           await mutate({ body, replyTo: comment.ID })
           finish()
         } finally { cancel.disabled = textarea.readOnly = false }
-      }, [field('回复内容', textarea)], '发送回复')
+      }, [field(t('回复内容'), textarea)], t('发送回复'))
       editor.classList.add('comment-reply-form')
-      editor.setAttribute('aria-label', `回复${comment.Name}的评论`)
+      editor.setAttribute('aria-label', t`回复${comment.Name}的评论`)
       const send = editor.querySelector('[type=submit]')
       editor.append(e('div', { class: 'actions end-actions' }, cancel, send))
       replyForms.set(comment.ID, editor)
@@ -119,7 +120,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
   }
 
   function threadView(comment, replies) {
-    const jump = comment.Anchor && locate ? button('定位', async () => {
+    const jump = comment.Anchor && locate ? button(t('定位'), async () => {
       if (await locate(comment)) closeDrawerPane(modal)
     }, { class: 'comment-locate', 'data-comment-action': 'locate' }) : null
     const canResolve = page.writable || comment.User === user.id
@@ -133,8 +134,8 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
       replies?.length ? e('ul', { class: 'comment-replies' }, replies.map(reply =>
         e('li', {}, commentAuthor(reply), e('p', { class: 'comment-message' }, reply.Body)))) : null,
       e('footer', { class: 'comment-thread-actions' },
-        button('回复', () => showReply(comment), { 'data-comment-action': 'reply' }),
-        canResolve ? button(comment.Resolved ? '重新打开' : '标记解决', async () => {
+        button(t('回复'), () => showReply(comment), { 'data-comment-action': 'reply' }),
+        canResolve ? button(comment.Resolved ? t('重新打开') : t('标记解决'), async () => {
           await mutate({ id: comment.ID, resolved: !comment.Resolved })
           render()
         }, { 'data-comment-action': 'resolve' }) : null), replyForms.get(comment.ID))
@@ -153,13 +154,13 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
       }
     }
     const resolvedCount = roots.filter(comment => comment.Resolved).length
-    filters[0].textContent = `未解决 ${roots.length - resolvedCount}`
-    filters[1].textContent = `已解决 ${resolvedCount}`
+    filters[0].textContent = t`未解决 ${roots.length - resolvedCount}`
+    filters[1].textContent = t`已解决 ${resolvedCount}`
     filters[0].setAttribute('aria-pressed', String(!showResolved))
     filters[1].setAttribute('aria-pressed', String(showResolved))
 
     const visible = roots.filter(comment => comment.Resolved === showResolved)
-    const emptyMessage = showResolved ? '暂无已解决的评论' : '暂无未解决的评论'
+    const emptyMessage = showResolved ? t('暂无已解决的评论') : t('暂无未解决的评论')
     const focused = document.activeElement
     const focusedThread = threads.contains(focused) ? focused.closest('.comment-thread') : null
     const action = focusedThread && focused.dataset.commentAction

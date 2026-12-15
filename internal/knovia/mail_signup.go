@@ -191,7 +191,7 @@ func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user Use
 		for i, value := range input.Domains {
 			domain := strings.TrimPrefix(strings.TrimSpace(value), "@")
 			if !strings.Contains(domain, ".") || strings.HasSuffix(domain, ".") || net.ParseIP(domain) != nil || !validSMTPHost(domain) {
-				return problem{400, fmt.Sprintf("第 %d 项无效。请输入有效的邮箱域名，例如 gmail.com。请勿填写完整邮箱、网址或通配符。", i+1)}
+				return problem{400, fmt.Sprintf(user.lang.text("第 %d 项无效。请输入有效的邮箱域名，例如 gmail.com。请勿填写完整邮箱、网址或通配符。"), i+1)}
 			}
 			if _, err = tx.Exec("INSERT INTO signup_allowed_domains(domain) VALUES(?) ON CONFLICT(domain) DO NOTHING", strings.ToLower(domain)); err != nil {
 				return err
@@ -237,7 +237,7 @@ func (s *Server) testSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	if err := c.validate(); err != nil {
 		return err
 	}
-	if err := sendSMTPMail(ctx, c, recipient, "Knovia SMTP 测试邮件", "这封邮件通过工作区已保存的 SMTP 设置发送。\r\n"); err != nil {
+	if err := sendSMTPMail(ctx, c, recipient, u.lang.text("Knovia SMTP 测试邮件"), u.lang.text("这封邮件通过工作区已保存的 SMTP 设置发送。\r\n")); err != nil {
 		return err
 	}
 	write(w, http.StatusOK, nil)
@@ -410,10 +410,11 @@ func (s *Server) requestSignup(w http.ResponseWriter, r *http.Request, _ User) e
 	if send {
 		link := c.BaseURL + s.basePath + "/#register=" + linkToken
 		go func() {
-			message := "请在 Knovia 注册页填写以下验证码，验证码十分钟内有效。\r\n\r\n验证码：" + code +
-				"\r\n\r\n也可以打开以下链接完成注册，链接一小时内有效。\r\n\r\n" +
-				link + "\r\n\r\n如果你没有申请注册，可以忽略此邮件。\r\n"
-			if err := sendSMTPMail(context.Background(), c, email, "验证 Knovia 注册邮箱", message); err != nil {
+			lang := s.defaultLanguage()
+			message := lang.text("请在 Knovia 注册页填写以下验证码，验证码十分钟内有效。\r\n\r\n验证码：") + code +
+				lang.text("\r\n\r\n也可以打开以下链接完成注册，链接一小时内有效。\r\n\r\n") +
+				link + lang.text("\r\n\r\n如果你没有申请注册，可以忽略此邮件。\r\n")
+			if err := sendSMTPMail(context.Background(), c, email, lang.text("验证 Knovia 注册邮箱"), message); err != nil {
 				log.Print("signup: SMTP delivery failed")
 			}
 		}()

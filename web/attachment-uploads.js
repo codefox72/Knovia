@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { Extension } from '@tiptap/core'
 import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
@@ -108,7 +109,7 @@ export function queueAttachments(editor, endpoint, files, dropPos) {
     }
   }
   async function upload(item, index) {
-    item.row.replaceChildren(e('span', {}, `正在上传 ${item.file.name}…`))
+    item.row.replaceChildren(e('span', {}, t`正在上传 ${item.file.name}…`))
     try {
       if (!item.result) {
         const body = new FormData()
@@ -116,9 +117,9 @@ export function queueAttachments(editor, endpoint, files, dropPos) {
         item.result = await api(endpoint, { method: 'POST', body, signal: cancel.signal })
       }
       if (cancel.signal.aborted || editor.isDestroyed) return
-      if (!editor.isEditable) throw new Error('当前无法编辑正文')
+      if (!editor.isEditable) throw new Error(t('当前无法编辑正文'))
       const position = insertionPosition(editor, batch, index, origin)
-      if (position == null) throw new Error('插入位置已被移除')
+      if (position == null) throw new Error(t('插入位置已被移除'))
       const { mime, name, url } = item.result
       const image = /^image\/(png|jpeg|gif|webp|avif|bmp|x-icon)$/.test(mime)
       let node = image ? { type: 'image', attrs: { src: url, alt: name } }
@@ -132,15 +133,15 @@ export function queueAttachments(editor, endpoint, files, dropPos) {
         const end = relativePositionToAbsolutePosition(doc, type, selection.end, binding.mapping)
         if (end > position && editor.state.doc.slice(position, end).eq(selection.content)) range = { from: position, to: end }
       }
-      if (!editor.commands.insertContentAt(range, node, { updateSelection: false })) throw new Error('无法插入附件')
+      if (!editor.commands.insertContentAt(range, node, { updateSelection: false })) throw new Error(t('无法插入附件'))
       item.inserted = true
       removeRow(item)
     } catch (error) {
       if (cancel.signal.aborted) return
       failed.add(item)
       item.row.replaceChildren(e('span', {}, `${item.file.name} · ${error.message}`),
-        button('重试', () => start(item, index), { 'aria-label': `重试 ${item.file.name}` }),
-        button('移除', () => removeRow(item), { 'aria-label': `移除 ${item.file.name}` }))
+        button(t('重试'), () => start(item, index), { 'aria-label': t`重试 ${item.file.name}` }),
+        button(t('移除'), () => removeRow(item), { 'aria-label': t`移除 ${item.file.name}` }))
     }
   }
   function start(item, index) {

@@ -1,3 +1,4 @@
+import { t, locale } from './i18n.js'
 import { icon, menuIcon } from './icons.js'
 
 export const $ = (selector, root = document) => root.querySelector(selector)
@@ -53,7 +54,7 @@ export function notice(text) {
 
 class APIError extends Error {
   constructor(status, value) {
-    super(value?.error || `请求失败 (${status})`)
+    super(value?.error || t`请求失败 (${status})`)
     this.status = status
     this.value = value
   }
@@ -70,6 +71,13 @@ export async function api(path, { method = 'GET', body, signal } = {}) {
   const value = await response.json()
   if (!response.ok) throw new APIError(response.status, value)
   return value
+}
+
+// Reload only when the effective language changed. This also resets the
+// formatters and translated option lists created when modules are loaded.
+export async function refreshLanguage() {
+  const { language } = await api('/api/session')
+  if (language && language !== locale) location.reload()
 }
 
 export function field(label, input) {
@@ -94,7 +102,7 @@ export function form(action, fields, submit) {
 export function dialog(title, content) {
   const headingID = `dialog-title-${Date.now()}-${Math.random().toString(36).slice(2)}`
   const node = element('dialog', { 'aria-labelledby': headingID },
-    element('header', {}, element('h2', { id: headingID }, title), iconButton('close', '关闭', () => node.close())),
+    element('header', {}, element('h2', { id: headingID }, title), iconButton('close', t('关闭'), () => node.close())),
     element('div', { class: 'dialog-content' }, content))
   node.addEventListener('close', () => node.remove())
   decorateMenu(node.querySelectorAll('.menu > :is(button,a)'))

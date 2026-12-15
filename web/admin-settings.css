@@ -51,6 +51,8 @@
 .workspace-settings-table thead .workspace-settings-email { width: 34%; }
 .workspace-settings-short { width: 4.5rem; }
 .workspace-settings-role { width: 6rem; }
+:lang(en) .workspace-settings-short { width: 5.6rem; }
+:lang(en) .workspace-settings-row-button { white-space: normal; }
 .workspace-settings-action { width: 6rem; }
 .workspace-settings-creation { width: 7rem; }
 .space-creation-caption { display: none; margin-right: 10px; }

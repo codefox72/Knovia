@@ -1,10 +1,11 @@
+import { t, locale } from './i18n.js'
 import './history.css'
 import { showAttachments } from './attachments.js'
 import { canonicalLanguage, codeLanguages } from './code-highlight.js'
 import { button, dialog, element as e } from './dom.js'
 import { select } from './select.js'
 
-const date = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
 const segmenter = typeof Intl.Segmenter === 'function' ? new Intl.Segmenter() : null
 const blockElements = new Set([
   'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'CAPTION', 'DD', 'DIV', 'DL', 'DT', 'FIGCAPTION', 'FIGURE',
@@ -181,9 +182,9 @@ export function renderReviewDiff(before, after) {
   const changes = []
   const from = versionText(before)
   const to = versionText(after)
-  if (before.title !== after.title) fragment.append(diffSection('标题', before.title ?? '', after.title ?? '', changes))
-  if (from !== to) fragment.append(diffSection('正文', from, to, changes))
-  if (!fragment.childNodes.length) fragment.append(e('p', { class: 'history-unchanged' }, '文字相同。'))
+  if (before.title !== after.title) fragment.append(diffSection(t('标题'), before.title ?? '', after.title ?? '', changes))
+  if (from !== to) fragment.append(diffSection(t('正文', 'history'), from, to, changes))
+  if (!fragment.childNodes.length) fragment.append(e('p', { class: 'history-unchanged' }, t('文字相同。')))
   return fragment
 }
 
@@ -198,7 +199,7 @@ function formattedPane(version, preview) {
   const label = description(version)
   const section = e('section', { 'aria-label': label, tabindex: 0 },
     e('div', { class: 'history-format-heading' }, e('p', {}, label), title,
-      button('附件', () => showAttachments({ html: version.html }))), body)
+      button(t('附件'), () => showAttachments({ html: version.html }))), body)
   if (!version.html) {
     return { section, title, body, blocks: version.body ? [body] : [], keys: version.body ? [`body:${version.body}`] : [] }
   }
@@ -279,7 +280,7 @@ function changeArrow(direction) {
   return svg
 }
 
-const description = version => version.id ? `版本 ${version.revision} · ${date.format(version.created * 1000)}` : '当前版本'
+const description = version => version.id ? t`版本 ${version.revision} · ${date.format(version.created * 1000)}` : t('当前版本')
 
 function editingAttribution(intervals) {
   const editors = new Map()
@@ -299,14 +300,14 @@ function editingAttribution(intervals) {
 
 function attributionRows({ names, recordedAuthors, complete }, label) {
   const rows = []
-  if (names.length) rows.push(e('p', {}, e('strong', {}, label), ' ', names.join('、')))
-  if (recordedAuthors.length) rows.push(e('p', {}, e('strong', {}, '旧版本记录人'), ' ', recordedAuthors.join('、')))
+  if (names.length) rows.push(e('p', {}, e('strong', {}, label), ' ', names.join(t('、'))))
+  if (recordedAuthors.length) rows.push(e('p', {}, e('strong', {}, t('旧版本记录人')), ' ', recordedAuthors.join(t('、'))))
   if (!complete) {
-    rows.push(e('p', {}, names.length ? '部分编辑缺少记录，无法确认每处改动的编辑者。' : '此范围缺少编辑者记录，无法确认每处改动的编辑者。'))
+    rows.push(e('p', {}, names.length ? t('部分编辑缺少记录，无法确认每处改动的编辑者。') : t('此范围缺少编辑者记录，无法确认每处改动的编辑者。')))
   } else if (names.length > 1) {
-    rows.push(e('p', {}, '这些成员参与了此版本范围的编辑，具体改动无法逐处归属。'))
+    rows.push(e('p', {}, t('这些成员参与了此版本范围的编辑，具体改动无法逐处归属。')))
   } else if (!names.length) {
-    rows.push(e('p', {}, '此范围没有可用的编辑者记录。'))
+    rows.push(e('p', {}, t('此范围没有可用的编辑者记录。')))
   }
   return rows
 }
@@ -323,8 +324,8 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   }
   if (!snapshots.length) {
     const attribution = editingAttribution([latest])
-    return dialog('版本历史', e('div', {}, e('p', {}, '暂无历史版本可对照。'),
-      attribution.names.length ? e('div', { class: 'history-attribution' }, attributionRows(attribution, '当前参与编辑者')) : null))
+    return dialog(t('版本历史'), e('div', {}, e('p', {}, t('暂无历史版本可对照。')),
+      attribution.names.length ? e('div', { class: 'history-attribution' }, attributionRows(attribution, t('当前参与编辑者'))) : null))
   }
 
   const firstTarget = snapshots.findIndex(version => version.id === initialTo)
@@ -339,25 +340,25 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   const heading = e('h3', {})
   const attribution = e('div', { class: 'history-attribution', 'aria-live': 'polite', hidden: true })
   const compare = select('compare', [])
-  const modes = e('div', { class: 'history-modes', role: 'group', 'aria-label': '对照方式' },
-    button('文字差异', () => { mode = 'text'; render() }),
-    button('格式对照', () => { mode = 'format'; render() }))
-  const attachments = button('附件', () => showAttachments({ html: snapshots[selected].html }))
+  const modes = e('div', { class: 'history-modes', role: 'group', 'aria-label': t('对照方式') },
+    button(t('文字差异'), () => { mode = 'text'; render() }),
+    button(t('格式对照'), () => { mode = 'format'; render() }))
+  const attachments = button(t('附件'), () => showAttachments({ html: snapshots[selected].html }))
   const position = e('span', { class: 'history-change-position', role: 'status' })
-  const previousChange = button(changeArrow('up'), () => jumpChange(-1), { 'aria-label': '上一个差异', title: '上一个差异' })
-  const nextChange = button(changeArrow('down'), () => jumpChange(1), { 'aria-label': '下一个差异', title: '下一个差异' })
-  const changeNav = e('div', { class: 'history-change-nav', role: 'group', 'aria-label': '定位差异', hidden: true },
+  const previousChange = button(changeArrow('up'), () => jumpChange(-1), { 'aria-label': t('上一个差异'), title: t('上一个差异') })
+  const nextChange = button(changeArrow('down'), () => jumpChange(1), { 'aria-label': t('下一个差异'), title: t('下一个差异') })
+  const changeNav = e('div', { class: 'history-change-nav', role: 'group', 'aria-label': t('定位差异'), hidden: true },
     position, previousChange, nextChange)
-  const view = e('div', { class: 'history-view', tabindex: 0, role: 'region', 'aria-label': '版本内容' })
+  const view = e('div', { class: 'history-view', tabindex: 0, role: 'region', 'aria-label': t('版本内容') })
   const error = e('p', { class: 'history-error', role: 'alert', hidden: true })
-  const restore = page.writable && !page.deleted && onRestore ? button('恢复这个版本', async () => {
+  const restore = page.writable && !page.deleted && onRestore ? button(t('恢复这个版本'), async () => {
     restore.disabled = true
     error.hidden = true
     try {
       await onRestore(snapshots[selected].id)
       modal.close()
     } catch (failure) {
-      error.textContent = failure.message || '恢复版本失败'
+      error.textContent = failure.message || t('恢复版本失败')
       error.hidden = false
     } finally {
       restore.disabled = false
@@ -365,7 +366,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   }, { class: 'primary' }) : null
 
   const rows = snapshots.map((version, index) => button([
-    e('strong', {}, `版本 ${version.revision}`),
+    e('strong', {}, t`版本 ${version.revision}`),
     e('time', { datetime: new Date(version.created * 1000).toISOString() }, date.format(version.created * 1000)),
     e('span', {}, version.author),
   ], () => {
@@ -375,11 +376,11 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   }))
   versionList.append(...rows.map(row => e('li', {}, row)))
 
-  const modal = dialog('版本历史', e('div', { class: 'history-layout' },
-    e('aside', { class: 'history-index', 'aria-label': '历史版本列表' }, e('h3', {}, '历史版本'), versionList),
-    e('section', { class: 'history-detail', 'aria-label': '所选版本' },
+  const modal = dialog(t('版本历史'), e('div', { class: 'history-layout' },
+    e('aside', { class: 'history-index', 'aria-label': t('历史版本列表') }, e('h3', {}, t('历史版本')), versionList),
+    e('section', { class: 'history-detail', 'aria-label': t('所选版本') },
       e('div', { class: 'history-toolbar' }, heading,
-        e('div', { class: 'history-controls' }, e('label', {}, e('span', {}, '比较版本'), compare), modes, attachments, changeNav), attribution),
+        e('div', { class: 'history-controls' }, e('label', {}, e('span', {}, t('比较版本')), compare), modes, attachments, changeNav), attribution),
       view,
       restore ? e('footer', { class: 'history-footer' }, error, restore) : null)))
   modal.classList.add('history-dialog')
@@ -392,14 +393,14 @@ export async function showVersionHistory({ page, current, versions, currentEdito
 
   function updateTargets(previous) {
     const options = [
-      ...(initialRange ? [] : [['current', '当前版本']]),
+      ...(initialRange ? [] : [['current', t('当前版本')]]),
       ...snapshots.slice(selected + 1).map(version => [String(version.id), description(version)]),
-      ['preview', '预览所选版本']]
+      ['preview', t('预览所选版本')]]
     compare.setChoices(options, options.some(([key]) => key === previous) ? previous : options[0][0])
   }
 
   function preview(version) {
-    return version.html ? renderContent(version.html) : e('div', { class: 'history-text' }, version.body || '正文为空')
+    return version.html ? renderContent(version.html) : e('div', { class: 'history-text' }, version.body || t('正文为空'))
   }
 
   function showAttribution(intervals, hasChanges, highlights) {
@@ -407,10 +408,10 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     attribution.hidden = !hasChanges && !details.names.length
     if (attribution.hidden) return
     const modifier = hasChanges && details.complete && details.names.length === 1 ? details.names[0] : ''
-    attribution.replaceChildren(...attributionRows(details, modifier ? '修改者' : '参与编辑者'))
+    attribution.replaceChildren(...attributionRows(details, modifier ? t('修改者') : t('参与编辑者')))
     if (modifier) {
       for (const group of highlights) {
-        for (const node of group) if (node && !node.hasAttribute('title')) node.title = `修改者 ${modifier}`
+        for (const node of group) if (node && !node.hasAttribute('title')) node.title = t`修改者 ${modifier}`
       }
     }
   }
@@ -419,7 +420,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     changeNav.hidden = !changes.length
     previousChange.setAttribute('aria-disabled', String(activeChange <= 0))
     nextChange.setAttribute('aria-disabled', String(activeChange >= changes.length - 1))
-    position.textContent = activeChange < 0 ? `共 ${changes.length} 处差异` : `差异 ${activeChange + 1} / ${changes.length}`
+    position.textContent = activeChange < 0 ? t`共 ${changes.length} 处差异` : t`差异 ${activeChange + 1} / ${changes.length}`
   }
 
   function resetFormatNavigation() {
@@ -484,8 +485,8 @@ export async function showVersionHistory({ page, current, versions, currentEdito
       formattedChanges = formatChanges(beforePane, afterPane)
       view.replaceChildren(
         formattedChanges.length ? e('p', { class: 'history-key history-format-key' },
-          e('span', { class: 'history-format-before' }, '旧版变更'), e('span', { class: 'history-format-after' }, '新版变更'))
-          : e('p', { class: 'history-unchanged' }, '两个版本的格式和内容相同。'),
+          e('span', { class: 'history-format-before' }, t('旧版变更')), e('span', { class: 'history-format-after' }, t('新版变更')))
+          : e('p', { class: 'history-unchanged' }, t('两个版本的格式和内容相同。')),
         e('div', { class: 'history-formatted' }, beforePane.section, afterPane.section))
       showAttribution(intervals, formattedChanges.length > 0, formattedChanges)
       resetFormatNavigation()
@@ -497,12 +498,12 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     const changedTitle = before.title !== after.title
     const changedText = previousText !== nextText
     view.replaceChildren(...[
-      e('p', { class: 'history-direction' }, '从 ', e('strong', {}, description(before)), ' 到 ', e('strong', {}, description(after))),
+      e('p', { class: 'history-direction' }, t('从 '), e('strong', {}, description(before)), t(' 到 '), e('strong', {}, description(after))),
       changedTitle || changedText ? e('p', { class: 'history-key' },
-        e('span', { class: 'history-deleted' }, '删除'), e('span', { class: 'history-inserted' }, '新增'))
-        : e('p', { class: 'history-unchanged' }, before.html === after.html ? '两个版本的内容相同。' : '文字相同，可切换到格式对照查看排版和附件。'),
-      changedTitle ? diffSection('标题', before.title, after.title, changes) : null,
-      changedText ? diffSection('正文', previousText, nextText, changes) : null,
+        e('span', { class: 'history-deleted' }, t('删除')), e('span', { class: 'history-inserted' }, t('新增')))
+        : e('p', { class: 'history-unchanged' }, before.html === after.html ? t('两个版本的内容相同。') : t('文字相同，可切换到格式对照查看排版和附件。')),
+      changedTitle ? diffSection(t('标题'), before.title, after.title, changes) : null,
+      changedText ? diffSection(t('正文', 'history'), previousText, nextText, changes) : null,
     ].filter(Boolean))
     showAttribution(intervals, changedTitle || changedText || before.html !== after.html, changes)
     updateChangeNav()

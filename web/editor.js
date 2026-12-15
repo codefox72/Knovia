@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { Editor, Extension, Node, getSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
 import Collaboration from '@tiptap/extension-collaboration'
@@ -31,7 +32,7 @@ const LocalImage = Image.extend({
       const source = attachmentDownloadURL(src)
       if (!source) return { dom: image }
       return { dom: element('div', { class: 'document-image', contenteditable: 'false' }, image,
-        element('a', { class: 'image-download', href: source, download: true, 'aria-label': `下载图片 ${alt || ''}`.trim() }, '下载')) }
+        element('a', { class: 'image-download', href: source, download: true, 'aria-label': t`下载图片 ${alt || ''}`.trim() }, t('下载'))) }
     }
   },
 })
@@ -51,8 +52,8 @@ const LocalLink = Link.extend({
       if (!download) return { dom, contentDOM: dom }
       const control = element('a', {
         class: 'attachment-download', href: download, download: true, contenteditable: 'false',
-        'aria-label': '下载附件',
-      }, '下载')
+        'aria-label': t('下载附件'),
+      }, t('下载'))
       return {
         dom: element('span', { class: 'attachment-reference' }, dom, control),
         contentDOM: dom,
@@ -89,7 +90,7 @@ const Block = Node.create({
       return preview ? ['div', attrs, ['img', { src: preview, alt: kind }]] : ['div', attrs, kind]
     }
     if (kind === 'sync-source') {
-      try { return ['div', attrs, JSON.parse(source).text] } catch { return ['div', attrs, '同步块'] }
+      try { return ['div', attrs, JSON.parse(source).text] } catch { return ['div', attrs, t('同步块')] }
     }
     return ['div', attrs, source]
   },
@@ -97,7 +98,7 @@ const Block = Node.create({
     return ({ node, editor, getPos }) => {
       const page = editor.options.element.closest('[data-page]')?.dataset.page
       const dom = blockView(node.attrs.kind, node.attrs.source, page)
-      if (editor.isEditable) dom.append(button('编辑块', () => {
+      if (editor.isEditable) dom.append(button(t('编辑块'), () => {
         if (node.attrs.kind === 'drawio' || node.attrs.kind === 'excalidraw') {
           return openDrawing(editor, page, node.attrs.kind, node.attrs.source, getPos)
         }
@@ -120,7 +121,7 @@ const Footnote = Node.create({
   renderHTML({ node }) { return ['sup', { 'data-footnote': 'true', title: node.attrs.text, class: 'footnote' }, '⁕'] },
   addNodeView() {
     return ({ node }) => ({
-      dom: button('⁕', () => dialog('脚注', element('p', {}, node.attrs.text)), { class: 'footnote', title: node.attrs.text }),
+      dom: button('⁕', () => dialog(t('脚注'), element('p', {}, node.attrs.text)), { class: 'footnote', title: node.attrs.text }),
     })
   },
 })
@@ -232,7 +233,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         text: editor.getText({ blockSeparator: '\n' }),
       }))
     } catch {
-      status('浏览器无法保存离线草稿')
+      status(t('浏览器无法保存离线草稿'))
     }
   }
 
@@ -245,7 +246,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       dirty = true
       titleDirty = draft.titleDirty
     } catch {
-      status('离线草稿读取失败')
+      status(t('离线草稿读取失败'))
     }
   }
   loadDraft()
@@ -265,7 +266,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     ],
     editable: editable(),
     editorProps: {
-      attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': '文档正文', 'data-placeholder': '开始写作，或输入 / 插入内容…' },
+      attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': t('文档正文'), 'data-placeholder': t('开始写作，或输入 / 插入内容…') },
       handleDOMEvents: {
         click(_view, event) {
           if (editor.isEditable && event.target instanceof HTMLImageElement) return false
@@ -312,7 +313,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     dirty = true
     changes++
     keepDraft()
-    status('有待保存的修改')
+    status(t('有待保存的修改'))
     clearTimeout(bumpTimer)
     bumpTimer = setTimeout(sync, 400)
   }
@@ -333,7 +334,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       return false
     }
     if (remote.epoch !== epoch) {
-      if (dirty) notice('页面已被替换，未提交草稿已保留，可从账户面板导出')
+      if (dirty) notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
       closed = true
       onRestore(remote)
       return false
@@ -358,7 +359,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         installWebsitePreviews(editor)
       }
       title.readOnly = !editable()
-      status(editable() ? (dirty ? '有待保存的修改' : '已保存') : (dirty ? '只读 · 草稿保存在此浏览器' : '只读'))
+      status(editable() ? (dirty ? t('有待保存的修改') : t('已保存')) : (dirty ? t('只读 · 草稿保存在此浏览器') : t('只读')))
     }
   }
 
@@ -386,7 +387,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           dirty = false
           titleDirty = false
           localStorage.removeItem(draftKey())
-          status('已保存')
+          status(t('已保存'))
         }
         if (!merge(saved) || !dirty) return
       } catch (error) {
@@ -396,7 +397,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         if (!merge(error.value)) return
       }
     }
-    status('等待合并')
+    status(t('等待合并'))
   }
 
   function handleSyncError(error) {
@@ -406,11 +407,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       page = { ...page, writable: false }
       editor.setEditable(false)
       title.readOnly = true
-      status('访问权限已变更')
+      status(t('访问权限已变更'))
       onAccessLost?.()
     } else if (error.status === 503 && error.value?.code === 'database_busy') {
-      status(dirty ? '数据库暂忙，修改待保存' : '数据库暂忙，正在等待同步')
-    } else status(dirty ? '离线 · 草稿保存在此浏览器' : '离线')
+      status(dirty ? t('数据库暂忙，修改待保存') : t('数据库暂忙，正在等待同步'))
+    } else status(dirty ? t('离线 · 草稿保存在此浏览器') : t('离线'))
   }
 
   function sync() {
@@ -586,10 +587,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const comment = selected ?? threads[0]
       const isActive = Boolean(selected)
       return Decoration.widget(pos, () => {
-        const marker = iconButton('comment', '查看评论', () => onComment?.(comment.ID), {
+        const marker = iconButton('comment', t('查看评论'), () => onComment?.(comment.ID), {
           class: isActive ? 'comment-marker comment-marker-active' : 'comment-marker',
           'data-comment-id': String(comment.ID), contenteditable: 'false',
-          title: threads.length === 1 ? '查看评论' : `查看 ${threads.length} 条评论`,
+          title: threads.length === 1 ? t('查看评论') : t`查看 ${threads.length} 条评论`,
         })
         marker.addEventListener('mousedown', event => event.preventDefault())
         return marker
@@ -623,7 +624,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (!isActive() || !current?.writable || current.pending || current.localDraft || sourceSave ||
         current.revision !== expected.revision || current.epoch !== expected.epoch ||
         !current.document.eq(expected.document)) {
-      throw new Error('页面已更新或无法编辑，请重新加载源码。')
+      throw new Error(t('页面已更新或无法编辑，请重新加载源码。'))
     }
     sourceSave = true
     const candidate = new Y.Doc()
@@ -646,7 +647,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           const after = anchorRange(comment.Anchor, candidate, next.mapping, next.doc.content.size)
           if (Boolean(before) !== Boolean(after) || (before && after &&
               current.document.textBetween(before.from, before.to, ' ') !== next.doc.textBetween(after.from, after.to, ' '))) {
-            throw new Error('这次源码修改涉及评论选区，请在正文编辑模式修改这段文字。')
+            throw new Error(t('这次源码修改涉及评论选区，请在正文编辑模式修改这段文字。'))
           }
           preservedAnchors[comment.ID] = comment.Anchor
         }
@@ -664,12 +665,12 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         onSourceComments?.(comments)
         epoch = saved.epoch
         merge(saved)
-        status(editable() ? '已保存' : '只读')
+        status(editable() ? t('已保存') : t('只读'))
       }
     } catch (error) {
       if (error.status === 409 && error.value?.id && !closed) {
         merge(error.value)
-        throw new Error('页面已在其他会话中更新，源码草稿仍保留。')
+        throw new Error(t('页面已在其他会话中更新，源码草稿仍保留。'))
       }
       throw error
     } finally {
@@ -691,8 +692,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         await sync()
         if (dirty) await sync()
       } while (pending.size && !closed)
-      if (failed.size) throw new Error(`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
-      if (dirty || closed) throw new Error('草稿尚未保存，请等待同步后重试。')
+      if (failed.size) throw new Error(t`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
+      if (dirty || closed) throw new Error(t('草稿尚未保存，请等待同步后重试。'))
       return page
     },
     selectedRange, commentSelection,
@@ -740,35 +741,35 @@ function blockView(kind, source, pageID) {
     try {
       const value = JSON.parse(source)
       box.append(element('p', {}, value.text))
-      if (pageID) box.append(button('复制同步引用', async () => {
+      if (pageID) box.append(button(t('复制同步引用'), async () => {
         await navigator.clipboard.writeText(`${pageID}/${value.id}`)
-        notice('同步引用已复制')
+        notice(t('同步引用已复制'))
       }))
-    } catch { box.append('同步块格式无效') }
+    } catch { box.append(t('同步块格式无效')) }
     return box
   }
   if (kind === 'sync') {
-    const target = element('p', {}, '正在读取同步块…')
+    const target = element('p', {}, t('正在读取同步块…'))
     box.append(target)
     if (/^\d+\/[0-9a-f-]{36}$/i.test(source)) {
       const refresh = () => api(`/api/blocks/${source}`).then(result => {
         target.textContent = result.text
         target.title = result.title
-      }).catch(() => { target.textContent = '源内容不可访问' })
+      }).catch(() => { target.textContent = t('源内容不可访问') })
       refresh()
       const poll = () => {
         if (box.isConnected) refresh().finally(() => setTimeout(poll, 3000))
       }
       setTimeout(poll, 3000)
-      box.append(button('刷新', refresh))
-    } else target.textContent = '同步引用格式无效'
+      box.append(button(t('刷新'), refresh))
+    } else target.textContent = t('同步引用格式无效')
     return box
   }
   if (kind === 'embed') {
     let url
     try { url = new URL(source) } catch { /* invalid source */ }
     if (url?.protocol === 'https:' && ['www.figma.com', 'www.loom.com', 'airtable.com', 'docs.google.com', 'www.youtube-nocookie.com', 'embed.diagrams.net', 'excalidraw.com'].includes(url.hostname)) {
-      box.append(element('iframe', { src: url.href, title: '嵌入内容', loading: 'lazy', sandbox: 'allow-scripts allow-same-origin allow-popups', referrerpolicy: 'no-referrer' }))
+      box.append(element('iframe', { src: url.href, title: t('嵌入内容'), loading: 'lazy', sandbox: 'allow-scripts allow-same-origin allow-popups', referrerpolicy: 'no-referrer' }))
       return box
     }
   }
@@ -778,8 +779,8 @@ function blockView(kind, source, pageID) {
     import('mermaid').then(async ({ default: mermaid }) => {
       mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true })
       const { svg } = await mermaid.render(`mermaid-${crypto.randomUUID()}`, source)
-      target.replaceWith(element('img', { alt: 'Mermaid 图表', src: `data:image/svg+xml,${encodeURIComponent(svg)}` }))
-    }).catch(() => { target.title = 'Mermaid 语法无效' })
+      target.replaceWith(element('img', { alt: t('Mermaid 图表'), src: `data:image/svg+xml,${encodeURIComponent(svg)}` }))
+    }).catch(() => { target.title = t('Mermaid 语法无效') })
     return box
   }
   if (kind === 'math') {
@@ -804,23 +805,23 @@ export function renderBlocks(root) {
 
 function editBlock(editor, position, initial = { kind: 'note', source: '' }) {
   const kind = select('kind', [
-    ['note', '提示块'], ['fold', '折叠块'], ['math', '公式'], ['mermaid', 'Mermaid'],
-    ['embed', '外部嵌入'], ['sync-source', '创建同步块'], ['sync', '引用同步块'],
+    ['note', t('提示块')], ['fold', t('折叠块')], ['math', t('公式')], ['mermaid', 'Mermaid'],
+    ['embed', t('外部嵌入')], ['sync-source', t('创建同步块')], ['sync', t('引用同步块')],
   ])
   kind.value = initial.kind
   let original
   if (initial.kind === 'sync-source') {
     try { original = JSON.parse(initial.source) } catch { /* creating a replacement */ }
   }
-  const source = element('textarea', { name: 'source', rows: 7, required: true, placeholder: '输入内容或粘贴同步引用' }, original?.text ?? initial.source)
+  const source = element('textarea', { name: 'source', rows: 7, required: true, placeholder: t('输入内容或粘贴同步引用') }, original?.text ?? initial.source)
   const content = form(values => {
     if (values.kind === 'sync-source') values.source = JSON.stringify({ id: original?.id ?? crypto.randomUUID(), text: values.source })
     const node = { type: 'wikiBlock', attrs: values }
     if (position == null) editor.chain().focus().insertContent(node).run()
     else editor.chain().focus().insertContentAt({ from: position, to: position + 1 }, node).run()
     modal.close()
-  }, [field('类型', kind), field('内容', source)], '保存内容块')
-  const modal = dialog('内容块', content)
+  }, [field(t('类型'), kind), field(t('内容'), source)], t('保存内容块'))
+  const modal = dialog(t('内容块'), content)
 }
 
 function openDrawing(editor, page, kind, initial, position) {
@@ -834,10 +835,10 @@ function openDrawing(editor, page, kind, initial, position) {
 }
 
 function insertFootnote(editor) {
-  const modal = dialog('插入脚注', form(({ text }) => {
+  const modal = dialog(t('插入脚注'), form(({ text }) => {
     editor.chain().focus().insertContent({ type: 'footnote', attrs: { text } }).run()
     modal.close()
-  }, [field('脚注内容', element('textarea', { name: 'text', required: true }))], '插入'))
+  }, [field(t('脚注内容'), element('textarea', { name: 'text', required: true }))], t('插入')))
   modal.classList.add('short-dialog')
 }
 
@@ -845,7 +846,7 @@ async function insertMention(editor) {
   const members = await api('/api/members')
   const query = input('member-name', { type: 'search', autocomplete: 'off' })
   const list = element('div', { class: 'menu member-mention-list' })
-  const modal = dialog('提及成员', [field('搜索成员', query), list])
+  const modal = dialog(t('提及成员'), [field(t('搜索成员'), query), list])
   modal.classList.add('member-mention-picker')
   function render() {
     const term = query.value.trim().toLocaleLowerCase()
@@ -854,7 +855,7 @@ async function insertMention(editor) {
       editor.chain().focus().insertContent([{ type: 'mention', attrs: { id: member.id, label: member.name } }, { type: 'text', text: ' ' }]).run()
       modal.close()
     })))
-    if (!matches.length) list.append(element('p', { class: 'muted', role: 'status' }, '没有匹配的成员'))
+    if (!matches.length) list.append(element('p', { class: 'muted', role: 'status' }, t('没有匹配的成员')))
   }
   query.addEventListener('input', render)
   query.addEventListener('keydown', event => {
@@ -869,28 +870,28 @@ async function insertMention(editor) {
 
 function openInsertMenu(editor, pageID) {
   const commands = [
-    ['正文', () => editor.chain().focus().setParagraph().run()],
-    ['一级标题', () => editor.chain().focus().toggleHeading({ level: 1 }).run()],
-    ['二级标题', () => editor.chain().focus().toggleHeading({ level: 2 }).run()],
-    ['三级标题', () => editor.chain().focus().toggleHeading({ level: 3 }).run()],
-    ['编号列表', () => editor.chain().focus().toggleOrderedList().run()],
-    ['引用', () => editor.chain().focus().toggleBlockquote().run()],
-    ['分隔线', () => editor.chain().focus().setHorizontalRule().run()],
-    ['项目列表', () => editor.chain().focus().toggleBulletList().run()],
-    ['任务列表', () => editor.chain().focus().toggleTaskList().run()],
-    ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
-    ['代码块', () => codeMenu(editor)],
-    ['内容块', () => editBlock(editor)],
+    [t('正文'), () => editor.chain().focus().setParagraph().run()],
+    [t('一级标题'), () => editor.chain().focus().toggleHeading({ level: 1 }).run()],
+    [t('二级标题'), () => editor.chain().focus().toggleHeading({ level: 2 }).run()],
+    [t('三级标题'), () => editor.chain().focus().toggleHeading({ level: 3 }).run()],
+    [t('编号列表'), () => editor.chain().focus().toggleOrderedList().run()],
+    [t('引用'), () => editor.chain().focus().toggleBlockquote().run()],
+    [t('分隔线'), () => editor.chain().focus().setHorizontalRule().run()],
+    [t('项目列表'), () => editor.chain().focus().toggleBulletList().run()],
+    [t('任务列表'), () => editor.chain().focus().toggleTaskList().run()],
+    [t('表格'), () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
+    [t('代码块'), () => codeMenu(editor)],
+    [t('内容块'), () => editBlock(editor)],
     ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
     ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
-    ['提及成员', () => insertMention(editor)],
-    ['引用页面', () => insertPageLink(editor)],
-    ['插入 / 字符', () => editor.chain().focus().insertContent('/').run()],
+    [t('提及成员'), () => insertMention(editor)],
+    [t('引用页面'), () => insertPageLink(editor)],
+    [t('插入 / 字符'), () => editor.chain().focus().insertContent('/').run()],
   ]
-  const query = input('command', { type: 'search', placeholder: '搜索命令', 'aria-label': '搜索插入命令' })
+  const query = input('command', { type: 'search', placeholder: t('搜索命令'), 'aria-label': t('搜索插入命令') })
   const results = element('div', { class: 'menu' })
   const caret = editor.view.coordsAtPos(editor.state.selection.from)
-  const menu = element('div', { class: 'insert-menu', role: 'dialog', 'aria-label': '插入内容' }, query, results)
+  const menu = element('div', { class: 'insert-menu', role: 'dialog', 'aria-label': t('插入内容') }, query, results)
   let active = 0
   function update(selection = 0) {
     const term = query.value.trim()
@@ -903,7 +904,7 @@ function openInsertMenu(editor, pageID) {
       return command()
     }, { class: index === active ? 'command-active' : '' })))
     decorateMenu(results.querySelectorAll('button'))
-    if (!matches.length) results.textContent = '没有匹配的命令'
+    if (!matches.length) results.textContent = t('没有匹配的命令')
   }
   query.addEventListener('input', () => update())
   query.addEventListener('keydown', event => {
@@ -923,53 +924,53 @@ function openInsertMenu(editor, pageID) {
 
 function tableMenu(editor, trigger) {
   const groups = [
-    ['行', [
-      ['在上方插入行', 'addRowBefore'],
-      ['在下方插入行', 'addRowAfter'],
-      ['删除整行', 'deleteRow'],
+    [t('行'), [
+      [t('在上方插入行'), 'addRowBefore'],
+      [t('在下方插入行'), 'addRowAfter'],
+      [t('删除整行'), 'deleteRow'],
     ]],
-    ['列', [
-      ['在左侧插入列', 'addColumnBefore'],
-      ['在右侧插入列', 'addColumnAfter'],
-      ['删除整列', 'deleteColumn'],
+    [t('列'), [
+      [t('在左侧插入列'), 'addColumnBefore'],
+      [t('在右侧插入列'), 'addColumnAfter'],
+      [t('删除整列'), 'deleteColumn'],
     ]],
-    ['单元格和表格', [
-      ['合并所选单元格', 'mergeCells'],
-      ['拆分单元格', 'splitCell'],
-      ['切换表头行', 'toggleHeaderRow'],
-      ['切换表头列', 'toggleHeaderColumn'],
-      ['删除表格', 'deleteTable'],
+    [t('单元格和表格'), [
+      [t('合并所选单元格'), 'mergeCells'],
+      [t('拆分单元格'), 'splitCell'],
+      [t('切换表头行'), 'toggleHeaderRow'],
+      [t('切换表头列'), 'toggleHeaderColumn'],
+      [t('删除表格'), 'deleteTable'],
     ]],
   ]
   const sections = groups.map(([label, commands]) => element('section', { class: 'menu', 'aria-label': label },
     element('h3', {}, label), commands.map(([name, command]) => button(name, () => {
-      if (!editor.chain().focus()[command]().run()) notice('请重新选择要操作的单元格')
+      if (!editor.chain().focus()[command]().run()) notice(t('请重新选择要操作的单元格'))
     }, { disabled: !editor.can()[command]() }))))
-  popoverMenu(trigger, '表格操作', element('div', { class: 'table-actions' }, sections))
+  popoverMenu(trigger, t('表格操作'), element('div', { class: 'table-actions' }, sections))
 }
 
 function codeMenu(editor) {
   const language = select('language', codeLanguages)
   language.value = editor.getAttributes('codeBlock').language || 'plaintext'
-  const panel = dialog('代码语言', form(values => {
+  const panel = dialog(t('代码语言'), form(values => {
     const chain = editor.chain().focus()
     if (editor.isActive('codeBlock')) chain.updateAttributes('codeBlock', { language: values.language || null }).run()
     else chain.setCodeBlock({ language: values.language || null }).run()
     panel.close()
-  }, [field('语言', language)], editor.isActive('codeBlock') ? '应用' : '插入代码块'))
+  }, [field(t('语言'), language)], editor.isActive('codeBlock') ? t('应用') : t('插入代码块')))
   panel.classList.add('short-dialog')
 }
 
 function insertLink(editor) {
-  const modal = dialog('插入链接', form(values => {
+  const modal = dialog(t('插入链接'), form(values => {
     const parsed = new URL(values.url, document.baseURI)
     const url = parsed.origin === location.origin ? documentPath(parsed.pathname) + parsed.search + parsed.hash : values.url
-    if (!/^(https?:\/\/|mailto:|\/[^/])/i.test(url)) throw new Error('请输入有效的链接')
+    if (!/^(https?:\/\/|mailto:|\/[^/])/i.test(url)) throw new Error(t('请输入有效的链接'))
     if (editor.state.selection.empty) {
       editor.chain().focus().insertContent({ type: 'text', text: url, marks: [{ type: 'link', attrs: { href: url } }] }).run()
     } else editor.chain().focus().setLink({ href: url }).run()
     modal.close()
-  }, [field('链接地址', input('url', { required: true, placeholder: '/?page=12' }))], '插入'))
+  }, [field(t('链接地址'), input('url', { required: true, placeholder: '/?page=12' }))], t('插入')))
   modal.classList.add('short-dialog')
 }
 
@@ -981,25 +982,25 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
     upload.value = ''
   })
   const marks = [
-    ['加粗', () => editor.chain().focus().toggleBold().run(), 'bold'],
-    ['斜体', () => editor.chain().focus().toggleItalic().run(), 'italic'],
+    [t('加粗'), () => editor.chain().focus().toggleBold().run(), 'bold'],
+    [t('斜体'), () => editor.chain().focus().toggleItalic().run(), 'italic'],
   ]
   const groups = [
-    ['排版', [
-      ['列表', () => editor.chain().focus().toggleBulletList().run()],
-      ['待办', () => editor.chain().focus().toggleTaskList().run()],
-      ['引用块', () => editor.chain().focus().toggleBlockquote().run()],
-      ['代码块', () => codeMenu(editor)],
+    [t('排版'), [
+      [t('列表'), () => editor.chain().focus().toggleBulletList().run()],
+      [t('待办'), () => editor.chain().focus().toggleTaskList().run()],
+      [t('引用块'), () => editor.chain().focus().toggleBlockquote().run()],
+      [t('代码块'), () => codeMenu(editor)],
     ]],
-    ['链接与引用', [
-      ['网页链接', () => insertLink(editor)],
-      ['链接到空间页面', () => insertPageLink(editor)],
-      ['脚注', () => insertFootnote(editor)],
-      ['@成员', () => insertMention(editor)],
+    [t('链接与引用'), [
+      [t('网页链接'), () => insertLink(editor)],
+      [t('链接到空间页面'), () => insertPageLink(editor)],
+      [t('脚注'), () => insertFootnote(editor)],
+      [t('@成员'), () => insertMention(editor)],
     ]],
-    ['插入', [
-      ['表格', () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
-      ['上传附件', () => upload.click()],
+    [t('插入'), [
+      [t('表格'), () => editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()],
+      [t('上传附件'), () => upload.click()],
       ['Draw.io', () => openDrawing(editor, pageID, 'drawio')],
       ['Excalidraw', () => openDrawing(editor, pageID, 'excalidraw')],
     ]],
@@ -1024,8 +1025,8 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
       class: `format-${mark}`, 'data-mark': mark,
     }))
     const menus = groups.map(group => menuButton(group[0], [group[0], icon('chevron')], [group], 'format-group'))
-    const more = menuButton('更多工具', ['更多工具', icon('chevron')], groups, 'format-more')
-    bar = element('div', { class: 'pinned-format-bar', role: 'toolbar', 'aria-label': '常用格式',
+    const more = menuButton(t('更多工具'), [t('更多工具'), icon('chevron')], groups, 'format-more')
+    bar = element('div', { class: 'pinned-format-bar', role: 'toolbar', 'aria-label': t('常用格式'),
       onmousedown: event => { if (event.target.closest('button')) event.preventDefault() },
     }, markButtons, menus, more)
     function updateFormat() {
@@ -1038,10 +1039,10 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
     editor.on('update', updateFormat)
     updateFormat()
   } else {
-    const face = inReview ? [icon('plus'), element('span', {}, '插入')] : '＋'
-    insert = menuButton('插入与排版', face, [['文字格式', marks], ...groups], 'editor-insert')
+    const face = inReview ? [icon('plus'), element('span', {}, t('插入'))] : '＋'
+    insert = menuButton(t('插入与排版'), face, [[t('文字格式'), marks], ...groups], 'editor-insert')
   }
-  const tableActions = iconButton('table', '表格操作', () => tableMenu(editor, tableActions), {
+  const tableActions = iconButton('table', t('表格操作'), () => tableMenu(editor, tableActions), {
     class: 'editor-context icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true,
   })
   const position = () => {
@@ -1075,6 +1076,6 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
     window.removeEventListener('resize', position)
   })
   requestAnimationFrame(() => { if (!editor.isDestroyed) position() })
-  const actions = element('div', { class: 'editor-actions', role: pinned ? null : 'toolbar', 'aria-label': pinned ? null : '格式工具' }, insert, tableActions, upload)
+  const actions = element('div', { class: 'editor-actions', role: pinned ? null : 'toolbar', 'aria-label': pinned ? null : t('格式工具') }, insert, tableActions, upload)
   return { actions, bar }
 }

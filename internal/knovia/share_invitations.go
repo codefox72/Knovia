@@ -277,7 +277,7 @@ func invitationPageInScope(q reader, item shareRecord, page int64, needSharerRea
 }
 
 func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bool) (shareInvitationView, error) {
-	view := shareInvitationView{ShareID: item.ID, Sharer: item.CreatorName, Title: "站外分享", Indexable: item.Indexable, Pages: []shareInvitationPage{}}
+	view := shareInvitationView{ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
 	if !item.Descendants {
 		return view, sql.ErrNoRows
 	}
@@ -308,7 +308,7 @@ func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bo
 			// outside the shared tree or the author's read access is paused.
 			if !allowed {
 				p.Unreadable = true
-				p.Title = "已无权查看的页面"
+				p.Title = user.lang.text("已无权查看的页面")
 			}
 		default:
 			pending := p.State == "pending"

@@ -36,11 +36,15 @@ func browser(t *testing.T) *http.Client {
 }
 
 func setupFixture(t *testing.T) *fixture {
+	return setupLanguageFixture(t, "zh-CN")
+}
+
+func setupLanguageFixture(t *testing.T, lang string) *fixture {
 	t.Helper()
 	f := &fixture{t: t, dir: t.TempDir(), admin: browser(t), member: browser(t)}
 	f.start()
 	t.Cleanup(func() { f.app.Close() })
-	f.request(f.admin, "POST", "/api/setup", 201, map[string]string{"email": "admin@example.test", "name": "管理员", "password": "admin secret"}, nil)
+	f.request(f.admin, "POST", "/api/setup", 201, map[string]string{"defaultLanguage": lang, "email": "admin@example.test", "name": "管理员", "password": "admin secret"}, nil)
 	return f
 }
 

@@ -1,10 +1,11 @@
+import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, iconButton, input } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
 import { downloadAttachment } from './attachments.js'
 import './search.css'
 
-const updatedDate = new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' })
+const updatedDate = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
 
 function highlight(text, pattern) {
   if (!pattern) return text
@@ -49,30 +50,30 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
-    type: 'search', value: query, 'aria-label': '搜索词', placeholder: initialTag ? '搜索标题' : '搜索标题、正文、别名或附件',
-    'aria-description': '多个词须同时匹配，使用双引号搜索短语。',
+    type: 'search', value: query, 'aria-label': t('搜索词'), placeholder: initialTag ? t('搜索标题') : t('搜索标题、正文、别名或附件'),
+    'aria-description': t('多个词须同时匹配，使用双引号搜索短语。'),
     autocomplete: 'off', spellcheck: 'false', autofocus: true,
   })
-  const clear = iconButton('close', '清空搜索词', () => {
+  const clear = iconButton('close', t('清空搜索词'), () => {
     term.value = ''
     term.focus()
     update(0)
   }, { class: 'icon-button document-search-clear', hidden: !query })
-  const scope = select('space', [[0, '全部空间'], ...spaceNames])
+  const scope = select('space', [[0, t('全部空间')], ...spaceNames])
   scope.value = String(spaceNames.has(activeSpace) ? activeSpace : 0)
-  const tag = input('tag', { value: initialTag, placeholder: '任意标签', autocomplete: 'off' })
+  const tag = input('tag', { value: initialTag, placeholder: t('任意标签'), autocomplete: 'off' })
   const searchBox = e('div', { class: 'document-search-input' }, icon('search'), term, clear)
-  const filters = e('div', { class: 'document-search-filters' }, filter('空间', scope), filter('标签', tag))
+  const filters = e('div', { class: 'document-search-filters' }, filter(t('空间'), scope), filter(t('标签'), tag))
   const description = e('h3')
   const status = e('span', { role: 'status' })
   const statusBar = e('div', { class: 'document-search-summary' }, description, status)
   const message = e('div', { class: 'document-search-message' })
-  const results = e('ul', { class: 'document-search-results', 'aria-label': '文档结果', role: 'list', hidden: true })
+  const results = e('ul', { class: 'document-search-results', 'aria-label': t('文档结果'), role: 'list', hidden: true })
   const viewport = e('div', { class: 'document-search-viewport' }, message, results)
   const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
-    e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), '切换结果'),
-    e('span', {}, e('kbd', {}, 'Enter'), '打开结果'), e('span', {}, e('kbd', {}, 'Esc'), '退出搜索'))
-  const modal = dialog('搜索文档', [filters, statusBar, viewport, keyboard])
+    e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), t('切换结果')),
+    e('span', {}, e('kbd', {}, 'Enter'), t('打开结果')), e('span', {}, e('kbd', {}, 'Esc'), t('退出搜索')))
+  const modal = dialog(t('搜索文档'), [filters, statusBar, viewport, keyboard])
   modal.classList.add('document-search-dialog')
   modal.querySelector('header').prepend(searchBox)
   term.focus({ preventScroll: true })
@@ -89,8 +90,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     rows = []
     clear.hidden = !term.value
     viewport.scrollTop = 0
-    description.textContent = term.value.trim() || tag.value.trim() ? '搜索结果' : '最近更新'
-    status.textContent = '正在搜索…'
+    description.textContent = term.value.trim() || tag.value.trim() ? t('搜索结果') : t('最近更新')
+    status.textContent = t('正在搜索…')
     message.hidden = false
     message.textContent = ''
     if (delay) timer = setTimeout(find, delay)
@@ -112,8 +113,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       hits = await api(`/api/search?${values}`, { signal: request.signal })
     } catch (error) {
       if (!active()) return
-      status.textContent = '搜索失败'
-      message.replaceChildren(e('p', {}, error.message), button('重试', () => update(0)))
+      status.textContent = t('搜索失败')
+      message.replaceChildren(e('p', {}, error.message), button(t('重试'), () => update(0)))
       return
     }
     if (!active()) return
@@ -138,7 +139,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
         e('span', { class: 'document-search-copy' },
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
           e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
-          alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? '附件别名 · ' : '页面别名 · ', highlight(alias, pattern)) : null,
+          alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? t('附件别名 · ') : t('页面别名 · '), highlight(alias, pattern)) : null,
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
         e('span', { class: 'document-search-meta' },
           updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
@@ -150,13 +151,13 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       }, { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null })
     })
     results.replaceChildren(...rows.map(row => e('li', {}, row)))
-    status.textContent = hits.length === 100 ? '显示前 100 项' : `${hits.length} 项`
+    status.textContent = hits.length === 100 ? t('显示前 100 项') : t`${hits.length} 项`
     results.hidden = !hits.length
     message.hidden = Boolean(hits.length)
     message.replaceChildren(...(hits.length ? [] : [
       e('span', { class: 'document-search-empty-icon' }, icon('search')),
-      e('strong', {}, keyword || values.get('tag') ? '没有找到匹配的文档' : '这里还没有可搜索的文档'),
-      keyword || values.get('tag') ? e('p', {}, '试试更短的关键词，或调整搜索范围。') : null,
+      e('strong', {}, keyword || values.get('tag') ? t('没有找到匹配的文档') : t('这里还没有可搜索的文档')),
+      keyword || values.get('tag') ? e('p', {}, t('试试更短的关键词，或调整搜索范围。')) : null,
     ].filter(Boolean)))
   }
 

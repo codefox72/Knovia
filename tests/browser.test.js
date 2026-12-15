@@ -69,10 +69,11 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
     }
   })
   await a.goto(base)
-  await a.getByLabel('姓名', { exact: true }).fill('作者甲')
-  await a.getByLabel('邮箱').fill('a@example.test')
-  await a.getByLabel('密码').fill('a test password')
-  await a.getByRole('button', { name: '创建管理员账号' }).click()
+  await a.getByLabel('Name', { exact: true }).fill('作者甲')
+  await a.getByLabel('Email').fill('a@example.test')
+  await a.getByLabel('Password').fill('a test password')
+  await chooseOption(a.getByRole('combobox', { name: 'Default language' }), 'zh-CN')
+  await a.getByRole('button', { name: 'Create administrator account' }).click()
   await a.getByRole('button', { name: '新建页面' }).last().click()
   await a.getByRole('switch', { name: '编辑模式' }).click()
   await a.locator('.tiptap[contenteditable=true]').waitFor()
@@ -411,10 +412,11 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
       }, iconURL.href)
       assert.deepEqual(dimensions, [size, size])
     }
-    await page.getByLabel('姓名', { exact: true }).fill('管理员')
-    await page.getByLabel('邮箱').fill('prefix@example.test')
-    await page.getByLabel('密码').fill('proxy test password')
-    await page.getByRole('button', { name: '创建管理员账号' }).click()
+    await page.getByLabel('Name', { exact: true }).fill('管理员')
+    await page.getByLabel('Email').fill('prefix@example.test')
+    await page.getByLabel('Password').fill('proxy test password')
+    await chooseOption(page.getByRole('combobox', { name: 'Default language' }), 'zh-CN')
+    await page.getByRole('button', { name: 'Create administrator account' }).click()
     const sidebarVersion = page.locator('#workspace-sidebar').getByText(`版本 ${version}`, { exact: true })
     await sidebarVersion.waitFor()
     const sidebar = page.locator('#workspace-sidebar')
@@ -929,7 +931,7 @@ test('page tree previews sibling and child drops and clears cancelled targets', 
   const browser = await launchBrowser()
   t.after(() => browser.close())
   const page = await browser.newPage({ baseURL })
-  const setup = await page.request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'admin test password' } })
+  const setup = await page.request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'admin test password' } })
   assert.equal(setup.status(), 201)
   const add = async (title, parent = 0) => {
     const response = await page.request.post('/api/pages', { data: { space: 1, title, parent } })
@@ -1017,7 +1019,7 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   const reader = await browser.newPage({ baseURL })
   reader.setDefaultTimeout(7000)
   const account = reader.request
-  assert.equal((await account.post('/api/setup', { data: { name: '设计组', email: 'design@example.test', password: 'reader password' } })).status(), 201)
+  assert.equal((await account.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '设计组', email: 'design@example.test', password: 'reader password' } })).status(), 201)
   const page = await (await account.post('/api/pages', { data: { space: 1, title: '对外手册' } })).json()
   const path = '/?page=' + page.id
   const html = '<h2><a href="https://example.org/guide">文档说明</a></h2><p>参考<a href="https://example.org/guide">使用指南</a>。</p>' +
@@ -1206,7 +1208,7 @@ test('Office attachments render inside an isolated viewer and archives download 
     assert.ok(res.ok(), await res.text())
     return res.json()
   }
-  await json(req.post('api/setup', { data: { email: 'office@example.test', name: '作者', password: 'preview password' } }))
+  await json(req.post('api/setup', { data: { defaultLanguage: 'zh-CN', email: 'office@example.test', name: '作者', password: 'preview password' } }))
   const space = await json(req.post('api/spaces', { data: { name: '预览测试空间' } }))
   const doc = await json(req.post('api/pages', { data: { space: space.id, title: 'Office 预览' } }))
   const links = []

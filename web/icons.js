@@ -1,3 +1,5 @@
+import { originalLabel } from './i18n.js'
+
 const paths = {
   panelOpen: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm5 0v16m5-11 3 3-3 3',
   panelClose: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm5 0v16m8-11-3 3 3 3',
@@ -73,5 +75,6 @@ const itemIcons = [
 ]
 
 export function menuIcon(label) {
-  return icon(itemIcons.find(([pattern]) => pattern.test(label))?.[1] || 'file')
+  const source = originalLabel(label)
+  return icon(itemIcons.find(([pattern]) => pattern.test(source))?.[1] || 'file')
 }

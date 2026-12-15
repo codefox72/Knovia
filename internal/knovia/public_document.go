@@ -26,6 +26,7 @@ type publicDocument struct {
 }
 
 type shareRenderer struct {
+	lang   language
 	server *Server
 	q      reader
 	shareScope
@@ -59,7 +60,7 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 		return nil, publicDocument{}, err
 	}
 	render := &shareRenderer{
-		server: s, q: q, shareScope: scope, site: site, wantedFile: r.PathValue("file"),
+		server: s, q: q, lang: s.requestLanguage(r), shareScope: scope, site: site, wantedFile: r.PathValue("file"),
 		files: map[string]attachment{}, blocks: map[int64]map[string]string{},
 	}
 	body := doc.HTML
@@ -248,13 +249,13 @@ func (r *shareRenderer) projectBlock(kind, source string) (*html.Node, error) {
 		page, key, _ := strings.Cut(source, "/")
 		text, ok, err := r.blockText(parseID(page), key)
 		if !ok {
-			text = omittedShareContent
+			text = r.lang.text(omittedShareContent)
 		}
 		return shareText(text), err
 	case "sync-source":
 		var b struct{ Text string }
 		if json.Unmarshal([]byte(source), &b) != nil {
-			return shareText(omittedShareContent), nil
+			return shareText(r.lang.text(omittedShareContent)), nil
 		}
 		return shareText(b.Text), nil
 	case "drawio", "excalidraw":
@@ -268,7 +269,7 @@ func (r *shareRenderer) projectBlock(kind, source string) (*html.Node, error) {
 		link.AppendChild(shareText(source))
 		return r.project(link)
 	default:
-		return shareText(omittedShareContent), nil
+		return shareText(r.lang.text(omittedShareContent)), nil
 	}
 }
 
@@ -364,7 +365,7 @@ func (r *shareRenderer) project(n *html.Node) (*html.Node, error) {
 		if raw := shareAttr(n, "data-page-ref"); raw != "" {
 			p, ok := r.byID[parseID(raw)]
 			if !ok {
-				return shareText(inaccessiblePageTitle), nil
+				return shareText(r.lang.text(inaccessiblePageTitle)), nil
 			}
 			link := shareElement("a", shareValue("href", r.chapterPath(r.server.basePath, p.ID)))
 			link.AppendChild(shareText(p.Title))
@@ -396,7 +397,7 @@ func (r *shareRenderer) project(n *html.Node) (*html.Node, error) {
 		}
 		if value == "" {
 			if file || n.Data == "img" {
-				return shareText(omittedShareContent), nil
+				return shareText(r.lang.text(omittedShareContent)), nil
 			}
 			n.Data, n.DataAtom = "span", atom.Span
 			n.Attr = nil

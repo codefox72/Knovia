@@ -7,19 +7,20 @@ import (
 )
 
 type userPreferences struct {
-	Theme        string `json:"theme"`
-	FullWidth    bool   `json:"fullWidth"`
-	EditMode     bool   `json:"editMode"`
-	Toolbar      bool   `json:"toolbar"`
-	Outline      *bool  `json:"outline"`
-	LinkPreviews *bool  `json:"linkPreviews"`
+	Language     *language `json:"language"`
+	Theme        string    `json:"theme"`
+	FullWidth    bool      `json:"fullWidth"`
+	EditMode     bool      `json:"editMode"`
+	Toolbar      bool      `json:"toolbar"`
+	Outline      *bool     `json:"outline"`
+	LinkPreviews *bool     `json:"linkPreviews"`
 }
 
 func (s *Server) accountPreferences(w http.ResponseWriter, r *http.Request, user User) error {
 	var preferences userPreferences
-	err := s.db.QueryRowContext(r.Context(), `SELECT theme,full_width,edit_mode,toolbar,coalesce(outline,0),coalesce(link_previews,0)
-		FROM account_preferences LEFT JOIN account_reading_preferences USING(user_id) WHERE user_id=?`, user.ID).
-		Scan(&preferences.Theme, &preferences.FullWidth, &preferences.EditMode, &preferences.Toolbar, &preferences.Outline, &preferences.LinkPreviews)
+	err := s.db.QueryRowContext(r.Context(), `SELECT theme,full_width,edit_mode,toolbar,coalesce(outline,0),coalesce(link_previews,0), coalesce(language,'')
+		FROM account_preferences LEFT JOIN account_reading_preferences USING(user_id) LEFT JOIN account_languages USING(user_id) WHERE user_id=?`, user.ID).
+		Scan(&preferences.Theme, &preferences.FullWidth, &preferences.EditMode, &preferences.Toolbar, &preferences.Outline, &preferences.LinkPreviews, &preferences.Language)
 	if errors.Is(err, sql.ErrNoRows) {
 		write(w, http.StatusOK, nil)
 		return nil
@@ -35,6 +36,9 @@ func (s *Server) saveAccountPreferences(w http.ResponseWriter, r *http.Request, 
 	var preferences userPreferences
 	if err := read(w, r, &preferences); err != nil {
 		return err
+	}
+	if preferences.Language != nil && *preferences.Language != "" && !preferences.Language.valid() {
+		return problem{400, "请选择有效的语言"}
 	}
 	switch preferences.Theme {
 	case "light", "dark", "system":
@@ -60,6 +64,18 @@ func (s *Server) saveAccountPreferences(w http.ResponseWriter, r *http.Request, 
 		ON CONFLICT(user_id) DO UPDATE SET outline=coalesce(?,outline),link_previews=coalesce(?,link_previews)
 		RETURNING outline,link_previews`, user.ID, preferences.Outline, preferences.LinkPreviews, preferences.Outline, preferences.LinkPreviews).
 		Scan(&preferences.Outline, &preferences.LinkPreviews)
+	if err != nil {
+		return err
+	}
+	// Omitted by older clients. An empty string explicitly resumes inheritance.
+	if preferences.Language == nil {
+		err = tx.QueryRow("SELECT coalesce((SELECT language FROM account_languages WHERE user_id=?),'')", user.ID).Scan(&preferences.Language)
+	} else if *preferences.Language == "" {
+		_, err = tx.Exec("DELETE FROM account_languages WHERE user_id=?", user.ID)
+	} else {
+		_, err = tx.Exec(`INSERT INTO account_languages(user_id,language) VALUES(?,?)
+			ON CONFLICT(user_id) DO UPDATE SET language=excluded.language`, user.ID, preferences.Language)
+	}
 	if err != nil {
 		return err
 	}

@@ -60,6 +60,7 @@ type Server struct {
 }
 
 type User struct {
+	lang  language
 	ID    int64  `json:"id"`
 	Email string `json:"email"`
 	Name  string `json:"name"`
@@ -243,7 +244,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if origin := r.Header.Get("Origin"); origin != "" {
 				u, err := url.Parse(origin)
 				if err != nil || u.Host != r.Host {
-					write(w, 403, map[string]string{"error": "请求来源不匹配"})
+					write(w, 403, map[string]string{"error": s.defaultLanguage().text("请求来源不匹配")})
 					return
 				}
 			}
@@ -319,7 +320,11 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 			}
 		}
 		if err != nil {
-			status := writeRouteError(w, r, pattern, err)
+			lang := user.lang
+			if lang == "" && r.Context().Err() == nil {
+				lang = s.defaultLanguage()
+			}
+			status := writeRouteError(w, r, pattern, err, lang)
 			s.observe(pattern, status, time.Since(start))
 			return
 		}
@@ -332,7 +337,7 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 	})
 }
 
-func writeRouteError(w http.ResponseWriter, r *http.Request, pattern string, err error) int {
+func writeRouteError(w http.ResponseWriter, r *http.Request, pattern string, err error, lang language) int {
 	if r.Context().Err() != nil {
 		return 499
 	}
@@ -340,18 +345,22 @@ func writeRouteError(w http.ResponseWriter, r *http.Request, pattern string, err
 	var dbErr *sqlite.Error
 	switch {
 	case errors.As(err, &p):
-		write(w, p.code, map[string]string{"error": p.message})
+		body := map[string]string{"error": lang.text(p.message)}
+		if p == errPermissionImpactChanged {
+			body["code"] = "permission_impact_changed"
+		}
+		write(w, p.code, body)
 		return p.code
 	case errors.Is(err, sql.ErrNoRows):
-		write(w, 404, map[string]string{"error": "内容不存在或无权访问"})
+		write(w, 404, map[string]string{"error": lang.text("内容不存在或无权访问")})
 		return 404
 	case errors.As(err, &dbErr) && (dbErr.Code()&255 == 5 || dbErr.Code()&255 == 6):
 		log.Printf("%s sqlite_code=%d", pattern, dbErr.Code())
-		write(w, 503, map[string]string{"code": "database_busy", "error": "数据库暂忙，请稍后重试"})
+		write(w, 503, map[string]string{"code": "database_busy", "error": lang.text("数据库暂忙，请稍后重试")})
 		return 503
 	default:
 		log.Printf("%s: %v", pattern, err)
-		write(w, 500, map[string]string{"error": "操作失败"})
+		write(w, 500, map[string]string{"error": lang.text("操作失败")})
 		return 500
 	}
 }
@@ -375,7 +384,9 @@ func (s *Server) user(r *http.Request) (User, error) {
 		return User{}, err
 	}
 	var u User
-	err = s.readers.QueryRowContext(r.Context(), "SELECT u.id,u.email,u.name,u.admin"+activeSessionQuery, digest(c.Value)).Scan(&u.ID, &u.Email, &u.Name, &u.Admin)
+	err = s.readers.QueryRowContext(r.Context(), `SELECT u.id,u.email,u.name,u.admin,coalesce(
+		(SELECT language FROM account_languages WHERE user_id=u.id),
+		(SELECT language FROM workspace_language WHERE singleton=1))`+activeSessionQuery, digest(c.Value)).Scan(&u.ID, &u.Email, &u.Name, &u.Admin, &u.lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, nil
 	}
@@ -412,6 +423,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/admin/history", true, s.updateHistorySettings)
 	s.route("GET /api/admin/signup", true, s.signupSettings)
 	s.route("PUT /api/admin/signup", true, s.signupSettings)
+	s.route("GET /api/admin/language", true, s.languageSettings)
+	s.route("PUT /api/admin/language", true, s.languageSettings)
 	s.route("GET /api/admin/space-creation", true, s.spaceCreationSettings)
 	s.route("PUT /api/admin/space-creation", true, s.spaceCreationSettings)
 	s.route("GET /api/admin/smtp", true, s.smtpSettings)
@@ -508,12 +521,14 @@ func (s *Server) routes(assets fs.FS) {
 				http.NotFound(w, r)
 				return
 			}
+			lang := s.requestLanguage(r)
+			w.Header().Set("Cache-Control", "private, no-store")
 			base := []byte(`<base href="` + s.basePath + `/">`)
 			if strings.HasPrefix(r.URL.Path, "/share/") {
 				if err := s.shareEntryHeaders(w, r); err != nil {
 					w.Header().Set("Content-Type", "text/html; charset=utf-8")
 					w.WriteHeader(http.StatusNotFound)
-					w.Write(bytes.Replace(shareUnavailablePage, []byte(`<base href="/">`), base, 1))
+					w.Write(bytes.Replace(lang.localizeHTML(shareUnavailablePage), []byte(`<base href="/">`), base, 1))
 					return
 				}
 			}
@@ -523,8 +538,7 @@ func (s *Server) routes(assets fs.FS) {
 				return
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			w.Header().Set("Cache-Control", "no-cache")
-			w.Write(bytes.Replace(b, []byte(`<base href="/">`), base, 1))
+			w.Write(bytes.Replace(lang.localizeHTML(b), []byte(`<base href="/">`), base, 1))
 		})
 	}
 }
@@ -532,14 +546,20 @@ func (s *Server) routes(assets fs.FS) {
 func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	var exists, signupEnabled, approvalRequired, canCreateSpace bool
 	var siteOrigin string
+	var fallback language
 	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users), smtp.signup_enabled, ws.signup_approval_required,
-		coalesce(sc.allowed,0), CASE WHEN ?1<>0 THEN smtp.base_url ELSE '' END
-		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton)
+		coalesce(sc.allowed,0), CASE WHEN ?1<>0 THEN smtp.base_url ELSE '' END,wl.language
+		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton) JOIN workspace_language wl USING(singleton)
 		LEFT JOIN space_creation_access sc ON sc.user_id=?1 WHERE singleton=1`, u.ID,
-	).Scan(&exists, &signupEnabled, &approvalRequired, &canCreateSpace, &siteOrigin); err != nil {
+	).Scan(&exists, &signupEnabled, &approvalRequired, &canCreateSpace, &siteOrigin, &fallback); err != nil {
 		return err
 	}
+	effective := u.lang
+	if effective == "" {
+		effective = fallback
+	}
 	write(w, http.StatusOK, map[string]any{
+		"defaultLanguage": fallback, "language": effective,
 		"ready": exists, "user": u, "siteOrigin": siteOrigin, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"signupApprovalRequired": approvalRequired,
 		"canCreateSpace":         canCreateSpace,
@@ -567,11 +587,20 @@ func password(c credentials) ([]byte, error) {
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
-	var c credentials
+	var c struct {
+		credentials
+		DefaultLanguage language `json:"defaultLanguage"`
+	}
 	if err := read(w, r, &c); err != nil {
 		return err
 	}
-	hash, err := password(c)
+	if c.DefaultLanguage == "" {
+		c.DefaultLanguage = "en"
+	}
+	if !c.DefaultLanguage.valid() {
+		return problem{400, "请选择有效的语言"}
+	}
+	hash, err := password(c.credentials)
 	if err != nil {
 		return err
 	}
@@ -591,8 +620,11 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec("UPDATE workspace_language SET language=? WHERE singleton=1", c.DefaultLanguage); err != nil {
+		return err
+	}
 	var space int64
-	if err = tx.QueryRow("INSERT INTO spaces(name,open) VALUES('知识库',0) RETURNING id").Scan(&space); err != nil {
+	if err = tx.QueryRow("INSERT INTO spaces(name,open) VALUES(?,0) RETURNING id", c.DefaultLanguage.text("知识库")).Scan(&space); err != nil {
 		return err
 	}
 	if err = assignSpaceAdministrator(tx, id, space, id); err != nil {

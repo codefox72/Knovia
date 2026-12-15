@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { appPath, contentURL, element as e } from './dom.js'
@@ -7,7 +8,7 @@ const markdownRenderer = new marked.Renderer()
 markdownRenderer.html = ({ text }) => e('span', {}, text).innerHTML
 markdownRenderer.image = ({ href, text }) => {
   if (/^\/files\/[a-f0-9]{64}$/.test(href)) return e('img', { src: contentURL(href), alt: text }).outerHTML
-  return e('a', { href }, text || '查看图片').outerHTML
+  return e('a', { href }, text || t('查看图片')).outerHTML
 }
 
 function renderMarkdown(text) {
@@ -38,7 +39,7 @@ function decodeText(bytes, partial) {
     if (encoding === 'utf-8') {
       try { return decode('gb18030') } catch { /* Unsupported or malformed text. */ }
     }
-    throw new Error('无法识别文本编码，可下载原文件查看。')
+    throw new Error(t('无法识别文本编码，可下载原文件查看。'))
   }
 }
 
@@ -49,11 +50,11 @@ export async function textAttachmentPreview(file, signal) {
     signal, headers: partial ? { Range: `bytes=0-${limit - 1}` } : {},
   })
   if (!response.ok) throw new Error([401, 403, 404].includes(response.status)
-    ? '附件不存在或无权访问。' : '附件未能载入，可下载原文件查看。')
+    ? t('附件不存在或无权访问。') : t('附件未能载入，可下载原文件查看。'))
   const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, limit)
   const text = decodeText(bytes, partial)
-  if (!text) return e('p', { class: 'preview-status' }, '文件内容为空。')
+  if (!text) return e('p', { class: 'preview-status' }, t('文件内容为空。'))
   const content = file.preview === 'markdown' ? renderMarkdown(text) : e('pre', { class: 'preview-plain-text' }, text)
-  return e('div', { class: 'preview-text-scroll', tabindex: 0, 'aria-label': '附件正文', role: 'region' },
-    partial ? e('p', { class: 'preview-text-limit' }, `仅预览前 ${previewKiB} KiB，下载原文件可查看全文。`) : null, content)
+  return e('div', { class: 'preview-text-scroll', tabindex: 0, 'aria-label': t('附件正文'), role: 'region' },
+    partial ? e('p', { class: 'preview-text-limit' }, t`仅预览前 ${previewKiB} KiB，下载原文件可查看全文。`) : null, content)
 }

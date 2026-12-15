@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight'
 import { common, createLowlight } from 'lowlight'
 import { element } from './dom.js'
@@ -6,7 +7,7 @@ import { select } from './select.js'
 const lowlight = createLowlight(common)
 
 export const codeLanguages = [
-  ['plaintext', '纯文本'], ['bash', 'Shell'], ['c', 'C'], ['cpp', 'C++'], ['csharp', 'C#'],
+  ['plaintext', t('纯文本')], ['bash', 'Shell'], ['c', 'C'], ['cpp', 'C++'], ['csharp', 'C#'],
   ['css', 'CSS'], ['diff', 'Diff'], ['go', 'Go'], ['xml', 'HTML / XML'],
   ['java', 'Java'], ['javascript', 'JavaScript'], ['json', 'JSON'], ['markdown', 'Markdown'],
   ['php', 'PHP'], ['python', 'Python'], ['ruby', 'Ruby'], ['rust', 'Rust'],
@@ -22,7 +23,7 @@ export const highlightedCode = CodeBlockLowlight.extend({
   addNodeView() {
     return ({ node, editor, getPos }) => {
       const contentDOM = element('code')
-      const language = select('language', codeLanguages, { 'aria-label': '代码语言' })
+      const language = select('language', codeLanguages, { 'aria-label': t('代码语言') })
       language.classList.add('code-language-select')
       const label = element('span', { class: 'code-language-label' })
       const dom = element('section', { class: 'code-block-view' },

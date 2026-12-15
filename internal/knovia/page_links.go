@@ -177,7 +177,7 @@ func (lookup *pageTitleLookup) project(source string) (string, error) {
 		emptyPageReference(n)
 		n.Attr = nil
 		if title == "" {
-			title = inaccessiblePageTitle
+			title = lookup.user.lang.text(inaccessiblePageTitle)
 		} else {
 			n.Data, n.DataAtom = "a", atom.A
 			n.Attr = []html.Attribute{{Key: "href", Val: "/?page=" + strconv.FormatInt(id, 10)}}

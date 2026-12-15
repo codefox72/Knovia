@@ -60,7 +60,7 @@ func (s *Server) deliverNextNotification(ctx context.Context) error {
 	if len(alerts) > 0 && validMailbox(email) {
 		config, err := s.accountSMTP(ctx)
 		if err == nil {
-			subject, body := notificationMessage(config.BaseURL+s.basePath+"/", alerts)
+			subject, body := s.mailLanguage(email).notificationMessage(config.BaseURL+s.basePath+"/", alerts)
 			err = sendSMTPMail(ctx, config, email, subject, body)
 		}
 		if ctx.Err() != nil {
@@ -168,7 +168,7 @@ func mailStillRelevant(q reader, user User, a notification) bool {
 	}
 }
 
-func notificationMessage(base string, items []notification) (string, string) {
+func (lang language) notificationMessage(base string, items []notification) (string, string) {
 	a := items[0]
 	title := map[string]string{
 		"commentReply": "有人回复了你的评论", "reviewRequest": "有草稿需要你审阅", "reviewInvite": "有草稿已转交给你",
@@ -180,25 +180,30 @@ func notificationMessage(base string, items []notification) (string, string) {
 	if a.Kind == "reviewResult" && a.Detail == "returned" {
 		title = "你的草稿已退回修改"
 	}
+	title = lang.text(title)
 	var body strings.Builder
-	fmt.Fprintf(&body, "%s。\r\n\r\n", title)
+	fmt.Fprintf(&body, lang.text("%s。\r\n\r\n"), title)
 	for _, item := range items {
 		link := fmt.Sprintf("%s?notice=%s-%d", base, item.Kind, item.ID)
-		label := "「" + strings.Join(strings.Fields(item.Title), " ") + "」"
+		name := item.Title
+		if item.Page == 0 && (item.Kind == "shareInvite" || item.Kind == "shareRevoked") && name == "站外分享" {
+			name = lang.text(name)
+		}
+		label := fmt.Sprintf(lang.text("「%s」"), strings.Join(strings.Fields(name), " "))
 		switch item.Kind {
 		case "signupApproval":
-			label = "请登录工作区查看注册申请"
+			label = lang.text("请登录工作区查看注册申请")
 			link = fmt.Sprintf("%s?settings=members&signupRequest=%d", base, item.Request)
 		case "commentReply":
-			label += fmt.Sprintf(" · %d 条回复", len(items))
+			label += fmt.Sprintf(lang.text(" · %d 条回复"), len(items))
 			link = fmt.Sprintf("%s?page=%d&comment=%d", base, item.Page, item.Request)
 		case "spaceTrashed":
-			label += " · 回收站保留 30 天。如需恢复，请联系工作区管理员。"
+			label += lang.text(" · 回收站保留 30 天。如需恢复，请联系工作区管理员。")
 		case "pageWatch":
 			label += " · " + item.Day
 		case "pageShared", "shareRevoked":
 			if item.Detail != "" {
-				label += " · " + item.Detail
+				label += " · " + lang.shareDetail(item.Detail)
 			}
 		}
 		fmt.Fprintf(&body, "%s\r\n%s\r\n\r\n", label, link)

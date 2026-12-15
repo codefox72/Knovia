@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { button, element as e } from './dom.js'
 import { icon } from './icons.js'
 import './settings.css'
@@ -95,7 +96,7 @@ export function settingsPanel(host, title, content, options = {}) {
   const key = options.key || opener?.dataset.settingsLink || 'result'
   const heading = e('h1', { tabindex: -1 }, title)
   const panel = e('section', { class: 'settings-panel', 'aria-label': title, 'data-settings-detail': key },
-    button([icon('back'), '返回'], () => panel.close(), { class: 'settings-panel-back has-icon', 'aria-label': options.backLabel }),
+    button([icon('back'), t('返回')], () => panel.close(), { class: 'settings-panel-back has-icon', 'aria-label': options.backLabel }),
     heading, content)
   const entry = route()
   if (!restoring && entry.details[host.querySelectorAll('[data-settings-detail]').length] !== key) {
@@ -163,18 +164,18 @@ narrow.addEventListener('change', () => {
 })
 
 export function settingsShell(groups, active, visit, back, home) {
-  const nav = e('nav', { class: 'settings-nav', 'aria-label': '设置导航' },
+  const nav = e('nav', { class: 'settings-nav', 'aria-label': t('设置导航') },
     groups.map(([group, entries]) => e('section', { 'aria-label': group },
       e('h2', {}, group), entries.map(([key, label, glyph]) => button([icon(glyph), label, icon('chevronRight')],
         () => visit(key), { 'data-section': key })))))
   const sidebar = e('aside', { class: 'settings-sidebar' },
-    button([icon('back'), '返回 Knovia'], back, { class: 'settings-return has-icon' }),
-    e('h1', { class: 'settings-name', tabindex: -1 }, '设置'), nav)
-  const main = e('main', { class: 'settings-main', 'aria-label': '设置' })
+    button([icon('back'), t('返回 Knovia')], back, { class: 'settings-return has-icon' }),
+    e('h1', { class: 'settings-name', tabindex: -1 }, t('设置')), nav)
+  const main = e('main', { class: 'settings-main', 'aria-label': t('设置') })
   const currentGroup = groups.find(([, entries]) => entries.some(([key]) => key === active))
   const view = e('div', { class: 'settings-view' })
-  main.append(button([icon('back'), '设置首页'], () => visit('home'), { class: 'settings-home-back has-icon', 'aria-label': '返回设置首页' }),
-    e('div', { class: 'settings-context' }, '设置', e('span', { 'aria-hidden': 'true' }, '/'), currentGroup[0]), view)
+  main.append(button([icon('back'), t('设置首页')], () => visit('home'), { class: 'settings-home-back has-icon', 'aria-label': t('返回设置首页') }),
+    e('div', { class: 'settings-context' }, t('设置'), e('span', { 'aria-hidden': 'true' }, '/'), currentGroup[0]), view)
   const node = e('div', { class: 'settings-layout', 'data-settings-home': home, 'data-active': active }, sidebar, main)
   markCurrent(node)
   return { node, view }

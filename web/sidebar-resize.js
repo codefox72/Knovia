@@ -1,10 +1,11 @@
+import { t } from './i18n.js'
 import { basePath, element } from './dom.js'
 
 const minimumWidth = 200
 const maximumWidth = 520
 const sessionWidths = new Map()
 
-export function enableSidebarResize(container, sidebar, { key = 'knovia-sidebar-width', label = '调整侧栏宽度' } = {}) {
+export function enableSidebarResize(container, sidebar, { key = 'knovia-sidebar-width', label = t('调整侧栏宽度') } = {}) {
   const storageKey = key + basePath
   const savedWidth = sessionWidths.get(storageKey) ?? Number(localStorage.getItem(storageKey))
   let preferredWidth = Number.isFinite(savedWidth) && savedWidth > 0 ? savedWidth : null

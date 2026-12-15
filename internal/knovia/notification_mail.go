@@ -13,7 +13,6 @@ func (s *Server) mailPageMentions(page Page, actor User, recipients []int64) {
 		return
 	}
 	link := fmt.Sprintf("%s%s/?page=%d", config.BaseURL, s.basePath, page.ID)
-	message := fmt.Sprintf("%s 在页面「%s」中提及你。\r\n\r\n打开 Knovia 页面\r\n%s\r\n", actor.Name, page.Title, link)
 	for _, id := range recipients {
 		user := User{ID: id}
 		var space int64
@@ -26,7 +25,9 @@ func (s *Server) mailPageMentions(page Page, actor User, recipients []int64) {
 			continue
 		}
 		if allowed, _ := pageRights(s.db, user, page.ID, space); allowed {
-			if err = sendSMTPMail(ctx, config, user.Email, "有人在 Knovia 中提及你", message); err != nil {
+			lang := s.mailLanguage(user.Email)
+			message := fmt.Sprintf(lang.text("%s 在页面「%s」中提及你。\r\n\r\n打开 Knovia 页面\r\n%s\r\n"), actor.Name, page.Title, link)
+			if err = sendSMTPMail(ctx, config, user.Email, lang.text("有人在 Knovia 中提及你"), message); err != nil {
 				log.Print("notification: mention email delivery failed")
 			}
 		}
@@ -64,9 +65,10 @@ func (s *Server) mailSpaceDeletion(pending spaceDeletionRequest) {
 	}
 	rows.Close()
 	link := fmt.Sprintf("%s%s/?settings=spaces&deletionRequest=%d", config.BaseURL, s.basePath, pending.ID)
-	message := fmt.Sprintf("%s 申请删除空间「%s」。\r\n\r\n在 Knovia 中查看并确认\r\n%s\r\n", pending.Requester, title, link)
 	for _, email := range emails {
-		if err = sendSMTPMail(ctx, config, email, "Knovia 空间删除申请待确认", message); err != nil {
+		lang := s.mailLanguage(email)
+		message := fmt.Sprintf(lang.text("%s 申请删除空间「%s」。\r\n\r\n在 Knovia 中查看并确认\r\n%s\r\n"), pending.Requester, title, link)
+		if err = sendSMTPMail(ctx, config, email, lang.text("Knovia 空间删除申请待确认"), message); err != nil {
 			log.Print("notification: space deletion email delivery failed")
 		}
 	}

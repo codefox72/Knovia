@@ -11,7 +11,7 @@
 .component-tools label { flex: 1 1 200px; min-width: 0; position: relative; }
 .component-tools label .ui-icon { position: absolute; left: 12px; top: calc(50% - 8px); color: var(--muted); }
 .component-tools input { padding-left: 36px; width: 100%; min-height: 40px; }
-.component-tools .custom-select { flex: 0 1 146px; }
+.component-tools .custom-select { flex: 0 1 170px; }
 .component-list > [role=status] { margin-bottom: 20px; }
 .component-list ul { margin: 0; padding: 0; list-style: none; }
 .component-list li {

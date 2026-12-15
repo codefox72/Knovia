@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { DOMParser, Fragment } from '@tiptap/pm/model'
@@ -24,7 +25,7 @@ export function markdownDocument(text, schema) {
   marked.walkTokens(tokens, token => {
     // The exporter uses this comment to keep adjacent lists separate.
     if (token.type === 'html' && token.raw.trim() !== '<!--THE END-->') {
-      throw new Error('源码编辑支持 Markdown 语法，请移除 HTML 标签。')
+      throw new Error(t('源码编辑支持 Markdown 语法，请移除 HTML 标签。'))
     }
   })
   const parsed = DOMParser.fromSchema(schema).parse(markdownFragment(tokens, { renderer: sourceRenderer }))
@@ -123,7 +124,7 @@ function sourceRange(blocks, length, from, to) {
     const next = from === blocks.length ? length : blocks[from]
     if (previous !== undefined && next === previous + 1) return [next, next]
   }
-  throw new Error('此处包含 Markdown 无法完整保留的内容，请在正文编辑模式修改。')
+  throw new Error(t('此处包含 Markdown 无法完整保留的内容，请在正文编辑模式修改。'))
 }
 
 const sourceRenderer = new marked.Renderer()

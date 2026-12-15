@@ -17,7 +17,7 @@ test('a populated comments panel keeps the composer and displays no placeholder 
   t.after(() => replyGate.resolve())
   await page.route('http://comments.test/**', async route => {
     const { pathname } = new URL(route.request().url())
-    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<main></main>' })
+    if (pathname === '/') return route.fulfill({ contentType: 'text/html', body: '<html lang="zh-CN"><main></main>' })
     if (pathname === '/api/pages/7/comments') {
       const body = route.request().postDataJSON()
       requests.push(body)

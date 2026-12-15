@@ -1,0 +1,58 @@
+# Registration approval and notifications
+
+[简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
+
+Knovia has **20 in-app notification types**. Under **Settings → Account → Email notifications**, members have **9 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+
+## Registration
+
+Workspace administrators manage registration, approvals and allowed email domains under **Settings → System → System settings → Registration**.
+
+- **Allow registration with email verification** controls the registration link. New workspaces hide **Register** on the sign-in page by default. First configure the SMTP host, sender address and public site URL under **Settings → System → Mail settings**. Then turn on registration. Temporary mail outages leave the registration link visible.
+- **Require administrator approval for registration** is on by default, including after upgrades. When it is off, new users can sign in after verifying their email, entering a name and setting a password. Administrators must still process pending requests. Invited members continue to use the invitation process.
+- **Allowed email domains** starts blank and accepts valid email addresses from any domain. For example, enter `gmail.com, example.com` to allow only those two domains. Separate entries with commas, semicolons, spaces or line breaks. Chinese commas and semicolons also work. Saving removes duplicates and ignores case. List subdomains such as `mail.example.com` separately. Wildcards, full email addresses and URLs are unsupported. Clear the list and save to remove the restriction.
+
+Knovia checks the current domain list when sending a verification email, completing registration with a code or link, and approving a request. Pending requests survive list changes. Administrators can decline requests from newly excluded domains or update the list before approving them. Existing users can still sign in and administrators can invite people directly. The registration page prompts users to change an ineligible address without revealing the full list.
+
+With approval enabled, users see **Awaiting administrator approval** after submitting the form and verifying their email. Pending requests are stored separately with only a hash of the password. Applicants cannot sign in or reset their password and stay out of the member directory. While a request is pending, the same address cannot register again or receive an invitation.
+
+Administrators can review names, addresses and submission times in **Notifications** or **Settings → Workspace → Members → Pending registration requests**. Approval creates a regular member who can sign in with the original password. Declining deletes the request. Both decisions clear the task for all administrators and trigger an attempt to email the result. If someone tries to process a request twice, Knovia reports that it was already handled or expired.
+
+## In-app events and email options
+
+In **Notifications** on the sidebar, mark one event or all events as read. **Share invitations** collects incoming invitations and shares read status with **All**. One email option may cover several events.
+
+| Category | Event | Recipient and trigger | Email option |
+| --- | --- | --- | --- |
+| Collaboration | Mention `mention` | Newly mentioned readers when the published page is saved or a draft is published. Existing mentions do not repeat. | Mentions in documents |
+| Collaboration | Comment reply `commentReply` | The thread starter when someone replies. Opens the discussion. | Replies to my comments |
+| Collaboration | Resolved comment `commentResolved` | The thread starter when someone else resolves the discussion. | In-app only |
+| Collaboration | Reopened comment `commentReopened` | The thread starter when someone else reopens the discussion. | In-app only |
+| Review | Assignment `reviewRequest` | Reviewers assigned to the round at submission. Changing the list alone sends nothing. After the round, the event shows the outcome and links to review history. | Requests to review or take over a draft |
+| Review | Transfer `reviewInvite` | The new owner when an administrator transfers a draft whose owner can no longer participate. | Requests to review or take over a draft |
+| Review | Blocked review `reviewBlocked` | Eligible owners and managers when review cannot continue. If the owner becomes ineligible, people with transfer rights receive the task. It clears when resolved. | Requests to review or take over a draft |
+| Review | Outcome `reviewResult` | The draft owner when the draft is returned or published. Partial approvals and voluntary withdrawals send no result. | My draft is returned or published |
+| Review | Feedback `reviewComment` | The owner when someone adds separate feedback. Opens the relevant comment. | In-app only |
+| Review | Draft membership `draftMember` | Newly added draft members. | In-app only |
+| Sharing | External invitation `shareInvite` | Authors invited to add subpages. Grouped by link and author. Adding more pages triggers a new alert. | External share invitations |
+| Sharing | Page made public `pageShared` | The creator, if still able to read the page, when someone else first makes it public. Includes selected subpages and automatically added pages, grouped by author. | Someone shares a page I created externally |
+| Sharing | Decision `shareResult` | The sharer receives a summary of approvals, declines and withdrawals that leave the public scope unchanged. | In-app only |
+| Sharing | Revocation `shareRevoked` | The link creator when an administrator revokes their link or an author withdraws permission and removes an active page from the share. | A share link or permission is revoked |
+| Watching | Page update `pageWatch` | Published snapshots grouped by watcher, page and Beijing calendar day. Compare versions the next day. | Updates to pages I watch |
+| Space | New membership `spaceMember` | Newly added space members. Repeated additions do not trigger duplicate alerts. | In-app only |
+| Space | Request canceled `spaceDeletionCancelled` | The requester when an administrator cancels a deletion request. | Decisions on my space deletion requests |
+| Space | Space trashed `spaceTrashed` | The requester receives the decision, 30-day retention period and restoration instructions. | Decisions on my space deletion requests |
+| Administration | Space deletion `spaceDeletion` | Active workspace administrators other than the requester. The task clears after a decision. | Space deletion requests awaiting approval |
+| Administration | Registration `signupApproval` | Active workspace administrators after form submission and email verification. The task clears after a decision. | Registration requests awaiting approval |
+
+When **This review only** ends in publication, a temporary draft owner who can still read the published page can see the result even after the temporary list is cleared. The notification links only to the published page. It grants no access to the draft or feedback. Historical publications do not generate retroactive notifications.
+
+## Delivery and privacy
+
+- Knovia combines replies posted close together in one discussion. Watched pages produce one daily email per person at midnight Beijing time the next day, only when updates exist. Ordinary edits, autosaves and individual approvals do not each send email.
+- Collaboration emails direct recipients to sign in. They exclude draft contents, comment text, applicant email addresses, public links and passwords. Before displaying notifications or sending pending tasks, Knovia rechecks access and task status. Completed or expired tasks no longer generate email.
+- If SMTP, sender address or site URL is missing, preferences explain that members can save their choices now and start receiving email once the service is configured.
+- Replies, reviews, sharing, watched pages and registration approvals use a persistent database queue. Delivery resumes after restart and makes up to three attempts. Disabling an option cancels its queued mail. Mention and space deletion approval emails still send asynchronously after commit.
+- Registration verification, approval decisions, invitations, password recovery, password changes or resets, account suspension and administrator test emails are independent of notification preferences. Approval results and account changes trigger asynchronous delivery after a successful operation. Mail failures leave the operation in effect.
+
+See [registration approval](../internal/knovia/signup_approval.go), [queries and preferences](../internal/knovia/notifications.go), [events and queue](../internal/knovia/activity.go), [mail delivery](../internal/knovia/notification_delivery.go) and the [notification interface](../web/notifications.js).

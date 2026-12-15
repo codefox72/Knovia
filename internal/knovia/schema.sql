@@ -99,6 +99,15 @@ CREATE TABLE IF NOT EXISTS account_links (
   purpose TEXT NOT NULL CHECK(purpose IN ('reset','email')), email TEXT NOT NULL COLLATE NOCASE,
   token TEXT NOT NULL UNIQUE, expires INTEGER NOT NULL, PRIMARY KEY(user_id,purpose)
 );
+CREATE TABLE IF NOT EXISTS workspace_language (
+  singleton INTEGER PRIMARY KEY CHECK(singleton=1),
+  language TEXT NOT NULL CHECK(language IN ('zh-CN','zh-TW','en'))
+);
+INSERT OR IGNORE INTO workspace_language VALUES(1,'en');
+CREATE TABLE IF NOT EXISTS account_languages (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  language TEXT NOT NULL CHECK(language IN ('zh-CN','zh-TW','en'))
+);
 CREATE TABLE IF NOT EXISTS account_preferences (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   theme TEXT NOT NULL, full_width INTEGER NOT NULL, edit_mode INTEGER NOT NULL, toolbar INTEGER NOT NULL

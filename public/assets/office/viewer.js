@@ -28,6 +28,9 @@ async function showDocument(event) {
   window.removeEventListener('message', showDocument)
   const view = document.querySelector('#document')
   const status = document.querySelector('#status')
+  document.documentElement.lang = message.locale
+  document.title = message.labels.title
+  status.textContent = message.labels.loading
   try {
     await Promise.all([loadAsset(message.script, false), message.style && loadAsset(message.style, true)])
     switch (message.format) {
@@ -44,7 +47,7 @@ async function showDocument(event) {
           // The legacy reader can also normalize workbooks that ExcelJS rejects.
           sheet.setOptions({ xls: true })
           await sheet.preview(message.bytes)
-          showNotice('已使用兼容模式显示工作表，部分格式可能简化。')
+          showNotice(message.labels.compatibility)
         }
         break
       }
@@ -52,7 +55,7 @@ async function showDocument(event) {
         // Some slide elements finish rendering after the library resolves preview().
         window.addEventListener('unhandledrejection', event => {
           event.preventDefault()
-          showNotice('部分幻灯片元素未能显示，可下载原文件查看完整排版。')
+          showNotice(message.labels.partial)
         })
         const deck = document.createElement('div')
         view.append(deck)
@@ -72,7 +75,7 @@ async function showDocument(event) {
   } catch {
     view.replaceChildren()
     document.querySelector('#notice').hidden = true
-    status.textContent = '这份文档无法在线预览。可使用窗口上方的“下载原文件”查看。'
+    status.textContent = message.labels.failed
   }
 }
 window.addEventListener('message', showDocument)

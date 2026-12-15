@@ -1,3 +1,4 @@
+import { chineseInterface } from './language.js'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -12,7 +13,7 @@ import { chooseOption } from './select-controls.js'
 
 test('document search shows paths and matches and opens the keyboard-selected result', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-search-vite-'))
-  const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  const server = await createServer({ plugins: [chineseInterface], configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   t.after(async () => {
     await server.close()
     await rm(cacheDir, { recursive: true, force: true })
@@ -142,7 +143,7 @@ test('page details save page and attachment aliases that can be searched and dow
     await delay(100)
   }
   server = await createServer({
-    configFile: false, cacheDir: join(dir, 'vite'), logLevel: 'error',
+    plugins: [chineseInterface], configFile: false, cacheDir: join(dir, 'vite'), logLevel: 'error',
     server: { host: '127.0.0.1', port: 0, proxy: { '/api': { target: backend, ws: true }, '/files': backend } },
   })
   await server.listen()
@@ -157,7 +158,7 @@ test('page details save page and attachment aliases that can be searched and dow
     assert.equal(response.status(), 201, await response.text())
     return response.json()
   }
-  await created(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password: 'initial-password' } }))
+  await created(request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'initial-password' } }))
   const parent = await created(request.post('/api/pages', { data: { space: 1, title: '运营' } }))
   const current = await created(request.post('/api/pages', { data: { space: 1, parent: parent.id, title: '值班手册' } }))
   const path = `/api/pages/${current.id}`

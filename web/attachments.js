@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { api, appPath, button, dialog, documentPath, element as e, iconButton } from './dom.js'
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { icon } from './icons.js'
@@ -72,18 +73,18 @@ function archiveDownloadOnly(file) {
 
 function downloadLink(file, compact = false) {
   return e('a', { class: 'attachment-save', href: appPath(`/files/${file.id}?download=1`), download: file.name,
-    'aria-label': compact ? `下载 ${file.name}` : null }, icon('download'), compact ? '下载' : '下载原文件')
+    'aria-label': compact ? t`下载 ${file.name}` : null }, icon('download'), compact ? t('下载') : t('下载原文件'))
 }
 
 function imagePreview(image, stage, modal) {
-  const surface = e('div', { class: 'preview-image-surface', tabindex: 0, 'aria-label': '图片查看区' }, image)
-  const scale = e('output', { 'aria-label': '图片缩放比例' })
+  const surface = e('div', { class: 'preview-image-surface', tabindex: 0, 'aria-label': t('图片查看区') }, image)
+  const scale = e('output', { 'aria-label': t('图片缩放比例') })
   const steps = [0.125, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4]
   let ratio
-  const smaller = iconButton('minus', '缩小图片', () => zoom(-1))
-  const larger = iconButton('plus', '放大图片', () => zoom(1))
-  const fit = button([icon('resize'), '适应窗口'], () => { ratio = undefined; layout() })
-  const controls = e('div', { class: 'preview-zoom', role: 'group', 'aria-label': '图片缩放', hidden: true },
+  const smaller = iconButton('minus', t('缩小图片'), () => zoom(-1))
+  const larger = iconButton('plus', t('放大图片'), () => zoom(1))
+  const fit = button([icon('resize'), t('适应窗口')], () => { ratio = undefined; layout() })
+  const controls = e('div', { class: 'preview-zoom', role: 'group', 'aria-label': t('图片缩放'), hidden: true },
     smaller, scale, larger, fit)
   function fitRatio() {
     return Math.min(surface.clientWidth / image.naturalWidth, surface.clientHeight / image.naturalHeight, 1)
@@ -110,14 +111,14 @@ function imagePreview(image, stage, modal) {
 }
 
 function previewAttachment(id) {
-  const title = e('h2', {}, '附件预览')
+  const title = e('h2', {}, t('附件预览'))
   const details = e('small')
   const mark = e('span', { class: 'preview-file-icon', 'aria-hidden': 'true' }, icon('file'))
-  const close = iconButton('close', '关闭', () => modal.close(), { autofocus: true })
+  const close = iconButton('close', t('关闭'), () => modal.close(), { autofocus: true })
   const actions = e('div', { class: 'preview-actions' }, close)
   const stage = e('div', { class: 'attachment-preview' },
-    e('p', { class: 'preview-status', role: 'status' }, '正在读取附件…'))
-  const modal = e('dialog', { class: 'attachment-preview-dialog', 'aria-label': '附件预览' },
+    e('p', { class: 'preview-status', role: 'status' }, t('正在读取附件…')))
+  const modal = e('dialog', { class: 'attachment-preview-dialog', 'aria-label': t('附件预览') },
     e('header', {}, mark, e('div', { class: 'preview-title' }, title, details), actions), stage)
   const request = new AbortController()
   modal.addEventListener('close', () => { request.abort(); modal.remove() }, { once: true })
@@ -136,10 +137,10 @@ function previewAttachment(id) {
       return
     }
     modal.showModal()
-    if (!file) { showMessage('附件不存在或无权访问。'); return }
+    if (!file) { showMessage(t('附件不存在或无权访问。')); return }
     const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
     const kind = file.preview === 'zip' ? 'archive' : file.preview
-    const type = { image: '图片', pdf: '文档', video: '视频', audio: '音频', text: '纯文本', markdown: 'Markdown 文档', archive: '压缩包', office: 'Office 文档' }[kind]
+    const type = { image: t('图片'), pdf: t('文档'), video: t('视频'), audio: t('音频'), text: t('纯文本'), markdown: t('Markdown 文档'), archive: t('压缩包'), office: t('Office 文档') }[kind]
     title.textContent = title.title = file.name
     details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
     mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', archive: 'folder' })[kind] || 'file'))
@@ -163,9 +164,9 @@ function previewAttachment(id) {
       if (player.canPlayType(file.mime)) media = player
     }
     if (!media) {
-      if (suffix === 'ZIP') showMessage('无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。')
-      else if (['DOCX', 'XLS', 'XLSX', 'PPTX'].includes(suffix)) showMessage('这份文档无法在线预览，可下载原文件查看。')
-      else showMessage('此浏览器无法预览该格式，可下载原文件查看。')
+      if (suffix === 'ZIP') showMessage(t('无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。'))
+      else if (['DOCX', 'XLS', 'XLSX', 'PPTX'].includes(suffix)) showMessage(t('这份文档无法在线预览，可下载原文件查看。'))
+      else showMessage(t('此浏览器无法预览该格式，可下载原文件查看。'))
       return
     }
     stage.replaceChildren()
@@ -174,12 +175,12 @@ function previewAttachment(id) {
     else if (kind === 'audio') stage.append(e('div', { class: 'preview-audio' },
       e('span', { class: 'preview-message-icon' }, icon('audio')), media))
     else stage.append(media)
-    media.addEventListener('error', () => showMessage('附件未能载入，可下载原文件查看。'), { once: true })
+    media.addEventListener('error', () => showMessage(t('附件未能载入，可下载原文件查看。')), { once: true })
     media.src = appPath(`/files/${id}?preview=1`)
   }).catch(error => {
     if (request.signal.aborted || !modal.isConnected) return
     if (!modal.open) modal.showModal()
-    showMessage([401, 403, 404].includes(error.status) ? '附件不存在或无权访问。' : error.message)
+    showMessage([401, 403, 404].includes(error.status) ? t('附件不存在或无权访问。') : error.message)
   })
 }
 
@@ -197,7 +198,7 @@ export function handleAttachmentClick(event) {
 // The saved markup determines membership. Each metadata lookup rechecks file access.
 export function showAttachments({ html, editor, host }) {
   const list = e('div', { class: 'attachment-list', 'aria-live': 'polite' })
-  const panel = host ? openDrawerPane(host, 'page-attachments', '附件', list) : dialog('附件', list)
+  const panel = host ? openDrawerPane(host, 'page-attachments', t('附件'), list) : dialog(t('附件'), list)
   panel.classList.add('attachment-panel')
   let request
   let previous
@@ -210,11 +211,11 @@ export function showAttachments({ html, editor, host }) {
     request?.abort()
     const current = new AbortController()
     request = current
-    if (!ids.length) { list.replaceChildren(e('p', {}, '正文中暂无附件。')); return }
-    list.replaceChildren(e('p', {}, '正在读取附件…'))
+    if (!ids.length) { list.replaceChildren(e('p', {}, t('正文中暂无附件。'))); return }
+    list.replaceChildren(e('p', {}, t('正在读取附件…')))
     metadata(ids, current.signal).then(files => {
       if (current.signal.aborted || !panel.isConnected) return
-      if (!files.length) { list.replaceChildren(e('p', {}, '暂无可访问的附件。')); return }
+      if (!files.length) { list.replaceChildren(e('p', {}, t('暂无可访问的附件。'))); return }
       list.replaceChildren(e('ul', {}, files.map(file => e('li', {},
         e('div', {}, archiveDownloadOnly(file)
           ? e('a', { href: appPath(`/files/${file.id}?download=1`), download: file.name }, file.name)
@@ -222,7 +223,7 @@ export function showAttachments({ html, editor, host }) {
         downloadLink(file, true)))))
     }).catch(error => {
       if (!current.signal.aborted && panel.isConnected) {
-        list.replaceChildren(e('p', { role: 'alert' }, error.message), button('重试', () => { previous = null; refresh() }))
+        list.replaceChildren(e('p', { role: 'alert' }, error.message), button(t('重试'), () => { previous = null; refresh() }))
       }
     })
   }

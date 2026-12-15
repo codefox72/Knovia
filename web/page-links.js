@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { Node as TiptapNode } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
@@ -61,11 +62,11 @@ function observeTitle(editor, id, render) {
 }
 
 export function pageLinkView(editor, id, href, automatic, target) {
-  const dom = element('a', { class: 'page-reference', target, rel: target ? 'noopener noreferrer' : null, contenteditable: automatic ? 'false' : null }, automatic ? '页面不可访问' : null)
+  const dom = element('a', { class: 'page-reference', target, rel: target ? 'noopener noreferrer' : null, contenteditable: automatic ? 'false' : null }, automatic ? t('页面不可访问') : null)
   const destroy = observeTitle(editor, String(id), title => {
     if (title) dom.setAttribute('href', href)
     else dom.removeAttribute('href')
-    if (automatic && dom.textContent !== (title || '页面不可访问')) dom.textContent = title || '页面不可访问'
+    if (automatic && dom.textContent !== (title || t('页面不可访问'))) dom.textContent = title || t('页面不可访问')
   })
   return { dom, contentDOM: automatic ? undefined : dom, destroy,
     ignoreMutation: mutation => automatic || mutation.type === 'attributes' && mutation.target === dom }
@@ -123,11 +124,11 @@ export function pageLinkShortcut(editor, from, to, text) {
 export function insertPageLink(editor, bookmark = pageLinkBookmark(editor)) {
   if (editor.isDestroyed || !editor.isEditable) return
   const space = settings.get(editor)?.space
-  const query = input('page-title', { type: 'search', role: 'combobox', 'aria-label': '搜索页面标题', 'aria-autocomplete': 'list', 'aria-expanded': 'true', 'aria-controls': 'page-link-results', autocomplete: 'off' })
-  const label = input('page-label', { value: bookmark.quote, placeholder: '使用当前页面标题' })
-  const results = element('div', { id: 'page-link-results', class: 'page-link-results', role: 'listbox', 'aria-label': '可引用的页面' })
+  const query = input('page-title', { type: 'search', role: 'combobox', 'aria-label': t('搜索页面标题'), 'aria-autocomplete': 'list', 'aria-expanded': 'true', 'aria-controls': 'page-link-results', autocomplete: 'off' })
+  const label = input('page-label', { value: bookmark.quote, placeholder: t('使用当前页面标题') })
+  const results = element('div', { id: 'page-link-results', class: 'page-link-results', role: 'listbox', 'aria-label': t('可引用的页面') })
   const status = element('p', { class: 'muted', role: 'status' })
-  const modal = dialog('插入页面链接', [field('搜索页面标题', query), results, status, field('显示文字（可选）', label)])
+  const modal = dialog(t('插入页面链接'), [field(t('搜索页面标题'), query), results, status, field(t('显示文字（可选）'), label)])
   modal.classList.add('page-link-picker')
   let request, pages = [], active = 0
   function choose(page) {
@@ -155,7 +156,7 @@ export function insertPageLink(editor, bookmark = pageLinkBookmark(editor)) {
     const current = request = new AbortController()
     results.replaceChildren()
     pages = []
-    status.textContent = '正在搜索…'
+    status.textContent = t('正在搜索…')
     try {
       const params = new URLSearchParams({ space, titleOnly: '1', kind: 'page', q: query.value })
       const matches = await api(`/api/search?${params}`, { signal: current.signal })
@@ -164,7 +165,7 @@ export function insertPageLink(editor, bookmark = pageLinkBookmark(editor)) {
       results.replaceChildren(...pages.map((page, index) => button([
         element('span', {}, page.title), element('small', {}, (page.path || []).join(' / ')),
       ], () => choose(page), { id: `page-link-option-${index}`, role: 'option', tabindex: -1 })))
-      status.textContent = pages.length ? '' : '没有匹配的页面'
+      status.textContent = pages.length ? '' : t('没有匹配的页面')
       select(0)
     } catch (error) { if (!current.signal.aborted) status.textContent = error.message }
   }

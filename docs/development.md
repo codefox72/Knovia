@@ -1,5 +1,7 @@
 # 开发与测试
 
+[English](development.en.md) · 简体中文
+
 在仓库根目录执行命令。示例使用 POSIX shell，发布脚本另需 Bash。构建环境要求见 [README](../README.md#快速启动)。
 
 ## 构建
@@ -22,6 +24,12 @@ make build
 | `tests/` | Playwright 测试、邮件模拟服务和测试文件 |
 
 只改前端时，在已安装依赖的目录运行 `npm run build`。用 `./scripts/build-knovia.sh -o knovia` 重新嵌入资源。版本号取构建当天的北京时间，格式为 `yy.mm.dd`。直接用 `go build` 构建的版本号为 `dev`。
+
+## 翻译文件
+
+服务端按个人偏好或工作区默认值设置 HTML 语言。初始默认值为英文（`en`），文案以简体中文（`zh-CN`）为源。前端使用 [web/i18n.js](../web/i18n.js) 的 `t('保存')` 或标签模板，并在[英文](../web/locales/en.js)和[繁体中文](../web/locales/zh-TW.js)词表中补齐译文。模板变量从 `{0}` 开始编号，先翻译模板再插入用户内容。
+
+服务端文案和邮件模板使用 [messages.json](../internal/knovia/messages.json)，请保留 Go 格式占位符和换行。语言测试覆盖个人偏好、继承、模板变量和浏览器操作。
 
 ## 测试
 

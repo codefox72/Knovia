@@ -27,7 +27,7 @@ test('source mode autosaves without losing newer input and protects stale revisi
     : await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
   const page = await browser.newPage({ baseURL: server.resolvedUrls.local[0] })
-  await page.route('**/source-fixture', route => route.fulfill({ contentType: 'text/html', body: '<base href="/"><main></main>' }))
+  await page.route('**/source-fixture', route => route.fulfill({ contentType: 'text/html', body: '<html lang="zh-CN"><base href="/"><main></main>' }))
   const code = '```python\nprint("你好")\n```'
   const listSeparator = '<!--THE END-->'
   let exported = `## 初稿\n\n**段落**\n\n${listSeparator}\n\n${code}`

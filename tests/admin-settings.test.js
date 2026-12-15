@@ -36,7 +36,7 @@ test('admins can find and manage a member across workspace settings', { timeout:
   page.setDefaultTimeout(5000)
   const request = page.request
   const password = 'initial-password'
-  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  assert.equal((await request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } })).status(), 201)
   const change = async data => {
     const response = await request.post('/api/admin', { data })
     assert.equal(response.status(), 200, await response.text())

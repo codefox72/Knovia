@@ -45,7 +45,7 @@ async function reviewWorkspace(t, defaultRole = 'edit') {
     assert.equal(response.status(), code, await response.text())
     return response.json()
   }
-  await succeeded(request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } }), 201)
+  await succeeded(request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } }), 201)
   await succeeded(request.post('/api/admin', { data: { action: 'space', space: 1, name: '研发空间', defaultRole } }))
   const inviter = await memberInviter(t, request, baseURL)
   async function member(name, address) {

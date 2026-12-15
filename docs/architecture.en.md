@@ -1,0 +1,41 @@
+# Storage and collaboration
+
+[简体中文](architecture.md) · [English documentation](../README.en.md#documentation)
+
+One Knovia process manages one workspace. A workspace contains spaces, each with its own members and page tree. A process lock protects the data directory. Run only one instance per directory.
+
+## Data layout
+
+| Path | Contents |
+| --- | --- |
+| `knovia.db` | Accounts, sessions, membership, page trees, permissions, comments, search text, version references and notifications |
+| `documents/<page ID>/<version ID>/page.md` | Markdown for that version |
+| `documents/<page ID>/<version ID>/state.json` | Rich text and collaboration state |
+| `uploads/` | Original attachments, diagram sources and previews |
+
+SQLite determines the current version and who can see it. Editing individual version files by hand can leave the document, search index and collaboration state inconsistent. Use a [workspace backup](deployment.en.md#backup-and-restore) to move an instance.
+
+## How an edit is saved
+
+1. The browser uses Tiptap for editing and Yjs for collaboration. A save request includes the revision number, editing epoch, full state, HTML and searchable text.
+2. The server prepares new version files. Inside a transaction, it rechecks permissions, epoch and revision before updating the version reference and search content.
+3. After commit, the server broadcasts the revision over WebSocket. Clients apply the incremental update when they can validate it. Otherwise they fetch the full state. They also resynchronize after a disconnection.
+4. When two clients submit against the same revision, the second may receive HTTP 409. The editor reads the latest content, merges the Yjs state and retries.
+
+Restoring an earlier version increments the editing epoch. Unsubmitted changes in old tabs cannot overwrite the restored document. Users can export their local drafts from the original browser. Search and read-only views use the text and HTML submitted by the editing client. Markdown export simplifies some complex formatting.
+
+See [page saves](../internal/knovia/pages.go), [version files](../internal/knovia/document_store.go), [collaboration broadcasts](../internal/knovia/collaboration.go) and the [editor](../web/editor.js).
+
+## SQLite and concurrency
+
+Knovia enables foreign keys and WAL. The write pool has one connection and the read-only pool has up to two. Read connections use `mode=ro` and `query_only`. Both pools use a five-second busy timeout. Writes queue up. The application resolves version conflicts when multiple editors work on one page.
+
+Bulk imports and copies prepare files first, then validate the source and destination before publishing. Uploads write the file and recheck permissions before committing metadata. Downloads check page access or the scope of the current public link.
+
+To diagnose latency, compare connection wait counts and cumulative wait times in the [SQLite logs](../internal/knovia/sqlite_metrics.go) with operation durations. Logs count requests over roughly a minute. P95 and P99 use up to the latest 128 samples per operation. Write queue time is recorded separately from transaction execution time.
+
+[Concurrency tests](../internal/knovia/sqlite_concurrency_test.go) cover slow clients, concurrent edits, permission revocation, canceled exports and busy databases. [Read pool tests](../internal/knovia/sqlite_read_pool_test.go) check connection settings, parallel reads and writes, and presence updates.
+
+## Deployment under a subpath
+
+The entry HTML sets the browser base URL from `-base-path`. Frontend requests, session cookies and public links use this prefix. Stored internal links retain their internal paths. The proxy can preserve or strip the prefix. See [Reverse proxy](deployment.en.md#reverse-proxy).

@@ -1,3 +1,4 @@
+import { chineseInterface } from './language.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +9,7 @@ import { createServer } from 'vite'
 
 test('page link picker preserves the caret, stores only automatic IDs and honors current title access', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-page-links-'))
-  const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  const server = await createServer({ plugins: [chineseInterface], configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   t.after(async () => { await server.close(); await rm(cacheDir, { recursive: true, force: true }) })
   await server.listen()
   const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
@@ -114,7 +115,7 @@ test('page link picker preserves the caret, stores only automatic IDs and honors
   assert.match(draft.html, /一<span data-page-ref="3"><\/span>二/)
   assert.doesNotMatch(source.html, /data-page-ref="3"/)
 
-  await page.route('**/page-link-prefix', route => route.fulfill({ contentType: 'text/html', body: '<base href="/notes/">' }))
+  await page.route('**/page-link-prefix', route => route.fulfill({ contentType: 'text/html', body: '<html lang="zh-CN"><base href="/notes/">' }))
   await page.goto('/page-link-prefix')
   const urls = await page.evaluate(async () => {
     const { internalPageLink, configurePageLinkOrigin } = await import('/web/page-link-routes.js')

@@ -277,9 +277,11 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	return impact, nil
 }
 
+var errPermissionImpactChanged = problem{409, "权限影响已变化，请重新确认"}
+
 func confirmPermissionImpact(preview string, impact permissionImpact) error {
 	if !hmac.Equal([]byte(preview), []byte(impact.Preview)) {
-		return problem{409, "权限影响已变化，请重新确认"}
+		return errPermissionImpactChanged
 	}
 	return nil
 }

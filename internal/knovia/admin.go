@@ -130,7 +130,7 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		err = s.inviteMember(r, u.ID, in.Email, in.Role, in.Groups)
 		var delivery invitationDeliveryError
 		if errors.As(err, &delivery) {
-			return s.adminListWithWarning(w, r, u, "邀请已保存，可手动审批。邮件发送失败："+delivery.Error())
+			return s.adminListWithWarning(w, r, u, u.lang.text("邀请已保存，可手动审批。邮件发送失败：")+u.lang.text(delivery.Error()))
 		}
 	case "approveInvitation":
 		return s.approveInvitation(w, r, u.ID, in.Invitation, in.Name)

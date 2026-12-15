@@ -1,6 +1,7 @@
+import { t, locale, languages } from './i18n.js'
 import './style.css'
 import 'katex/dist/katex.min.css'
-import { $, api, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { enableSidebarResize } from './sidebar-resize.js'
@@ -43,8 +44,8 @@ let dismissedOutline = 0
 const brand = version => e('div', { class: 'brand' },
   e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
   e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
-    version ? e('small', { class: 'brand-version' }, `版本 ${version}`) : null))
-const time = unix => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
+    version ? e('small', { class: 'brand-version' }, t`版本 ${version}`) : null))
+const time = unix => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
 const pageAPI = (page, operation = '') => `/api/pages/${page.id}${operation}`
 const pageURL = id => appPath(`/?page=${id}`)
@@ -56,7 +57,7 @@ function content(html) {
     const href = attachmentDownloadURL(link.getAttribute('href'))
     if (href) {
       link.removeAttribute('download')
-      link.after(e('a', { class: 'attachment-download', href, download: true, 'aria-label': '下载附件' }, '下载'))
+      link.after(e('a', { class: 'attachment-download', href, download: true, 'aria-label': t('下载附件') }, t('下载')))
     }
   }
   root.addEventListener('click', handleAttachmentClick)
@@ -79,6 +80,7 @@ async function boot() {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
   state.version = session.version
+  state.defaultLanguage = session.defaultLanguage
   state.canCreateSpace = session.canCreateSpace ?? true
   const [savedPreferences, details] = await Promise.all([
     api('/api/account/preferences').catch(() => null),
@@ -92,7 +94,8 @@ async function boot() {
   }
   state.readOnly = !preferences.editMode
   await loadWorkspaceURL(new URL(location.href))
-  window.addEventListener('focus', refreshSpaceCreation)
+  window.addEventListener('focus', refreshSession)
+  document.addEventListener('visibilitychange', refreshSession)
   watchNotifications()
   watchPageShareStatus()
   window.addEventListener('popstate', () => run(async () => {
@@ -131,30 +134,30 @@ function auth({ ready, signupEnabled, signupApprovalRequired }, links) {
   const invite = links.get('invite')
   const reset = links.get('reset')
   const forgot = ready && new URLSearchParams(location.search).get('forgot') === '1'
-  const loginLink = e('a', { href: appPath('/') }, '返回登录')
+  const loginLink = e('a', { href: appPath('/') }, t('返回登录'))
   const signupURL = appPath('/?register=1')
   const signup = signupEnabled && new URLSearchParams(location.search).get('register') === '1'
-  const email = field('邮箱', input('email', { type: 'email', required: true, autocomplete: 'username' }))
+  const email = field(t('邮箱'), input('email', { type: 'email', required: true, autocomplete: 'username' }))
   const name = accountNameField()
-  const password = field('密码', input('password', { type: 'password', required: true, autocomplete: ready ? 'current-password' : 'new-password' }))
+  const password = field(t('密码'), input('password', { type: 'password', required: true, autocomplete: ready ? 'current-password' : 'new-password' }))
   const panel = e('div')
   function show(title, body, link) {
     document.title = `${title} · Knovia`
     panel.replaceChildren(e('h1', {}, title), body, link ? e('p', { class: 'auth-link' }, link) : '')
   }
   function registrationForm(title, verification) {
-    const codeField = verification.email ? field('邮箱验证码', input('code', {
+    const codeField = verification.email ? field(t('邮箱验证码'), input('code', {
       required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6,
     })) : null
     show(title, authForm(async ({ code, name, password, confirmPassword }) => {
       confirmPasswordMatch(password, confirmPassword)
       const result = await put('/api/signup/verify', { ...verification, code, name, password })
-      if (result?.pendingApproval) complete('等待管理员审批', '邮箱已验证，注册申请已提交。审批结果将发送到你的邮箱，通过后即可登录。')
-      else complete('注册完成', '邮箱已验证，可以登录 Knovia。')
-    }, [verification.email ? e('p', {}, '如果 ', e('strong', {}, verification.email), ' 可以注册，你将收到验证邮件。验证码十分钟内有效。') : null,
-      signupApprovalRequired ? e('p', {}, '提交后需由工作区管理员审批，通过后即可登录。') : null,
-      codeField, name, ...newPasswordFields()], '创建账号'),
-    signupEnabled ? e('a', { href: signupURL }, '重新申请验证邮件') : loginLink)
+      if (result?.pendingApproval) complete(t('等待管理员审批'), t('邮箱已验证，注册申请已提交。审批结果将发送到你的邮箱，通过后即可登录。'))
+      else complete(t('注册完成'), t('邮箱已验证，可以登录 Knovia。'))
+    }, [verification.email ? e('p', {}, t('如果 '), e('strong', {}, verification.email), t(' 可以注册，你将收到验证邮件。验证码十分钟内有效。')) : null,
+      signupApprovalRequired ? e('p', {}, t('提交后需由工作区管理员审批，通过后即可登录。')) : null,
+      codeField, name, ...newPasswordFields()], t('创建账号')),
+    signupEnabled ? e('a', { href: signupURL }, t('重新申请验证邮件')) : loginLink)
   }
   function complete(title, message) {
     history.replaceState(null, '', appPath('/'))
@@ -162,42 +165,42 @@ function auth({ ready, signupEnabled, signupApprovalRequired }, links) {
   }
 
   if (ready && invite) {
-    show('接受邀请', authForm(async ({ name, password, confirmPassword }) => {
+    show(t('接受邀请'), authForm(async ({ name, password, confirmPassword }) => {
       confirmPasswordMatch(password, confirmPassword)
       await put('/api/account/invitation', { token: invite, name, password })
-      complete('已加入工作区', '账号已创建，请使用受邀邮箱登录。')
-    }, [name, ...newPasswordFields()], '加入工作区'), loginLink)
+      complete(t('已加入工作区'), t('账号已创建，请使用受邀邮箱登录。'))
+    }, [name, ...newPasswordFields()], t('加入工作区')), loginLink)
   } else if (ready && reset) {
-    show('设置新密码', authForm(async ({ password, confirmPassword }) => {
+    show(t('设置新密码'), authForm(async ({ password, confirmPassword }) => {
       confirmPasswordMatch(password, confirmPassword)
       await put('/api/account/reset', { token: reset, password })
-      complete('密码已重置', '请使用新密码登录。')
-    }, newPasswordFields(), '保存新密码'), loginLink)
+      complete(t('密码已重置'), t('请使用新密码登录。'))
+    }, newPasswordFields(), t('保存新密码')), loginLink)
   } else if (forgot) {
-    show('忘记密码', authForm(async ({ email }) => {
+    show(t('忘记密码'), authForm(async ({ email }) => {
       await put('/api/account/reset/request', { email })
-      complete('请查收邮件', '如果该邮箱可以重置密码，你将收到一封含重置链接的邮件。')
-    }, [email], '发送重置邮件'), loginLink)
+      complete(t('请查收邮件'), t('如果该邮箱可以重置密码，你将收到一封含重置链接的邮件。'))
+    }, [email], t('发送重置邮件')), loginLink)
   } else if (token && ready) {
-    registrationForm('完成注册', { token })
+    registrationForm(t('完成注册'), { token })
   } else if (signup) {
-    show('注册 Knovia', authForm(async ({ email }) => {
+    show(t('注册 Knovia'), authForm(async ({ email }) => {
       await put('/api/signup', { email })
-      registrationForm('请查收邮件', { email })
-    }, [email], '发送验证邮件'), loginLink)
+      registrationForm(t('请查收邮件'), { email })
+    }, [email], t('发送验证邮件')), loginLink)
   } else {
-    show(ready ? '登录 Knovia' : '创建工作区', authForm(async values => {
+    show(ready ? t('登录 Knovia') : t('创建工作区'), authForm(async values => {
       await put(ready ? '/api/login' : '/api/setup', values)
       location.reload()
-    }, ready ? [email, password] : [name, email, password], ready ? '登录' : '创建管理员账号'),
+    }, ready ? [email, password] : [name, email, password, field(t('默认语言'), select('defaultLanguage', languages))], ready ? t('登录') : t('创建管理员账号')),
     ready ? e('span', { class: 'auth-links' },
-      e('a', { href: appPath('/?forgot=1') }, '忘记密码'),
-      signupEnabled ? e('a', { href: signupURL }, '注册账号') : null) : null)
+      e('a', { href: appPath('/?forgot=1') }, t('忘记密码')),
+      signupEnabled ? e('a', { href: signupURL }, t('注册账号')) : null) : null)
   }
   app.replaceChildren(e('main', { class: 'auth-layout' },
     e('section', { class: 'auth-intro' }, brand(),
-      e('div', { class: 'auth-heading' }, e('div', { class: 'auth-headline' }, '把团队知识', e('br'), '写在一起。'),
-        e('p', {}, '一个共享空间，用来写文档、找资料和记录讨论。'))),
+      e('div', { class: 'auth-heading' }, e('div', { class: 'auth-headline' }, t('把团队知识'), e('br'), t('写在一起。')),
+        e('p', {}, t('一个共享空间，用来写文档、找资料和记录讨论。')))),
     e('section', { class: 'auth-panel' }, panel)))
 }
 
@@ -211,7 +214,7 @@ function authForm(action, fields, submit) {
     } catch (failure) {
       if (values.confirmPassword !== undefined && values.password !== values.confirmPassword) {
         invalidField = editor.elements.confirmPassword
-      } else if (failure.message.startsWith('验证码')) {
+      } else if (failure.message.startsWith(t('验证码'))) {
         invalidField = editor.elements.code
       }
       if (invalidField) {
@@ -238,17 +241,17 @@ function authForm(action, fields, submit) {
 }
 
 function accountNameField(value = '') {
-  return field('姓名', input('name', { required: true, maxlength: 100, autocomplete: 'name', value }))
+  return field(t('姓名'), input('name', { required: true, maxlength: 100, autocomplete: 'name', value }))
 }
 
 function newPasswordFields() {
   const attrs = { type: 'password', required: true, autocomplete: 'new-password' }
-  return [field('新密码', input('password', attrs)), field('确认密码', input('confirmPassword', attrs)),
-    e('small', { class: 'password-hint' }, '密码长度为 10–72 字节。')]
+  return [field(t('新密码'), input('password', attrs)), field(t('确认密码'), input('confirmPassword', attrs)),
+    e('small', { class: 'password-hint' }, t('密码长度为 10–72 字节。'))]
 }
 
 function confirmPasswordMatch(password, confirmation) {
-  if (password !== confirmation) throw new Error('两次输入的密码不一致')
+  if (password !== confirmation) throw new Error(t('两次输入的密码不一致'))
 }
 
 async function leaveSource() {
@@ -297,7 +300,7 @@ async function loadWorkspaceURL(url) {
       void refreshNotifications()
     }
   } catch (error) {
-    notice(error.status === 404 ? '这条通知已失效或你已无权查看。' : error.message)
+    notice(error.status === 404 ? t('这条通知已失效或你已无权查看。') : error.message)
   }
 }
 
@@ -425,11 +428,11 @@ function pageTree() {
         const expanded = expandedPages.has(page.id)
         toggle.setAttribute('aria-expanded', String(expanded))
         children.hidden = !expanded
-      }, { class: 'tree-toggle', 'aria-label': `${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
+      }, { class: 'tree-toggle', 'aria-label': t`${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
         : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
-      const add = !state.trash && page.writable ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': `在${page.title}下新建子页面` }) : null
-      const actions = !state.trash ? iconButton('more', `${page.title}的页面操作`, () => {
-        popoverMenu(actions, '侧栏页面操作', [button('导出页面', () => exportMenu(page, true))])
+      const add = !state.trash && page.writable ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
+      const actions = !state.trash ? iconButton('more', t`${page.title}的页面操作`, () => {
+        popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
       }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
       const indent = Math.min(level, 10) * 14
       const row = e('div', { class: 'tree-row', draggable: String(Boolean(writable && page.writable)), style: `padding-left:${indent}px` }, toggle, link, actions, add)
@@ -478,7 +481,7 @@ function pageTree() {
       return [row, children]
     })
   }
-  const tree = e('nav', { class: 'page-tree', tabindex: 0, 'aria-label': state.trash ? '回收站' : '页面树' }, branch(0))
+  const tree = e('nav', { class: 'page-tree', tabindex: 0, 'aria-label': state.trash ? t('回收站') : t('页面树') }, branch(0))
   tree.addEventListener('dragover', event => {
     if (!event.target.closest('.tree-row')) clearIndicator()
   })
@@ -494,40 +497,40 @@ function renderWorkspace() {
   if (settings) return renderSettings(settings)
   const returningFromSettings = !!$('.settings-layout')
   const space = state.spaces.find(item => item.id === state.space)
-  const spacePicker = select('space', state.spaces.map(item => [item.id, item.name]), { 'aria-label': '选择空间' })
+  const spacePicker = select('space', state.spaces.map(item => [item.id, item.name]), { 'aria-label': t('选择空间') })
   spacePicker.value = String(state.space)
   spacePicker.addEventListener('change', () => run(() => visit(0, Number(spacePicker.value))))
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand(state.version))
-  const overview = space ? button([icon('home'), '空间概览'], () => visit(0, space.id), {
+  const overview = space ? button([icon('home'), t('空间概览')], () => visit(0, space.id), {
     class: 'sidebar-item has-icon', 'aria-current': !state.page && !state.trash ? 'page' : null,
   }) : null
-  const search = button([icon('search'), e('span', {}, '搜索文档'), e('kbd', { 'aria-hidden': 'true' }, shortcut)],
+  const search = button([icon('search'), e('span', {}, t('搜索文档')), e('kbd', { 'aria-hidden': 'true' }, shortcut)],
     () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
-  const settingsButton = button([icon('settings'), '设置'], () => showSettings(compactSettings() ? 'home' : 'profile'),
+  const settingsButton = button([icon('settings'), t('设置')], () => showSettings(compactSettings() ? 'home' : 'profile'),
     { class: 'sidebar-item has-icon' })
-  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': 'Knovia 菜单' }, search, overview, settingsButton)
-  const spaceMenu = space ? iconButton('more', '空间菜单', () => showSpaceMenu(space, spaceMenu),
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, search, overview, settingsButton)
+  const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },
     e('div', { class: 'sidebar-top' }, sidebarBrand, mainNav),
     e('div', { class: 'space-picker' }, e('span', { class: 'space-picker-icon' }, icon('folder')),
-      spacePicker, spaceMenu, iconButton('plus', '新建空间', createSpace, { 'data-create-space': true, hidden: !state.canCreateSpace })),
-    e('div', { class: 'sidebar-label' }, state.trash ? '回收站' : '文档',
-      space?.writable && !state.trash ? iconButton('plus', '新建页面', () => createPage()) : null),
+      spacePicker, spaceMenu, iconButton('plus', t('新建空间'), createSpace, { 'data-create-space': true, hidden: !state.canCreateSpace })),
+    e('div', { class: 'sidebar-label' }, state.trash ? t('回收站') : t('文档', 'sidebar'),
+      space?.writable && !state.trash ? iconButton('plus', t('新建页面'), () => createPage()) : null),
     pageTree(),
     e('footer', { class: 'sidebar-footer' },
       notificationButton(openNotification),
       button([avatar('sidebar-avatar'),
         e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
-      () => showSettings('profile'), { class: 'account', title: '个人资料' })))
+      () => showSettings('profile'), { class: 'account', title: t('个人资料') })))
   const body = e('main', { class: 'workspace-main' })
-  const toggle = iconButton('panelOpen', '导航', () => toggleSidebar(!workspace.classList.contains('mobile-nav-open')),
+  const toggle = iconButton('panelOpen', t('导航'), () => toggleSidebar(!workspace.classList.contains('mobile-nav-open')),
     { class: 'mobile-nav-toggle icon-button', 'aria-expanded': 'false', 'aria-controls': side.id })
-  const desktopToggle = iconButton(state.sidebarCollapsed ? 'panelOpen' : 'panelClose', state.sidebarCollapsed ? '展开导航' : '收起导航', () => {
+  const desktopToggle = iconButton(state.sidebarCollapsed ? 'panelOpen' : 'panelClose', state.sidebarCollapsed ? t('展开导航') : t('收起导航'), () => {
     state.sidebarCollapsed = !state.sidebarCollapsed
     workspace.classList.toggle('sidebar-collapsed', state.sidebarCollapsed)
-    const label = state.sidebarCollapsed ? '展开导航' : '收起导航'
+    const label = state.sidebarCollapsed ? t('展开导航') : t('收起导航')
     desktopToggle.replaceChildren(icon(state.sidebarCollapsed ? 'panelOpen' : 'panelClose'))
     desktopToggle.setAttribute('aria-label', label)
     desktopToggle.title = label
@@ -541,7 +544,7 @@ function renderWorkspace() {
     parent.append(desktopToggle)
   }
   placeDesktopToggle()
-  const backdrop = button('', () => toggleSidebar(false), { class: 'mobile-nav-backdrop', 'aria-label': '关闭导航', tabindex: -1 })
+  const backdrop = button('', () => toggleSidebar(false), { class: 'mobile-nav-backdrop', 'aria-label': t('关闭导航'), tabindex: -1 })
   const workspace = e('div', { class: state.sidebarCollapsed ? 'workspace sidebar-collapsed' : 'workspace' }, side, body, backdrop)
   function toggleSidebar(open) {
     workspace.classList.toggle('mobile-nav-open', open)
@@ -566,24 +569,24 @@ function renderWorkspace() {
 }
 
 function trashReturnButton(space) {
-  return button([icon('back'), '返回'], () => visit(0, space.id), { class: 'has-icon trash-return' })
+  return button([icon('back'), t('返回')], () => visit(0, space.id), { class: 'has-icon trash-return' })
 }
 
 function showSpaceMenu(space, trigger) {
-  popoverMenu(trigger, '空间菜单', [
-    space.manageable && !state.trash ? button([icon('settings'), '空间设置'], () => showSettings('spaces')) : null,
-    space.writable && !state.trash ? button('导入文件', () => importDialog(space.id)) : null,
-    !state.trash ? button('导出空间', () => exportSpaceMenu(space)) : null,
-    state.trash ? button([icon('home'), '返回页面'], () => visit(0, space.id))
-      : button('回收站', () => visit(0, space.id, true)),
-    !space.manageable && !state.trash ? button(space.deletionPending ? '删除申请待确认' : '申请删除空间',
+  popoverMenu(trigger, t('空间菜单'), [
+    space.manageable && !state.trash ? button([icon('settings'), t('空间设置')], () => showSettings('spaces')) : null,
+    space.writable && !state.trash ? button(t('导入文件'), () => importDialog(space.id)) : null,
+    !state.trash ? button(t('导出空间'), () => exportSpaceMenu(space)) : null,
+    state.trash ? button([icon('home'), t('返回页面')], () => visit(0, space.id))
+      : button(t('回收站'), () => visit(0, space.id, true)),
+    !space.manageable && !state.trash ? button(space.deletionPending ? t('删除申请待确认') : t('申请删除空间'),
       () => requestSpaceDeletion(space, shortDialog, () => { space.deletionPending = true }),
       { disabled: space.deletionPending }) : null,
   ], 'end')?.classList.add('space-actions-menu')
 }
 
 function exportSpaceMenu(space) {
-  shortDialog('导出空间', e('div', { class: 'menu' },
+  shortDialog(t('导出空间'), e('div', { class: 'menu' },
     e('a', { href: appPath(`/api/spaces/${space.id}/export`) }, 'HTML ZIP'),
     e('a', { href: appPath(`/api/spaces/${space.id}/export?format=markdown`) }, 'Markdown ZIP')))
 }
@@ -613,54 +616,54 @@ function renderOverview(host, space) {
       try {
         const { invitations } = await api(`/api/share-invitations?space=${space.id}`)
         const count = invitations.filter(item => item.pages.some(page => page.state === 'pending')).length
-        pending.textContent = `${count} 项待处理`
+        pending.textContent = t`${count} 项待处理`
       } catch {
-        pending.textContent = '查看邀请'
+        pending.textContent = t('查看邀请')
       }
     }
     void refreshPending()
     return e('div', { class: 'overview-grid overview-home' },
-      e('section', { class: 'overview-list', 'aria-label': '继续阅读' }, e('h2', {}, icon('file'), '继续阅读'),
+      e('section', { class: 'overview-list', 'aria-label': t('继续阅读') }, e('h2', {}, icon('file'), t('继续阅读')),
         last ? button([e('span', {}, last.title), icon('chevronRight')], () => visit(last.id), { class: 'overview-resume' })
-          : e('p', {}, '读过的页面会在这里显示。')),
-      e('section', { class: 'overview-list', 'aria-label': '待处理' }, e('h2', {}, icon('check'), '待处理'),
+          : e('p', {}, t('读过的页面会在这里显示。'))),
+      e('section', { class: 'overview-list', 'aria-label': t('待处理') }, e('h2', {}, icon('check'), t('待处理')),
         reviewOverview(space, openDraft),
-        button(['收到的分享邀请', pending, icon('chevronRight')], () => {
+        button([t('收到的分享邀请'), pending, icon('chevronRight')], () => {
           const inbox = showNotifications(openNotification, { filter: 'invitations', space })
           inbox.addEventListener('close', refreshPending, { once: true })
         }, { class: 'overview-task-button', 'aria-haspopup': 'dialog' })),
-      e('section', { class: 'overview-list overview-recent', 'aria-label': '最近更新' }, e('h2', {}, icon('clock'), '最近更新'),
-        byRecent.length ? pageRows(byRecent.slice(0, 3), visit) : e('p', {}, '这个空间还没有页面。'),
-        byRecent.length > 3 ? button('查看全部更新', () => showPages('最近更新', byRecent), { class: 'overview-more' }) : null),
-      e('nav', { class: 'overview-links', 'aria-label': '空间快捷入口' },
-        button([icon('star'), '收藏'], () => showPages('收藏', state.favorites, '此空间暂无收藏的页面。'), { class: 'has-icon' }),
-        button([icon('link'), '站外分享'], () => dialog('站外分享', spaceShares(space)), { class: 'has-icon' })))
+      e('section', { class: 'overview-list overview-recent', 'aria-label': t('最近更新') }, e('h2', {}, icon('clock'), t('最近更新')),
+        byRecent.length ? pageRows(byRecent.slice(0, 3), visit) : e('p', {}, t('这个空间还没有页面。')),
+        byRecent.length > 3 ? button(t('查看全部更新'), () => showPages(t('最近更新'), byRecent), { class: 'overview-more' }) : null),
+      e('nav', { class: 'overview-links', 'aria-label': t('空间快捷入口') },
+        button([icon('star'), t('收藏')], () => showPages(t('收藏'), state.favorites, t('此空间暂无收藏的页面。')), { class: 'has-icon' }),
+        button([icon('link'), t('站外分享')], () => dialog(t('站外分享'), spaceShares(space)), { class: 'has-icon' })))
   }
-  const trashList = () => e('section', { class: 'overview-list trash-list', 'aria-label': '已删除页面' },
+  const trashList = () => e('section', { class: 'overview-list trash-list', 'aria-label': t('已删除页面') },
     e('p', { class: 'trash-retention' }, retentionNotice),
     byRecent.length ? e('ul', {}, byRecent.map(page => e('li', {},
       e('div', { class: 'trash-page' }, button([icon('file'), e('span', {}, page.title)], () => visit(page.id, 0, true)),
         e('small', { title: page.originalPath }, page.originalPath)),
       trashDeadline(page.trashExpiresAt),
-      space.writable ? iconButton('trash', `永久删除 ${page.title}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
-      e('p', {}, '回收站为空。'))
-  const options = space && state.user.admin && !state.trash ? iconButton('more', '空间操作', () => popoverMenu(options,
-    '空间操作', [button('删除空间', () => confirmSpaceDeletion(space))], 'end'),
+      space.writable ? iconButton('trash', t`永久删除 ${page.title}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
+      e('p', {}, t('回收站为空。')))
+  const options = space && state.user.admin && !state.trash ? iconButton('more', t('空间操作'), () => popoverMenu(options,
+    t('空间操作'), [button(t('删除空间'), () => confirmSpaceDeletion(space))], 'end'),
   { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const create = !state.trash && (space?.writable
-    ? button([icon('plus'), '新建页面'], () => createPage(), { class: 'primary has-icon' })
-    : !space ? button([icon('plus'), '新建空间'], createSpace,
+    ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'primary has-icon' })
+    : !space ? button([icon('plus'), t('新建空间')], createSpace,
       { class: 'primary has-icon', 'data-create-space': true, hidden: !state.canCreateSpace }) : null)
   host.append(e('section', { class: 'space-dashboard' },
     e('header', { class: 'space-dashboard-header' }, e('div', { class: 'space-heading' },
       state.trash && space ? trashReturnButton(space) : e('span', { class: 'space-symbol' }, icon('folder')),
-      e('h1', {}, state.trash ? '回收站' : space?.name || '工作区')),
+      e('h1', {}, state.trash ? t('回收站') : space?.name || t('工作区'))),
     e('div', { class: 'actions' }, create || null, options,
       state.trash && space?.writable && byRecent.length
-        ? button([icon('trash'), '清空回收站'], () => confirmTrashDeletion(space), { class: 'has-icon trash-action' })
+        ? button([icon('trash'), t('清空回收站')], () => confirmTrashDeletion(space), { class: 'has-icon trash-action' })
         : null)),
     space ? (state.trash ? e('div', { class: 'overview-grid' }, trashList()) : dashboard()) :
-      e('p', { class: 'overview-empty' }, '暂无可访问的空间。')))
+      e('p', { class: 'overview-empty' }, t('暂无可访问的空间。'))))
 }
 
 function shortDialog(title, body) {
@@ -668,13 +671,13 @@ function shortDialog(title, body) {
   modal.classList.add('short-dialog')
   if (body.matches('form')) {
     body.append(e('div', { class: 'actions end-actions' },
-      button('取消', () => modal.close()), body.querySelector('[type=submit]')))
+      button(t('取消'), () => modal.close()), body.querySelector('[type=submit]')))
   }
   return modal
 }
 
 function confirmPageTrash(page) {
-  const confirm = button('移入回收站', async () => {
+  const confirm = button(t('移入回收站'), async () => {
     if (confirm.disabled) return
     confirm.disabled = true
     try {
@@ -682,34 +685,34 @@ function confirmPageTrash(page) {
       await patch(page, { deleted: true })
       modal.close()
       await visit(0, page.space)
-      notice('页面已移入回收站')
+      notice(t('页面已移入回收站'))
     } finally {
       confirm.disabled = false
     }
   }, { class: 'danger' })
-  const modal = shortDialog('将页面移入回收站', e('div', { class: 'destructive-dialog' },
-    e('p', {}, '确定将「', e('strong', {}, page.title), '」及其子页面移入回收站吗？'),
-    e('p', {}, retentionNotice, '站外分享链接将失效。'),
-    e('div', { class: 'actions end-actions' }, button('取消', () => modal.close(), { autofocus: true }), confirm)))
+  const modal = shortDialog(t('将页面移入回收站'), e('div', { class: 'destructive-dialog' },
+    e('p', {}, t('确定将「'), e('strong', {}, page.title), t('」及其子页面移入回收站吗？')),
+    e('p', {}, retentionNotice, t('站外分享链接将失效。')),
+    e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close(), { autofocus: true }), confirm)))
 }
 
 function confirmTrashDeletion(space, page) {
   const path = page ? pageAPI(page) : `/api/spaces/${space.id}/trash`
-  const confirm = button(page ? '永久删除' : '清空回收站', async () => {
+  const confirm = button(page ? t('永久删除') : t('清空回收站'), async () => {
     if (confirm.disabled) return
     confirm.disabled = true
     try {
       await put(path, undefined, 'DELETE')
       modal.close()
       await visit(0, space.id, true)
-      notice(page ? '页面已永久删除' : '回收站已清空')
+      notice(page ? t('页面已永久删除') : t('回收站已清空'))
     } finally {
       confirm.disabled = false
     }
   }, { class: 'danger' })
-  const modal = shortDialog(page ? '永久删除页面' : '清空回收站', e('div', { class: 'destructive-dialog' },
-    e('p', {}, page ? `将永久删除「${page.title}」及其回收站内的子页面。` : `将永久删除「${space.name}」回收站内的所有页面。`),
-    e('div', { class: 'actions end-actions' }, button('取消', () => modal.close()), confirm)))
+  const modal = shortDialog(page ? t('永久删除页面') : t('清空回收站'), e('div', { class: 'destructive-dialog' },
+    e('p', {}, page ? t`将永久删除「${page.title}」及其回收站内的子页面。` : t`将永久删除「${space.name}」回收站内的所有页面。`),
+    e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), confirm)))
   return modal
 }
 
@@ -717,8 +720,8 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
   const path = `/api/spaces/${space.id}`
   const details = e('div')
   const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
-  const refresh = button('刷新申请状态', loadRequest, { hidden: true })
-  const confirm = button('移入空间回收站', async () => {
+  const refresh = button(t('刷新申请状态'), loadRequest, { hidden: true })
+  const confirm = button(t('移入空间回收站'), async () => {
     if (confirm.disabled) return
     const currentSpace = state.space === space.id
     if (currentSpace && state.source && !(await state.source.prepareLeave())) return
@@ -729,7 +732,7 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
       await put(url, undefined, 'DELETE')
     } catch (failure) {
       const stale = failure.status === 409 || failure.status === 404
-      error.textContent = stale ? '删除申请或空间状态已变更，请刷新后再操作。' : failure.message
+      error.textContent = stale ? t('删除申请或空间状态已变更，请刷新后再操作。') : failure.message
       refresh.hidden = !stale
       confirm.disabled = stale
       return
@@ -755,10 +758,10 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
       state.spaces = await api('/api/spaces')
       syncSidebarSpaces()
     }
-    notice('空间已移入空间回收站')
+    notice(t('空间已移入空间回收站'))
   }, { class: 'danger', disabled: true })
-  const modal = openPanel('将空间移入回收站', e('div', { class: 'destructive-dialog' }, details, error,
-    e('div', { class: 'actions end-actions' }, button('取消', () => modal.close()), refresh, confirm)))
+  const modal = openPanel(t('将空间移入回收站'), e('div', { class: 'destructive-dialog' }, details, error,
+    e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), refresh, confirm)))
   if (request) {
     const requestID = String(request.id)
     modal.addEventListener('close', () => {
@@ -771,10 +774,10 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
 
   function render() {
     details.replaceChildren(
-      e('p', {}, '确定将「', e('strong', {}, space.name), '」移入空间回收站吗？'),
-      e('p', {}, retentionNotice, '期间系统管理员可恢复空间、页面、附件、历史版本和成员权限。'),
-      e('p', {}, '站外分享链接将失效。已在页面回收站中的内容仍按原到期时间清理。'))
-    if (request) details.prepend(e('p', {}, `${request.requester} 于 ${time(request.requested_at)} 提交了删除申请。`))
+      e('p', {}, t('确定将「'), e('strong', {}, space.name), t('」移入空间回收站吗？')),
+      e('p', {}, retentionNotice, t('期间系统管理员可恢复空间、页面、附件、历史版本和成员权限。')),
+      e('p', {}, t('站外分享链接将失效。已在页面回收站中的内容仍按原到期时间清理。')))
+    if (request) details.prepend(e('p', {}, t`${request.requester} 于 ${time(request.requested_at)} 提交了删除申请。`))
     confirm.disabled = false
   }
 
@@ -788,7 +791,7 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
         modal.close()
         return
       }
-      details.replaceChildren(e('p', { role: 'status' }, '正在检查删除申请…'))
+      details.replaceChildren(e('p', { role: 'status' }, t('正在检查删除申请…')))
       const settings = await api(`${path}/settings`)
       request = settings.spaceDeletions?.find(entry => entry.space_id === space.id) || null
       render()
@@ -809,18 +812,30 @@ function setSpaceCreation(allowed) {
   for (const control of document.querySelectorAll('[data-create-space]')) control.hidden = !allowed
 }
 
-async function refreshSpaceCreation() {
-  if (document.hidden || !document.querySelector('[data-create-space]')) return
+async function refreshSession() {
+  const view = $('.workspace, .settings-layout[data-active="preferences"]')
+  if (document.hidden || !view) return
   try {
     const session = await api('/api/session')
-    if (session.user.id === state.user.id) setSpaceCreation(session.canCreateSpace ?? true)
+    if (!view.isConnected || session.user.id !== state.user.id) return
+    setSpaceCreation(session.canCreateSpace ?? true)
+    if (session.defaultLanguage !== state.defaultLanguage) {
+      state.defaultLanguage = session.defaultLanguage
+      const language = $('.settings-view [data-select="language"]', view)
+      language?.setChoices(interfaceLanguages(), language.value)
+    }
+    // A locale change reloads the entire app. Leave drafts and open forms intact.
+    if (!session.language || session.language === locale || document.hidden) return
+    if ($('dialog[open], form[data-dirty], form[data-busy], .review-editor')) return
+    if (state.controller && (!state.readOnly || state.source?.hasChanges())) return
+    location.reload()
   } catch {
-    // Preserve the existing controls offline. The server checks each creation.
+    // Keep the last known settings while offline.
   }
 }
 
 function createSpace() {
-  const modal = shortDialog('新建空间', form(async values => {
+  const modal = shortDialog(t('新建空间'), form(async values => {
     let space
     try {
       space = await put('/api/spaces', { name: values.name, defaultRole: values.defaultRole })
@@ -833,11 +848,11 @@ function createSpace() {
     }
     modal.close()
     await visit(0, space.id)
-  }, [field('空间名称', input('name', { required: true })), field('页面默认权限', select('defaultRole', [['none', '不可查看'], ['view', '可查看'], ['edit', '可编辑']]))], '创建空间'))
+  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', [['none', t('不可查看')], ['view', t('可查看')], ['edit', t('可编辑')]]))], t('创建空间')))
 }
 
 async function createPage(parent = 0) {
-  const page = await put('/api/pages', { space: state.space, parent, title: '未命名页面' })
+  const page = await put('/api/pages', { space: state.space, parent, title: t('未命名页面') })
   await visit(page.id)
   $('.page-title')?.select()
 }
@@ -845,7 +860,7 @@ async function createPage(parent = 0) {
 function avatarContent() {
   return profile.hasAvatar
     ? e('img', { src: appPath('/api/account/avatar?v=' + avatarRevision), alt: '' })
-    : Array.from(state.user.name)[0] || '文'
+    : Array.from(state.user.name)[0] || t('文')
 }
 
 function avatar(className) {
@@ -859,15 +874,15 @@ function refreshAvatars() {
 function renderProfile(host) {
   const name = accountNameField(state.user.name)
   const picture = avatar('account-avatar')
-  const pictureInput = input('photo', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': '选择头像图片', required: true })
+  const pictureInput = input('photo', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': t('选择头像图片'), required: true })
   async function saveAvatar(file) {
     profile = await put('/api/account/avatar', file, file ? 'PUT' : 'DELETE')
     avatarRevision++
     refreshAvatars()
     remove.hidden = !profile.hasAvatar
-    notice(file ? '头像已更新' : '头像已移除')
+    notice(file ? t('头像已更新') : t('头像已移除'))
   }
-  const remove = button('移除头像', () => saveAvatar(), { hidden: !profile.hasAvatar })
+  const remove = button(t('移除头像'), () => saveAvatar(), { hidden: !profile.hasAvatar })
   const identity = form(async ({ name, jobTitle, bio }) => {
     if (name.trim() !== state.user.name) {
       const { user } = await put('/api/account/profile', { name })
@@ -875,32 +890,39 @@ function renderProfile(host) {
       refreshAvatars()
     }
     profile = await put('/api/account/details', { jobTitle, bio }, 'PUT')
-    notice('个人资料已保存')
-  }, [name, field('登录邮箱', input('email', { type: 'email', readonly: true, value: state.user.email })),
-    field('职位', input('jobTitle', { value: profile.jobTitle, maxlength: 100 })),
-    field('简介', e('textarea', { name: 'bio', rows: 3, maxlength: 500 }, profile.bio))], '保存资料')
-  const password = settingsLink('change-password', [icon('key'), '修改密码'], () => changePassword(host), { class: 'has-icon' })
-  host.append(e('section', { class: 'settings-panel', 'aria-label': '个人资料' }, e('h1', {}, '个人资料'),
-    e('section', { class: 'settings-card' }, e('h2', {}, '账号信息'), identity),
-    e('section', { class: 'settings-card', 'aria-label': '头像' }, e('h2', {}, '头像'),
+    notice(t('个人资料已保存'))
+  }, [name, field(t('登录邮箱'), input('email', { type: 'email', readonly: true, value: state.user.email })),
+    field(t('职位'), input('jobTitle', { value: profile.jobTitle, maxlength: 100 })),
+    field(t('简介'), e('textarea', { name: 'bio', rows: 3, maxlength: 500 }, profile.bio))], t('保存资料'))
+  const password = settingsLink('change-password', [icon('key'), t('修改密码')], () => changePassword(host), { class: 'has-icon' })
+  host.append(e('section', { class: 'settings-panel', 'aria-label': t('个人资料') }, e('h1', {}, t('个人资料')),
+    e('section', { class: 'settings-card' }, e('h2', {}, t('账号信息')), identity),
+    e('section', { class: 'settings-card', 'aria-label': t('头像') }, e('h2', {}, t('头像')),
       e('div', { class: 'profile-photo' }, picture, form(async (_values, data) => {
         await saveAvatar(data.get('photo'))
         pictureInput.value = ''
-      }, [pictureInput], '上传头像'), remove)),
-    e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, '账号操作'),
-      e('div', { class: 'actions' }, password, button([icon('mail'), '收到的分享邀请'],
+      }, [pictureInput], t('上传头像')), remove)),
+    e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, t('账号操作')),
+      e('div', { class: 'actions' }, password, button([icon('mail'), t('收到的分享邀请')],
         () => showNotifications(openNotification, { filter: 'invitations' }), { class: 'has-icon' }),
-        button([icon('download'), '导出本地草稿'], exportDrafts, { class: 'has-icon' }),
-        button([icon('logout'), '退出登录'], async () => {
+        button([icon('download'), t('导出本地草稿')], exportDrafts, { class: 'has-icon' }),
+        button([icon('logout'), t('退出登录')], async () => {
           await put('/api/logout')
           location.assign(appPath('/'))
         }, { class: 'has-icon' })))))
 }
 
+function interfaceLanguages() {
+  const name = languages.find(([code]) => code === state.defaultLanguage)?.[1] ?? 'English'
+  return [['', t`跟随工作区（${name}）`], ...languages]
+}
+
 function renderPreferences(host) {
-  const theme = select('theme', [['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']])
-  const width = select('width', [['full', '全宽'], ['center', '居中']])
-  const mode = select('mode', [['read', '阅读'], ['edit', '编辑']])
+  const language = select('language', interfaceLanguages(), { 'aria-describedby': 'language-preference-hint' })
+  language.value = preferences.language || ''
+  const theme = select('theme', [['system', t('跟随系统')], ['light', t('浅色')], ['dark', t('深色')]])
+  const width = select('width', [['full', t('全宽')], ['center', t('居中')]])
+  const mode = select('mode', [['read', t('阅读')], ['edit', t('编辑')]])
   const toolbar = input('toolbar', { type: 'checkbox', checked: preferences.toolbar, 'aria-describedby': 'toolbar-preference-hint' })
   const outline = input('outline', { type: 'checkbox', checked: preferences.outline })
   const previews = input('linkPreviews', { type: 'checkbox', checked: preferences.linkPreviews, 'aria-describedby': 'preview-preference-hint' })
@@ -911,27 +933,32 @@ function renderPreferences(host) {
   const settings = form(async values => {
     status.textContent = ''
     preferences = await put('/api/account/preferences', {
-      theme: values.theme, fullWidth: values.width === 'full', editMode: values.mode === 'edit', toolbar: !!values.toolbar,
+      language: values.language, theme: values.theme, fullWidth: values.width === 'full', editMode: values.mode === 'edit', toolbar: !!values.toolbar,
       outline: !!values.outline, linkPreviews: !!values.linkPreviews,
     }, 'PUT')
     localStorage.setItem('knovia-theme', preferences.theme)
     configureWebsitePreviews(preferences.linkPreviews)
     dismissedOutline = 0
     setTheme()
-    status.textContent = '偏好设置已保存'
-  }, [field('外观主题', theme), field('默认页面宽度', width), field('默认打开模式', mode),
-    e('label', { class: 'check-line' }, toolbar, '编辑时固定工具栏'),
-    e('small', { id: 'toolbar-preference-hint' }, '开启后，编辑正文和审阅草稿时，排版、链接和插入工具会固定在上方。关闭时，从正文右下角的「＋」或草稿顶栏的「插入」打开。'),
-    e('label', { class: 'check-line' }, outline, '打开页面时自动展开右侧目录'),
-    e('label', { class: 'check-line' }, previews, '阅读时显示外部链接预览'),
-    e('small', { id: 'preview-preference-hint' }, '开启后，在正文链接下方显示网站标题、摘要和缩略图。此设置仅对你生效。'), status], '保存偏好')
-  host.append(e('section', { class: 'settings-panel', 'aria-label': '偏好设置' }, e('h1', {}, '偏好设置'),
-    e('section', { class: 'settings-card' }, e('h2', {}, '外观与编辑'), settings)))
+    delete settings.dataset.dirty
+    status.textContent = t('偏好设置已保存')
+    await refreshLanguage()
+  }, [field(t('界面语言'), language),
+    e('small', { id: 'language-preference-hint' }, t('此选择仅影响你的账号。管理员可在「系统设置」中更改工作区默认语言。')),
+    field(t('外观主题'), theme), field(t('默认页面宽度'), width), field(t('默认打开模式'), mode),
+    e('label', { class: 'check-line' }, toolbar, t('编辑时固定工具栏')),
+    e('small', { id: 'toolbar-preference-hint' }, t('开启后，编辑正文和审阅草稿时，排版、链接和插入工具会固定在上方。关闭时，从正文右下角的「＋」或草稿顶栏的「插入」打开。')),
+    e('label', { class: 'check-line' }, outline, t('打开页面时自动展开右侧目录')),
+    e('label', { class: 'check-line' }, previews, t('阅读时显示外部链接预览')),
+    e('small', { id: 'preview-preference-hint' }, t('开启后，在正文链接下方显示网站标题、摘要和缩略图。此设置仅对你生效。')), status], t('保存偏好'))
+  settings.addEventListener('input', () => { settings.dataset.dirty = 'true' })
+  host.append(e('section', { class: 'settings-panel', 'aria-label': t('偏好设置') }, e('h1', {}, t('偏好设置')),
+    e('section', { class: 'settings-card' }, e('h2', {}, t('外观与编辑')), settings)))
 }
 
 function changePassword(host) {
   const error = e('p', { class: 'account-form-error', role: 'alert', hidden: true })
-  const panel = settingsPanel(host, '修改密码', e('section', { class: 'settings-card' }, form(async ({ currentPassword, password, confirmPassword }) => {
+  const panel = settingsPanel(host, t('修改密码'), e('section', { class: 'settings-card' }, form(async ({ currentPassword, password, confirmPassword }) => {
     error.hidden = true
     try {
       confirmPasswordMatch(password, confirmPassword)
@@ -942,9 +969,9 @@ function changePassword(host) {
       return
     }
     panel.close()
-    notice('密码已修改')
-  }, [field('当前密码', input('currentPassword', { type: 'password', required: true, autocomplete: 'current-password', autofocus: true })),
-    ...newPasswordFields(), error], '保存新密码')))
+    notice(t('密码已修改'))
+  }, [field(t('当前密码'), input('currentPassword', { type: 'password', required: true, autocomplete: 'current-password', autofocus: true })),
+    ...newPasswordFields(), error], t('保存新密码'))))
 }
 
 function exportDrafts() {
@@ -955,7 +982,7 @@ function exportDrafts() {
       try { drafts.push({ page: Number(key.split(':')[2]), ...JSON.parse(localStorage.getItem(key)) }) } catch { /* skip a malformed local entry */ }
     }
   }
-  if (!drafts.length) { notice('此浏览器没有未提交的草稿'); return }
+  if (!drafts.length) { notice(t('此浏览器没有未提交的草稿')); return }
   downloadFile('knovia-local-drafts.json', JSON.stringify(drafts, null, 2), 'application/json;charset=utf-8')
 }
 
@@ -966,33 +993,33 @@ function setTheme() {
 function renderPage(host, page, space) {
   document.title = `${page.title} · Knovia`
   const writable = page.writable && !page.reviewEnabled && !page.deleted && !state.readOnly
-  const status = e('span', { class: 'save-status', role: 'status' }, writable ? '已保存' : '只读')
+  const status = e('span', { class: 'save-status', role: 'status' }, writable ? t('已保存') : t('只读'))
   const presence = e('span', { class: 'presence' })
-  const title = input('title', { class: 'page-title', value: page.title, 'aria-label': '页面标题', readonly: !writable })
+  const title = input('title', { class: 'page-title', value: page.title, 'aria-label': t('页面标题'), readonly: !writable })
   const canSwitchMode = current => current.writable && !current.reviewEnabled && !current.deleted
-  const mode = !page.deleted ? button(state.readOnly ? '阅读' : '编辑', async () => {
+  const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
     const navigation = ++state.navigation
     if (!(await leaveSource()) || navigation !== state.navigation) return
     state.readOnly = !state.readOnly
     await loadWorkspace(page.id)
-  }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': '编辑模式', 'aria-checked': String(!state.readOnly) }) : null
-  const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, '只读') : null
-  const permissions = button([icon('key'), '权限'], () => showPagePermissions(state.page, () => visit(page.id, page.space)), {
+  }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
+  const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null
+  const permissions = button([icon('key'), t('权限')], () => showPagePermissions(state.page, () => visit(page.id, page.space)), {
     class: 'has-icon', 'aria-haspopup': 'dialog', hidden: !page.managePermissions,
   })
-  const more = iconButton('more', '更多', () => pageMenu(state.page, more, toggleDetails, toggleAttachments),
+  const more = iconButton('more', t('更多'), () => pageMenu(state.page, more, toggleDetails, toggleAttachments),
     { class: 'icon-button desktop-document-more', 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
-  const mobileMore = iconButton('more', '更多', () => pageMenu(state.page, mobileMore, toggleDetails, toggleAttachments),
+  const mobileMore = iconButton('more', t('更多'), () => pageMenu(state.page, mobileMore, toggleDetails, toggleAttachments),
     { class: 'icon-button mobile-document-more', 'aria-haspopup': 'dialog', 'aria-expanded': 'false' })
-  const outline = page.deleted ? null : button([icon('list'), '目录'], showOutline, { class: 'has-icon document-outline-trigger' })
-  const info = page.deleted ? null : iconButton('info', '页面详情', toggleDetails, {
+  const outline = page.deleted ? null : button([icon('list'), t('目录')], showOutline, { class: 'has-icon document-outline-trigger' })
+  const info = page.deleted ? null : iconButton('info', t('页面详情'), toggleDetails, {
     class: 'icon-button page-details-trigger', 'aria-expanded': 'false', 'aria-controls': 'page-details',
   })
-  const author = page.creator ? e('span', { class: 'page-byline-author' }, '作者',
+  const author = page.creator ? e('span', { class: 'page-byline-author' }, t('作者'),
     pagePerson({ name: page.creator, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
   const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
-  const attachments = button([icon('clip'), '附件'], toggleAttachments, {
+  const attachments = button([icon('clip'), t('附件')], toggleAttachments, {
     class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
   })
   function toggleAttachments() {
@@ -1019,16 +1046,16 @@ function renderPage(host, page, space) {
     })
   }
   const header = e('header', { class: 'topbar' },
-    e('nav', { class: 'breadcrumbs', 'aria-label': '页面路径' },
-    state.trash && space ? trashReturnButton(space) : button([icon('folder'), space?.name || '空间'],
+    e('nav', { class: 'breadcrumbs', 'aria-label': t('页面路径') },
+    state.trash && space ? trashReturnButton(space) : button([icon('folder'), space?.name || t('空间')],
       () => visit(0, page.space), { class: 'has-icon' }),
     ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id, 0, state.trash))]),
     e('span', { 'aria-hidden': 'true' }, '/'), currentCrumb, mobileMore),
     e('div', { class: 'page-actions' }, presence, status,
       mode, readingMode,
-      !page.deleted ? button([icon('comment'), '评论'], () => showComments(page), { class: 'has-icon' }) : null,
+      !page.deleted ? button([icon('comment'), t('评论')], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
-      !page.deleted ? button([icon('link'), '分享'], () => managePageShare(state.page), { class: 'has-icon', title: '站外分享', 'aria-haspopup': 'dialog' }) : null,
+      !page.deleted ? button([icon('link'), t('分享')], () => managePageShare(state.page), { class: 'has-icon', title: t('站外分享'), 'aria-haspopup': 'dialog' }) : null,
       more))
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, title, byline)
@@ -1043,7 +1070,7 @@ function renderPage(host, page, space) {
       },
       status: text => {
         status.textContent = text
-        status.classList.toggle('save-status-attention', text !== '只读' && text !== '已保存')
+        status.classList.toggle('save-status-attention', text !== t('只读') && text !== t('已保存'))
       },
       onPage: remote => {
         if (state.page?.id === remote.id) {
@@ -1077,7 +1104,7 @@ function renderPage(host, page, space) {
         if (state.page?.id !== remote.id) return
         if (state.source?.hasChanges()) {
           state.source.refresh()
-          notice('页面已恢复，源码草稿仍可复制。')
+          notice(t('页面已恢复，源码草稿仍可复制。'))
           return
         }
         state.source?.destroy()
@@ -1093,7 +1120,7 @@ function renderPage(host, page, space) {
           state.controller?.setComments(comments)
         })
       },
-      onPresence: names => { presence.textContent = names.length ? `在线：${names.join('、')}` : '' },
+      onPresence: names => { presence.textContent = names.length ? t`在线：${names.join(t('、'))}` : '' },
     })
     state.controller = controller
     const tools = writable ? editorToolbar(controller, page.id, { pinned: preferences.toolbar }) : null
@@ -1119,7 +1146,7 @@ function renderPage(host, page, space) {
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
-      page.writable ? button('恢复页面', async () => {
+      page.writable ? button(t('恢复页面'), async () => {
         await patch(page, { deleted: false })
         await visit(page.id)
       }, { class: 'primary' }) : null), content(page.html))
@@ -1128,10 +1155,10 @@ function renderPage(host, page, space) {
 
 function selectionToolbar(controller, page, fixedBar) {
   const { editor } = controller
-  const bold = button('加粗', () => editor.chain().focus().toggleBold().run())
-  const italic = button('斜体', () => editor.chain().focus().toggleItalic().run())
-  const toolbar = e('div', { class: 'selection-tools', role: 'toolbar', 'aria-label': '选区操作', hidden: true },
-    bold, italic, button('添加评论', () => showComments(page, undefined, controller.commentSelection())))
+  const bold = button(t('加粗'), () => editor.chain().focus().toggleBold().run())
+  const italic = button(t('斜体'), () => editor.chain().focus().toggleItalic().run())
+  const toolbar = e('div', { class: 'selection-tools', role: 'toolbar', 'aria-label': t('选区操作'), hidden: true },
+    bold, italic, button(t('添加评论'), () => showComments(page, undefined, controller.commentSelection())))
   toolbar.addEventListener('mousedown', event => event.preventDefault())
   function update() {
     const range = controller.selectedRange()
@@ -1168,43 +1195,43 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const wide = widePage(page)
   const live = !page.deleted
   const reading = live ? [
-    button('复制链接', async () => {
+    button(t('复制链接'), async () => {
       const link = new URL(pageURL(page.id), location.origin).href
       try {
         await navigator.clipboard.writeText(link)
-        notice('链接已复制')
+        notice(t('链接已复制'))
       } catch {
-        const field = input('link', { value: link, readonly: true, 'aria-label': '页面链接' })
-        shortDialog('页面链接', field)
+        const field = input('link', { value: link, readonly: true, 'aria-label': t('页面链接') })
+        shortDialog(t('页面链接'), field)
         field.select()
       }
     }),
-    button(favorite ? '取消收藏' : '收藏页面', async () => {
+    button(favorite ? t('取消收藏') : t('收藏页面'), async () => {
       await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
       state.favorites = await api(`/api/favorites?space=${page.space}`)
     }),
-    button(wide ? '恢复标准宽度' : '全宽显示', () => {
+    button(wide ? t('恢复标准宽度') : t('全宽显示'), () => {
       localStorage.setItem(widthKey(page), wide ? '0' : '1')
       $('.document')?.classList.toggle('document-wide', !wide)
     }),
   ] : []
-  const attachments = live ? button('附件', toggleAttachments) : null
-  const details = live ? button('页面详情', toggleDetails) : null
-  const history = button('版本历史', () => showHistory(page))
+  const attachments = live ? button(t('附件'), toggleAttachments) : null
+  const details = live ? button(t('页面详情'), toggleDetails) : null
+  const history = button(t('版本历史'), () => showHistory(page))
   const watch = live ? pageWatchAction(page) : null
   const review = [
-    page.canManageReview ? button(page.reviewEnabled ? '审阅设置' : '启用审阅发布',
+    page.canManageReview ? button(page.reviewEnabled ? t('审阅设置') : t('启用审阅发布'),
       () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
-    !page.reviewEnabled && page.hasReviewRecords ? button('审阅记录', () => showReviewRecords(page, content)) : null,
+    !page.reviewEnabled && page.hasReviewRecords ? button(t('审阅记录'), () => showReviewRecords(page, content)) : null,
   ]
   const permissions = live && page.managePermissions
-    ? button('页面权限', () => showPagePermissions(page, () => visit(page.id, page.space))) : null
+    ? button(t('页面权限'), () => showPagePermissions(page, () => visit(page.id, page.space))) : null
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
-    ? button('插入页面链接', state.controller.pageLinkAction()) : null
+    ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
   const management = page.writable && live ? [
-    button('创建子页面', () => createPage(page.id)),
-    !page.restricted ? button('移动页面', () => movePage(page)) : null,
-    !page.restricted ? button('复制页面', async () => {
+    button(t('创建子页面'), () => createPage(page.id)),
+    !page.restricted ? button(t('移动页面'), () => movePage(page)) : null,
+    !page.restricted ? button(t('复制页面'), async () => {
       await state.controller?.sync()
       const copy = await put(pageAPI(page, '/copy'), { space: page.space, parent: page.parent })
       await visit(copy.id)
@@ -1212,36 +1239,36 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   ] : []
   const mobile = trigger.classList.contains('mobile-document-more')
   const exports = live ? [
-    button(mobile ? '导出页面' : '导出', () => exportMenu(page)),
-    button('复制为 Markdown', () => copyPageMarkdown(page)),
-    button('打印为 PDF', () => window.print()),
+    button(mobile ? t('导出页面') : t('导出'), () => exportMenu(page)),
+    button(t('复制为 Markdown'), () => copyPageMarkdown(page)),
+    button(t('打印为 PDF'), () => window.print()),
   ] : []
   const deletion = !page.writable ? null : page.deleted
-    ? button('永久删除', () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })
-    : button('移入回收站', () => confirmPageTrash(page), { class: 'page-menu-destructive' })
+    ? button(t('永久删除'), () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })
+    : button(t('移入回收站'), () => confirmPageTrash(page), { class: 'page-menu-destructive' })
   const metadata = pageMenuMetadata(page)
   if (mobile) {
     const source = state.source
-    const outline = live ? button('目录', showOutline, { disabled: source && !source.panel.hidden }) : null
-    const sourceMode = live && source ? button('源码模式', () => source.toggle.click(), {
+    const outline = live ? button(t('目录'), showOutline, { disabled: source && !source.panel.hidden }) : null
+    const sourceMode = live && source ? button(t('源码模式'), () => source.toggle.click(), {
       'aria-pressed': String(!source.panel.hidden), disabled: source.toggle.disabled,
     }) : null
     const presence = $('.page-actions .presence')?.textContent
-    if (presence) metadata.append(e('div', {}, e('dt', {}, '协作'), e('dd', {}, presence)))
+    if (presence) metadata.append(e('div', {}, e('dt', {}, t('协作')), e('dd', {}, presence)))
     return mobilePageMenu(trigger, [
-      ['阅读与收藏', [sourceMode, ...reading, watch]],
-      ['目录、详情与附件', [outline, details, attachments, metadata]],
-      ['版本与审阅', [history, ...review]],
-      ['导出与打印', exports],
-      ['页面管理', [insertLink, permissions, ...management, deletion]],
+      [t('阅读与收藏'), [sourceMode, ...reading, watch]],
+      [t('目录、详情与附件'), [outline, details, attachments, metadata]],
+      [t('版本与审阅'), [history, ...review]],
+      [t('导出与打印'), exports],
+      [t('页面管理'), [insertLink, permissions, ...management, deletion]],
     ])
   }
-  const share = live ? button('站外分享', () => managePageShare(state.page)) : null
-  const menu = popoverMenu(trigger, '页面操作', [
-    menuGroup('查看与收藏', [share, ...reading, attachments, history, watch, details]),
-    menuGroup('页面管理', [insertLink, permissions, ...review, ...management]),
-    menuGroup('导出与打印', exports),
-    menuGroup('删除', [deletion]),
+  const share = live ? button(t('站外分享'), () => managePageShare(state.page)) : null
+  const menu = popoverMenu(trigger, t('页面操作'), [
+    menuGroup(t('查看与收藏'), [share, ...reading, attachments, history, watch, details]),
+    menuGroup(t('页面管理'), [insertLink, permissions, ...review, ...management]),
+    menuGroup(t('导出与打印'), exports),
+    menuGroup(t('删除'), [deletion]),
     metadata,
   ], 'end', 'grouped-menu page-menu')
   menu?.setAttribute('aria-describedby', metadata.id)
@@ -1249,11 +1276,11 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
 
 function mobilePageMenu(trigger, groups) {
   const body = e('div', { class: 'document-tool-list' })
-  const modal = dialog('更多工具', body)
+  const modal = dialog(t('更多工具'), body)
   modal.classList.add('document-tool-sheet')
   modal.setAttribute('closedby', 'any')
   const heading = modal.querySelector('h2')
-  const back = iconButton('back', '返回更多工具', () => showRoot(true))
+  const back = iconButton('back', t('返回更多工具'), () => showRoot(true))
   heading.before(back)
   let selectedGroup
   const choices = groups.filter(([, items]) => items.some(Boolean)).map(([name, items]) => {
@@ -1270,7 +1297,7 @@ function mobilePageMenu(trigger, groups) {
   })
   function showRoot(restoreFocus = false) {
     back.hidden = true
-    heading.textContent = '更多工具'
+    heading.textContent = t('更多工具')
     body.replaceChildren(...choices)
     body.parentElement.scrollTop = 0
     const target = restoreFocus ? selectedGroup : choices[0]
@@ -1299,12 +1326,12 @@ function pageReviewOptions(page) {
 
 function pageWatchAction(page) {
   const path = pageAPI(page, '/watch')
-  const label = e('span', {}, '关注页面')
-  void api(path).then(({ watching }) => { label.textContent = watching ? '取消关注' : '关注页面' }).catch(() => {})
+  const label = e('span', {}, t('关注页面'))
+  void api(path).then(({ watching }) => { label.textContent = watching ? t('取消关注') : t('关注页面') }).catch(() => {})
   return button([icon('bell'), label], async () => {
     const current = await api(path)
     const { watching } = await put(path, { watching: !current.watching }, 'PUT')
-    notice(watching ? '已关注页面' : '已取消关注')
+    notice(watching ? t('已关注页面') : t('已取消关注'))
   })
 }
 
@@ -1321,7 +1348,7 @@ async function openNotification(alert) {
     await refreshShareBadge()
     const badge = $('.page-share-badge')
     if (badge && !badge.hidden && state.page?.id === page.id) badge.click()
-    else notice('本页当前没有生效的站外分享。')
+    else notice(t('本页当前没有生效的站外分享。'))
     return
   }
   if (alert.Draft && ['reviewComment', 'reviewBlocked', 'reviewRequest', 'reviewInvite', 'reviewResult'].includes(alert.Kind)) {
@@ -1346,33 +1373,33 @@ async function openNotification(alert) {
 function pageMenuMetadata(page) {
   const body = state.controller?.editor.getText({ blockSeparator: '\n' }) ?? page.body ?? ''
   const count = pageWordCount(body)
-  const created = page.created ? e('time', { datetime: new Date(page.created * 1000).toISOString() }, time(page.created)) : '未记录'
+  const created = page.created ? e('time', { datetime: new Date(page.created * 1000).toISOString() }, time(page.created)) : t('未记录')
   return e('dl', { class: 'page-menu-meta', id: 'page-menu-meta' },
-    e('div', {}, e('dt', {}, '字数'), e('dd', {}, count.toLocaleString('zh-CN'))),
-    e('div', {}, e('dt', {}, '创建者'), e('dd', {}, page.creator || '未记录')),
-    e('div', {}, e('dt', {}, '创建时间'), e('dd', {}, created)))
+    e('div', {}, e('dt', {}, t('字数')), e('dd', {}, count.toLocaleString(locale))),
+    e('div', {}, e('dt', {}, t('创建者')), e('dd', {}, page.creator || t('未记录'))),
+    e('div', {}, e('dt', {}, t('创建时间')), e('dd', {}, created)))
 }
 
 function moveWithPermissionPreview(page, draft, destination) {
   return saveWithPermissionPreview(pageAPI(page, '/move/preview'), draft,
     preview => patch(page, { ...draft, preview }),
-    { title: '移动确认', confirm: '确认移动', target: destination ? `目标「${destination}」` : '' })
+    { title: t('移动确认'), confirm: t('确认移动'), target: destination ? t`目标「${destination}」` : '' })
 }
 
 function movePage(page) {
   const spaces = state.spaces.filter(item => item.writable)
   const picker = select('space', spaces.map(item => [item.id, item.name]))
   picker.value = String(page.space)
-  const parent = select('parent', [[0, '空间根目录']])
+  const parent = select('parent', [[0, t('空间根目录')]])
   async function children() {
     const space = picker.value
     const options = await api(`/api/pages?space=${space}`)
-    if (picker.value === space) parent.setChoices([[0, '空间根目录'],
+    if (picker.value === space) parent.setChoices([[0, t('空间根目录')],
       ...options.filter(item => item.id !== page.id).map(item => [item.id, item.title])])
   }
   picker.addEventListener('change', () => run(children))
   run(children)
-  const modal = shortDialog('移动页面', form(async values => {
+  const modal = shortDialog(t('移动页面'), form(async values => {
     if (!(await flushEditor())) return
     const space = Number(values.space)
     const parentID = Number(values.parent)
@@ -1380,7 +1407,7 @@ function movePage(page) {
     if (!await moveWithPermissionPreview(page, { space, parent: parentID }, destination)) return
     modal.close()
     await visit(page.id)
-  }, [field('目标空间', picker), field('上级页面', parent)], '移动'))
+  }, [field(t('目标空间'), picker), field(t('上级页面'), parent)], t('移动')))
 }
 
 function showOutline(automatic = false) {
@@ -1393,7 +1420,7 @@ function showOutline(automatic = false) {
   dismissedOutline = 0
   const previousFocus = document.activeElement
   const body = e('div')
-  const panel = openDrawerPane(host, 'page-outline', '页面目录', body, '目录')
+  const panel = openDrawerPane(host, 'page-outline', t('页面目录'), body, t('目录'))
   panel.classList.add('outline-panel')
   const refresh = () => {
     const headings = documentHeadings(editor.view.dom)
@@ -1402,7 +1429,7 @@ function showOutline(automatic = false) {
       e('li', { style: `--outline-depth: ${level - firstLevel}` }, button(label, () => {
         if (getComputedStyle(panel.closest('.side-panel')).position === 'fixed') closeDrawerPane(panel)
         heading.scrollIntoView({ block: 'center' })
-      })))) : e('p', {}, '此页暂无标题'))
+      })))) : e('p', {}, t('此页暂无标题')))
   }
   refresh()
   editor.on('update', refresh)
@@ -1425,28 +1452,28 @@ function exportMenu(page, includeChildren = false) {
   const attachments = input('attachments', { type: 'checkbox' })
   const combined = input('layout', { type: 'radio', value: 'combined' })
   const layout = e('fieldset', { class: 'export-layout' },
-    e('legend', {}, '导出结果'),
-    e('label', { class: 'check-line' }, input('layout', { type: 'radio', value: 'separate', checked: true }), '每个页面单独保存'),
-    e('label', { class: 'check-line' }, combined, '合并为一份文档'))
+    e('legend', {}, t('导出结果')),
+    e('label', { class: 'check-line' }, input('layout', { type: 'radio', value: 'separate', checked: true }), t('每个页面单独保存')),
+    e('label', { class: 'check-line' }, combined, t('合并为一份文档')))
   const result = e('p', { class: 'export-result', role: 'status' })
   const optionsArea = e('div', { class: 'export-options' },
-    field('文件格式', format),
-    e('label', { class: 'check-line' }, descendants, '包含子页面'),
-    e('label', { class: 'check-line' }, attachments, '包含附件'), layout, result)
+    field(t('文件格式'), format),
+    e('label', { class: 'check-line' }, descendants, t('包含子页面')),
+    e('label', { class: 'check-line' }, attachments, t('包含附件')), layout, result)
   function describeDownload() {
     const markdown = format.value === 'markdown'
     const ext = markdown ? '.md' : '.html'
     layout.hidden = layout.disabled = !markdown || !descendants.checked
     if (!layout.hidden && combined.checked) {
       result.textContent = attachments.checked
-        ? '子页面按页面树顺序合并为一份 .md。有附件时，文档和附件一起打包为 ZIP。'
-        : '下载一份 .md 文档，子页面按页面树顺序成为章节。'
+        ? t('子页面按页面树顺序合并为一份 .md。有附件时，文档和附件一起打包为 ZIP。')
+        : t('下载一份 .md 文档，子页面按页面树顺序成为章节。')
     } else if (descendants.checked) {
-      result.textContent = `下载一个 ZIP，每个页面各保存为一个 ${ext} 文件。${attachments.checked ? '附件随包下载。' : ''}`
+      result.textContent = t`下载一个 ZIP，每个页面各保存为一个 ${ext} 文件。${attachments.checked ? t('附件随包下载。') : ''}`
     } else if (attachments.checked) {
-      result.textContent = `下载一个 ZIP，包含本页的 ${ext} 文档和可导出的附件。`
+      result.textContent = t`下载一个 ZIP，包含本页的 ${ext} 文档和可导出的附件。`
     } else {
-      result.textContent = `将下载「${page.title}${ext}」。`
+      result.textContent = t`将下载「${page.title}${ext}」。`
     }
   }
   optionsArea.addEventListener('change', describeDownload)
@@ -1463,9 +1490,9 @@ function exportMenu(page, includeChildren = false) {
     }
     await downloadPage(page, `?${options}`)
     modal.close()
-  }, [optionsArea], '导出')
-  optionsForm.append(e('footer', { class: 'actions end-actions' }, button('取消', () => modal.close()), optionsForm.querySelector('[type=submit]')))
-  const modal = dialog('导出页面', optionsForm)
+  }, [optionsArea], t('导出'))
+  optionsForm.append(e('footer', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), optionsForm.querySelector('[type=submit]')))
+  const modal = dialog(t('导出页面'), optionsForm)
   modal.classList.add('page-export-dialog')
   return modal
 }
@@ -1473,23 +1500,23 @@ function exportMenu(page, includeChildren = false) {
 async function copyPageMarkdown(page) {
   await state.controller?.sync()
   const response = await fetch(appPath(pageAPI(page, '/export?format=markdown')))
-  if (!response.ok) throw new Error('无法读取 Markdown')
+  if (!response.ok) throw new Error(t('无法读取 Markdown'))
   const text = await response.text()
   try {
     await navigator.clipboard.writeText(text)
-    notice('已复制')
+    notice(t('已复制'))
   } catch {
     downloadFile(`${page.title}.md`, text, 'text/markdown;charset=utf-8')
   }
 }
 
 function importDialog(spaceID) {
-  const modal = shortDialog('导入文件', form(async (_values, data) => {
+  const modal = shortDialog(t('导入文件'), form(async (_values, data) => {
     const result = await put(`/api/import?space=${spaceID}`, data)
     modal.close()
     await loadWorkspace(state.page?.id)
-    notice(`已导入 ${result.count} 个页面`)
-  }, [field('Markdown、HTML 或 ZIP', input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], '导入'))
+    notice(t`已导入 ${result.count} 个页面`)
+  }, [field(t('Markdown、HTML 或 ZIP'), input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], t('导入')))
 }
 
 function showSearch(query, initialTag = '') {
@@ -1507,7 +1534,7 @@ async function showHistory(page, range = {}) {
   return showVersionHistory({
     page, current, versions, currentEditors, currentEditorsComplete, renderContent: content, ...range,
     onRestore: page.reviewEnabled ? undefined : async id => {
-      if (!(await flushEditor())) throw new Error('源码修改尚未保存。')
+      if (!(await flushEditor())) throw new Error(t('源码修改尚未保存。'))
       await put(pageAPI(page, '/restore'), { id })
       await loadWorkspace(page.id)
     },
@@ -1539,7 +1566,7 @@ function showComments(page, commentID, selection) {
     },
     locate: sourceActive ? undefined : comment => {
       const found = state.controller?.selectAnchor(comment.Anchor, comment.ID) ?? false
-      if (!found) notice('原选区已删除或属于旧版本')
+      if (!found) notice(t('原选区已删除或属于旧版本'))
       return found
     },
   })
@@ -1591,19 +1618,19 @@ function returnToWorkspace() {
 async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
   prepareSettingsHistory(key)
-  const groups = [['账号', [['profile', '个人资料', 'person'], ['preferences', '偏好设置', 'settings'], ['email', '邮件通知', 'mail']]]]
+  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail']]]]
   const managedSpaces = state.user.admin ? null : state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
-    groups.push(['工作区', [['members', '成员', 'person'], ['groups', '用户组', 'list'], ['spaces', '空间', 'folder']]],
-      ['系统', [['system', '系统设置', 'settings'], ['snapshots', '快照设置', 'clock'], ['mail', '邮件设置', 'mail']]])
+    groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['snapshots', t('快照设置'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
   } else if (managedSpaces.length) {
-    groups.push(['工作区', [['spaces', '空间', 'folder']]])
+    groups.push([t('工作区'), [['spaces', t('空间'), 'folder']]])
   }
-  groups.push(['关于', [['licenses', '开源组件', 'code']]])
+  groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
   const [section, label] = options.find(([entry]) => entry === key) || options[0]
   const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace, key === 'home')
-  document.title = key === 'home' ? '设置 · Knovia' : `${label} · 设置 · Knovia`
+  document.title = key === 'home' ? t('设置 · Knovia') : t`${label} · 设置 · Knovia`
   const base = new URL(location.href)
   base.searchParams.delete('deletionRequest')
   base.searchParams.delete('signupRequest')
@@ -1616,7 +1643,10 @@ async function renderSettings(key, focus = false) {
     target?.focus({ preventScroll: true })
   }
   if (section === 'profile') renderProfile(view)
-  else if (section === 'preferences') renderPreferences(view)
+  else if (section === 'preferences') {
+    renderPreferences(view)
+    if (focus || previous) await refreshSession()
+  }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
   else if (section === 'licenses') await showLicenses(view, state.version)
   else {
@@ -1639,5 +1669,5 @@ window.addEventListener('hashchange', () => {
 })
 setTheme()
 boot().catch(error => {
-  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, '无法打开 Knovia'), e('p', {}, error.message), e('a', { href: appPath('/') }, '返回首页')))
+  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, t('无法打开 Knovia')), e('p', {}, error.message), e('a', { href: appPath('/') }, t('返回首页'))))
 })

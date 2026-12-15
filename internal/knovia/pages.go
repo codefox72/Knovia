@@ -328,7 +328,7 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 		}
 	}
 	if strings.TrimSpace(in.Title) == "" {
-		in.Title = "未命名页面"
+		in.Title = u.lang.text("未命名页面")
 	}
 	in.ID, err = nextPageID(tx)
 	if err != nil {
@@ -656,7 +656,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if strings.TrimSpace(in.Title) == "" {
-		in.Title = "未命名页面"
+		in.Title = u.lang.text("未命名页面")
 	}
 	in.HTML, err = s.cleanPageHTML(in.HTML)
 	if err != nil {

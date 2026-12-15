@@ -38,7 +38,8 @@ func (s *Server) accountNotice(email, subject, message string) {
 	if err != nil || !validMailbox(email) {
 		return
 	}
-	if err = sendSMTPMail(ctx, config, email, subject, message+"\r\n\r\n"+config.BaseURL+s.basePath+"/\r\n"); err != nil {
+	lang := s.mailLanguage(email)
+	if err = sendSMTPMail(ctx, config, email, lang.text(subject), lang.text(message)+"\r\n\r\n"+config.BaseURL+s.basePath+"/\r\n"); err != nil {
 		log.Print("account notice: SMTP delivery failed")
 	}
 }
@@ -102,7 +103,8 @@ func (s *Server) inviteMember(r *http.Request, actor int64, email, role string, 
 		return invitationDeliveryError{err}
 	}
 	link := config.BaseURL + s.basePath + "/#invite=" + value
-	if err = sendSMTPMail(ctx, config, email, "加入 Knovia 的邀请", "打开以下链接填写姓名和设置密码。邀请七天内有效。\r\n\r\n"+link+"\r\n"); err != nil {
+	lang := s.mailLanguage(email)
+	if err = sendSMTPMail(ctx, config, email, lang.text("加入 Knovia 的邀请"), lang.text("打开以下链接填写姓名和设置密码。邀请七天内有效。\r\n\r\n")+link+"\r\n"); err != nil {
 		return invitationDeliveryError{err}
 	}
 	return nil
@@ -231,9 +233,10 @@ func (s *Server) sendPasswordReset(r *http.Request, email string) error {
 		return err
 	}
 	link := config.BaseURL + s.basePath + "/#reset=" + value
-	message := "请打开以下链接继续，链接一小时内有效。\r\n\r\n" + link + "\r\n"
+	lang := s.mailLanguage(email)
+	message := lang.text("请打开以下链接继续，链接一小时内有效。\r\n\r\n") + link + "\r\n"
 	go func() {
-		if err := sendSMTPMail(context.Background(), config, email, "重置 Knovia 密码", message); err != nil {
+		if err := sendSMTPMail(context.Background(), config, email, lang.text("重置 Knovia 密码"), message); err != nil {
 			log.Print("password reset: SMTP delivery failed")
 		}
 	}()

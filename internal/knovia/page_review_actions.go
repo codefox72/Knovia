@@ -3,6 +3,7 @@ package knovia
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"slices"
@@ -219,7 +220,7 @@ func decideReviewRound(tx *sql.Tx, page Page, user User, draft reviewDraft, role
 			return false, err
 		}
 		if reason != "" {
-			return false, problem{409, v.Name + "：" + reason + "，请撤回并重新送审。"}
+			return false, problem{409, fmt.Sprintf(user.lang.text("%s：%s，请撤回并重新送审。"), v.Name, user.lang.text(reason))}
 		}
 	}
 	return true, nil

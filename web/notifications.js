@@ -1,3 +1,4 @@
+import { t, locale } from './i18n.js'
 import { $, api, button, dialog, element as e, form, input } from './dom.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
@@ -8,11 +9,11 @@ let refreshVersion = 0
 
 function showBadge(bell) {
   bell.toggleAttribute('data-unread', unread)
-  bell.setAttribute('aria-description', unread ? '有未读通知' : '')
+  bell.setAttribute('aria-description', unread ? t('有未读通知') : '')
 }
 
 export function notificationButton(openAlert) {
-  const bell = button([e('span', { class: 'notification-bell' }, icon('bell')), '通知'],
+  const bell = button([e('span', { class: 'notification-bell' }, icon('bell')), t('通知')],
     () => showNotifications(openAlert), { class: 'sidebar-item has-icon', 'data-notification-bell': true, 'aria-haspopup': 'dialog' })
   showBadge(bell)
   return bell
@@ -39,69 +40,69 @@ export function watchNotifications() {
 }
 
 const closedReviewLabels = {
-  published: '草稿已发布', returned: '草稿已退回修改', withdrawn: '已撤回送审', transferred: '草稿已转交',
+  published: t('草稿已发布'), returned: t('草稿已退回修改'), withdrawn: t('已撤回送审'), transferred: t('草稿已转交'),
 }
 
 function notificationLabel(alert) {
   const { Actor: actor, Title: title, Detail: detail } = alert
   switch (alert.Kind) {
-    case 'signupApproval': return `${title}（${detail}）申请加入工作区`
-    case 'spaceMember': return `${actor} 将你加入空间「${title}」`
-    case 'spaceDeletionCancelled': return `${actor} 已撤销你对空间「${title}」的删除申请`
-    case 'spaceTrashed': return `${actor} 已将空间「${title}」移入回收站`
-    case 'commentReply': return `${actor} 回复了你在「${title}」中的评论`
-    case 'commentResolved': return `${actor} 将你在「${title}」中的评论标记为已解决`
-    case 'commentReopened': return `${actor} 重新打开了你在「${title}」中的评论`
-    case 'reviewComment': return `${actor} 在「${title}」的草稿中添加了审阅意见`
-    case 'draftMember': return `${actor} 将你添加为「${title}」的草稿成员`
-    case 'reviewBlocked': return alert.Request ? `「${title}」的审阅人资格已变化，需要重新送审` : `「${title}」的负责人已无法参与，需要转交草稿`
-    case 'pageShared': return `${actor} 对外分享了你创建的「${title}」${detail ? '等页面，' + detail : ''}`
-    case 'shareResult': return `${actor} 处理了「${title}」的分享邀请 · ${detail}`
-    case 'shareRevoked': return `「${title}」的站外分享已变更 · ${actor} · ${detail}`
-    case 'spaceDeletion': return `${alert.Actor} 申请删除空间「${alert.Title}」`
-    case 'shareInvite': return `站外分享邀请 · ${alert.Actor} 邀请你将页面加入「${alert.Title}」`
-    case 'pageWatch': return `「${alert.Title}」的更新摘要（${alert.Day}）`
-    case 'reviewInvite': return `${alert.Actor} 请你处理「${alert.Title}」的草稿`
+    case 'signupApproval': return t`${title}（${detail}）申请加入工作区`
+    case 'spaceMember': return t`${actor} 将你加入空间「${title}」`
+    case 'spaceDeletionCancelled': return t`${actor} 已撤销你对空间「${title}」的删除申请`
+    case 'spaceTrashed': return t`${actor} 已将空间「${title}」移入回收站`
+    case 'commentReply': return t`${actor} 回复了你在「${title}」中的评论`
+    case 'commentResolved': return t`${actor} 将你在「${title}」中的评论标记为已解决`
+    case 'commentReopened': return t`${actor} 重新打开了你在「${title}」中的评论`
+    case 'reviewComment': return t`${actor} 在「${title}」的草稿中添加了审阅意见`
+    case 'draftMember': return t`${actor} 将你添加为「${title}」的草稿成员`
+    case 'reviewBlocked': return alert.Request ? t`「${title}」的审阅人资格已变化，需要重新送审` : t`「${title}」的负责人已无法参与，需要转交草稿`
+    case 'pageShared': return t`${actor} 对外分享了你创建的「${title}」${detail ? t('等页面，') + detail : ''}`
+    case 'shareResult': return t`${actor} 处理了「${title}」的分享邀请 · ${detail}`
+    case 'shareRevoked': return t`「${title}」的站外分享已变更 · ${actor} · ${detail}`
+    case 'spaceDeletion': return t`${alert.Actor} 申请删除空间「${alert.Title}」`
+    case 'shareInvite': return t`站外分享邀请 · ${alert.Actor} 邀请你将页面加入「${alert.Title}」`
+    case 'pageWatch': return t`「${alert.Title}」的更新摘要（${alert.Day}）`
+    case 'reviewInvite': return t`${alert.Actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return closedReviewLabels[detail]
-      ? `「${title}」本轮审阅已结束 · ${closedReviewLabels[detail]}` : `${actor} 请你审阅「${title}」`
+      ? t`「${title}」本轮审阅已结束 · ${closedReviewLabels[detail]}` : t`${actor} 请你审阅「${title}」`
     case 'reviewResult': {
-      const outcome = { returned: '退回修改', published: '已发布' }[detail] || '已更新'
-      return `「${title}」的审阅结果 · ${outcome}${actor ? ' · ' + actor : ''}`
+      const outcome = { returned: t('退回修改', 'status'), published: t('已发布') }[detail] || t('已更新')
+      return t`「${title}」的审阅结果 · ${outcome}${actor ? ' · ' + actor : ''}`
     }
-    case 'mention': return `${alert.Actor} 在「${alert.Title}」中提及你`
+    case 'mention': return t`${alert.Actor} 在「${alert.Title}」中提及你`
   }
 }
 
 const notificationActions = {
-  signupApproval: '查看注册申请', spaceMember: '打开空间', draftMember: '打开页面',
-  commentReply: '查看评论', commentResolved: '查看评论', commentReopened: '查看评论',
-  reviewComment: '查看审阅意见', reviewBlocked: '打开草稿',
-  shareResult: '查看分享', shareRevoked: '打开页面', pageShared: '查看分享来源',
-  spaceDeletion: '查看删除申请', pageWatch: '查看版本对比', reviewInvite: '打开草稿',
-  reviewRequest: '打开审阅', reviewResult: '查看审阅结果', mention: '打开页面',
+  signupApproval: t('查看注册申请'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
+  commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
+  reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
+  shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
+  spaceDeletion: t('查看删除申请'), pageWatch: t('查看版本对比'), reviewInvite: t('打开草稿'),
+  reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
 }
 
 export function showNotifications(openAlert, { filter = 'all', space, initialAlert } = {}) {
-  const filters = e('nav', { class: 'inbox-filters', 'aria-label': '筛选通知' })
+  const filters = e('nav', { class: 'inbox-filters', 'aria-label': t('筛选通知') })
   const body = e('div', { class: 'inbox-body' })
   const footer = e('div', { class: 'inbox-footer' })
-  const modal = dialog('通知', [filters, body, footer])
+  const modal = dialog(t('通知'), [filters, body, footer])
   modal.classList.add('inbox-dialog')
   const title = modal.querySelector('header h2')
   let request = 0
-  for (const [key, label] of [['all', '全部'], ['invitations', '分享邀请']]) {
+  for (const [key, label] of [['all', t('全部')], ['invitations', t('分享邀请')]]) {
     filters.append(button(label, () => showList(key), { 'data-filter': key }))
   }
 
   function markRead(current, status, mutate, done, retryLabel) {
     const active = () => modal.open && current === request
     async function submit() {
-      status.replaceChildren(e('span', { role: 'status' }, '正在标为已读…'))
+      status.replaceChildren(e('span', { role: 'status' }, t('正在标为已读…')))
       try {
         await mutate()
         void refreshNotifications()
       } catch (error) {
-        if (active()) status.replaceChildren(e('span', { role: 'alert' }, `标为已读失败。${error.message}`),
+        if (active()) status.replaceChildren(e('span', { role: 'alert' }, t`标为已读失败。${error.message}`),
           button(retryLabel, submit))
         return
       }
@@ -116,20 +117,20 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   function detail(key, alert, invitation) {
     const current = ++request
     const isShare = invitation || alert.Kind === 'shareInvite'
-    title.textContent = isShare ? '站外分享邀请' : '通知详情'
+    title.textContent = isShare ? t('站外分享邀请') : t('通知详情')
     filters.hidden = true
     footer.replaceChildren()
-    const back = button([icon('back'), '返回列表'], () => showList(filter, key), { class: 'has-icon inbox-back' })
+    const back = button([icon('back'), t('返回列表')], () => showList(filter, key), { class: 'has-icon inbox-back' })
     const status = e('div', { class: 'inbox-read-status' })
     if (isShare) {
       body.replaceChildren(back, status, shareInvitationDetails(invitation?.shareId || alert.Request))
     } else {
       body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, notificationLabel(alert)),
-        alert.Kind === 'spaceTrashed' ? e('p', {}, '空间在回收站保留 30 天。如需恢复，请联系工作区管理员。') : null,
-        alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString('zh-CN')) : null))
+        alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
+        alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
       let action = notificationActions[alert.Kind]
-      if (alert.Kind === 'reviewResult' && !alert.Draft) action = '打开正式页'
-      if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = '查看审阅记录'
+      if (alert.Kind === 'reviewResult' && !alert.Draft) action = t('打开正式页')
+      if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = t('查看审阅记录')
       if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval')) footer.append(button(action, async () => {
         modal.close()
         await openAlert(alert)
@@ -139,17 +140,17 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     back.focus({ preventScroll: true })
     if (alert && !alert.Seen) {
       void markRead(current, status, () => api(`/api/notifications/${alert.Kind}/${alert.ID}/read`, { method: 'POST' }),
-        () => { alert.Seen = true }, '重试标为已读')
+        () => { alert.Seen = true }, t('重试标为已读'))
     }
   }
 
   function alertRow(alert) {
     const label = notificationLabel(alert)
-    if (!label) return e('p', {}, '此版本无法显示这条通知，请刷新页面后查看。')
+    if (!label) return e('p', {}, t('此版本无法显示这条通知，请刷新页面后查看。'))
     const glyph = { spaceDeletion: 'folder', shareInvite: 'link' }[alert.Kind] || 'bell'
     const key = `${alert.Kind}-${alert.ID}`
     return button([icon(glyph), e('span', {}, label)], () => detail(key, alert), {
-      'data-key': key, 'data-unread': !alert.Seen, 'aria-description': alert.Seen ? null : '未读',
+      'data-key': key, 'data-unread': !alert.Seen, 'aria-description': alert.Seen ? null : t('未读'),
     })
   }
 
@@ -157,18 +158,18 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     const pending = item.pages.filter(page => page.state === 'pending').length
     const key = `share-${item.shareId}`
     return button([icon('link'), e('span', {}, e('strong', {}, item.title), e('small', {},
-      `${item.sharer} · ${pending ? `${pending} 个页面待处理` : `${item.pages.length} 个页面`}`)), icon('chevronRight')],
-    () => detail(key, alert, item), { 'data-key': key, 'data-unread': alert && !alert.Seen, 'aria-description': alert && !alert.Seen ? '未读' : null })
+      `${item.sharer} · ${pending ? t`${pending} 个页面待处理` : t`${item.pages.length} 个页面`}`)), icon('chevronRight')],
+    () => detail(key, alert, item), { 'data-key': key, 'data-unread': alert && !alert.Seen, 'aria-description': alert && !alert.Seen ? t('未读') : null })
   }
 
   async function showList(key, restore) {
     filter = key
     const current = ++request
-    title.textContent = '通知'
+    title.textContent = t('通知')
     filters.hidden = false
     for (const option of filters.children) option.setAttribute('aria-pressed', String(option.dataset.filter === key))
     if (restore) filters.querySelector('[aria-pressed=true]').focus({ preventScroll: true })
-    body.replaceChildren(e('p', { role: 'status' }, '正在加载…'))
+    body.replaceChildren(e('p', { role: 'status' }, t('正在加载…')))
     footer.replaceChildren()
     try {
       const invitationsOnly = key === 'invitations'
@@ -187,21 +188,21 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       if (invitationsOnly && space) body.append(e('p', { class: 'inbox-space' }, space.name))
       if (rows.length) body.append(e('div', { class: 'menu notification-list' }, rows))
       const failure = received.status === 'rejected' ? received : !invitationsOnly && notifications.status === 'rejected' ? notifications : null
-      if (failure) body.append(e('p', { role: 'alert' }, failure.reason.message), button('重试', () => showList(key)))
-      else if (!rows.length) body.append(e('p', { class: 'inbox-empty' }, invitationsOnly ? '暂无收到的分享邀请' : '暂无通知'))
+      if (failure) body.append(e('p', { role: 'alert' }, failure.reason.message), button(t('重试'), () => showList(key)))
+      else if (!rows.length) body.append(e('p', { class: 'inbox-empty' }, invitationsOnly ? t('暂无收到的分享邀请') : t('暂无通知')))
       if (!invitationsOnly && alerts.some(alert => !alert.Seen)) {
         const status = e('div', { class: 'inbox-read-status' })
-        const mark = button([icon('check'), '全部标为已读'], () => {
+        const mark = button([icon('check'), t('全部标为已读')], () => {
           mark.remove()
           return markRead(current, status, () => api('/api/notifications', { method: 'POST' }),
-            () => showList(key), '重试全部标为已读')
+            () => showList(key), t('重试全部标为已读'))
         }, { class: 'has-icon' })
         footer.append(status, mark)
       }
       if (restore) body.querySelector(`[data-key="${CSS.escape(restore)}"]`)?.focus()
     } catch (error) {
       if (modal.open && current === request) body.replaceChildren(e('p', { role: 'alert' }, error.message),
-        button('重试', () => showList(key)))
+        button(t('重试'), () => showList(key)))
     }
   }
   if (initialAlert) detail(`${initialAlert.Kind}-${initialAlert.ID}`, initialAlert)
@@ -210,27 +211,27 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
 }
 
 const emailGroups = [
-  ['协作', [['emailMentions', '正文提及我'], ['emailCommentReplies', '有人回复我的评论']]],
-  ['审阅', [
-    ['emailReviewRequests', '需要我审阅或接手草稿', '也会提醒你处理因成员权限变化而中断的审阅。'],
-    ['emailReviewResults', '我的草稿被退回或已发布'],
+  [t('协作'), [['emailMentions', t('正文提及我')], ['emailCommentReplies', t('有人回复我的评论')]]],
+  [t('审阅'), [
+    ['emailReviewRequests', t('需要我审阅或接手草稿'), t('也会提醒你处理因成员权限变化而中断的审阅。')],
+    ['emailReviewResults', t('我的草稿被退回或已发布')],
   ]],
-  ['分享', [
-    ['emailShareInvites', '收到站外分享邀请'],
-    ['emailPageShared', '我创建的页面被他人对外分享'],
-    ['emailShareRevoked', '我的分享链接或授权被撤销'],
+  [t('分享'), [
+    ['emailShareInvites', t('收到站外分享邀请')],
+    ['emailPageShared', t('我创建的页面被他人对外分享')],
+    ['emailShareRevoked', t('我的分享链接或授权被撤销')],
   ]],
-  ['关注', [['emailPageWatch', '我关注的页面有更新', '每日汇总为一封邮件，无更新时不发送。']]],
-  ['空间', [['emailSpaceDeletionResults', '我的空间删除申请有处理结果']]],
-  ['工作区管理', [['emailSignupApproval', '新用户注册申请（待审批）'], ['emailSpaceDeletion', '空间删除申请（待审批）']]],
+  [t('关注'), [['emailPageWatch', t('我关注的页面有更新'), t('每日汇总为一封邮件，无更新时不发送。')]]],
+  [t('空间'), [['emailSpaceDeletionResults', t('我的空间删除申请有处理结果')]]],
+  [t('工作区管理'), [['emailSignupApproval', t('新用户注册申请（待审批）')], ['emailSpaceDeletion', t('空间删除申请（待审批）')]]],
 ]
 
 export function renderNotificationPreferences(admin) {
   const path = '/api/account/notification-preferences'
-  const title = e('h1', { id: 'notification-preferences-title' }, '邮件通知')
-  const loading = e('p', { role: 'status' }, '正在加载通知偏好…')
+  const title = e('h1', { id: 'notification-preferences-title' }, t('邮件通知'))
+  const loading = e('p', { role: 'status' }, t('正在加载通知偏好…'))
   const card = e('section', { class: 'settings-panel', 'aria-labelledby': title.id },
-    title, e('div', { class: 'settings-card email-options' }, e('p', {}, '选择希望通过邮件收到的提醒。取消勾选不会影响站内通知和账号安全邮件。'), loading))
+    title, e('div', { class: 'settings-card email-options' }, e('p', {}, t('选择希望通过邮件收到的提醒。取消勾选不会影响站内通知和账号安全邮件。')), loading))
   api(path).then(preferences => {
     const keys = []
     const groups = (admin ? emailGroups : emailGroups.slice(0, -1)).map(([group, options]) =>
@@ -243,9 +244,9 @@ export function renderNotificationPreferences(admin) {
     loading.replaceWith(form(async values => {
       status.textContent = ''
       await api(path, { method: 'PUT', body: Object.fromEntries(keys.map(key => [key, Boolean(values[key])])) })
-      status.textContent = '通知偏好已保存'
-    }, [preferences.mailConfigured === false ? e('p', { class: 'email-disabled' }, '工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。') : null,
-      e('div', { class: 'email-groups' }, groups), status], '保存通知偏好'))
+      status.textContent = t('通知偏好已保存')
+    }, [preferences.mailConfigured === false ? e('p', { class: 'email-disabled' }, t('工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。')) : null,
+      e('div', { class: 'email-groups' }, groups), status], t('保存通知偏好')))
   }).catch(error => { loading.textContent = error.message })
   return card
 }

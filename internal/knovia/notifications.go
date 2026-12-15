@@ -97,6 +97,12 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 		} else if !notificationVisible(tx, user, &alert) {
 			continue
 		}
+		if alert.Kind == "shareRevoked" || alert.Kind == "shareResult" || alert.Kind == "pageShared" {
+			alert.Detail = user.lang.shareDetail(alert.Detail)
+			if alert.Page == 0 {
+				alert.Title = user.lang.text(alert.Title)
+			}
+		}
 		alerts = append(alerts, alert)
 		if len(alerts) == limit {
 			break

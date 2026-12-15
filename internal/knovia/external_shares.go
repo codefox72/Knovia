@@ -174,7 +174,7 @@ func (item shareRecord) forManager(q reader, u User) shareRecord {
 		item.Token = ""
 	}
 	if view, _ := pageRights(q, u, item.PageID, item.space); !view {
-		item.Title = "已无权查看的页面"
+		item.Title = u.lang.text("已无权查看的页面")
 		item.PageID = 0
 		item.Token = ""
 	}

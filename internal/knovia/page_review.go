@@ -351,6 +351,11 @@ func getReviewStatus(q *sql.Tx, page Page, u User) (pageReviewStatus, error) {
 				if status.reviewEligibility, err = reviewSubmissionEligibility(q, draft, status.reviewPolicy); err != nil {
 					return status, err
 				}
+				status.SubmitIssue = u.lang.text(status.SubmitIssue)
+				for i := range status.Exclusions {
+					e := &status.Exclusions[i]
+					e.Reason = u.lang.text(e.Reason)
+				}
 			}
 			if page.ManagePermissions {
 				_, err = currentDraftParticipant(q, page.ID, draft.AuthorID)
@@ -386,6 +391,7 @@ func (s *Server) reviewPage(tx *sql.Tx, r *http.Request, u User, requireDraftAcc
 		return Page{}, User{}, err
 	}
 	user, err := activeReviewUser(tx, u.ID)
+	user.lang = u.lang
 	if err != nil {
 		return Page{}, User{}, err
 	}
@@ -547,7 +553,7 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 		return err
 	}
 	if *in.ExpectedSettingsRevision != revision {
-		write(w, 409, map[string]string{"code": "review_settings_changed", "error": "审阅设置已变化"})
+		write(w, 409, map[string]string{"code": "review_settings_changed", "error": u.lang.text("审阅设置已变化")})
 		return nil
 	}
 	if in.ExpectedEnabled != nil && *in.ExpectedEnabled != page.ReviewEnabled {
@@ -780,7 +786,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		return problem{400, "协作状态格式无效"}
 	}
 	if strings.TrimSpace(in.Title) == "" {
-		in.Title = "未命名页面"
+		in.Title = u.lang.text("未命名页面")
 	}
 	var err error
 	in.HTML, err = s.cleanPageHTML(in.HTML)

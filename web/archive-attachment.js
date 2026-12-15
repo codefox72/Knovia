@@ -1,3 +1,4 @@
+import { t, locale } from './i18n.js'
 import { api, element as e } from './dom.js'
 import { icon } from './icons.js'
 
@@ -29,7 +30,7 @@ export async function archiveAttachmentPreview(file, signal, fileSize) {
     for (const part of parts) {
       if (!parent.folders.has(part)) {
         // Implicit folders can far outnumber the records in the archive.
-        if (++folderCount > 20000) throw new Error(`${format} 目录过大，无法在线预览。可下载原文件查看。`)
+        if (++folderCount > 20000) throw new Error(t`${format} 目录过大，无法在线预览。可下载原文件查看。`)
         parent.folders.set(part, { name: part, folders: new Map(), files: [] })
       }
       parent = parent.folders.get(part)
@@ -39,9 +40,9 @@ export async function archiveAttachmentPreview(file, signal, fileSize) {
       fileCount++
     }
   }
-  if (!folderCount && !fileCount) return e('p', { class: 'preview-status' }, `这个 ${format} 压缩包是空的。`)
+  if (!folderCount && !fileCount) return e('p', { class: 'preview-status' }, t`这个 ${format} 压缩包是空的。`)
 
-  const collator = new Intl.Collator('zh-CN', { numeric: true })
+  const collator = new Intl.Collator(locale, { numeric: true })
   const byName = (a, b) => collator.compare(a.name, b.name)
   function children(folder, depth) {
     const list = e('ul', { class: 'archive-list' })
@@ -50,7 +51,7 @@ export async function archiveAttachmentPreview(file, signal, fileSize) {
       const label = e('span', { class: 'archive-name', dir: 'auto' }, child.name)
       const count = child.folders.size + child.files.length
       const summary = e('summary', { class: 'archive-row' }, icon('chevronRight'), icon('folder'), label,
-        e('small', {}, count ? `${count} 项` : '空文件夹'))
+        e('small', {}, count ? t`${count} 项` : t('空文件夹')))
       const details = e('details', {}, summary)
       // Build child rows the first time the user expands the folder.
       details.addEventListener('toggle', () => {
@@ -60,11 +61,11 @@ export async function archiveAttachmentPreview(file, signal, fileSize) {
     }
     for (const child of folder.files.sort(byName)) {
       list.append(e('li', { class: 'archive-row archive-file' }, icon('file'),
-        e('span', { class: 'archive-name', dir: 'auto' }, child.name), e('small', {}, child.size == null ? '大小未知' : fileSize(child))))
+        e('span', { class: 'archive-name', dir: 'auto' }, child.name), e('small', {}, child.size == null ? t('大小未知') : fileSize(child))))
     }
     return list
   }
-  return e('section', { class: 'archive-scroll', tabindex: 0, 'aria-label': `${format} 文件结构` },
-    e('div', { class: 'archive-directory' }, e('header', {}, e('h3', {}, '文件结构'),
-      e('span', {}, `${folderCount} 个文件夹 · ${fileCount} 个文件`)), children(root, 0)))
+  return e('section', { class: 'archive-scroll', tabindex: 0, 'aria-label': t`${format} 文件结构` },
+    e('div', { class: 'archive-directory' }, e('header', {}, e('h3', {}, t('文件结构')),
+      e('span', {}, t`${folderCount} 个文件夹 · ${fileCount} 个文件`)), children(root, 0)))
 }

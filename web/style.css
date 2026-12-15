@@ -189,7 +189,7 @@ dialog h2 { font-size: 19px; margin: 0; }
 .remote-cursor > span { position: absolute; z-index: 2; bottom: 100%; left: -2px; background: #a33e3e; color: white; font-size: 10px; line-height: 1.3; padding: 1px 4px; border-radius: 3px; white-space: nowrap; }
 .footnote { color: var(--tone); cursor: help; padding: 0 3px; }
 .mention { color: var(--tone); background: var(--accent); padding: 1px 4px; border-radius: 3px; }
-.prose[contenteditable=true] > p:first-child:only-child:has(> br.ProseMirror-trailingBreak)::before { content: '开始写作，或输入 / 插入内容…'; color: var(--muted); position: absolute; pointer-events: none; }
+.prose[contenteditable=true] > p:first-child:only-child:has(> br.ProseMirror-trailingBreak)::before { content: attr(data-placeholder); color: var(--muted); position: absolute; pointer-events: none; }
 
 .command-active { background: var(--accent); color: var(--tone); }
 

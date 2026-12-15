@@ -24,7 +24,7 @@
   white-space: nowrap;
 }
 
-.drawing-dialog > header > button[aria-label="关闭"] {
+.drawing-dialog > header > button.icon-button {
   font-size: 22px;
   line-height: 1;
 }

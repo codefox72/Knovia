@@ -497,7 +497,7 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 		p.Page = Page{ID: copied[src.ID], Parent: copied[src.Parent], Title: src.Title, Sort: src.Sort, Tags: src.Tags, Body: src.Body}
 		if src.ID == root {
 			p.Parent = d.Parent
-			p.Title += "（副本）"
+			p.Title += u.lang.text("（副本）")
 		}
 		refs, err := copiedAttachmentLinks(src.HTML, files)
 		if err != nil {

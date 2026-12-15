@@ -6,15 +6,16 @@ import (
 	"net/http"
 )
 
-func (s *Server) serveWebAppManifest(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) serveWebAppManifest(w http.ResponseWriter, r *http.Request) {
+	lang := s.requestLanguage(r)
 	root := s.basePath + "/"
 	manifest := map[string]any{
 		"id":               root,
 		"start_url":        root,
 		"scope":            root,
-		"name":             "Knovia · 协作知识库",
+		"name":             lang.text("Knovia · 协作知识库"),
 		"short_name":       "Knovia",
-		"lang":             "zh-CN",
+		"lang":             lang,
 		"display":          "standalone",
 		"background_color": "#fcfdfc",
 		"theme_color":      "#f0f5f3",
@@ -25,7 +26,7 @@ func (s *Server) serveWebAppManifest(w http.ResponseWriter, _ *http.Request) {
 		},
 	}
 	w.Header().Set("Content-Type", "application/manifest+json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "private, no-cache")
 	if err := json.NewEncoder(w).Encode(manifest); err != nil {
 		log.Printf("web app manifest: %v", err)
 	}

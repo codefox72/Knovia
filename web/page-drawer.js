@@ -1,3 +1,4 @@
+import { t } from './i18n.js'
 import { button, element as e, iconButton } from './dom.js'
 
 function tabFor(pane) {
@@ -44,7 +45,7 @@ export function openDrawerPane(host, id, title, content, label = title) {
   let drawer = host.querySelector(':scope > .side-panel')
   if (!drawer) {
     drawer = e('dialog', { class: 'side-panel' }, e('div', {
-      class: 'drawer-tabs', role: 'tablist', 'aria-label': '页面工具',
+      class: 'drawer-tabs', role: 'tablist', 'aria-label': t('页面工具'),
     }))
     host.append(drawer)
     drawer.addEventListener('keydown', event => {
@@ -74,12 +75,12 @@ export function openDrawerPane(host, id, title, content, label = title) {
 
   const heading = e('h2', { tabindex: -1, id: id + '-heading' }, title)
   const pane = e('section', { class: 'drawer-pane', id, role: 'tabpanel', 'aria-labelledby': id + '-tab' },
-    e('header', {}, heading, iconButton('close', '关闭', () => closeDrawerPane(pane), { title: `关闭「${label}」` })),
+    e('header', {}, heading, iconButton('close', t('关闭'), () => closeDrawerPane(pane), { title: t`关闭「${label}」` })),
     e('div', { class: 'dialog-content', tabindex: 0 }, content))
   const tab = button(label, () => activateDrawerPane(pane, true), {
     role: 'tab', id: id + '-tab', 'aria-controls': id,
   })
-  const close = iconButton('close', `关闭「${label}」标签页`, () => closeDrawerPane(pane), { tabindex: -1 })
+  const close = iconButton('close', t`关闭「${label}」标签页`, () => closeDrawerPane(pane), { tabindex: -1 })
   drawer.querySelector('.drawer-tabs').append(e('div', { class: 'drawer-tab', role: 'presentation' }, tab, close))
   drawer.append(pane)
   if (!drawer.open) drawer.show()

@@ -1,3 +1,4 @@
+import { chineseInterface } from './language.js'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,7 +9,7 @@ import { createServer } from 'vite'
 
 test('page details, keyboard tag picker, heading indentation and sharing controls', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-page-details-'))
-  const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
+  const server = await createServer({ plugins: [chineseInterface], configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0 }, logLevel: 'error' })
   t.after(async () => {
     await server.close()
     await rm(cacheDir, { recursive: true, force: true })

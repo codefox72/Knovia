@@ -1,9 +1,10 @@
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { appendFile, copyFile, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { appendFile, copyFile, cp, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { writeLicenses } from './licenses.mjs'
 
 // The checksum is the digest published with this asset by GitHub Releases.
 const version = 'v32.8.3'
@@ -51,6 +52,7 @@ async function releaseArchive() {
 const archive = await releaseArchive()
 const assets = join(process.argv[2] || 'dist', 'assets')
 await mkdir(assets, { recursive: true })
+await cp('node_modules/@excalidraw/excalidraw/dist/prod/fonts', join(assets, 'excalidraw/fonts'), { recursive: true })
 const temporary = await mkdtemp(join(assets, '.drawio-'))
 try {
   // Keep the static editor and its local libraries from the WAR. The servlet,
@@ -60,7 +62,7 @@ try {
     'connect/*', 'js/integrate.min.js', 'monday-app-association.json', 'onedrive3.html',
     'teams.html', 'clear.html', 'service-worker.js*', 'workbox-*.js*',
   ], { stdio: 'inherit' })
-  await copyFile(new URL('./drawio-LICENSE', import.meta.url), join(temporary, 'LICENSE'))
+  await copyFile('LICENSE', join(temporary, 'LICENSE'))
   await appendFile(join(temporary, 'js', 'PreConfig.js'), `
 // Knovia configuration for the bundled editor.
 window.DRAWIO_BASE_URL = new URL('.', window.location.href).href.slice(0, -1);
@@ -77,3 +79,4 @@ urlParams['pwa'] = '0';
   await rm(temporary, { recursive: true, force: true })
 }
 console.log(`Draw.io ${version} → ${assets}/drawio`)
+await writeLicenses(assets, version)

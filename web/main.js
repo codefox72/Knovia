@@ -12,6 +12,7 @@ import { showCommentsPanel } from './comments.js'
 import './comments.css'
 import { icon } from './icons.js'
 import { mountSource } from './source.js'
+import { showLicenses } from './licenses.js'
 import { showAdminSettings } from './admin-settings.js'
 import { requestSpaceDeletion, retentionNotice, trashDeadline } from './trash.js'
 import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
@@ -1598,6 +1599,7 @@ async function renderSettings(key, focus = false) {
   } else if (managedSpaces.length) {
     groups.push(['工作区', [['spaces', '空间', 'folder']]])
   }
+  groups.push(['关于', [['licenses', '开源组件', 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
   const [section, label] = options.find(([entry]) => entry === key) || options[0]
   const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace, key === 'home')
@@ -1616,6 +1618,7 @@ async function renderSettings(key, focus = false) {
   if (section === 'profile') renderProfile(view)
   else if (section === 'preferences') renderPreferences(view)
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
+  else if (section === 'licenses') await showLicenses(view, state.version)
   else {
     view.dataset.loading = 'true'
     await showAdminSettings(view, {

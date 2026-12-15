@@ -31,7 +31,7 @@ bundle="$work/bundle"
 mkdir -p -- "$source_dir" "$bundle/bin" "$bundle/etc" "$bundle/service"
 
 # Stage only build inputs. Local data, binaries and development dependencies are excluded.
-cp -- "$root"/*.go "$root/go.mod" "$root/go.sum" "$root/index.html" \
+cp -- "$root"/*.go "$root/go.mod" "$root/go.sum" "$root/index.html" "$root/LICENSE" \
   "$root/package.json" "$root/package-lock.json" "$root/vite.config.js" "$source_dir/"
 cp -R -- "$root/internal" "$root/web" "$root/scripts" "$root/public" "$source_dir/"
 
@@ -39,41 +39,11 @@ cp -R -- "$root/internal" "$root/web" "$root/scripts" "$root/public" "$source_di
   cd -- "$source_dir"
   npm ci --omit=dev --no-audit --no-fund
   npm run build
-  go mod download
 )
 
 install -m 0644 -- "$root/deploy/knovia.json" "$bundle/etc/"
 install -m 0644 -- "$root/deploy/knovia.service" "$bundle/service/"
-
-# Embed the license notices supplied with the installed dependencies.
-licenses="$source_dir/dist/assets/licenses"
-while IFS= read -r -d '' path; do
-  target="$licenses/javascript/${path#"$source_dir/node_modules/"}"
-  mkdir -p -- "$(dirname -- "$target")"
-  install -m 0644 -- "$path" "$target"
-done < <(find "$source_dir/node_modules" -type f \( -iname 'license*' -o -iname 'licence*' -o -iname 'notice*' -o -iname 'copying*' -o -iname 'ofl*' \) -print0)
-
-(
-  cd -- "$source_dir"
-  go list -m -f '{{if .Dir}}{{if not .Main}}{{.Path}}{{"\t"}}{{.Dir}}{{end}}{{end}}' all
-) | while IFS=$'\t' read -r module directory; do
-  [[ -n "$directory" ]] || continue
-  for path in "$directory"/LICENSE* "$directory"/LICENCE* "$directory"/NOTICE* "$directory"/COPYING*; do
-    [[ -f "$path" ]] || continue
-    target="$licenses/go/$module"
-    mkdir -p -- "$target"
-    install -m 0644 -- "$path" "$target/"
-  done
-done
-
-goroot=$(go env GOROOT)
-for path in "$goroot/LICENSE" "$goroot/../LICENSE"; do
-  if [[ -f "$path" ]]; then
-    mkdir -p -- "$licenses/go/std"
-    install -m 0644 -- "$path" "$licenses/go/std/"
-    break
-  fi
-done
+install -m 0644 -- "$root/LICENSE" "$bundle/"
 
 (
   cd -- "$source_dir"
@@ -81,6 +51,6 @@ done
     ./scripts/build-knovia.sh -buildvcs=false -o "$bundle/bin/knovia"
 )
 
-COPYFILE_DISABLE=1 tar -C "$bundle" -czf "$work/$name.tar.gz" bin etc service
+COPYFILE_DISABLE=1 tar -C "$bundle" -czf "$work/$name.tar.gz" bin etc service LICENSE
 mv -f -- "$work/$name.tar.gz" "$output/$name.tar.gz"
 printf '发布包已生成 %s\n' "$output/$name.tar.gz"

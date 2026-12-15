@@ -51,7 +51,7 @@ export function notice(text) {
   messageTimer = setTimeout(() => { toast.hidden = true }, 4200)
 }
 
-export class APIError extends Error {
+class APIError extends Error {
   constructor(status, value) {
     super(value?.error || `请求失败 (${status})`)
     this.status = status

@@ -802,7 +802,7 @@ export function renderBlocks(root) {
   for (const node of root.querySelectorAll('div[data-kind][data-source]')) node.replaceWith(blockView(node.dataset.kind, node.dataset.source))
 }
 
-export function editBlock(editor, position, initial = { kind: 'note', source: '' }) {
+function editBlock(editor, position, initial = { kind: 'note', source: '' }) {
   const kind = select('kind', [
     ['note', '提示块'], ['fold', '折叠块'], ['math', '公式'], ['mermaid', 'Mermaid'],
     ['embed', '外部嵌入'], ['sync-source', '创建同步块'], ['sync', '引用同步块'],

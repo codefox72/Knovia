@@ -1,6 +1,30 @@
+# Build output and local dependencies
 node_modules/
-data/
-dist/
-release/
+/dist/
+/release/
 /knovia
+/knovia-import-docmost
+
+# Workspaces, local configuration and backups
+/data/
+/knovia.json
+/.env
+/.env.*
+!/.env.example
+*.db
+*.db-wal
+*.db-shm
+*.db-journal
+/knovia-backup*.zip
+*.pgdump
+/source.jsonl
+/storage.tar
+/docmost.tar
+/knovia-before.tar
+
+# Test and development artifacts
+/coverage.out
+/playwright-report/
+/test-results/
+/.superpowers/
 .DS_Store

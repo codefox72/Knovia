@@ -26,6 +26,8 @@ stage="$work/package"
 prefix="$stage/opt/knovia"
 mkdir -p -- "$stage/DEBIAN" "$prefix/bin" "$prefix/config" "$prefix/service"
 install -m 0755 "$work/bin/knovia" "$prefix/bin/knovia"
+mkdir -p "$stage/usr/share/doc/knovia"
+install -m 0644 "$root/LICENSE" "$stage/usr/share/doc/knovia/copyright"
 install -m 0644 "$work/etc/knovia.json" "$prefix/config/knovia.json.sample"
 install -m 0644 "$work/service/knovia.service" "$prefix/service/knovia.service.sample"
 
@@ -52,7 +54,7 @@ else
   archive_opts=(--format ustar --uid 0 --gid 0 --uname root --gname root --no-xattrs --no-acls --no-fflags)
   printf '2.0\n' > "$work/debian-binary"
   bsdtar -czf "$work/control.tar.gz" "${archive_opts[@]}" -C "$stage/DEBIAN" ./control
-  bsdtar -czf "$work/data.tar.gz" "${archive_opts[@]}" -C "$stage" ./opt
+  bsdtar -czf "$work/data.tar.gz" "${archive_opts[@]}" -C "$stage" ./opt ./usr
   bsdtar -cf "$work/$filename" --format arsvr4 --uid 0 --gid 0 -C "$work" debian-binary control.tar.gz data.tar.gz
 fi
 

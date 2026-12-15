@@ -1065,3 +1065,32 @@ test('member space creation follows the displayed global value unless explicitly
   const data = await (await request.get('/api/admin')).json()
   assert.equal(data.users.find(user => user.id === id).spaceCreation, 'inherit')
 })
+
+test('members can search component copyrights and open local license texts', async t => {
+  const { workspace, manager: member, baseURL } = await openWorkspace(t)
+  const password = 'member-password'
+  const email = 'member@example.test'
+  const request = workspace.request
+  assert.equal((await request.post('/api/setup', { data: { name: '管理员', email: 'admin@example.test', password } })).status(), 201)
+  const inviter = await memberInviter(t, request, baseURL)
+  await inviter.add({ name: '普通成员', email, password })
+  assert.equal((await member.request.post('/api/login', { data: { email, password } })).status(), 200)
+  await member.goto('/?settings=profile')
+  await member.getByRole('button', { name: '开源组件', exact: true }).click()
+  const search = member.getByRole('searchbox', { name: '搜索开源组件' })
+  await search.fill('tiptap/core')
+  const entry = member.getByRole('listitem').filter({ hasText: '@tiptap/core' })
+  await entry.getByText(/Copyright.*Tiptap GmbH/).waitFor()
+  const link = await entry.getByRole('link', { name: '许可原文' }).getAttribute('href')
+  const text = await member.request.get(link)
+  assert.equal(text.status(), 200)
+  assert.match(await text.text(), /Permission is hereby granted/)
+  await member.setViewportSize({ width: 375, height: 812 })
+  for (const query of ['modernc.org/sqlite', 'Draw.io', 'react-dom', 'yjs', 'Excalifont']) {
+    await search.fill(query)
+    await member.getByRole('listitem').filter({ hasText: query }).first().getByText(/Copyright/i).first().waitFor()
+    assert.ok(await member.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+  }
+  await search.fill('no-such-component')
+  await member.getByText('没有匹配的组件').waitFor()
+})

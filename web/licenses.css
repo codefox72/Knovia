@@ -1,0 +1,36 @@
+.component-list > p, .component-list li p, .component-list small {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 400;
+}
+.component-list a { color: var(--tone); text-decoration: none; }
+.component-list a:hover { text-decoration: underline; }
+.component-list small { margin-left: 9px; font-variant-numeric: tabular-nums; }
+.component-tools { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 10px; }
+.component-tools label { flex: 1 1 200px; min-width: 0; position: relative; }
+.component-tools label .ui-icon { position: absolute; left: 12px; top: calc(50% - 8px); color: var(--muted); }
+.component-tools input { padding-left: 36px; width: 100%; min-height: 40px; }
+.component-tools .custom-select { flex: 0 1 146px; }
+.component-list > [role=status] { margin-bottom: 20px; }
+.component-list ul { margin: 0; padding: 0; list-style: none; }
+.component-list li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px 18px;
+  padding: 14px 0;
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.component-list li p { white-space: pre-line; line-height: 1.55; }
+.component-name a { font-weight: 600; color: var(--ink); }
+.component-terms { display: flex; flex-direction: column; align-items: end; gap: 6px; font-size: 13px; flex-shrink: 0; max-width: 32%; }
+.component-terms span { padding: 2px 7px; background: var(--wash); border-radius: 5px; font-size: 12px; }
+.component-list details { margin-top: 22px; }
+.component-list summary { cursor: pointer; }
+.component-list summary h2 { display: inline-block; }
+@media (max-width: 700px) {
+  .component-list li { flex-direction: column; }
+  .component-terms { flex-direction: row; align-items: center; max-width: none; gap: 12px; }
+  .component-tools .custom-select { flex-grow: 1; }
+}

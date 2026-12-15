@@ -13,7 +13,7 @@ const actions = {
 const decisions = { approved: '已同意', returned: '已退回', pending: '未表决' }
 const time = seconds => new Date(seconds * 1000).toLocaleString('zh-CN', { hour12: false })
 
-export function showReviewRecords(page, renderContent, { draftId, roundId } = {}) {
+export function showReviewRecords(page, renderContent, { draftId, roundId, commentId } = {}) {
   const path = `/api/pages/${page.id}/review`
   const index = e('nav', { class: 'review-record-index', 'aria-label': '全部审阅记录' })
   const pane = e('div', { class: 'review-record-pane' })
@@ -47,6 +47,13 @@ export function showReviewRecords(page, renderContent, { draftId, roundId } = {}
       if (modal.open && request === token) {
         output.replaceChildren(node)
         output.scrollTop = 0
+        const opinion = commentId && node.querySelector('.review-highlight')
+        if (opinion) {
+          const earlier = opinion.closest('details')
+          if (earlier) earlier.open = true
+          opinion.scrollIntoView({ block: 'center' })
+          commentId = undefined
+        }
         if (focus && round) node.querySelector('select')?.focus({ preventScroll: true })
       }
     }).catch(error => {
@@ -77,6 +84,8 @@ export function showReviewRecords(page, renderContent, { draftId, roundId } = {}
 
   async function detail(id, selected) {
     const { record, rounds, comments, published } = await api(`${path}/records/${id}`)
+    const opinion = commentId && id === draftId && comments.find(item => item.id === commentId)
+    if (opinion && !selected) selected = rounds.find(round => round.revision <= opinion.revision)?.id
     const current = selected ? rounds.find(round => round.id === selected) : rounds[0]
     if (selected && !current) throw new Error('找不到这次送审的记录')
     const result = e('section', {},
@@ -105,7 +114,7 @@ export function showReviewRecords(page, renderContent, { draftId, roundId } = {}
     }
     function eventList(events) {
       return e('ul', { class: 'review-record-events' }, events.map(event =>
-        e('li', {}, e('strong', {}, event.author.name), ' · ', actions[event.kind] ?? event.kind, ' · ', time(event.created),
+        e('li', { class: opinion && event.id === commentId ? 'review-highlight' : null }, e('strong', {}, event.author.name), ' · ', actions[event.kind] ?? event.kind, ' · ', time(event.created),
           event.reviewer ? ' · ' + event.reviewer.name : '', event.section ? e('p', {}, event.section) : null,
           event.text ? e('p', {}, event.text) : null)))
     }

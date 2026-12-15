@@ -86,6 +86,9 @@ func (s *Server) cancelSpaceDeletion(w http.ResponseWriter, r *http.Request, u U
 	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
 		return err
 	}
+	if err = spaceDeletionOutcome(tx, request, space, u.ID, "spaceDeletionCancelled"); err != nil {
+		return err
+	}
 	result, err := tx.Exec("DELETE FROM space_deletion_requests WHERE id=? AND space_id=?", request, space)
 	if err != nil {
 		return err
@@ -140,6 +143,11 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 		return problem{409, "删除申请已变更，请刷新后再操作"}
 	}
 
+	if approval != 0 {
+		if err = spaceDeletionOutcome(tx, approval, space, u.ID, "spaceTrashed"); err != nil {
+			return err
+		}
+	}
 	// As with page trash, a restore must never silently reactivate public links.
 	for _, statement := range []string{
 		"INSERT INTO space_trash(space_id) VALUES(?)",
@@ -196,6 +204,9 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 			return problem{409, "空间已过保留期，无法恢复"}
 		}
 		if _, err = tx.Exec("DELETE FROM space_trash WHERE space_id=?", space); err != nil {
+			return err
+		}
+		if err = refreshBlockedReviews(tx, space); err != nil {
 			return err
 		}
 	}
@@ -270,4 +281,18 @@ func (s *Server) cleanupDeletedSpaceFiles() {
 			log.Printf("clear space file cleanup for %s %s: %v", item.kind, item.id, err)
 		}
 	}
+}
+
+// Preserve the application outcome after the request and its admin alerts disappear.
+func spaceDeletionOutcome(tx *sql.Tx, request, space, actor int64, kind string) error {
+	a := activityAlert{Actor: actor, Request: request, Kind: kind}
+	err := tx.QueryRow(`SELECT r.requested_by,s.name FROM space_deletion_requests r JOIN spaces s ON s.id=r.space_id
+        WHERE r.id=? AND r.space_id=?`, request, space).Scan(&a.User, &a.Title)
+	if err == sql.ErrNoRows {
+		return problem{409, "删除申请已变更，请刷新后再操作"}
+	}
+	if err != nil {
+		return err
+	}
+	return addActivity(tx, a)
 }

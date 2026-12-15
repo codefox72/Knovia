@@ -445,6 +445,9 @@ func closeReviewSettings(tx *sql.Tx, pageID int64, onceOnly bool) error {
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec("DELETE FROM activity_alerts WHERE page_id=? AND kind='draftMember'", pageID); err != nil {
+		return err
+	}
 	return advanceReviewSettings(tx, pageID, false)
 }
 
@@ -609,7 +612,7 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 				return err
 			}
 			changed = changed || !sameReviewMembers(members, in.DraftMemberIDs)
-			if err = replaceDraftMembers(tx, page.ID, in.DraftMemberIDs); err != nil {
+			if err = replaceDraftMembers(tx, page.ID, user.ID, members, in.DraftMemberIDs); err != nil {
 				return err
 			}
 			draft, err := activePageReviewDraft(tx, page.ID)
@@ -617,6 +620,11 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 				return err
 			}
 			notifyDraft = draft.ID
+			if notifyDraft != 0 {
+				if err = refreshBlockedReview(tx, draft); err != nil {
+					return err
+				}
+			}
 		}
 		if changed {
 			if err = advanceReviewSettings(tx, page.ID, !page.ReviewEnabled); err != nil {

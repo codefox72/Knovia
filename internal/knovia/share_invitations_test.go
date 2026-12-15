@@ -108,6 +108,7 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 	f.request(outsider.client, "GET", invitation, 404, nil, nil)
 	var alerts []notification
 	f.request(writer.client, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 1 || alerts[0].Kind != "shareInvite" || alerts[0].Request != first.ID || alerts[0].Actor != "owner" || alerts[0].Seen {
 		t.Fatalf("incorrect grouped notification: %+v", alerts)
 	}
@@ -115,6 +116,7 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 	f.request(writer.client, "POST", fmt.Sprintf("/api/notifications/shareInvite/%d/read", alert.ID), 200, nil, nil)
 	f.request(owner.client, "POST", candidates, 200, selectPages(a.ID, b.ID), nil)
 	f.request(writer.client, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 1 || alerts[0].ID != alert.ID || !alerts[0].Seen {
 		t.Fatalf("duplicate request replaced the existing notification: %+v", alerts)
 	}
@@ -130,6 +132,7 @@ func TestShareInvitationsGroupRetryAndIsolateDecisions(t *testing.T) {
 	decline := shareDecision{b.ID, "declined"}
 	f.request(owner.client, "POST", candidates, 200, selectPages(c.ID), nil)
 	f.request(writer.client, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 1 || alerts[0].ID <= alert.ID || alerts[0].Seen {
 		t.Fatalf("expanded batch must become unread: %+v", alerts)
 	}
@@ -223,6 +226,7 @@ func TestShareInvitationRedactsUnreadableTitlesAndAllowsWithdrawOnPause(t *testi
 	f.request(writer.client, "PATCH", invitation, 404, decide("approved"), nil)
 	var alerts []notification
 	f.request(writer.client, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) > 0 {
 		t.Fatalf("inaccessible invitation visible as notification: %+v", alerts)
 	}

@@ -13,6 +13,7 @@
 .workspace-settings-directory { min-width: 0; }
 .workspace-settings-toolbar { margin-bottom: 7px; }
 .workspace-settings-count, .workspace-settings-muted { color: var(--muted); font-size: 12px; }
+.signup-domains { resize: vertical; line-height: 1.5; }
 .workspace-settings-count { flex: 0 0 auto; }
 .workspace-settings-search { position: relative; width: min(100%, 19rem); }
 .workspace-settings-search > input { width: 100%; padding: 5px 9px 5px 32px; font-size: 13px; }
@@ -51,6 +52,30 @@
 .workspace-settings-short { width: 4.5rem; }
 .workspace-settings-role { width: 6rem; }
 .workspace-settings-action { width: 6rem; }
+.workspace-settings-creation { width: 7rem; }
+.space-creation-caption { display: none; margin-right: 10px; }
+.space-creation-inherited {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+.space-creation-inherited .ui-icon {
+  width: 21px;
+  height: 21px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--wash);
+  color: var(--tone);
+  stroke-width: 1.9;
+}
+.settings-panel > .form + .form:has([data-select="spaceCreation"]) {
+  margin-block: 18px;
+  border-top: 1px solid var(--rule);
+  padding-top: 18px;
+}
+.workspace-settings-table-frame:has(.workspace-settings-creation) { container: settings-table / inline-size; }
 .workspace-settings-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-settings-clip { display: block; }
 .workspace-settings-email { color: var(--muted); }
@@ -184,6 +209,10 @@
   .space-trash-link { margin-right: 0; min-height: 44px; }
   .space-trash-link + .space-context { width: 100%; max-width: 100%; }
   .space-trash-link + .space-context .custom-select { flex: 1; }
+  .workspace-settings-table-frame { container: settings-table / inline-size; }
+}
+
+@container settings-table (max-width: 740px) {
   .workspace-settings-table thead {
     position: absolute;
     width: 1px;
@@ -208,6 +237,8 @@
   }
   .workspace-settings-table [scope=row], .workspace-settings-table .workspace-settings-email { grid-column: 1 / 3; }
   .workspace-settings-table .workspace-settings-email { grid-row: 2; font-size: 12px; }
+  .workspace-settings-table .workspace-settings-creation { grid-column: 1 / 3; width: auto; font-size: 12px; }
+  .space-creation-caption { display: inline; }
   .workspace-settings-table td { color: var(--muted); }
   .workspace-settings-table td:last-child { grid-area: 1 / 3 / 4 / 4; }
   .workspace-settings-table td.workspace-settings-empty { grid-column: 1 / -1; }

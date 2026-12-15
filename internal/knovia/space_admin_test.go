@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"fmt"
+	"net/http"
 	"testing"
 )
 
@@ -134,4 +135,84 @@ func TestSpaceCreationPolicyDefaultsToMembersAndCanBeRestricted(t *testing.T) {
 	}
 	f.request(f.admin, "PUT", settingsPath, 200, map[string]bool{"membersCanCreateSpaces": true}, nil)
 	f.request(f.member, "POST", "/api/spaces", 201, map[string]string{"name": "恢复创建"}, nil)
+}
+
+func TestSpaceCreationMemberOverridesAndInheritance(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	other := addPermissionAccount(f, "other", 1)
+	override := func(policy string) map[string]any {
+		return map[string]any{"action": "spaceCreation", "user": member, "spaceCreation": policy}
+	}
+	global := func(value bool) {
+		t.Helper()
+		f.request(f.admin, "PUT", "/api/admin/space-creation", 200, map[string]bool{"membersCanCreateSpaces": value}, nil)
+	}
+	check := func(policy string, defaultAllowed, want bool) {
+		t.Helper()
+		var data struct {
+			Users []struct {
+				ID                     int64
+				SpaceCreation          string
+				MembersCanCreateSpaces bool
+			}
+		}
+		f.request(f.admin, "GET", "/api/admin", 200, nil, &data)
+		found := false
+		for _, account := range data.Users {
+			if account.ID == member {
+				found = true
+				if account.SpaceCreation != policy || account.MembersCanCreateSpaces != defaultAllowed {
+					t.Fatalf("member policy = %+v, want %s, default=%v", account, policy, defaultAllowed)
+				}
+			}
+		}
+		if !found {
+			t.Fatal("member missing")
+		}
+		var session struct{ CanCreateSpace bool }
+		for _, tc := range []struct {
+			client  *http.Client
+			allowed bool
+		}{{f.member, want}, {other.client, defaultAllowed}, {f.admin, true}, {browser(t), false}} {
+			f.request(tc.client, "GET", "/api/session", 200, nil, &session)
+			if session.CanCreateSpace != tc.allowed {
+				t.Fatalf("policy=%s global=%v, session allowed=%v want %v", policy, defaultAllowed, session.CanCreateSpace, tc.allowed)
+			}
+		}
+		status := 403
+		if want {
+			status = 201
+		}
+		f.request(f.member, "POST", "/api/spaces", status, Space{Name: "权限测试"}, nil)
+	}
+	check("inherit", true, true)
+	f.request(f.member, "POST", "/api/admin", 403, override("allow"), nil)
+	f.request(f.admin, "POST", "/api/admin", 400, override("invalid"), nil)
+	f.request(f.admin, "POST", "/api/admin", 400, map[string]any{"action": "spaceCreation", "user": member}, nil)
+	f.request(f.admin, "POST", "/api/admin", 404, map[string]any{"action": "spaceCreation", "user": 99999, "spaceCreation": "deny"}, nil)
+	f.request(f.admin, "POST", "/api/admin", 400, map[string]any{"action": "spaceCreation", "user": 1, "spaceCreation": "deny"}, nil)
+	f.request(f.admin, "POST", "/api/admin", 200, override("deny"), nil)
+	check("deny", true, false)
+	global(false)
+	check("deny", false, false)
+	f.request(f.admin, "POST", "/api/admin", 200, override("allow"), nil)
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	check("allow", false, true)
+	global(true)
+	check("allow", true, true)
+	global(false)
+	f.request(f.admin, "POST", "/api/admin", 200, override("inherit"), nil)
+	check("inherit", false, false)
+	global(true)
+	check("inherit", true, true)
+	f.request(f.admin, "POST", "/api/admin", 200, override("deny"), nil)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "role": "admin", "user": member}, nil)
+	check("admin", true, true)
+	f.request(f.admin, "POST", "/api/admin", 400, override("deny"), nil)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "role": "member", "user": member}, nil)
+	check("deny", true, false)
 }

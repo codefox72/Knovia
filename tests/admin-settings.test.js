@@ -125,7 +125,11 @@ test('admins can find and manage a member across workspace settings', { timeout:
   const generated = page.getByRole('region', { name: '随机密码', exact: true })
   const passwordValue = await generated.getByLabel('生成的密码').inputValue()
   assert.match(passwordValue, /^[ACDEFHJKMNPQRTUVWXYacdefhjkmnpqrtuvwxy3479]{20}$/)
-  assert.equal(inviter.relay.messages.length, 0)
+  for (let attempt = 0; attempt < 50 && !inviter.relay.messages.length; attempt++) await delay(50)
+  assert.equal(inviter.relay.messages.length, 1)
+  const resetNotice = inviter.relay.messages.shift().replaceAll('=\r\n', '')
+  assert.ok(resetNotice.includes('To: ' + target.email))
+  assert.ok(!resetNotice.includes(passwordValue))
   await generated.getByRole('button', { name: '完成' }).click()
   const member = await browser.newContext({ baseURL: base })
   t.after(() => member.close())
@@ -162,8 +166,19 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await page.setViewportSize({ width: 1024, height: 740 })
   const profile = settings.getByRole('button', { name: '个人资料', exact: true })
   await profile.and(settings.locator('[aria-current="page"]')).waitFor()
-  await page.setViewportSize({ width: 390, height: 740 })
-  await page.goBack()
+  // A responsive layout change can arrive after the URL changed but before the workspace renders.
+  const resumeWorkspace = Promise.withResolvers()
+  await page.route('**/api/spaces', async route => {
+    await resumeWorkspace.promise
+    await route.continue()
+  }, { times: 1 })
+  try {
+    await page.goBack()
+    await page.setViewportSize({ width: 390, height: 740 })
+    await profile.and(settings.locator('[aria-current="page"]')).waitFor({ state: 'hidden' })
+  } finally {
+    resumeWorkspace.resolve()
+  }
   await settings.waitFor({ state: 'hidden' })
   await page.goForward()
   await groupsHome.click()

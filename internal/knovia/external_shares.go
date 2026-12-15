@@ -189,19 +189,32 @@ func canCreateShare(q reader, page, user int64) (bool, error) {
 }
 
 func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
-	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
-		return problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
+	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create)
+	if err != nil || id == 0 || !p.ManagePermissions {
+		return err
 	}
+	item := shareRecord{ID: id, CreatorID: u.ID, space: p.Space}
+	return item.notifyPublished(tx, []int64{p.ID})
+}
+
+// Return the new link ID only on insertion, so the form can combine a newly
+// public root and its selected chapters into a single batch.
+func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) (int64, error) {
+	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
+		return 0, problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
+	}
+	var id int64
 	if create {
-		if _, err := tx.Exec("INSERT INTO external_shares(page_id,space_id,user_id) VALUES(?,?,?) ON CONFLICT(page_id,user_id) DO NOTHING", p.ID, p.Space, u.ID); err != nil {
-			return err
+		err := tx.QueryRow("INSERT INTO external_shares(page_id,space_id,user_id) VALUES(?,?,?) ON CONFLICT(page_id,user_id) DO NOTHING RETURNING id", p.ID, p.Space, u.ID).Scan(&id)
+		if err != nil && err != sql.ErrNoRows {
+			return 0, err
 		}
 	}
 	if descendants != nil && !*descendants {
 		const reset = " WHERE share_id IN (SELECT id FROM external_shares WHERE page_id=? AND user_id=? AND descendants=1)"
 		for _, table := range []string{"share_page_consents", "share_invite_alerts", "share_selected_chapters"} {
 			if _, err := tx.Exec("DELETE FROM "+table+reset, p.ID, u.ID); err != nil {
-				return err
+				return 0, err
 			}
 		}
 	}
@@ -209,7 +222,7 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool
 		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
 		descendants=coalesce(?,descendants) WHERE page_id=? AND user_id=?`,
 		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, p.ID, u.ID)
-	return err
+	return id, err
 }
 
 type shareSettings struct {
@@ -247,6 +260,7 @@ func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
 
 func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
 	var options shareChange
+	var created int64
 	db := s.readers
 	if r.Method == http.MethodPut {
 		db = s.db
@@ -278,7 +292,8 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if err := options.checkCurrent(tx, id, u.ID); err != nil {
 			return err
 		}
-		if err := saveOwnShare(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil); err != nil {
+		created, err = writeShareSettings(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil)
+		if err != nil {
 			return err
 		}
 	}
@@ -303,6 +318,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 			return err
 		}
 		preview := r.Method == http.MethodGet && r.URL.Query().Get("candidates") == "1"
+		var published []int64
 		if preview || options.Action != "" || len(options.Pages) > 0 {
 			if item.Paused || !preview && !item.Descendants {
 				return problem{409, "请重新确认当前分享范围"}
@@ -319,10 +335,17 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 				}
 			}
 			if !preview {
-				if err := options.apply(tx, item, result.Pages); err != nil {
+				published, err = options.apply(tx, item, result.Pages)
+				if err != nil {
 					return err
 				}
 			}
+		}
+		if created != 0 && item.manager {
+			published = append([]int64{id}, published...)
+		}
+		if err := item.notifyPublished(tx, published); err != nil {
+			return err
 		}
 	}
 	result.pageShareSources, err = readPageShareSources(tx, id, page.Space, u)
@@ -557,7 +580,7 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 		return nil
 	}
 	items, err := listShares(tx, `WHERE x.space_id=? AND x.auto_new_children AND x.descendants
-		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager, space, parent)
+		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager+" ORDER BY x.id", space, parent)
 	if err != nil || len(items) == 0 {
 		return err
 	}
@@ -569,6 +592,16 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	if err != nil {
 		return err
 	}
+	// New pages share one creator and inherit the destination's permissions.
+	// A copied subtree's root need not have the smallest allocated ID.
+	var author, root int64
+	err = tx.QueryRow(`SELECT c.creator_id,p.id FROM json_each(?) batch
+		JOIN pages p ON p.id=batch.value JOIN page_creation c ON c.page_id=p.id
+		WHERE p.parent_id=? LIMIT 1`, string(ids), parent).Scan(&author, &root)
+	if err != nil {
+		return err
+	}
+	var source shareRecord
 	for _, item := range items {
 		included, err := item.includesChapter(tx, parent, path)
 		if err != nil {
@@ -578,7 +611,13 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 			if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
 				return err
 			}
+			if source.ID == 0 && item.CreatorID != author {
+				source = item
+			}
 		}
+	}
+	if source.ID != 0 {
+		return source.notifyAuthor(tx, author, root, len(pages))
 	}
 	return nil
 }
@@ -598,16 +637,21 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 		return err
 	}
 	if r.Method == http.MethodDelete {
-		result, err := tx.Exec("DELETE FROM external_shares WHERE space_id=? AND id=? AND (user_id=? OR ?)", space, parseID(r.PathValue("record")), u.ID, manager)
+		item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.space_id=? AND x.id=? AND (x.user_id=? OR ?)", space, parseID(r.PathValue("record")), u.ID, manager))
 		if err != nil {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
+		if _, err := tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 			return err
 		}
-		if n == 0 {
-			return sql.ErrNoRows
+		if item.CreatorID != u.ID {
+			kind := "shareResult"
+			if item.active(tx) {
+				kind = "shareRevoked"
+			}
+			if err := item.notifyCreator(tx, u.ID, kind, "管理员已撤销链接"); err != nil {
+				return err
+			}
 		}
 		if err := tx.Commit(); err != nil {
 			return err

@@ -156,7 +156,7 @@ func TestDraftMembersShareContentAndSeeOnlyTheirReviewRecords(t *testing.T) {
 		f.request(writer.client, "GET", path, 404, nil, nil)
 	}
 	f.request(owner.client, "GET", "/api/notifications", 200, nil, &alerts)
-	if len(alerts) != 0 {
+	if len(excludingMembershipAlerts(alerts)) != 0 {
 		t.Fatalf("revoked owner notifications: %+v", alerts)
 	}
 }

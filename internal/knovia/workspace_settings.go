@@ -44,3 +44,35 @@ func (s *Server) spaceCreationSettings(w http.ResponseWriter, r *http.Request, u
 	write(w, http.StatusOK, settings{Enabled: *input.Enabled})
 	return nil
 }
+
+// A missing override follows the current workspace setting, including later changes.
+func (s *Server) changeMemberSpaceCreation(r *http.Request, actor, member int64, policy string) error {
+	if member <= 0 || (policy != "inherit" && policy != "allow" && policy != "deny") {
+		return problem{400, "请选择成员和有效的空间创建权限"}
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, actor, true); err != nil {
+		return err
+	}
+	var admin bool
+	if err = tx.QueryRow("SELECT admin FROM users WHERE id=?", member).Scan(&admin); err != nil {
+		return err
+	}
+	if admin {
+		return problem{400, "工作区管理员始终可以创建空间"}
+	}
+	if policy == "inherit" {
+		_, err = tx.Exec("DELETE FROM space_creation_overrides WHERE user_id=?", member)
+	} else {
+		_, err = tx.Exec(`INSERT INTO space_creation_overrides(user_id,allowed) VALUES(?,?)
+			ON CONFLICT(user_id) DO UPDATE SET allowed=excluded.allowed`, member, policy == "allow")
+	}
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}

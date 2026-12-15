@@ -135,7 +135,7 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	f.request(alice.client, "GET", url, 404, nil, nil)
 	alerts = nil
 	f.request(alice.client, "GET", "/api/notifications", 200, nil, &alerts)
-	if len(alerts) != 0 {
+	if len(excludingMembershipAlerts(alerts)) != 0 {
 		t.Fatalf("removed editor sees private review alerts: %+v", alerts)
 	}
 }
@@ -335,6 +335,7 @@ func TestPageReviewUpgradeRestoresExistingPendingRequest(t *testing.T) {
 	}
 	var alerts []notification
 	f.request(reviewer.client, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 1 || alerts[0].Round != restored.Draft.Round.ID || !alerts[0].Seen {
 		t.Fatalf("lost legacy request: %+v", alerts)
 	}

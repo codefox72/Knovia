@@ -90,7 +90,10 @@ func (s *Server) changeWorkspaceSpace(r *http.Request, u User, space int64, chan
 		return err
 	}
 	if change.Action == "spaceAdmin" {
-		err = assignSpaceAdministrator(tx, space, change.User)
+		err = assignSpaceAdministrator(tx, u.ID, space, change.User)
+		if err == nil {
+			err = refreshBlockedReviews(tx, space)
+		}
 	} else {
 		err = applySpaceSettingsWithPreview(tx, u, space, change)
 	}
@@ -100,7 +103,7 @@ func (s *Server) changeWorkspaceSpace(r *http.Request, u User, space int64, chan
 	return tx.Commit()
 }
 
-func assignSpaceAdministrator(tx *sql.Tx, space, user int64) error {
+func assignSpaceAdministrator(tx *sql.Tx, actor, space, user int64) error {
 	if user == 0 {
 		_, err := tx.Exec("DELETE FROM space_administrators WHERE space_id=?", space)
 		return err
@@ -118,8 +121,7 @@ func assignSpaceAdministrator(tx *sql.Tx, space, user int64) error {
 	if count == 0 {
 		return problem{400, "请选择有效且未停用的成员"}
 	}
-	_, err = tx.Exec("INSERT OR IGNORE INTO space_memberships VALUES(?,?)", space, user)
-	return err
+	return addSpaceMember(tx, actor, space, user)
 }
 
 func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change spaceSettingsChange) error {
@@ -132,13 +134,19 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 			return err
 		}
 	}
-	return applySpaceSettings(tx, space, change)
+	if err := applySpaceSettings(tx, actor.ID, space, change); err != nil {
+		return err
+	}
+	if change.NameOnly && change.Action == "space" {
+		return nil
+	}
+	return refreshBlockedReviews(tx, space)
 }
 
-func applySpaceSettings(tx *sql.Tx, space int64, change spaceSettingsChange) error {
+func applySpaceSettings(tx *sql.Tx, actor, space int64, change spaceSettingsChange) error {
 	switch change.Action {
 	case "spaceMember":
-		return changeSpaceMember(tx, space, change.User, change.Remove)
+		return changeSpaceMember(tx, actor, space, change.User, change.Remove)
 	case "space":
 		name := strings.TrimSpace(change.Name)
 		if name == "" {

@@ -24,7 +24,7 @@ func TestPageWatchCollectsOneRangePerUserAndCalendarDay(t *testing.T) {
 		t.Helper()
 		var alerts []notification
 		f.request(client, "GET", "/api/notifications", 200, nil, &alerts)
-		return alerts
+		return excludingMembershipAlerts(alerts)
 	}
 	local := time.Now().In(pageWatchTimeZone)
 	day := time.Date(local.Year(), local.Month(), local.Day()-2, 0, 0, 0, 0, pageWatchTimeZone)
@@ -116,6 +116,7 @@ func TestTimedPageWatchDigestWaitsAndRespectsCurrentPageRights(t *testing.T) {
 	f := setupFixture(t)
 	member := f.addAccountTestMember()
 	f.allowDefaultPages(member, "view")
+	f.request(f.member, "POST", "/api/notifications", 200, nil, nil)
 	p := f.page(1, 0, "页面关注权限")
 	f.request(f.member, "PUT", p.api()+"/watch", 200, pageWatchStatus{Watching: true}, nil)
 	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: "<p>已保存，尚未快照</p>"}, &p)
@@ -138,6 +139,7 @@ func TestTimedPageWatchDigestWaitsAndRespectsCurrentPageRights(t *testing.T) {
 		var alerts []notification
 		var unread struct{ Unread bool }
 		f.request(f.member, "GET", "/api/notifications", 200, nil, &alerts)
+		alerts = excludingMembershipAlerts(alerts)
 		f.request(f.member, "GET", "/api/notifications/unread", 200, nil, &unread)
 		if (len(alerts) == 1) != expectVisible || unread.Unread != expectVisible || expectVisible && (alerts[0].ID != id || alerts[0].Seen) {
 			t.Fatalf("visible=%v, got %+v, unread=%v", expectVisible, alerts, unread.Unread)
@@ -199,6 +201,7 @@ func TestPageWatchStartsAfterEditsPendingBeforeSubscription(t *testing.T) {
 		t.Fatalf("existing subscriber missed the pending changes: %+v", alerts)
 	}
 	f.request(f.member, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 0 {
 		t.Fatalf("new subscriber received edits saved before subscribing: %+v", alerts)
 	}
@@ -240,11 +243,13 @@ func TestPageWatchRecordsReviewPublicationOnly(t *testing.T) {
 	}
 	var alerts []notification
 	f.request(f.member, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 1 || alerts[0].Kind != "reviewRequest" || alerts[0].Draft != draft.DraftID {
 		t.Fatalf("reviewer did not get the request for this draft: %+v", alerts)
 	}
 	setPermissionRows(f, p, "view")
 	f.request(f.member, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 0 {
 		t.Fatalf("viewer saw an alert for an inaccessible draft: %+v", alerts)
 	}
@@ -256,6 +261,7 @@ func TestPageWatchRecordsReviewPublicationOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.member, "GET", "/api/notifications", 200, nil, &alerts)
+	alerts = excludingMembershipAlerts(alerts)
 	if len(alerts) != 2 || alerts[0].Kind != "pageWatch" || alerts[0].Draft != 0 || alerts[0].Seen ||
 		alerts[1].Kind != "reviewRequest" || !alerts[1].Seen || alerts[1].Round != status.Draft.Round.ID {
 		t.Fatalf("expected one unread official digest and the resolved original request: %+v", alerts)

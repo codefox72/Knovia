@@ -31,6 +31,18 @@ func (s *Server) accountSMTP(ctx context.Context) (smtpConfig, error) {
 	return config, err
 }
 
+// Account and security notices are independent of collaboration preferences.
+func (s *Server) accountNotice(email, subject, message string) {
+	ctx := context.Background()
+	config, err := s.accountSMTP(ctx)
+	if err != nil || !validMailbox(email) {
+		return
+	}
+	if err = sendSMTPMail(ctx, config, email, subject, message+"\r\n\r\n"+config.BaseURL+s.basePath+"/\r\n"); err != nil {
+		log.Print("account notice: SMTP delivery failed")
+	}
+}
+
 func (s *Server) inviteMember(r *http.Request, actor int64, email, role string, groups []int64) error {
 	email = strings.TrimSpace(email)
 	if !validMailbox(email) || (role != "" && role != "member" && role != "admin") {
@@ -56,9 +68,10 @@ func (s *Server) inviteMember(r *http.Request, actor int64, email, role string, 
 	var id int64
 	err = tx.QueryRowContext(ctx, `INSERT INTO member_invitations(email,token,admin,expires)
 		SELECT ?,?,?,unixepoch()+604800 WHERE NOT EXISTS(SELECT 1 FROM users WHERE email=?)
-		ON CONFLICT(email) DO NOTHING RETURNING id`, email, key, role == "admin", email).Scan(&id)
+		AND NOT EXISTS(SELECT 1 FROM pending_signups WHERE email=?)
+		ON CONFLICT(email) DO NOTHING RETURNING id`, email, key, role == "admin", email, email).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
-		return problem{409, "此邮箱已有账号或有效邀请"}
+		return problem{409, "此邮箱已有账号、待审批的注册申请或有效邀请"}
 	}
 	if err != nil {
 		return err
@@ -283,7 +296,8 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 		}
 		return err
 	}
-	if _, err = tx.Exec("UPDATE users SET password=? WHERE id=?", hash, user); err != nil {
+	var email string
+	if err = tx.QueryRow("UPDATE users SET password=? WHERE id=? RETURNING email", hash, user).Scan(&email); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM account_links WHERE user_id=?", user); err != nil {
@@ -295,6 +309,7 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	go s.accountNotice(email, "Knovia 密码已重置", "你的账号密码已重置。如非本人操作，请立即联系工作区管理员。")
 	write(w, http.StatusOK, nil)
 	return nil
 }

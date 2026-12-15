@@ -40,20 +40,21 @@ func (s *Server) resetMemberPassword(w http.ResponseWriter, r *http.Request, act
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	var id int64
+	var email string
 	if err = tx.QueryRow(`UPDATE users SET password=? WHERE id=?
-		AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=users.id) RETURNING id`, hash, member).Scan(&id); err != nil {
+		AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=users.id) RETURNING email`, hash, member).Scan(&email); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", id); err != nil {
+	if _, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", member); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM account_links WHERE user_id=?", id); err != nil {
+	if _, err = tx.Exec("DELETE FROM account_links WHERE user_id=?", member); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	go s.accountNotice(email, "Knovia 密码已由管理员重置", "工作区管理员已重置你的账号密码。请联系工作区管理员获取新密码。")
 	writeGeneratedPassword(w, http.StatusOK, password)
 	return nil
 }

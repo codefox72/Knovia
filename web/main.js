@@ -26,7 +26,7 @@ import { notificationButton, refreshNotifications, renderNotificationPreferences
 import './workspace.css'
 import './document-actions.css'
 import { managePageShare, openPublicPage, spaceShares } from './external-shares.js'
-import { pageShareBadge, watchPageShareStatus } from './page-share-badge.js'
+import { pageShareBadge, refreshShareBadge, watchPageShareStatus } from './page-share-badge.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
@@ -91,6 +91,7 @@ async function boot() {
   }
   state.readOnly = !preferences.editMode
   await loadWorkspaceURL(new URL(location.href))
+  window.addEventListener('focus', refreshSpaceCreation)
   watchNotifications()
   watchPageShareStatus()
   window.addEventListener('popstate', () => run(async () => {
@@ -99,6 +100,7 @@ async function boot() {
     const view = $('.settings-view')
     const base = new URL(url)
     base.searchParams.delete('deletionRequest')
+    base.searchParams.delete('signupRequest')
     if (view && view.dataset.url === base.href) {
       restoreSettingsPanels(view)
       prepareSettingsHistory(url.searchParams.get('settings'))
@@ -123,7 +125,7 @@ async function boot() {
   })
 }
 
-function auth({ ready, signupEnabled }, links) {
+function auth({ ready, signupEnabled, signupApprovalRequired }, links) {
   const token = links.get('register')
   const invite = links.get('invite')
   const reset = links.get('reset')
@@ -145,10 +147,11 @@ function auth({ ready, signupEnabled }, links) {
     })) : null
     show(title, authForm(async ({ code, name, password, confirmPassword }) => {
       confirmPasswordMatch(password, confirmPassword)
-      await put('/api/signup/verify', { ...verification, code, name, password })
-      history.replaceState(null, '', appPath('/'))
-      show('注册完成', e('p', {}, '邮箱已验证，可以登录 Knovia。'), loginLink)
+      const result = await put('/api/signup/verify', { ...verification, code, name, password })
+      if (result?.pendingApproval) complete('等待管理员审批', '邮箱已验证，注册申请已提交。审批结果将发送到你的邮箱，通过后即可登录。')
+      else complete('注册完成', '邮箱已验证，可以登录 Knovia。')
     }, [verification.email ? e('p', {}, '如果 ', e('strong', {}, verification.email), ' 可以注册，你将收到验证邮件。验证码十分钟内有效。') : null,
+      signupApprovalRequired ? e('p', {}, '提交后需由工作区管理员审批，通过后即可登录。') : null,
       codeField, name, ...newPasswordFields()], '创建账号'),
     signupEnabled ? e('a', { href: signupURL }, '重新申请验证邮件') : loginLink)
   }
@@ -270,12 +273,31 @@ async function flushEditor() {
   return true
 }
 
-function loadWorkspaceURL(url) {
+async function loadWorkspaceURL(url) {
   const page = Number(url.searchParams.get('page'))
   const space = Number(url.searchParams.get('space'))
   state.trash = url.searchParams.get('trash') === '1'
   const remembered = !page && !space && !state.trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
-  return loadWorkspace(page, space || remembered)
+  await loadWorkspace(page, space || remembered)
+  if (location.href !== url.href || url.searchParams.has('settings')) return
+  const comment = Number(url.searchParams.get('comment'))
+  if (comment && state.page?.id === page) showComments(state.page, comment)
+  const target = /^([a-zA-Z]+)-(\d+)$/.exec(url.searchParams.get('notice'))
+  if (!target) return
+  url.searchParams.delete('notice')
+  history.replaceState(history.state, '', url)
+  try {
+    const alert = await api(`/api/notifications/${target[1]}/${target[2]}`)
+    if (location.href !== url.href) return
+    if (alert.Kind === 'shareInvite' || !alert.Page) return showNotifications(openNotification, { initialAlert: alert })
+    await openNotification(alert)
+    if (!alert.Seen) {
+      await api(`/api/notifications/${alert.Kind}/${alert.ID}/read`, { method: 'POST' })
+      void refreshNotifications()
+    }
+  } catch (error) {
+    notice(error.status === 404 ? '这条通知已失效或你已无权查看。' : error.message)
+  }
 }
 
 async function loadSpaceContents(space, trash) {
@@ -489,7 +511,7 @@ function renderWorkspace() {
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },
     e('div', { class: 'sidebar-top' }, sidebarBrand, mainNav),
     e('div', { class: 'space-picker' }, e('span', { class: 'space-picker-icon' }, icon('folder')),
-      spacePicker, spaceMenu, state.canCreateSpace ? iconButton('plus', '新建空间', createSpace) : null),
+      spacePicker, spaceMenu, iconButton('plus', '新建空间', createSpace, { 'data-create-space': true, hidden: !state.canCreateSpace })),
     e('div', { class: 'sidebar-label' }, state.trash ? '回收站' : '文档',
       space?.writable && !state.trash ? iconButton('plus', '新建页面', () => createPage()) : null),
     pageTree(),
@@ -536,6 +558,7 @@ function renderWorkspace() {
     $('.breadcrumbs', body).prepend(navigationControls)
   } else renderOverview(body, space)
   if (returningFromSettings) {
+    void refreshSpaceCreation()
     const target = toggle.getClientRects().length ? toggle : state.sidebarCollapsed ? desktopToggle : settingsButton
     target.focus({ preventScroll: true })
   }
@@ -625,7 +648,8 @@ function renderOverview(host, space) {
   { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const create = !state.trash && (space?.writable
     ? button([icon('plus'), '新建页面'], () => createPage(), { class: 'primary has-icon' })
-    : !space && state.canCreateSpace ? button([icon('plus'), '新建空间'], createSpace, { class: 'primary has-icon' }) : null)
+    : !space ? button([icon('plus'), '新建空间'], createSpace,
+      { class: 'primary has-icon', 'data-create-space': true, hidden: !state.canCreateSpace }) : null)
   host.append(e('section', { class: 'space-dashboard' },
     e('header', { class: 'space-dashboard-header' }, e('div', { class: 'space-heading' },
       state.trash && space ? trashReturnButton(space) : e('span', { class: 'space-symbol' }, icon('folder')),
@@ -779,9 +803,33 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
   return modal
 }
 
+function setSpaceCreation(allowed) {
+  state.canCreateSpace = allowed
+  for (const control of document.querySelectorAll('[data-create-space]')) control.hidden = !allowed
+}
+
+async function refreshSpaceCreation() {
+  if (document.hidden || !document.querySelector('[data-create-space]')) return
+  try {
+    const session = await api('/api/session')
+    if (session.user.id === state.user.id) setSpaceCreation(session.canCreateSpace ?? true)
+  } catch {
+    // Preserve the existing controls offline. The server checks each creation.
+  }
+}
+
 function createSpace() {
   const modal = shortDialog('新建空间', form(async values => {
-    const space = await put('/api/spaces', { name: values.name, defaultRole: values.defaultRole })
+    let space
+    try {
+      space = await put('/api/spaces', { name: values.name, defaultRole: values.defaultRole })
+    } catch (error) {
+      if (error.status === 403) {
+        setSpaceCreation(false)
+        modal.close()
+      }
+      throw error
+    }
     modal.close()
     await visit(0, space.id)
   }, [field('空间名称', input('name', { required: true })), field('页面默认权限', select('defaultRole', [['none', '不可查看'], ['view', '可查看'], ['edit', '可编辑']]))], '创建空间'))
@@ -1260,11 +1308,23 @@ function pageWatchAction(page) {
 }
 
 async function openNotification(alert) {
+  if (alert.Kind === 'signupApproval') return showSettings('members', alert.Request)
+  if (alert.Kind === 'spaceMember') return visit(0, alert.Space)
   if (alert.Kind === 'spaceDeletion') return showSettings('spaces', alert.Request)
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return
-  if (['reviewRequest', 'reviewInvite', 'reviewResult'].includes(alert.Kind)) {
+  if (['commentReply', 'commentResolved', 'commentReopened'].includes(alert.Kind)) return showComments(page, alert.Request)
+  if (alert.Kind === 'shareResult') return managePageShare(page)
+  if (alert.Kind === 'pageShared') {
+    await refreshShareBadge()
+    const badge = $('.page-share-badge')
+    if (badge && !badge.hidden && state.page?.id === page.id) badge.click()
+    else notice('本页当前没有生效的站外分享。')
+    return
+  }
+  if (alert.Draft && ['reviewComment', 'reviewBlocked', 'reviewRequest', 'reviewInvite', 'reviewResult'].includes(alert.Kind)) {
+    const commentId = alert.Kind === 'reviewComment' ? alert.Request : undefined
     const review = await api(pageAPI(page, '/review'))
     const sameDraft = review.draft?.id === alert.Draft
     if (sameDraft && alert.Kind === 'reviewResult' && alert.Round && review.draft.canSubmit &&
@@ -1275,9 +1335,9 @@ async function openNotification(alert) {
     }
     const sameRound = !alert.Round || (review.draft?.state === 'pending' && review.draft.round?.id === alert.Round)
     if (sameDraft && sameRound) return showPageReview(page, state.user, {
-      ...pageReviewOptions(page), draftId: alert.Draft, roundId: alert.Round,
+      ...pageReviewOptions(page), draftId: alert.Draft, roundId: alert.Round, commentId,
     })
-    return showReviewRecords(page, content, { draftId: alert.Draft, roundId: alert.Round })
+    return showReviewRecords(page, content, { draftId: alert.Draft, roundId: alert.Round, commentId })
   }
   if (alert.Kind === 'pageWatch') return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
 }
@@ -1505,14 +1565,14 @@ function updateWorkspaceSpace({ id, name, open }) {
   }
 }
 
-async function showSettings(section, deletionRequest = 0) {
+async function showSettings(section, request = 0) {
   const navigation = ++state.navigation
   const url = new URL(location.href)
   if (!url.searchParams.has('settings')) {
     if (!(await flushEditor()) || navigation !== state.navigation) return
     ++state.route
   }
-  const returning = navigateSettings(section, deletionRequest)
+  const returning = navigateSettings(section, request)
   if (returning) return returning
   closeFloatingPanel()
   renderSettings(section, true)
@@ -1531,11 +1591,11 @@ async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
   prepareSettingsHistory(key)
   const groups = [['账号', [['profile', '个人资料', 'person'], ['preferences', '偏好设置', 'settings'], ['email', '邮件通知', 'mail']]]]
-  const manageable = state.spaces.some(space => space.id === state.space && space.manageable)
+  const managedSpaces = state.user.admin ? null : state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push(['工作区', [['members', '成员', 'person'], ['groups', '用户组', 'list'], ['spaces', '空间', 'folder']]],
       ['系统', [['system', '系统设置', 'settings'], ['snapshots', '快照设置', 'clock'], ['mail', '邮件设置', 'mail']]])
-  } else if (manageable) {
+  } else if (managedSpaces.length) {
     groups.push(['工作区', [['spaces', '空间', 'folder']]])
   }
   const options = groups.flatMap(([, entries]) => entries)
@@ -1544,6 +1604,7 @@ async function renderSettings(key, focus = false) {
   document.title = key === 'home' ? '设置 · Knovia' : `${label} · 设置 · Knovia`
   const base = new URL(location.href)
   base.searchParams.delete('deletionRequest')
+  base.searchParams.delete('signupRequest')
   view.dataset.url = base.href
   app.replaceChildren(node)
   if (focus || previous) {
@@ -1558,7 +1619,8 @@ async function renderSettings(key, focus = false) {
   else {
     view.dataset.loading = 'true'
     await showAdminSettings(view, {
-      section, spaceID: state.space, scoped: !state.user.admin,
+      section, spaceID: state.space, managedSpaces,
+      signupRequest: state.user.admin && section === 'members' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
       deletionRequest: state.user.admin && section === 'spaces' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
       currentUserID: state.user.id, adminEmail: state.user.email,
       onDeleteSpace: confirmSpaceDeletion, onUpdateSpace: updateWorkspaceSpace,

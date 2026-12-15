@@ -244,6 +244,9 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		if err := applyPagePermissions(tx, id, space, change); err != nil {
 			return err
 		}
+		if err := refreshBlockedReviews(tx, space); err != nil {
+			return err
+		}
 	}
 	result, err := readPagePermissions(tx, u, id, space, parent)
 	if err != nil {

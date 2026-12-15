@@ -145,6 +145,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user Use
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	go s.accountNotice(user.Email, "Knovia 密码已修改", "你的账号密码已修改。如非本人操作，请立即联系工作区管理员。")
 	s.writeSessionCookie(w, r, value)
 	write(w, 200, nil)
 	return nil
@@ -189,6 +190,9 @@ func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role str
 		}
 		return sql.ErrNoRows
 	}
+	if err = refreshBlockedReviews(tx, 0); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -204,9 +208,14 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	var target int64
-	if err = tx.QueryRow("SELECT id FROM users WHERE id=?", member).Scan(&target); err != nil {
+	var email string
+	var wasSuspended bool
+	if err = tx.QueryRow(`SELECT email,EXISTS(SELECT 1 FROM suspended_users WHERE user_id=users.id)
+		FROM users WHERE id=?`, member).Scan(&email, &wasSuspended); err != nil {
 		return err
+	}
+	if wasSuspended == suspended {
+		return nil
 	}
 	if suspended {
 		if err = requireOtherAdmin(tx, member); err != nil {
@@ -224,5 +233,14 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 	} else if _, err = tx.Exec("DELETE FROM suspended_users WHERE user_id=?", member); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err = refreshBlockedReviews(tx, 0); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	if suspended {
+		go s.accountNotice(email, "Knovia 账号已停用", "你的账号已停用，当前无法登录。如有疑问，请联系工作区管理员。")
+	}
+	return nil
 }

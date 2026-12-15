@@ -1,0 +1,210 @@
+package knovia
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"strings"
+	"time"
+)
+
+// There is one worker per exclusive data directory. No transaction stays open
+// across SMTP. Due mail survives a restart, including the next daily digest.
+func (s *Server) runNotificationMail(ctx context.Context) {
+	defer close(s.mailDone)
+	tick := time.NewTicker(400 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		for ctx.Err() == nil {
+			err := s.deliverNextNotification(ctx)
+			if err == nil {
+				continue
+			}
+			if !errors.Is(err, sql.ErrNoRows) && ctx.Err() == nil {
+				log.Printf("notification delivery: %v", err)
+			}
+			break
+		}
+	}
+}
+
+type delivery struct {
+	id, user, alert int64
+	kind            string
+	attempts        int
+}
+
+func (s *Server) deliverNextNotification(ctx context.Context) error {
+	var d delivery
+	err := s.readers.QueryRowContext(ctx, `SELECT id,user_id,kind,alert_id,attempts FROM notification_outbox
+        WHERE due<=unixepoch() ORDER BY due,id LIMIT 1`).Scan(&d.id, &d.user, &d.kind, &d.alert, &d.attempts)
+	if err != nil {
+		return err
+	}
+	ids, email, alerts, err := s.deliveryBatch(ctx, d)
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	keys, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	if len(alerts) > 0 && validMailbox(email) {
+		config, err := s.accountSMTP(ctx)
+		if err == nil {
+			subject, body := notificationMessage(config.BaseURL+s.basePath+"/", alerts)
+			err = sendSMTPMail(ctx, config, email, subject, body)
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if err != nil {
+			log.Printf("notification: %s email delivery failed (attempt %d)", d.kind, d.attempts+1)
+			if d.attempts < 2 {
+				_, err = s.db.ExecContext(ctx, `UPDATE notification_outbox SET attempts=attempts+1,due=unixepoch()+?
+                    WHERE id IN (SELECT value FROM json_each(?))`, 60*(d.attempts+1), string(keys))
+				return err
+			}
+		}
+	}
+	_, err = s.db.ExecContext(ctx, "DELETE FROM notification_outbox WHERE id IN (SELECT value FROM json_each(?))", string(keys))
+	return err
+}
+
+func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string, []notification, error) {
+	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, "", nil, err
+	}
+	defer tx.Rollback()
+	// Snapshot the exact queued IDs. Never consume an event that arrived while
+	// the previous message was in flight. Combine replies to the same thread.
+	rows, err := tx.QueryContext(ctx, `SELECT id,alert_id FROM notification_outbox
+        WHERE user_id=? AND kind=? AND (id=? OR (kind='pageWatch' AND due<=unixepoch())
+          OR (kind='commentReply' AND alert_id IN
+             (SELECT id FROM activity_alerts WHERE kind='commentReply' AND user_id=?
+              AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?))))`, d.user, d.kind, d.id, d.user, d.alert)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	defer rows.Close()
+	var ids, refs []int64
+	for rows.Next() {
+		var id, ref int64
+		if err = rows.Scan(&id, &ref); err != nil {
+			return nil, "", nil, err
+		}
+		ids = append(ids, id)
+		refs = append(refs, ref)
+	}
+	if err = rows.Err(); err != nil || len(ids) == 0 {
+		return nil, "", nil, err
+	}
+	user := User{ID: d.user}
+	err = tx.QueryRow(`SELECT email,admin FROM users WHERE id=? AND NOT EXISTS
+        (SELECT 1 FROM suspended_users WHERE user_id=users.id)`, d.user).Scan(&user.Email, &user.Admin)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ids, "", nil, nil
+	}
+	if err != nil {
+		return nil, "", nil, err
+	}
+	filter, err := json.Marshal(refs)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	items, err := queryNotifications(ctx, tx, user, false, 0,
+		" WHERE kind=?4 AND id IN (SELECT value FROM json_each(?5)) ORDER BY id", d.kind, string(filter))
+	if err != nil {
+		return nil, "", nil, err
+	}
+	pending := items[:0]
+	for _, a := range items {
+		if !mailStillRelevant(tx, user, a) {
+			continue
+		}
+		pending = append(pending, a)
+	}
+	return ids, user.Email, pending, nil
+}
+
+func mailStillRelevant(q reader, user User, a notification) bool {
+	var ok bool
+	switch a.Kind {
+	case "reviewRequest":
+		return q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_review_round_votes v JOIN page_review_rounds r ON r.id=v.round_id
+            WHERE r.id=? AND v.user_id=? AND r.state='pending' AND v.decision='pending')`, a.Round, user.ID).Scan(&ok) == nil && ok
+	case "reviewInvite":
+		return q.QueryRow("SELECT author_id=? FROM page_review_drafts WHERE id=?", user.ID, a.Draft).Scan(&ok) == nil && ok
+	case "shareInvite":
+		item, err := scanShare(q.QueryRow(selectShare+"WHERE x.id=?", a.Request))
+		if err != nil {
+			return false
+		}
+		view, err := readShareInvitation(q, item, user, false)
+		if err != nil {
+			return false
+		}
+		for _, page := range view.Pages {
+			if page.State == "pending" {
+				return true
+			}
+		}
+		return false
+	case "pageShared":
+		return pageSharedActive(q, a)
+	case "pageWatch":
+		return q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_watches WHERE page_id=? AND user_id=?)", a.Page, user.ID).Scan(&ok) == nil && ok
+	default:
+		return true
+	}
+}
+
+func notificationMessage(base string, items []notification) (string, string) {
+	a := items[0]
+	title := map[string]string{
+		"commentReply": "有人回复了你的评论", "reviewRequest": "有草稿需要你审阅", "reviewInvite": "有草稿已转交给你",
+		"reviewResult": "你的草稿已发布", "reviewBlocked": "审阅需要处理", "pageShared": "你的页面已被他人对外分享",
+		"shareInvite": "站外分享邀请待确认", "shareRevoked": "站外分享链接或授权已撤销",
+		"spaceTrashed": "你申请删除的空间已移入回收站", "spaceDeletionCancelled": "你的空间删除申请已撤销",
+		"signupApproval": "新用户注册申请待审批", "pageWatch": "关注页面更新摘要",
+	}[a.Kind]
+	if a.Kind == "reviewResult" && a.Detail == "returned" {
+		title = "你的草稿已退回修改"
+	}
+	var body strings.Builder
+	fmt.Fprintf(&body, "%s。\r\n\r\n", title)
+	for _, item := range items {
+		link := fmt.Sprintf("%s?notice=%s-%d", base, item.Kind, item.ID)
+		label := "「" + strings.Join(strings.Fields(item.Title), " ") + "」"
+		switch item.Kind {
+		case "signupApproval":
+			label = "请登录工作区查看注册申请"
+			link = fmt.Sprintf("%s?settings=members&signupRequest=%d", base, item.Request)
+		case "commentReply":
+			label += fmt.Sprintf(" · %d 条回复", len(items))
+			link = fmt.Sprintf("%s?page=%d&comment=%d", base, item.Page, item.Request)
+		case "spaceTrashed":
+			label += " · 回收站保留 30 天。如需恢复，请联系工作区管理员。"
+		case "pageWatch":
+			label += " · " + item.Day
+		case "pageShared", "shareRevoked":
+			if item.Detail != "" {
+				label += " · " + item.Detail
+			}
+		}
+		fmt.Fprintf(&body, "%s\r\n%s\r\n\r\n", label, link)
+		if a.Kind == "commentReply" {
+			break
+		}
+	}
+	return "Knovia · " + title, body.String()
+}

@@ -70,9 +70,10 @@ func configuredDraftMembers(q reader, pageID int64) ([]reviewPerson, error) {
 	return members, rows.Err()
 }
 
-func replaceDraftMembers(tx *sql.Tx, pageID int64, ids []int64) error {
-	if _, err := tx.Exec("DELETE FROM page_review_draft_members WHERE page_id=?", pageID); err != nil {
-		return err
+func replaceDraftMembers(tx *sql.Tx, pageID, actorID int64, previous []reviewPerson, ids []int64) error {
+	removed := make(map[int64]bool, len(previous))
+	for _, person := range previous {
+		removed[person.ID] = true
 	}
 	seen := make(map[int64]bool, len(ids))
 	for _, id := range ids {
@@ -87,7 +88,22 @@ func replaceDraftMembers(tx *sql.Tx, pageID int64, ids []int64) error {
 		if err != nil {
 			return err
 		}
+		if removed[id] {
+			delete(removed, id)
+			continue
+		}
 		if _, err := tx.Exec("INSERT INTO page_review_draft_members(page_id,user_id) VALUES(?,?)", pageID, id); err != nil {
+			return err
+		}
+		if err := addActivity(tx, activityAlert{User: id, Actor: actorID, Page: pageID, Kind: "draftMember"}); err != nil {
+			return err
+		}
+	}
+	for id := range removed {
+		if _, err := tx.Exec("DELETE FROM page_review_draft_members WHERE page_id=? AND user_id=?", pageID, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("DELETE FROM activity_alerts WHERE page_id=? AND user_id=? AND kind='draftMember'", pageID, id); err != nil {
 			return err
 		}
 	}

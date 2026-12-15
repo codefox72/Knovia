@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS page_review_round_votes (
 CREATE TABLE IF NOT EXISTS page_review_alert_rounds (
 	alert_id INTEGER PRIMARY KEY REFERENCES page_review_alerts(id) ON DELETE CASCADE,
 	round_id INTEGER NOT NULL REFERENCES page_review_rounds(id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS page_review_once_results (
+	round_id INTEGER PRIMARY KEY REFERENCES page_review_rounds(id) ON DELETE CASCADE
 );`
 
 func upgradePageReviewRounds(db *sql.DB) error {

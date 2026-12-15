@@ -104,6 +104,11 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 			return err
 		}
 	}
+	if finished || in.Action == "withdraw" {
+		if err = clearReviewBlock(tx, page.ID); err != nil {
+			return err
+		}
+	}
 	if err = writePageReviewStatus(w, tx, page, user, 200); err != nil {
 		return err
 	}
@@ -262,6 +267,10 @@ func reopenPageReview(tx *sql.Tx, u User, draft reviewDraft, roundID int64, in p
 		return err
 	}
 	if in.Action == "return" {
+		draft.State = "draft"
+		if err := refreshBlockedReview(tx, draft); err != nil {
+			return err
+		}
 		return addPageReviewAlert(tx, draft, draft.AuthorID, u.ID, "reviewResult", roundID)
 	}
 	return nil
@@ -316,6 +325,9 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 	}
 	draft.AuthorID = recipient.ID
 	draft.Revision++
+	if err = clearReviewBlock(tx, page.ID); err != nil {
+		return err
+	}
 	if err = addReviewComment(tx, draft, manager.ID, "transfer", in.Note, in.Section); err != nil {
 		return err
 	}
@@ -390,6 +402,9 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	if err = addPageReviewAlert(tx, draft, draft.AuthorID, u.ID, "reviewResult", roundID); err != nil {
 		return page, nil, err
 	}
+	if err = rememberTemporaryAuthor(tx, draft, roundID); err != nil {
+		return page, nil, err
+	}
 	return page, recipients, nil
 }
 
@@ -439,9 +454,22 @@ func addReviewComment(tx *sql.Tx, draft reviewDraft, authorID int64, kind, text,
 	case "transfer":
 		recipientID = draft.AuthorID
 	}
-	_, err := tx.Exec(`INSERT INTO page_review_comments(draft_id,author_id,recipient_id,kind,revision,text,section)
+	result, err := tx.Exec(`INSERT INTO page_review_comments(draft_id,author_id,recipient_id,kind,revision,text,section)
 		VALUES(?,?,nullif(?,0),?,?,?,?)`, draft.ID, authorID, recipientID, kind, draft.Revision, text, section)
-	return err
+	if err != nil || kind != "comment" || authorID == draft.AuthorID {
+		return err
+	}
+	if _, err = currentDraftParticipant(tx, draft.PageID, draft.AuthorID); errors.Is(err, sql.ErrNoRows) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	commentID, err := result.LastInsertId()
+	if err != nil {
+		return err
+	}
+	return addActivity(tx, activityAlert{User: draft.AuthorID, Actor: authorID, Page: draft.PageID,
+		Draft: draft.ID, Request: commentID, Kind: "reviewComment"})
 }
 
 func addPageReviewAlert(tx *sql.Tx, draft reviewDraft, userID, actorID int64, kind string, roundID int64) error {

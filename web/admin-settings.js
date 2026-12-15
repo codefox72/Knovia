@@ -8,6 +8,20 @@ import './admin-settings.css'
 
 const personColumns = [['姓名'], ['邮箱', 'email']]
 const accountRoles = [['member', '成员'], ['admin', '管理员']]
+function spaceCreationOptions(user) {
+  return [
+    ['inherit', user.membersCanCreateSpaces ? '跟随全局（当前允许）' : '跟随全局（当前禁止）'],
+    ['allow', '允许创建'], ['deny', '禁止创建'],
+  ]
+}
+
+function spaceCreationStatus(user) {
+  if (user.admin) return '始终允许'
+  const label = spaceCreationOptions(user).find(([key]) => key === user.spaceCreation)?.[1]
+  if (user.spaceCreation !== 'inherit') return label
+  return e('span', { class: 'space-creation-inherited', role: 'img', 'aria-label': label, title: label },
+    icon('inherit'), user.membersCanCreateSpaces ? '允许' : '禁止')
+}
 const roles = [['edit', '可编辑'], ['view', '可查看'], ['none', '不可查看']]
 const pageSize = 10
 const dateTime = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'short' })
@@ -111,8 +125,11 @@ function directory({ label, search, columns, entries, row, empty, noMatches, fil
   return { node, focusRow, update(items) { records = items; render() } }
 }
 
-export async function showAdminSettings(host, { section, spaceID, scoped = false, deletionRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
-  const endpoint = scoped ? `/api/spaces/${spaceID}/settings` : '/api/admin'
+export async function showAdminSettings(host, { section, spaceID, managedSpaces, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
+  const scoped = managedSpaces != null
+  let selectedSpace = scoped && !managedSpaces.some(space => space.id === spaceID) ? managedSpaces[0].id : spaceID
+  const spaceEndpoint = id => `/api/spaces/${id}/settings`
+  let endpoint = scoped ? spaceEndpoint(selectedSpace) : '/api/admin'
   const content = e('div', { class: 'workspace-settings-content' }, e('p', { role: 'status' }, '正在加载设置…'))
   const modal = e('section', { class: 'settings-panel' }, errorMessage(), content)
   host.append(modal)
@@ -145,7 +162,6 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   let saving = false
   let refresh
   let requests = deletionApplications(data)
-  let selectedSpace = spaceID
   const userFilter = { query: '' }
   const groupFilter = { query: '' }
   if (section === 'members') renderMembers()
@@ -175,7 +191,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       }
       refresh?.(body.action)
       if (data.mailWarning) showError(modal, data.mailWarning)
-      else notice(body.action === 'invite' ? '邀请邮件已发送' : '设置已保存')
+      else notice(({ invite: '邀请邮件已发送', approveSignup: '已通过注册申请', declineSignup: '已拒绝注册申请' })[body.action] || '设置已保存')
       return true
     } catch (error) {
       showError(host, error.message)
@@ -226,7 +242,10 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
   }
 
   async function refreshDeletionRequests() {
-    requests = deletionApplications(await api(endpoint))
+    const path = endpoint
+    const updated = await api(path)
+    if (path !== endpoint) return
+    requests = deletionApplications(updated)
     refresh?.()
   }
 
@@ -248,13 +267,24 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
 
   function renderMembers() {
     const list = directory({
-      label: '工作区成员', search: '搜索成员', columns: [...personColumns, ['角色', 'short'], ['状态', 'short'], ['操作', 'action']],
+      label: '工作区成员', search: '搜索成员', columns: [...personColumns, ['角色', 'short'], ['状态', 'short'], ['创建空间', 'creation'], ['操作', 'action']],
       entries: data.users, filterState: userFilter, empty: '暂无成员', noMatches: '没有匹配的成员',
       row: user => e('tr', {}, nameCell(user), emailCell(user), e('td', {}, user.admin ? '管理员' : '成员'),
         e('td', {}, e('span', { class: `workspace-settings-state${user.suspended ? ' is-suspended' : ''}` }, user.suspended ? '已停用' : '正常')),
+        e('td', { class: 'workspace-settings-creation' },
+          e('span', { class: 'space-creation-caption' }, '创建空间'), spaceCreationStatus(user)),
         e('td', {}, user.id === currentUserID ? e('span', { class: 'workspace-settings-muted' }, '当前账号') :
           settingsLink(`manage-${user.id}`, '管理', () => manageMember(user, list), { class: 'workspace-settings-row-button', 'aria-label': `管理 ${user.name}`, 'data-row-action': `manage-${user.id}` }))),
     })
+    const signups = e('section', { class: 'workspace-settings-deletions', 'aria-label': '待审批注册申请' })
+    function renderSignups() {
+      const entries = data.pendingSignups || []
+      signups.hidden = !entries.length
+      signups.replaceChildren(e('h3', {}, '待审批注册申请'),
+        e('ul', { class: 'invitation-list' }, entries.map(item => e('li', {},
+          e('div', {}, e('strong', {}, item.name), e('small', {}, item.email, ' · ', dateTime.format(item.created * 1000))),
+          settingsLink(`signup-${item.id}`, '审批', () => reviewSignup(item), { 'aria-label': `审批 ${item.name}` })))))
+    }
     const pending = e('section', { class: 'workspace-settings-deletions', 'aria-label': '待接受邀请' })
     function renderInvitations() {
       const entries = data.invitations || []
@@ -265,11 +295,32 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
           e('div', { class: 'actions' }, settingsLink(`approve-${item.id}`, '审批通过', () => approveInvitation(item)),
             settingsLink(`revoke-${item.id}`, '撤销邀请', () => revokeInvitation(item)))))) : e('p', { class: 'workspace-settings-muted' }, '暂无待接受邀请'))
     }
-    content.replaceChildren(heading('成员', settingsLink('invite', [icon('plus'), '邀请成员'], inviteMember, { class: 'primary' })), list.node, pending)
-    renderInvitations()
+    content.replaceChildren(heading('成员', settingsLink('invite', [icon('plus'), '邀请成员'], inviteMember, { class: 'primary' })), signups, list.node, pending)
     refresh = () => {
       list.update(data.users)
+      renderSignups()
       renderInvitations()
+    }
+    refresh()
+    if (signupRequest) {
+      const item = data.pendingSignups.find(entry => entry.id === signupRequest)
+      if (item) reviewSignup(item)
+      else showError(modal, '注册申请已处理或已失效。')
+    }
+  }
+
+  function reviewSignup(item) {
+    const panel = subpage('审批注册申请', [
+      e('div', { class: 'workspace-settings-identity' }, e('strong', {}, item.name), e('span', {}, item.email)),
+      e('p', { class: 'workspace-settings-muted' }, dateTime.format(item.created * 1000), ' 提交，邮箱已验证。'),
+      e('p', {}, '通过后，申请人可使用注册时的密码登录，成为工作区成员。拒绝后将删除本次申请。'),
+      e('div', { class: 'actions end-actions' },
+        button('拒绝申请', () => decide('declineSignup'), { class: 'danger' }),
+        button('通过申请', () => decide('approveSignup'), { class: 'primary' })),
+    ], { key: `signup-${item.id}` })
+
+    async function decide(action) {
+      if (await change({ action, signupRequest: item.id }, panel)) panel.close()
     }
   }
 
@@ -308,11 +359,17 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
 
     const rolePicker = select('role', accountRoles)
     rolePicker.value = user.admin ? 'admin' : 'member'
+    const creationPicker = select('spaceCreation', spaceCreationOptions(user))
+    creationPicker.value = user.spaceCreation
     const editor = subpage('管理成员', [
       e('div', { class: 'workspace-settings-identity' }, e('strong', {}, user.name), e('span', {}, user.email)),
       form(async ({ role }) => {
         if (await change({ action: 'role', user: user.id, role }, editor)) closeManagement()
       }, [field('角色', rolePicker)], '保存角色'),
+      user.admin ? e('p', { class: 'workspace-settings-muted' }, '工作区管理员始终可以创建空间。') :
+        form(async ({ spaceCreation }) => {
+          if (await change({ action: 'spaceCreation', user: user.id, spaceCreation }, editor)) await closeManagement()
+        }, [field('空间创建权限', creationPicker)], '保存空间创建权限'),
       user.suspended ? null : settingsLink('reset-password', '重置密码', () => {
         const confirm = subpage('重置密码', [
           e('p', {}, '系统将为 ', user.email, ' 生成新密码。旧密码和现有登录会话会失效。'),
@@ -396,7 +453,7 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       content.replaceChildren(header, e('p', { class: 'workspace-settings-muted' }, '暂无空间'))
       return
     }
-    const picker = scoped ? null : select('space', data.spaces.map(space => [space.id, space.name]), { 'aria-label': '要修改的空间' })
+    const picker = managedSpaces?.length === 1 ? null : select('space', [], { 'aria-label': '要修改的空间' })
     const current = picker || e('strong')
     const context = e('div', { class: 'space-context' }, e('span', {}, '当前空间'), current)
     const name = input('name', { required: true })
@@ -420,8 +477,10 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
     function syncSpaceFields() {
       const space = selected()
       selectedSpace = space.id
-      picker?.setChoices(data.spaces.map(space => [space.id, space.name]), selectedSpace)
-      if (scoped) current.textContent = space.name
+      if (picker) {
+        const choices = (managedSpaces ?? data.spaces).map(item => [item.id, item.id === space.id ? space.name : item.name])
+        picker.setChoices(choices, selectedSpace)
+      } else current.textContent = space.name
       current.title = space.name
       name.value = space.name
       permission.value = space.defaultRole
@@ -491,16 +550,46 @@ export async function showAdminSettings(host, { section, spaceID, scoped = false
       if (removal) removal.hidden = requests.some(request => request.space_id === selectedSpace)
     }
 
-    picker?.addEventListener('change', () => {
-      selectedSpace = Number(picker.value)
+    const sections = e('div', { class: 'space-sections' },
+      spaceSection('基本设置', settings, migration),
+      spaceSection('成员与角色', administrator?.node, membership.node),
+      removal, deletion.node)
+    const loading = e('p', { role: 'status' }, '正在加载空间设置…')
+    let selectionRequest = 0
+    picker?.addEventListener('change', async () => {
+      if (saving) {
+        picker.value = selectedSpace
+        return
+      }
+      const next = Number(picker.value)
+      showError(modal)
+      if (scoped) {
+        // The member endpoint returns settings for one authorized space at a time.
+        const request = ++selectionRequest
+        const path = spaceEndpoint(next)
+        sections.replaceWith(loading)
+        try {
+          const updated = await api(path)
+          if (request !== selectionRequest || !modal.isConnected) return
+          endpoint = path
+          data = updated
+          requests = deletionApplications(data)
+        } catch (error) {
+          if (request !== selectionRequest || !modal.isConnected) return
+          picker.value = selectedSpace
+          showError(modal, error.message)
+          return
+        } finally {
+          if (request === selectionRequest) loading.replaceWith(sections)
+        }
+      }
+      selectedSpace = next
       syncSpaceFields()
+      deletion.sync()
     })
     syncSpaceFields()
     header.append(context)
-    content.replaceChildren(header, e('div', { class: 'space-sections' },
-      spaceSection('基本设置', settings, migration),
-      spaceSection('成员与角色', administrator?.node, membership.node),
-      removal, deletion.node))
+    content.replaceChildren(header, sections)
     deletion.sync()
     refresh = action => {
       if (action === 'space') syncSpaceFields()
@@ -757,7 +846,7 @@ async function loadSpaceCreationSettings(section) {
   }
   section.replaceChildren(e('section', { class: 'settings-card' },
     e('h2', {}, '空间创建权限'),
-    e('p', {}, '关闭后，仅工作区管理员可以创建空间。'),
+    e('p', {}, '此设置适用于跟随全局的普通成员。可在「成员 → 管理」中单独允许或禁止创建空间。工作区管理员始终可以创建空间。'),
     form(async values => {
       error.textContent = ''
       saved.textContent = ''
@@ -775,9 +864,16 @@ async function loadSignupSettings(section) {
   const error = errorMessage()
   const saved = e('p', { class: 'workspace-settings-saved', role: 'status' })
   const enabled = checkbox('signupEnabled', '允许通过邮箱验证自行注册')
+  const approval = checkbox('signupApprovalRequired', '自行注册需工作区管理员审批')
+  const domains = e('textarea', {
+    name: 'signupAllowedDomains', class: 'signup-domains', rows: 3, placeholder: 'gmail.com\nexample.com',
+    spellcheck: 'false', autocapitalize: 'none', autocomplete: 'off', 'aria-describedby': 'signup-domains-help',
+  })
   try {
     const settings = await api(path)
     enabled.querySelector('input').checked = settings.signupEnabled
+    approval.querySelector('input').checked = settings.signupApprovalRequired
+    domains.value = settings.signupAllowedDomains.join('\n')
   } catch (failure) {
     error.textContent = failure.message
     section.replaceChildren(error, button('重试', () => loadSignupSettings(section)))
@@ -785,17 +881,26 @@ async function loadSignupSettings(section) {
   }
   section.replaceChildren(e('section', { class: 'settings-card' },
     e('h2', {}, '开放注册'),
-    e('p', {}, '开启后，访客可以在登录页验证邮箱并创建账号。发送验证邮件需要已配置的邮件服务。'),
+    e('p', {}, '开放注册前，请先在邮件设置中配置邮件服务。'),
     form(async values => {
       error.textContent = ''
       saved.textContent = ''
       try {
-        await api(path, { method: 'PUT', body: { signupEnabled: !!values.signupEnabled } })
+        const settings = await api(path, { method: 'PUT', body: {
+          signupEnabled: !!values.signupEnabled, signupApprovalRequired: !!values.signupApprovalRequired,
+          signupAllowedDomains: values.signupAllowedDomains.split(/[\s,，;；、]+/).filter(Boolean),
+        } })
+        domains.value = settings.signupAllowedDomains.join('\n')
         saved.textContent = '注册设置已保存'
       } catch (failure) {
         error.textContent = failure.message
       }
-    }, [enabled, error, saved], '保存注册设置')))
+    }, [enabled, approval,
+      e('small', { class: 'workspace-settings-muted' }, '请在「成员」中审批注册申请。关闭审批后，新用户验证邮箱并完成注册即可登录，已有申请仍需审批。'),
+      field('允许注册的邮箱域名', domains),
+      e('small', { id: 'signup-domains-help', class: 'workspace-settings-muted' },
+        '留空允许所有域名。多个域名用逗号、空格或换行分隔。子域名需单独填写。保存后对新注册和待审批申请生效。'),
+      error, saved], '保存注册设置')))
 }
 
 async function loadHistorySettings(section) {

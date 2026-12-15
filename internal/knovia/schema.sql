@@ -116,6 +116,20 @@ CREATE TABLE IF NOT EXISTS workspace_settings (
   members_can_create_spaces INTEGER NOT NULL DEFAULT 1 CHECK(members_can_create_spaces IN (0,1))
 );
 INSERT OR IGNORE INTO workspace_settings(singleton) VALUES(1);
+CREATE TABLE IF NOT EXISTS space_creation_overrides (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  allowed INTEGER NOT NULL CHECK(allowed IN (0,1))
+);
+CREATE VIEW IF NOT EXISTS space_creation_access AS
+  SELECT u.id AS user_id, ws.members_can_create_spaces AS global_allowed,
+    CASE WHEN u.admin THEN 'admin' WHEN o.allowed IS NULL THEN 'inherit'
+      WHEN o.allowed THEN 'allow' ELSE 'deny' END AS policy,
+    u.admin OR coalesce(o.allowed,ws.members_can_create_spaces) AS allowed
+  FROM users u JOIN workspace_settings ws ON ws.singleton=1
+  LEFT JOIN space_creation_overrides o ON o.user_id=u.id;
+CREATE TABLE IF NOT EXISTS signup_allowed_domains (
+  domain TEXT NOT NULL PRIMARY KEY COLLATE NOCASE
+);
 CREATE TABLE IF NOT EXISTS page_creation (
   page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
   creator_id INTEGER REFERENCES users(id) ON DELETE SET NULL,

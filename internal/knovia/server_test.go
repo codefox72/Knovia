@@ -337,15 +337,14 @@ func TestMentionsAndSynchronizedBlocks(t *testing.T) {
 		t.Fatalf("unexpected sync content: %+v", response)
 	}
 	f.request(browser(t), "GET", path, 401, nil, nil)
-	var notifications []struct {
-		Page int64
-		Seen bool
-	}
+	var notifications []notification
 	f.request(f.member, "GET", "/api/notifications", 200, nil, &notifications)
+	notifications = excludingMembershipAlerts(notifications)
 	if len(notifications) != 1 || notifications[0].Page != p.ID || notifications[0].Seen {
 		t.Fatalf("unexpected mentions: %+v", notifications)
 	}
 	f.request(f.member, "POST", "/api/notifications", 200, nil, &notifications)
+	notifications = excludingMembershipAlerts(notifications)
 	if !notifications[0].Seen {
 		t.Fatal("notification not marked as read")
 	}

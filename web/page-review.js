@@ -373,7 +373,7 @@ function reviewFeedback(draft, version, comment, locate) {
   }
   return e('section', { class: 'review-feedback', 'aria-label': '审阅记录' },
     e('h3', {}, '审阅记录'),
-    events.length ? e('ul', {}, events.map(event => e('li', {},
+    events.length ? e('ul', {}, events.map(event => e('li', { 'data-review-comment': event.id },
       e('p', {}, e('strong', {}, event.author.name), ' · ', eventNames[event.kind] ?? event.kind, event.recipient ? '给' + event.recipient.name : event.reviewer ? '给' + event.reviewer.name : '', ' · ',
         formatDate.format(event.created * 1000)),
       quote(event.section),
@@ -385,7 +385,7 @@ function reviewFeedback(draft, version, comment, locate) {
 }
 
 export async function showPageReview(page, user, {
-  create = false, fixedToolbar = false, afterChange, renderContent, onState = () => {}, draftId, roundId, returnedRoundId,
+  create = false, fixedToolbar = false, afterChange, renderContent, onState = () => {}, draftId, roundId, returnedRoundId, commentId,
 } = {}) {
   const path = reviewPath(page)
   const draftPath = `${path}/draft`
@@ -428,7 +428,7 @@ export async function showPageReview(page, user, {
   header.replaceChildren(back, headerTitle, stateLabel, saveStatus, controls)
   back.focus({ preventScroll: true })
   const narrow = matchMedia('(max-width: 760px)')
-  let recordsOpen = Boolean(state.draft?.canReview && !narrow.matches)
+  let recordsOpen = Boolean(commentId || (state.draft?.canReview && !narrow.matches))
   let controller, version, pending, busy = false
   let returnDialog, transferDialog
   const transferAction = button('转交草稿', showTransfer, { class: 'review-secondary' })
@@ -749,6 +749,14 @@ export async function showPageReview(page, user, {
       e('strong', {}, `第 ${round.number} 轮由${returned.name}退回`), e('p', {}, returned.note),
       returned.section ? e('blockquote', {}, returned.section) : null))
     surface.replaceChildren(bar, ...(top.childNodes.length ? [top] : []), layout)
+    if (commentId) {
+      const opinion = feedback.querySelector(`[data-review-comment="${commentId}"]`)
+      if (opinion) {
+        opinion.classList.add('review-highlight')
+        opinion.scrollIntoView({ block: 'center' })
+      }
+      commentId = undefined
+    }
     if (nextOpinion && previousOpinion?.focus && !aside.hidden) nextOpinion.elements.text.focus({ preventScroll: true })
     if (isEditing) {
       const title = input('title', { value: version.title, 'aria-label': '草稿标题' })

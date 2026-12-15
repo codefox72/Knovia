@@ -240,18 +240,17 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	var allowed bool
-	if err = tx.QueryRow(`SELECT u.admin OR ws.members_can_create_spaces
-		FROM users u CROSS JOIN workspace_settings ws WHERE u.id=? AND ws.singleton=1`, u.ID).Scan(&allowed); err != nil {
+	if err = tx.QueryRow("SELECT allowed FROM space_creation_access WHERE user_id=?", u.ID).Scan(&allowed); err != nil {
 		return err
 	}
 	if !allowed {
-		return problem{403, "只有管理员可以创建空间"}
+		return problem{403, "你没有创建空间的权限，请联系工作区管理员。"}
 	}
 	if err = tx.QueryRow(`INSERT INTO spaces(id,name,open)
 		SELECT latest+1,?,? FROM space_number WHERE singleton=1 RETURNING id`, sp.Name, code).Scan(&sp.ID); err != nil {
 		return err
 	}
-	if err = assignSpaceAdministrator(tx, sp.ID, u.ID); err != nil {
+	if err = assignSpaceAdministrator(tx, u.ID, sp.ID, u.ID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -492,6 +491,11 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	if err = recordPageUpdate(tx, p.ID, u.ID); err != nil {
 		return err
+	}
+	if parent != p.Parent || space != p.Space || change.Deleted != nil && !*change.Deleted {
+		if err = refreshBlockedReviews(tx, space); err != nil {
+			return err
+		}
 	}
 	titleChanged := change.Title != nil && *change.Title != p.Title
 	if titleChanged {
@@ -912,12 +916,22 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if c.ID != 0 {
-		res, err := tx.Exec(`UPDATE comments SET resolved=? WHERE id=? AND page_id=? AND (user_id=? OR ?=1)`, c.Resolved, c.ID, p.ID, u.ID, p.Writable)
-		if err != nil {
+		var author int64
+		var resolved bool
+		if err = tx.QueryRow(`SELECT user_id,resolved FROM comments WHERE id=? AND page_id=? AND (user_id=? OR ?=1)`, c.ID, p.ID, u.ID, p.Writable).Scan(&author, &resolved); err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return sql.ErrNoRows
+		if resolved != c.Resolved {
+			if _, err = tx.Exec("UPDATE comments SET resolved=? WHERE id=?", c.Resolved, c.ID); err != nil {
+				return err
+			}
+			kind := "commentReopened"
+			if c.Resolved {
+				kind = "commentResolved"
+			}
+			if err = addActivity(tx, activityAlert{User: author, Actor: u.ID, Page: p.ID, Request: c.ID, Kind: kind}); err != nil {
+				return err
+			}
 		}
 	} else {
 		c.Body = strings.TrimSpace(c.Body)
@@ -925,8 +939,11 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 			return problem{400, "评论长度无效"}
 		}
 		if c.ReplyTo != 0 {
-			var id int64
-			if err = tx.QueryRow("SELECT id FROM comments WHERE id=? AND page_id=? AND reply_to IS NULL", c.ReplyTo, p.ID).Scan(&id); err != nil {
+			var author int64
+			if err = tx.QueryRow("SELECT user_id FROM comments WHERE id=? AND page_id=? AND reply_to IS NULL", c.ReplyTo, p.ID).Scan(&author); err != nil {
+				return err
+			}
+			if err = addActivity(tx, activityAlert{User: author, Actor: u.ID, Page: p.ID, Request: c.ReplyTo, Kind: "commentReply"}); err != nil {
 				return err
 			}
 		}

@@ -20,13 +20,19 @@ func (s *Server) adminListWithWarning(w http.ResponseWriter, r *http.Request, u 
 		return err
 	}
 	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+		return err
+	}
 	data, err := readSettings(tx, map[string]settingsQuery{
-		"users": {statement: `SELECT u.id,u.email,u.name,u.admin,su.user_id IS NOT NULL AS suspended
-			FROM users u LEFT JOIN suspended_users su ON su.user_id=u.id ORDER BY u.id`},
-		"groups":       {statement: "SELECT id,name FROM groups ORDER BY id"},
-		"members":      {statement: "SELECT group_id,user_id FROM group_users"},
-		"spaces":       {statement: spacesWithAdministrator + " ORDER BY id"},
-		"spaceMembers": {statement: "SELECT space_id,user_id FROM space_memberships WHERE space_id IN (SELECT id FROM active_spaces)"},
+		"users": {statement: `SELECT u.id,u.email,u.name,u.admin,su.user_id IS NOT NULL AS suspended,
+			sc.policy AS spaceCreation,sc.global_allowed AS membersCanCreateSpaces
+			FROM users u JOIN space_creation_access sc ON sc.user_id=u.id
+			LEFT JOIN suspended_users su ON su.user_id=u.id ORDER BY u.id`},
+		"groups":         {statement: "SELECT id,name FROM groups ORDER BY id"},
+		"members":        {statement: "SELECT group_id,user_id FROM group_users"},
+		"spaces":         {statement: spacesWithAdministrator + " ORDER BY id"},
+		"spaceMembers":   {statement: "SELECT space_id,user_id FROM space_memberships WHERE space_id IN (SELECT id FROM active_spaces)"},
+		"pendingSignups": {statement: "SELECT id,email,name,created FROM pending_signups ORDER BY id"},
 		"invitations": {statement: `SELECT i.id,i.email,i.admin,i.expires,
 			(SELECT group_concat(g.name, '、') FROM invitation_groups ig JOIN groups g ON g.id=ig.group_id
 			WHERE ig.invitation_id=i.id) AS groups
@@ -84,7 +90,7 @@ func readSettings(db reader, queries map[string]settingsQuery) (map[string][]map
 			}
 			row := map[string]any{}
 			for i, name := range columns {
-				if name == "suspended" {
+				if name == "suspended" || name == "membersCanCreateSpaces" {
 					row[name] = values[i] == int64(1)
 				} else {
 					row[name] = values[i]
@@ -109,6 +115,8 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		Action, DefaultRole, Role      string
 		Preview                        string
 		User, Group, Space, Invitation int64
+		SignupRequest                  int64
+		SpaceCreation                  string
 		Groups                         []int64
 		Open, Remove, NameOnly         bool
 		Suspended                      *bool
@@ -128,8 +136,12 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		return s.approveInvitation(w, r, u.ID, in.Invitation, in.Name)
 	case "revokeInvitation":
 		err = s.revokeInvitation(r, u.ID, in.Invitation)
+	case "approveSignup", "declineSignup":
+		err = s.reviewSignup(r, u.ID, in.SignupRequest, in.Action == "approveSignup")
 	case "role":
 		err = s.changeMemberRole(r, u.ID, in.User, in.Role)
+	case "spaceCreation":
+		err = s.changeMemberSpaceCreation(r, u.ID, in.User, in.SpaceCreation)
 	case "resetPassword":
 		if in.User == u.ID {
 			return problem{400, "请在个人设置中修改密码"}
@@ -146,11 +158,7 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		}
 		_, err = s.db.Exec("INSERT INTO groups(name) VALUES(?)", strings.TrimSpace(in.Name))
 	case "member":
-		if in.Remove {
-			_, err = s.db.Exec("DELETE FROM group_users WHERE group_id=? AND user_id=?", in.Group, in.User)
-		} else {
-			_, err = s.db.Exec("INSERT OR IGNORE INTO group_users VALUES(?,?)", in.Group, in.User)
-		}
+		err = s.changeGroupMembership(r, u.ID, in.Group, in.User, in.Remove)
 	case "space", "spaceAdmin", "spaceMember":
 		err = s.changeWorkspaceSpace(r, u, in.Space, spaceSettingsChange{
 			Action: in.Action, Name: in.Name, DefaultRole: in.DefaultRole,
@@ -163,4 +171,26 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	return s.adminList(w, r, u)
+}
+
+func (s *Server) changeGroupMembership(r *http.Request, actor, group, member int64, remove bool) error {
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, actor, true); err != nil {
+		return err
+	}
+	statement := "INSERT OR IGNORE INTO group_users VALUES(?,?)"
+	if remove {
+		statement = "DELETE FROM group_users WHERE group_id=? AND user_id=?"
+	}
+	if _, err = tx.Exec(statement, group, member); err != nil {
+		return err
+	}
+	if err = refreshBlockedReviews(tx, 0); err != nil {
+		return err
+	}
+	return tx.Commit()
 }

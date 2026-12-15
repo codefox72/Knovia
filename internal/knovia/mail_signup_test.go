@@ -201,6 +201,7 @@ func assertTestMailRecipient(t *testing.T, messages <-chan receivedSMTPMail, rec
 
 func TestSignupRequiresAnUnexpiredSingleUseEmailLink(t *testing.T) {
 	f := setupFixture(t)
+	f.request(f.admin, "PUT", "/api/admin/signup", 200, map[string]bool{"signupApprovalRequired": false}, nil)
 	const email = "visitor@example.test"
 	request := map[string]string{"email": email}
 	f.request(f.member, "POST", "/api/signup", 403, request, nil)
@@ -270,6 +271,7 @@ func TestSignupRequiresAnUnexpiredSingleUseEmailLink(t *testing.T) {
 
 func TestSignupCodeStopsAfterFailedAttemptsAndLeavesEmailLinkUsable(t *testing.T) {
 	f := setupFixture(t)
+	f.request(f.admin, "PUT", "/api/admin/signup", 200, map[string]bool{"signupApprovalRequired": false}, nil)
 	port, messages := localSMTPRelay(t, "")
 	f.request(f.admin, "PUT", "/api/admin/smtp", 200, map[string]any{
 		"host": "127.0.0.1", "port": port, "security": "none", "from": "mailer@example.test",
@@ -303,6 +305,7 @@ func TestSignupCodeStopsAfterFailedAttemptsAndLeavesEmailLinkUsable(t *testing.T
 
 func TestSignupCodeRequiresNameExpiresAndConsumesEmailLink(t *testing.T) {
 	f := setupFixture(t)
+	f.request(f.admin, "PUT", "/api/admin/signup", 200, map[string]bool{"signupApprovalRequired": false}, nil)
 	port, messages := localSMTPRelay(t, "")
 	f.request(f.admin, "PUT", "/api/admin/smtp", 200, map[string]any{
 		"host": "127.0.0.1", "port": port, "security": "none", "from": "mailer@example.test",

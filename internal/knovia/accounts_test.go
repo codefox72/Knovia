@@ -279,3 +279,66 @@ func TestAdminApprovesInvitationWithoutSMTP(t *testing.T) {
 		t.Fatalf("approval did not apply the group: %d %v", group, err)
 	}
 }
+
+func TestAccountSecurityNotices(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	inbox := f.configureAccountMail()
+	const email = "member@example.test"
+	const oldPassword, changed, recovered = "member secret", "changed secret", "recovered secret"
+	change := map[string]string{"currentPassword": oldPassword, "newPassword": changed}
+	f.request(f.member, "POST", "/api/account/password", 200, change, nil)
+	checkAccountNotice(t, inbox, email, "密码已修改", oldPassword, changed)
+
+	f.request(f.member, "POST", "/api/account/reset/request", 202, map[string]string{"email": email}, nil)
+	token := accountMailToken(t, inbox, email, "reset")
+	f.request(f.member, "POST", "/api/account/reset", 200, map[string]string{"token": token, "password": recovered}, nil)
+	checkAccountNotice(t, inbox, email, "密码已重置", changed, recovered, token)
+
+	var result struct{ Password string }
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "resetPassword", "user": member}, &result)
+	checkAccountNotice(t, inbox, email, "管理员已重置", recovered, result.Password)
+
+	status := map[string]any{"action": "status", "user": member, "suspended": true}
+	f.request(f.admin, "POST", "/api/admin", 200, status, nil)
+	checkAccountNotice(t, inbox, email, "账号已停用", result.Password)
+	f.request(f.admin, "POST", "/api/admin", 200, status, nil)
+	select {
+	case <-inbox:
+		t.Fatal("suspending an already suspended user sent another notice")
+	case <-time.After(100 * time.Millisecond):
+	}
+}
+
+func TestBlockedDraftTracksWorkspaceAccountAndGroupChanges(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	owner := addPermissionAccount(f, "owner", space.ID)
+	group := permissionScenarioGroup(f, "编辑组", owner)
+	page := f.page(space.ID, 0, "待审阅")
+	setPermissionRows(f, page, "inherit", pageGrant{Group: group, Role: "edit"})
+	review := page.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "expectedSettingsRevision": 0, "reviewer": 1}, nil)
+	var state pageReviewStatus
+	f.request(owner.client, "POST", review+"/draft", 201, nil, &state)
+
+	check := func(count int) {
+		t.Helper()
+		alerts := reviewAlerts(f, f.admin, "reviewBlocked")
+		if len(alerts) != count || count == 1 && alerts[0].Draft != state.Draft.ID {
+			t.Fatalf("expected %d blocked draft notices, got %+v", count, alerts)
+		}
+	}
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "status", "user": owner.id, "suspended": true}, nil)
+	check(1)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "status", "user": owner.id, "suspended": false}, nil)
+	check(0)
+	permissionGroupMembership(f, group, owner, true)
+	check(1)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": owner.id, "role": "admin"}, nil)
+	check(0)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": owner.id, "role": "member"}, nil)
+	check(1)
+	permissionGroupMembership(f, group, owner, false)
+	check(0)
+}

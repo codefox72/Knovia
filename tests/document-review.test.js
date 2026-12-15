@@ -1062,7 +1062,7 @@ test('two review managers merge independent settings and confirm overlapping or 
   assert.equal((await get()).enabled, false)
 })
 
-test('a manager publishes only selected existing chapters without notifying their authors', { timeout: 65000 }, async t => {
+test('a manager publishes selected chapters and notifies the author without a consent request', { timeout: 65000 }, async t => {
   const { admin, request, browser, member, succeeded } = await reviewWorkspace(t, 'edit')
   const writer = await member('手册作者', 'writer')
   const guest = await browser.newPage()
@@ -1114,6 +1114,12 @@ test('a manager publishes only selected existing chapters without notifying thei
   assert.equal((await guest.request.get(publicAPI + '/' + automatic.id)).status(), 200)
   assert.equal((await guest.request.get(publicAPI + '/' + excluded.id)).status(), 404)
   assert.equal((await succeeded(writer.page.request.get('/api/share-invitations'))).invitations.length, 0)
+  const notices = await succeeded(writer.page.request.get('/api/notifications'))
+  const publications = notices.filter(item => item.Kind === 'pageShared')
+  assert.deepEqual(publications.map(item => item.Page), [automatic.id, second.id, root.id])
+  assert.equal(publications.at(-1).Detail, '共 2 页')
+  await writer.page.goto('/?notice=pageShared-' + publications[0].ID)
+  await writer.page.getByRole('dialog', { name: '分享来源' }).getByText(automatic.title).waitFor()
   await guest.goto(publicURL.href)
   await guest.getByRole('navigation', { name: '文件列表' }).getByRole('link', { name: second.title }).waitFor()
   assert.equal((await succeeded(guest.request.get(publicAPI))).creatorName, '管理员')
@@ -1211,4 +1217,44 @@ test('readers open the same share badge for direct and inherited sources', { tim
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await panel.waitFor({ state: 'hidden' })
   await badge.waitFor({ state: 'hidden' })
+})
+
+test('review opinion links focus the comment and a one-time author can open the published page', { timeout: 60000 }, async t => {
+  const { admin, request, member, succeeded } = await reviewWorkspace(t, 'view')
+  const { page: author, id: authorID } = await member('草稿作者', 'temporary')
+  const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '入职指南' } }), 201)
+  const review = '/api/pages/' + id + '/review'
+  await succeeded(request.put(review, { data: {
+    enabled: true, duration: 'once', expectedSettingsRevision: 0, reviewer: 1, draftMemberIds: [authorID],
+  } }))
+  let state = await succeeded(author.request.post(review + '/draft'), 201)
+  const act = async (client, action) => {
+    state = await succeeded(client.post(review + '/actions', { data: {
+      draftId: state.draft.id, revision: state.draft.revision, action, text: '核对地址',
+    } }))
+  }
+  await act(author.request, 'submit')
+  await act(request, 'comment')
+  const notices = () => succeeded(author.request.get('/api/notifications'))
+  const opinion = (await notices()).find(alert => alert.Kind === 'reviewComment')
+  await author.goto('/?notice=reviewComment-' + opinion.ID)
+  await author.locator('.review-highlight').getByText('核对地址').waitFor({ timeout: 6000 })
+  await act(request, 'publish')
+  const alerts = await notices()
+  assert.ok(!alerts.some(item => item.Kind === 'reviewComment'))
+  const result = alerts.find(item => item.Kind === 'reviewResult')
+  assert.equal(result.Draft, undefined)
+  await author.goto('/')
+  await author.getByRole('button', { name: '通知', exact: true }).click()
+  await author.getByRole('button', { name: /入职指南.*已发布/ }).click()
+  await author.getByRole('button', { name: '打开正式页', exact: true }).click()
+  await author.getByLabel('页面标题', { exact: true }).waitFor()
+  assert.equal(new URL(author.url()).searchParams.get('page'), String(id))
+  assert.equal(await author.getByRole('dialog', { name: '页面审阅' }).count(), 0)
+  await admin.goto('/')
+  await admin.getByRole('button', { name: '通知', exact: true }).click()
+  const inbox = admin.getByRole('dialog', { name: '通知', exact: true })
+  await inbox.getByRole('button', { name: /入职指南.*本轮审阅已结束.*草稿已发布/ }).click({ timeout: 6000 })
+  await admin.getByRole('button', { name: '查看审阅记录', exact: true }).click()
+  await admin.getByRole('dialog', { name: '审阅记录' }).getByText('核对地址', { exact: true }).waitFor()
 })

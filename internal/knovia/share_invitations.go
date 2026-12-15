@@ -110,7 +110,11 @@ func requestShareConsents(tx *sql.Tx, shareID int64, candidates []shareCandidate
 	return nil
 }
 
-func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, selected []int64, expectedAvailable bool) error {
+func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, selected []int64, expectedAvailable bool) ([]int64, error) {
+	before, err := item.chaptersInScope(tx, "")
+	if err != nil {
+		return nil, err
+	}
 	candidates := make(map[int64]*shareCandidate, len(pages))
 	for i := range pages {
 		candidates[pages[i].ID] = &pages[i]
@@ -118,33 +122,39 @@ func addSelectedChapters(tx *sql.Tx, item shareRecord, pages []shareCandidate, s
 	for _, id := range selected {
 		p := candidates[id]
 		if p == nil {
-			return sql.ErrNoRows
+			return nil, sql.ErrNoRows
 		}
 		if p.State == "included" {
 			continue
 		}
 		if expectedAvailable && p.State != "available" {
-			return problem{409, "子页面的分享状态已变化，请重新加载后选择"}
+			return nil, problem{409, "子页面的分享状态已变化，请重新加载后选择"}
 		}
 		if _, err := tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) VALUES(?,?)", item.ID, id); err != nil {
-			return err
+			return nil, err
 		}
 		p.State = "included"
 	}
 	chapters, err := item.chaptersInScope(tx, "")
 	if err != nil {
-		return err
+		return nil, err
 	}
-	visible := make(map[int64]bool, len(chapters))
-	for _, p := range chapters {
-		visible[p.ID] = true
-	}
+	visible := publicChapterIDs(chapters)
 	for _, id := range selected {
 		if !visible[id] {
-			return problem{409, "请同时选择尚未分享的上级页面，或从该子页单独创建链接"}
+			return nil, problem{409, "请同时选择尚未分享的上级页面，或从该子页单独创建链接"}
 		}
 	}
-	return nil
+	for _, p := range before {
+		delete(visible, p.ID)
+	}
+	var published []int64
+	for _, p := range chapters {
+		if visible[p.ID] {
+			published = append(published, p.ID)
+		}
+	}
+	return published, nil
 }
 
 type shareSelection struct {
@@ -153,24 +163,24 @@ type shareSelection struct {
 	ExpectedAvailable bool `json:"expectedAvailable,omitempty"`
 }
 
-func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandidate) error {
+func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandidate) ([]int64, error) {
 	switch in.Action {
 	case "add":
 		if !item.manager {
-			return problem{403, "需要工作区管理员或本空间管理员权限"}
+			return nil, problem{403, "需要工作区管理员或本空间管理员权限"}
 		}
 		if len(in.Pages) > 0 {
 			return addSelectedChapters(tx, item, pages, in.Pages, in.ExpectedAvailable)
 		}
 	case "", "invite":
 		if item.manager {
-			return problem{409, "当前身份可以直接加入子页面，请重新打开分享设置"}
+			return nil, problem{409, "当前身份可以直接加入子页面，请重新打开分享设置"}
 		}
-		return requestShareConsents(tx, item.ID, pages, in.Pages)
+		return nil, requestShareConsents(tx, item.ID, pages, in.Pages)
 	default:
-		return problem{400, "子页分享操作无效"}
+		return nil, problem{400, "子页分享操作无效"}
 	}
-	return nil
+	return nil, nil
 }
 
 func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user User) error {
@@ -206,7 +216,11 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 		if in.ExpectedIndexable != nil && *in.ExpectedIndexable != item.Indexable {
 			return problem{409, "分享的索引设置已变化，请重新打开分享设置"}
 		}
-		if err := in.apply(tx, item, pages); err != nil {
+		published, err := in.apply(tx, item, pages)
+		if err != nil {
+			return err
+		}
+		if err := item.notifyPublished(tx, published); err != nil {
 			return err
 		}
 	}
@@ -328,12 +342,21 @@ type shareDecision struct {
 	State  string `json:"state"`
 }
 
-func decideShareConsents(tx *sql.Tx, view *shareInvitationView, author int64, decisions []shareDecision) error {
+func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView, author int64, decisions []shareDecision) error {
 	pages := make(map[int64]*shareInvitationPage, len(view.Pages))
 	for i := range view.Pages {
 		pages[view.Pages[i].ID] = &view.Pages[i]
 	}
 	submitted := make(map[int64]string, len(decisions))
+	changed := make(map[string]int)
+	var published []publicChapter
+	if slices.ContainsFunc(decisions, func(d shareDecision) bool { return d.State == "withdrawn" }) && item.active(tx) {
+		var err error
+		published, err = item.chaptersInScope(tx, "")
+		if err != nil {
+			return err
+		}
+	}
 	for _, d := range decisions {
 		p := pages[d.PageID]
 		if p == nil {
@@ -363,8 +386,12 @@ func decideShareConsents(tx *sql.Tx, view *shareInvitationView, author int64, de
 			return err
 		}
 		p.State = d.State
+		changed[d.State]++
 	}
-	return nil
+	if len(changed) == 0 {
+		return nil
+	}
+	return item.notifyDecisions(tx, author, changed, published)
 }
 
 func (s *Server) shareInvitation(w http.ResponseWriter, r *http.Request, user User) error {
@@ -397,7 +424,7 @@ func (s *Server) shareInvitation(w http.ResponseWriter, r *http.Request, user Us
 		if in.InvitationID != view.InvitationID {
 			return problem{409, "分享邀请已更新，请刷新后再试"}
 		}
-		if err := decideShareConsents(tx, &view, user.ID, in.Decisions); err != nil {
+		if err := decideShareConsents(tx, item, &view, user.ID, in.Decisions); err != nil {
 			return err
 		}
 	}

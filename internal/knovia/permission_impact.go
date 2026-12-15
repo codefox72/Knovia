@@ -422,6 +422,9 @@ func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Requ
 	if err := activatePermissionPolicy(tx, space); err != nil {
 		return err
 	}
+	if err := refreshBlockedReviews(tx, space); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

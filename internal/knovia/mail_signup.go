@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -120,24 +121,37 @@ func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user Use
 		return problem{403, "需要管理员权限"}
 	}
 	type settings struct {
-		Enabled bool `json:"signupEnabled"`
+		Enabled  bool            `json:"signupEnabled"`
+		Approval bool            `json:"signupApprovalRequired"`
+		Domains  json.RawMessage `json:"signupAllowedDomains"`
 	}
 	var result settings
+	load := func(q reader) error {
+		var domains []byte
+		err := q.QueryRow(`SELECT signup_enabled,signup_approval_required,
+			(SELECT json_group_array(domain ORDER BY rowid) FROM signup_allowed_domains)
+			FROM smtp_settings JOIN workspace_settings USING(singleton) WHERE singleton=1`).
+			Scan(&result.Enabled, &result.Approval, &domains)
+		result.Domains = domains
+		return err
+	}
 	if r.Method == http.MethodGet {
-		if err := s.db.QueryRowContext(r.Context(), "SELECT signup_enabled FROM smtp_settings WHERE singleton=1").Scan(&result.Enabled); err != nil {
+		if err := load(s.db); err != nil {
 			return err
 		}
 		write(w, http.StatusOK, result)
 		return nil
 	}
 	var input struct {
-		Enabled *bool `json:"signupEnabled"`
+		Enabled  *bool    `json:"signupEnabled"`
+		Approval *bool    `json:"signupApprovalRequired"`
+		Domains  []string `json:"signupAllowedDomains"`
 	}
 	if err := read(w, r, &input); err != nil {
 		return err
 	}
-	if input.Enabled == nil {
-		return problem{400, "请选择是否开放注册"}
+	if input.Enabled == nil && input.Approval == nil && input.Domains == nil {
+		return problem{400, "请选择注册设置"}
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -147,25 +161,50 @@ func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user Use
 	if err = verifyAccountSession(tx, r, user.ID, true); err != nil {
 		return err
 	}
-	config, err := scanSMTPSettings(tx.QueryRowContext(r.Context(), smtpSettingsQuery))
-	if err != nil {
-		return err
-	}
-	config.SignupEnabled = *input.Enabled
-	if config.SignupEnabled {
-		if err = config.validate(); err != nil {
+	if input.Enabled != nil {
+		if *input.Enabled {
+			config, err := scanSMTPSettings(tx.QueryRowContext(r.Context(), smtpSettingsQuery))
+			if err != nil {
+				return err
+			}
+			config.SignupEnabled = true
+			if err = config.validate(); err != nil {
+				return err
+			}
+		} else if _, err = tx.Exec("UPDATE signup_requests SET token=NULL WHERE token IS NOT NULL"); err != nil {
 			return err
 		}
-	} else if _, err = tx.Exec("UPDATE signup_requests SET token=NULL WHERE token IS NOT NULL"); err != nil {
-		return err
+		if _, err = tx.Exec("UPDATE smtp_settings SET signup_enabled=? WHERE singleton=1", *input.Enabled); err != nil {
+			return err
+		}
 	}
-	if _, err = tx.Exec("UPDATE smtp_settings SET signup_enabled=? WHERE singleton=1", config.SignupEnabled); err != nil {
+	if input.Approval != nil {
+		if _, err = tx.Exec("UPDATE workspace_settings SET signup_approval_required=? WHERE singleton=1", *input.Approval); err != nil {
+			return err
+		}
+	}
+	// Older clients omit this field. An explicit empty list removes the restriction.
+	if input.Domains != nil {
+		if _, err = tx.Exec("DELETE FROM signup_allowed_domains"); err != nil {
+			return err
+		}
+		for i, value := range input.Domains {
+			domain := strings.TrimPrefix(strings.TrimSpace(value), "@")
+			if !strings.Contains(domain, ".") || strings.HasSuffix(domain, ".") || net.ParseIP(domain) != nil || !validSMTPHost(domain) {
+				return problem{400, fmt.Sprintf("第 %d 项无效。请输入有效的邮箱域名，例如 gmail.com。请勿填写完整邮箱、网址或通配符。", i+1)}
+			}
+			if _, err = tx.Exec("INSERT INTO signup_allowed_domains(domain) VALUES(?) ON CONFLICT(domain) DO NOTHING", strings.ToLower(domain)); err != nil {
+				return err
+			}
+		}
+	}
+	if err = load(tx); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, http.StatusOK, settings{Enabled: config.SignupEnabled})
+	write(w, http.StatusOK, result)
 	return nil
 }
 
@@ -279,6 +318,23 @@ func validMailbox(address string) bool {
 	return err == nil && parsed.Name == "" && parsed.Address == address
 }
 
+// Match the complete domain of the verified address. Only an empty list
+// permits arbitrary domains. All three checks run in the caller's transaction.
+func checkSignupDomain(tx *sql.Tx, email string) error {
+	domain := email[strings.LastIndexByte(email, '@')+1:]
+	var allowed bool
+	if err := tx.QueryRow(`SELECT NOT EXISTS(SELECT 1 FROM signup_allowed_domains)
+		OR EXISTS(SELECT 1 FROM signup_allowed_domains WHERE domain=?)`, domain).Scan(&allowed); err != nil {
+		return err
+	}
+	if !allowed {
+		return errSignupDomain
+	}
+	return nil
+}
+
+var errSignupDomain = problem{403, "该邮箱域名不允许自行注册，请更换邮箱或联系工作区管理员。"}
+
 // Numeric verification expires sooner than the emailed link.
 const activeSignupCode = `signup_requests.issued>unixepoch()-600 AND
 	EXISTS(SELECT 1 FROM signup_codes WHERE request_id=signup_requests.id)`
@@ -308,15 +364,19 @@ func (s *Server) requestSignup(w http.ResponseWriter, r *http.Request, _ User) e
 	if err != nil {
 		return err
 	}
+	if err = checkSignupDomain(tx, email); err != nil {
+		return err
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM signup_requests WHERE issued<=unixepoch()-3600 AND expires<=unixepoch()"); err != nil {
 		return err
 	}
 	var send bool
-	err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM users WHERE email=?)
-		AND NOT EXISTS(SELECT 1 FROM member_invitations WHERE email=? AND expires>unixepoch())
-		AND NOT EXISTS(SELECT 1 FROM signup_requests WHERE email=? AND issued>unixepoch()-60)
-		AND (SELECT count(*) FROM signup_requests WHERE email=? AND issued>unixepoch()-3600)<3
-		AND (SELECT count(*) FROM signup_requests WHERE issued>unixepoch()-3600)<30`, email, email, email, email).Scan(&send)
+	err = tx.QueryRowContext(ctx, `SELECT NOT EXISTS(SELECT 1 FROM users WHERE email=?1)
+		AND NOT EXISTS(SELECT 1 FROM pending_signups WHERE email=?1)
+		AND NOT EXISTS(SELECT 1 FROM member_invitations WHERE email=?1 AND expires>unixepoch())
+		AND NOT EXISTS(SELECT 1 FROM signup_requests WHERE email=?1 AND issued>unixepoch()-60)
+		AND (SELECT count(*) FROM signup_requests WHERE email=?1 AND issued>unixepoch()-3600)<3
+		AND (SELECT count(*) FROM signup_requests WHERE issued>unixepoch()-3600)<30`, email).Scan(&send)
 	if err != nil {
 		return err
 	}
@@ -445,16 +505,28 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 	}
 	defer tx.Rollback()
 	var email string
-	err = tx.QueryRowContext(ctx, `INSERT INTO users(email,name,password)
-		SELECT email,?,? FROM signup_requests WHERE token=? AND expires>unixepoch()
+	var approval bool
+	err = tx.QueryRowContext(ctx, `SELECT email,(SELECT signup_approval_required FROM workspace_settings WHERE singleton=1)
+		FROM signup_requests WHERE token=? AND expires>unixepoch()
+		AND NOT EXISTS(SELECT 1 FROM users u WHERE u.email=signup_requests.email)
+		AND NOT EXISTS(SELECT 1 FROM pending_signups p WHERE p.email=signup_requests.email)
 		AND NOT EXISTS(SELECT 1 FROM member_invitations i WHERE i.email=signup_requests.email AND i.expires>unixepoch())
 		AND (NOT ? OR (`+activeSignupCode+`))
-		AND (SELECT signup_enabled FROM smtp_settings WHERE singleton=1)
-		ON CONFLICT(email) DO NOTHING RETURNING email`, strings.TrimSpace(in.Name), hash, key, usingCode).Scan(&email)
+		AND (SELECT signup_enabled FROM smtp_settings WHERE singleton=1)`, key, usingCode).Scan(&email, &approval)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errInvalidSignupVerification
 	}
 	if err != nil {
+		return err
+	}
+	if err = checkSignupDomain(tx, email); err != nil {
+		return err
+	}
+	insert := "INSERT INTO users(email,name,password) VALUES(?,?,?)"
+	if approval {
+		insert = "INSERT INTO pending_signups(email,name,password) VALUES(?,?,?)"
+	}
+	if _, err = tx.ExecContext(ctx, insert, email, strings.TrimSpace(in.Name), hash); err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE signup_requests SET token=NULL WHERE email=?", email); err != nil {
@@ -463,7 +535,11 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, http.StatusCreated, nil)
+	if approval {
+		write(w, http.StatusAccepted, map[string]bool{"pendingApproval": true})
+	} else {
+		write(w, http.StatusCreated, nil)
+	}
 	return nil
 }
 

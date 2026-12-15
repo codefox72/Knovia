@@ -50,6 +50,7 @@ type Server struct {
 	closeOnce           sync.Once
 	historyWake         chan struct{}
 	historyDone         chan struct{}
+	mailDone            chan struct{}
 	trashDone           chan struct{}
 	attachmentIndexDone chan struct{}
 	stopHistory         context.CancelFunc
@@ -127,6 +128,12 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	if err == nil {
 		err = upgradePageReviewRounds(db)
 	}
+	if err == nil {
+		err = upgradeSignupApproval(db)
+	}
+	if err == nil {
+		_, err = db.Exec(activitySchema + deliverySchema)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err
@@ -189,6 +196,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	go s.backfillAttachments(ctx)
 	s.trashDone = make(chan struct{})
 	go s.runTrashCleanup(ctx)
+	s.mailDone = make(chan struct{})
+	go s.runNotificationMail(ctx)
 	go s.runHistory(ctx)
 	opened = true
 	return s, nil
@@ -200,6 +209,7 @@ func (s *Server) Close() error {
 		close(s.closed)
 		s.stopHistory()
 		<-s.historyDone
+		<-s.mailDone
 		<-s.trashDone
 		<-s.attachmentIndexDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
@@ -418,6 +428,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/account/notification-preferences", true, s.notificationPreferences)
 	s.route("PUT /api/account/notification-preferences", true, s.notificationPreferences)
 	s.route("GET /api/notifications", true, s.notifications)
+	s.route("GET /api/notifications/{kind}/{id}", true, s.notificationByID)
 	s.route("GET /api/notifications/unread", true, s.unreadNotifications)
 	s.route("POST /api/notifications/{kind}/{id}/read", true, s.readNotification)
 	s.route("POST /api/notifications", true, s.notifications)
@@ -519,16 +530,19 @@ func (s *Server) routes(assets fs.FS) {
 }
 
 func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
-	var exists, signupEnabled, membersCanCreateSpaces bool
+	var exists, signupEnabled, approvalRequired, canCreateSpace bool
 	var siteOrigin string
-	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users), smtp.signup_enabled, ws.members_can_create_spaces, CASE WHEN ? THEN smtp.base_url ELSE '' END
-		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton) WHERE singleton=1`, u.ID != 0,
-	).Scan(&exists, &signupEnabled, &membersCanCreateSpaces, &siteOrigin); err != nil {
+	if err := s.db.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM users), smtp.signup_enabled, ws.signup_approval_required,
+		coalesce(sc.allowed,0), CASE WHEN ?1<>0 THEN smtp.base_url ELSE '' END
+		FROM smtp_settings smtp JOIN workspace_settings ws USING(singleton)
+		LEFT JOIN space_creation_access sc ON sc.user_id=?1 WHERE singleton=1`, u.ID,
+	).Scan(&exists, &signupEnabled, &approvalRequired, &canCreateSpace, &siteOrigin); err != nil {
 		return err
 	}
 	write(w, http.StatusOK, map[string]any{
 		"ready": exists, "user": u, "siteOrigin": siteOrigin, "signupEnabled": exists && signupEnabled, "version": s.version,
-		"canCreateSpace": u.ID != 0 && (u.Admin || membersCanCreateSpaces),
+		"signupApprovalRequired": approvalRequired,
+		"canCreateSpace":         canCreateSpace,
 	})
 	return nil
 }
@@ -581,7 +595,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err = tx.QueryRow("INSERT INTO spaces(name,open) VALUES('知识库',0) RETURNING id").Scan(&space); err != nil {
 		return err
 	}
-	if err = assignSpaceAdministrator(tx, space, id); err != nil {
+	if err = assignSpaceAdministrator(tx, id, space, id); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -602,7 +616,8 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ User) error {
 	var id int64
 	var hash []byte
 	err := s.db.QueryRowContext(r.Context(), `SELECT u.id,u.password FROM users u
-		WHERE u.email=? AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=u.id)`,
+		WHERE u.email=? AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=u.id)
+        UNION ALL SELECT 0,password FROM pending_signups WHERE email=?1`,
 		strings.TrimSpace(c.Email)).Scan(&id, &hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return problem{401, "邮箱或密码错误"}
@@ -612,6 +627,9 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ User) error {
 	}
 	if len(c.Password) > 72 || bcrypt.CompareHashAndPassword(hash, []byte(c.Password)) != nil {
 		return problem{401, "邮箱或密码错误"}
+	}
+	if id == 0 {
+		return problem{403, "注册申请正在等待工作区管理员审批，通过后即可登录。"}
 	}
 	if err = s.loginCookie(w, r, id, hash); err != nil {
 		return err

@@ -27,3 +27,19 @@ dialog.inbox-dialog[open] {
 .inbox-read-status:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-block: 5px; }
 .inbox-read-status [role=alert] { overflow-wrap: anywhere; }
 .inbox-read-status button { color: var(--tone); }
+
+.inbox-detail h3 { overflow-wrap: anywhere; }
+.settings-card.email-options .form { width: 100%; }
+.email-groups { display: grid; gap: 14px 36px; }
+.email-group { display: grid; align-content: start; gap: 8px; padding: 0; border: 0; min-width: 0; margin: 0; }
+.email-group legend { display: block; width: 100%; padding: 0 0 8px; font-weight: 650; font-size: 15px; }
+.email-group + .email-group legend { border-top: 1px solid var(--rule); padding-top: 14px; }
+.email-group .check-line { min-height: 28px; line-height: 1.5; }
+.email-group .check-line input { margin: 0; flex: 0 0 auto; }
+.email-group small { display: block; margin: 1px 0 0 22px; color: var(--muted); }
+.email-disabled { background: var(--panel); color: var(--muted); margin: 0; padding: 10px 12px; border-radius: 8px; }
+
+@media (min-width: 1080px) {
+  .email-groups { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .email-group:nth-child(2) legend { border-top: 0; padding-top: 0; }
+}

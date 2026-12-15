@@ -35,7 +35,7 @@ func spaceAccess(q reader, user User, space int64) (code int, manages bool, err 
 	return
 }
 
-func changeSpaceMember(tx *sql.Tx, space, user int64, remove bool) error {
+func changeSpaceMember(tx *sql.Tx, actor, space, user int64, remove bool) error {
 	var allowed bool
 	if remove {
 		if err := tx.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM space_administrators WHERE space_id=? AND user_id=?)", space, user).Scan(&allowed); err != nil {
@@ -54,6 +54,17 @@ func changeSpaceMember(tx *sql.Tx, space, user int64, remove bool) error {
 	if !allowed {
 		return problem{400, "请选择有效且未停用的工作区成员"}
 	}
-	_, err := tx.Exec("INSERT OR IGNORE INTO space_memberships VALUES(?,?)", space, user)
-	return err
+	return addSpaceMember(tx, actor, space, user)
+}
+
+func addSpaceMember(tx *sql.Tx, actor, space, user int64) error {
+	result, err := tx.Exec("INSERT OR IGNORE INTO space_memberships VALUES(?,?)", space, user)
+	if err != nil {
+		return err
+	}
+	count, err := result.RowsAffected()
+	if err != nil || count == 0 {
+		return err
+	}
+	return addActivity(tx, activityAlert{User: user, Actor: actor, Space: space, Kind: "spaceMember"})
 }

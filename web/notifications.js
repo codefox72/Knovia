@@ -38,24 +38,50 @@ export function watchNotifications() {
   window.setInterval(refreshNotifications, 15000)
 }
 
+const closedReviewLabels = {
+  published: '草稿已发布', returned: '草稿已退回修改', withdrawn: '已撤回送审', transferred: '草稿已转交',
+}
+
 function notificationLabel(alert) {
+  const { Actor: actor, Title: title, Detail: detail } = alert
   switch (alert.Kind) {
+    case 'signupApproval': return `${title}（${detail}）申请加入工作区`
+    case 'spaceMember': return `${actor} 将你加入空间「${title}」`
+    case 'spaceDeletionCancelled': return `${actor} 已撤销你对空间「${title}」的删除申请`
+    case 'spaceTrashed': return `${actor} 已将空间「${title}」移入回收站`
+    case 'commentReply': return `${actor} 回复了你在「${title}」中的评论`
+    case 'commentResolved': return `${actor} 将你在「${title}」中的评论标记为已解决`
+    case 'commentReopened': return `${actor} 重新打开了你在「${title}」中的评论`
+    case 'reviewComment': return `${actor} 在「${title}」的草稿中添加了审阅意见`
+    case 'draftMember': return `${actor} 将你添加为「${title}」的草稿成员`
+    case 'reviewBlocked': return alert.Request ? `「${title}」的审阅人资格已变化，需要重新送审` : `「${title}」的负责人已无法参与，需要转交草稿`
+    case 'pageShared': return `${actor} 对外分享了你创建的「${title}」${detail ? '等页面，' + detail : ''}`
+    case 'shareResult': return `${actor} 处理了「${title}」的分享邀请 · ${detail}`
+    case 'shareRevoked': return `「${title}」的站外分享已变更 · ${actor} · ${detail}`
     case 'spaceDeletion': return `${alert.Actor} 申请删除空间「${alert.Title}」`
     case 'shareInvite': return `站外分享邀请 · ${alert.Actor} 邀请你将页面加入「${alert.Title}」`
     case 'pageWatch': return `「${alert.Title}」的更新摘要（${alert.Day}）`
     case 'reviewInvite': return `${alert.Actor} 请你处理「${alert.Title}」的草稿`
-    case 'reviewRequest': return `${alert.Actor} 请你审阅「${alert.Title}」`
-    case 'reviewResult': return `${alert.Actor} 更新了「${alert.Title}」的审阅结果`
+    case 'reviewRequest': return closedReviewLabels[detail]
+      ? `「${title}」本轮审阅已结束 · ${closedReviewLabels[detail]}` : `${actor} 请你审阅「${title}」`
+    case 'reviewResult': {
+      const outcome = { returned: '退回修改', published: '已发布' }[detail] || '已更新'
+      return `「${title}」的审阅结果 · ${outcome}${actor ? ' · ' + actor : ''}`
+    }
     case 'mention': return `${alert.Actor} 在「${alert.Title}」中提及你`
   }
 }
 
 const notificationActions = {
+  signupApproval: '查看注册申请', spaceMember: '打开空间', draftMember: '打开页面',
+  commentReply: '查看评论', commentResolved: '查看评论', commentReopened: '查看评论',
+  reviewComment: '查看审阅意见', reviewBlocked: '打开草稿',
+  shareResult: '查看分享', shareRevoked: '打开页面', pageShared: '查看分享来源',
   spaceDeletion: '查看删除申请', pageWatch: '查看版本对比', reviewInvite: '打开草稿',
   reviewRequest: '打开审阅', reviewResult: '查看审阅结果', mention: '打开页面',
 }
 
-export function showNotifications(openAlert, { filter = 'all', space } = {}) {
+export function showNotifications(openAlert, { filter = 'all', space, initialAlert } = {}) {
   const filters = e('nav', { class: 'inbox-filters', 'aria-label': '筛选通知' })
   const body = e('div', { class: 'inbox-body' })
   const footer = e('div', { class: 'inbox-footer' })
@@ -99,8 +125,12 @@ export function showNotifications(openAlert, { filter = 'all', space } = {}) {
       body.replaceChildren(back, status, shareInvitationDetails(invitation?.shareId || alert.Request))
     } else {
       body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, notificationLabel(alert)),
+        alert.Kind === 'spaceTrashed' ? e('p', {}, '空间在回收站保留 30 天。如需恢复，请联系工作区管理员。') : null,
         alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString('zh-CN')) : null))
-      footer.append(button(notificationActions[alert.Kind], async () => {
+      let action = notificationActions[alert.Kind]
+      if (alert.Kind === 'reviewResult' && !alert.Draft) action = '打开正式页'
+      if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = '查看审阅记录'
+      if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval')) footer.append(button(action, async () => {
         modal.close()
         await openAlert(alert)
       }, { class: 'primary' }))
@@ -174,28 +204,48 @@ export function showNotifications(openAlert, { filter = 'all', space } = {}) {
         button('重试', () => showList(key)))
     }
   }
-  void showList(filter)
+  if (initialAlert) detail(`${initialAlert.Kind}-${initialAlert.ID}`, initialAlert)
+  else void showList(filter)
   return modal
 }
+
+const emailGroups = [
+  ['协作', [['emailMentions', '正文提及我'], ['emailCommentReplies', '有人回复我的评论']]],
+  ['审阅', [
+    ['emailReviewRequests', '需要我审阅或接手草稿', '也会提醒你处理因成员权限变化而中断的审阅。'],
+    ['emailReviewResults', '我的草稿被退回或已发布'],
+  ]],
+  ['分享', [
+    ['emailShareInvites', '收到站外分享邀请'],
+    ['emailPageShared', '我创建的页面被他人对外分享'],
+    ['emailShareRevoked', '我的分享链接或授权被撤销'],
+  ]],
+  ['关注', [['emailPageWatch', '我关注的页面有更新', '每日汇总为一封邮件，无更新时不发送。']]],
+  ['空间', [['emailSpaceDeletionResults', '我的空间删除申请有处理结果']]],
+  ['工作区管理', [['emailSignupApproval', '新用户注册申请（待审批）'], ['emailSpaceDeletion', '空间删除申请（待审批）']]],
+]
 
 export function renderNotificationPreferences(admin) {
   const path = '/api/account/notification-preferences'
   const title = e('h1', { id: 'notification-preferences-title' }, '邮件通知')
   const loading = e('p', { role: 'status' }, '正在加载通知偏好…')
   const card = e('section', { class: 'settings-panel', 'aria-labelledby': title.id },
-    title, e('div', { class: 'settings-card' }, e('p', {}, '工作区启用邮件服务后，以下事件可以通过邮件通知你。'), loading))
+    title, e('div', { class: 'settings-card email-options' }, e('p', {}, '选择希望通过邮件收到的提醒。取消勾选不会影响站内通知和账号安全邮件。'), loading))
   api(path).then(preferences => {
-    const mentions = input('emailMentions', { type: 'checkbox', checked: preferences.emailMentions })
-    const deletions = admin ? input('emailSpaceDeletion', { type: 'checkbox', checked: preferences.emailSpaceDeletion }) : null
+    const keys = []
+    const groups = (admin ? emailGroups : emailGroups.slice(0, -1)).map(([group, options]) =>
+      e('fieldset', { class: 'email-group' }, e('legend', {}, group), options.map(([name, label, hint]) => {
+        keys.push(name)
+        return e('div', {}, e('label', { class: 'check-line' }, input(name, { type: 'checkbox', checked: preferences[name] }), label),
+          hint ? e('small', {}, hint) : null)
+      })))
     const status = e('p', { class: 'workspace-settings-saved', role: 'status' })
     loading.replaceWith(form(async values => {
       status.textContent = ''
-      await api(path, { method: 'PUT', body: {
-        emailMentions: Boolean(values.emailMentions), emailSpaceDeletion: Boolean(values.emailSpaceDeletion),
-      } })
+      await api(path, { method: 'PUT', body: Object.fromEntries(keys.map(key => [key, Boolean(values[key])])) })
       status.textContent = '通知偏好已保存'
-    }, [e('label', { class: 'check-line' }, mentions, '正文提及我'),
-      deletions ? e('label', { class: 'check-line' }, deletions, '空间删除申请（待审批）') : null, status], '保存通知偏好'))
+    }, [preferences.mailConfigured === false ? e('p', { class: 'email-disabled' }, '工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。') : null,
+      e('div', { class: 'email-groups' }, groups), status], '保存通知偏好'))
   }).catch(error => { loading.textContent = error.message })
   return card
 }

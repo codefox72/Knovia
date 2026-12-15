@@ -156,3 +156,4 @@ dialog.review-settings-dialog[open] > .dialog-content { flex: 1; min-height: 0; 
   .review-controls .review-secondary, .review-tools .review-secondary { display: none; }
   .review-tools .review-mobile-more { display: inline-flex; }
 }
+.review-highlight { background: var(--accent); border-radius: 6px; outline: 3px solid var(--accent); }

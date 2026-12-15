@@ -15,12 +15,14 @@ function settingsURL(section) {
   const url = new URL(location.href)
   url.searchParams.set('settings', section)
   url.searchParams.delete('deletionRequest')
+  url.searchParams.delete('signupRequest')
   return url
 }
 
 // A direct category link still has a settings home on compact screens. Keep the
 // original referrer behind that home, and never insert it again on refresh.
 export function prepareSettingsHistory(section) {
+  if (!section) return
   const current = route()
   if (compactSettings() && section !== 'home' && current.home == null && !current.details.length) {
     const target = location.href
@@ -40,10 +42,10 @@ function back(steps) {
   return traversal
 }
 
-export function navigateSettings(section, deletionRequest) {
+export function navigateSettings(section, request) {
   const existing = new URL(location.href).searchParams.get('settings')
   const url = settingsURL(section)
-  if (deletionRequest) url.searchParams.set('deletionRequest', deletionRequest)
+  if (request) url.searchParams.set(section === 'members' ? 'signupRequest' : 'deletionRequest', request)
   const current = route()
   if (section === 'home' && current.home > 0) return back(current.home)
   if (existing === section && url.href === location.href) {
@@ -61,6 +63,7 @@ export function leaveSettingsHistory() {
   const url = new URL(location.href)
   url.searchParams.delete('settings')
   url.searchParams.delete('deletionRequest')
+  url.searchParams.delete('signupRequest')
   history.replaceState(null, '', url)
   return null
 }
@@ -97,7 +100,9 @@ export function settingsPanel(host, title, content, options = {}) {
   const entry = route()
   if (!restoring && entry.details[host.querySelectorAll('[data-settings-detail]').length] !== key) {
     const target = new URL(location.href)
-    if (target.searchParams.has('deletionRequest')) write('replaceState', settingsURL('spaces'), entry)
+    if (target.searchParams.has('deletionRequest') || target.searchParams.has('signupRequest')) {
+      write('replaceState', settingsURL(layout.dataset.active), entry)
+    }
     write('pushState', target, { workspace: advance(entry.workspace), home: advance(entry.home), details: [...entry.details, key] })
   }
   panel.close = () => panel.isConnected && !panel.hidden ? back(1) : null

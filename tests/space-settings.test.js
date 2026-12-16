@@ -518,7 +518,11 @@ test('the workspace admin can revoke or approve a space manager’s deletion req
   await workspace.bringToFront()
   await workspace.evaluate(() => window.dispatchEvent(new Event('focus')))
   await unreadBell.waitFor()
-  assert.equal(await bell.locator('.notification-bell').evaluate(node => getComputedStyle(node, '::after').content), '""')
+  // The focus refresh can replace the sidebar between resolving the bell and reading its style.
+  await workspace.waitForFunction(() => {
+    const icon = document.querySelector('[data-notification-bell][data-unread] > .notification-bell')
+    return icon && getComputedStyle(icon, '::after').content === '""'
+  })
   await bell.click()
   await workspace.getByRole('dialog', { name: '通知', exact: true })
     .getByRole('button', { name: '许岚 申请删除空间「项目归档」', exact: true }).click()

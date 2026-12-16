@@ -1,6 +1,6 @@
 import { t, locale } from './i18n.js'
 import { closeDrawerPane, openDrawerPane } from './page-drawer.js'
-import { api, button, element as e, field, form, run } from './dom.js'
+import { api, button, element as e, field, form, run, userName } from './dom.js'
 
 const dateFormat = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })
 
@@ -9,11 +9,12 @@ function dateLabel(created) {
   return e('time', { datetime: date.toISOString() }, dateFormat.format(date))
 }
 
-function commentAuthor({ Name, Created }) {
-  return e('div', { class: 'comment-author' }, e('strong', {}, Name), dateLabel(Created))
+function commentAuthor({ Name, Created, suspended }) {
+  return e('div', { class: 'comment-author' }, e('strong', {}, userName(Name, suspended)), dateLabel(Created))
 }
 
 export function showCommentsPanel({ page, user, controller, host, comments, onComments, locate, refresh, commentID }) {
+  const canComment = page.abilities?.includes('comment')
   const editor = controller?.editor
   let { anchor, quote } = (commentID ? { anchor: '', quote: '' } : controller?.commentSelection?.()) ?? {
     anchor: controller?.selectionAnchor?.() || '',
@@ -47,7 +48,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
 
   const modal = openDrawerPane(host, 'page-comments', t('评论'), e('div', { class: 'comment-panel-body' },
     e('div', { class: 'comment-filters', role: 'group', 'aria-label': t('评论状态') }, filters),
-    threads, composer))
+    threads, canComment ? composer : null))
   modal.classList.add('comment-panel')
   modal.querySelector('.dialog-content').removeAttribute('tabindex')
   modal.focusThread = focusThread
@@ -123,7 +124,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
     const jump = comment.Anchor && locate ? button(t('定位'), async () => {
       if (await locate(comment)) closeDrawerPane(modal)
     }, { class: 'comment-locate', 'data-comment-action': 'locate' }) : null
-    const canResolve = page.writable || comment.User === user.id
+    const canResolve = canComment && (page.writable || comment.User === user.id)
     return e('article', {
       class: comment.ID === selectedID ? 'comment-thread comment-thread-focused' : 'comment-thread',
       'data-comment-id': comment.ID, tabindex: -1,
@@ -134,7 +135,7 @@ export function showCommentsPanel({ page, user, controller, host, comments, onCo
       replies?.length ? e('ul', { class: 'comment-replies' }, replies.map(reply =>
         e('li', {}, commentAuthor(reply), e('p', { class: 'comment-message' }, reply.Body)))) : null,
       e('footer', { class: 'comment-thread-actions' },
-        button(t('回复'), () => showReply(comment), { 'data-comment-action': 'reply' }),
+        canComment ? button(t('回复'), () => showReply(comment), { 'data-comment-action': 'reply' }) : null,
         canResolve ? button(comment.Resolved ? t('重新打开') : t('标记解决'), async () => {
           await mutate({ id: comment.ID, resolved: !comment.Resolved })
           render()

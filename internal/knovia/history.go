@@ -286,11 +286,13 @@ func (s *Server) flushPageHistory(ctx context.Context, now, id int64) error {
 }
 
 type historyEditor struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	Suspended bool   `json:"suspended,omitempty"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
 }
 
 type Version struct {
+	AuthorSuspended           bool `json:"authorSuspended,omitempty"`
 	ID, Revision, Created     int64
 	Author, Title, HTML, Body string
 	Editors                   []historyEditor
@@ -307,6 +309,9 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if !p.Abilities.Has("history") {
+		return sql.ErrNoRows
+	}
 	from, to := parseID(r.URL.Query().Get("from")), parseID(r.URL.Query().Get("to"))
 	if r.URL.Query().Has("from") || r.URL.Query().Has("to") {
 		var exists bool
@@ -318,9 +323,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 			return sql.ErrNoRows
 		}
 	}
+	// An attachment can point to a snapshot older than the latest 100.
+	// Select it within the authorized page, independently of watch comparisons.
+	version := parseID(r.URL.Query().Get("version"))
+	if version != 0 && from == 0 {
+		from, to = version, version
+	}
 	versions, err := s.historyVersions(tx, p.ID, from, to)
 	if err != nil {
 		return err
+	}
+	if version != 0 && len(versions) == 0 {
+		return sql.ErrNoRows
 	}
 	site, err := s.pageLinkSite(tx, r)
 	if err != nil {
@@ -343,7 +357,7 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	var editors []historyEditor
 	var complete bool
 	var data string
-	err = tx.QueryRow(`SELECT h.complete,(SELECT json_group_array(json_object('id',u.id,'name',u.name) ORDER BY u.id)
+	err = tx.QueryRow(`SELECT h.complete,(SELECT json_group_array(json_object('id',u.id,'name',u.name,'suspended',json(iif(u.id IN (SELECT user_id FROM suspended_users),'true','false'))) ORDER BY u.id)
 		FROM history_pending_editors e JOIN users u ON u.id=e.user_id WHERE e.page_id=h.page_id)
 		FROM history_pending h WHERE h.page_id=?`, p.ID).Scan(&complete, &data)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -385,8 +399,8 @@ func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, e
 		window = "AND h.id BETWEEN ? AND ? ORDER BY h.id DESC"
 		args = append(args, from, to)
 	}
-	rows, err := tx.Query(`SELECT h.id,h.revision,h.created,u.name,h.title,d.version,coalesce(a.complete,0),
-		(SELECT json_group_array(json_object('id',m.id,'name',m.name) ORDER BY m.id)
+	rows, err := tx.Query(`SELECT h.id,h.revision,h.created,u.name,u.id IN (SELECT user_id FROM suspended_users),h.title,d.version,coalesce(a.complete,0),
+		(SELECT json_group_array(json_object('id',m.id,'name',m.name,'suspended',json(iif(m.id IN (SELECT user_id FROM suspended_users),'true','false'))) ORDER BY m.id)
 		 FROM history_editors e JOIN users m ON m.id=e.user_id WHERE e.history_id=h.id)
 		FROM history h JOIN users u ON u.id=h.author_id JOIN history_documents d ON d.history_id=h.id
 		LEFT JOIN history_attribution a ON a.history_id=h.id WHERE h.page_id=? `+window, args...)
@@ -398,7 +412,7 @@ func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, e
 	for rows.Next() {
 		var v Version
 		var version, editors string
-		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.Title, &version, &v.EditorsComplete, &editors); err != nil {
+		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.AuthorSuspended, &v.Title, &version, &v.EditorsComplete, &editors); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(editors), &v.Editors); err != nil {

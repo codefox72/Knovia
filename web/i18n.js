@@ -13,10 +13,14 @@ export function t(source, ...values) {
     const key = values.length ? source + '|' + values[0] : source
     return translations?.[key] ?? source
   }
-  if (!translations) return String.raw({ raw: source }, ...values)
   const key = source.reduce((text, part, i) => text + '{' + (i - 1) + '}' + part)
   const one = locale === 'en' && values[0] === 1 ? singular[key] : undefined
-  return (one ?? translations[key] ?? key).replace(/\{(\d+)\}/g, (_, index) => values[index])
+  const message = one ?? translations?.[key] ?? key
+  // Keep inline elements in the translated position without parsing user text as HTML.
+  if (typeof Node !== 'undefined' && values.some(value => value instanceof Node)) {
+    return message.split(/\{(\d+)\}/g).map((part, index) => index % 2 ? values[part] : part)
+  }
+  return message.replace(/\{(\d+)\}/g, (_, index) => values[index])
 }
 
 // The existing menu icon rules match the original, static command labels.

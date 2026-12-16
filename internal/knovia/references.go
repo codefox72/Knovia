@@ -10,19 +10,20 @@ import (
 )
 
 func (s *Server) memberDirectory(w http.ResponseWriter, r *http.Request, _ User) error {
-	rows, err := s.db.Query("SELECT id,name FROM users ORDER BY name,id")
+	rows, err := s.db.Query("SELECT id,name,id IN (SELECT user_id FROM suspended_users) FROM users ORDER BY name,id")
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	type member struct {
-		ID   int64  `json:"id"`
-		Name string `json:"name"`
+		ID        int64  `json:"id"`
+		Name      string `json:"name"`
+		Suspended bool   `json:"suspended,omitempty"`
 	}
 	all := []member{}
 	for rows.Next() {
 		var user member
-		if err = rows.Scan(&user.ID, &user.Name); err != nil {
+		if err = rows.Scan(&user.ID, &user.Name, &user.Suspended); err != nil {
 			return err
 		}
 		all = append(all, user)
@@ -142,7 +143,15 @@ func saveMentions(tx *sql.Tx, p Page, actor int64, source string) ([]int64, erro
 
 func (s *Server) favorites(w http.ResponseWriter, r *http.Request, u User) error {
 	space := parseID(r.URL.Query().Get("space"))
-	pages, err := s.list(s.db, "SELECT "+listFields+` FROM pages WHERE deleted=0
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	pages, err := s.list(tx, "SELECT "+listFields+` FROM pages WHERE deleted=0
 		AND (?=0 OR space_id=?) AND id IN (SELECT page_id FROM page_favorites WHERE user_id=?)
 		ORDER BY updated DESC,id DESC`, space, space, u.ID)
 	if err != nil {
@@ -150,8 +159,8 @@ func (s *Server) favorites(w http.ResponseWriter, r *http.Request, u User) error
 	}
 	visible := []Page{}
 	for _, page := range pages {
-		if allowed, _ := pageRights(s.db, u, page.ID, page.Space); allowed {
-			projectPageParent(s.db, u, &page)
+		if allowed, _ := pageRights(tx, u, page.ID, page.Space); allowed {
+			projectPageParent(tx, u, &page)
 			visible = append(visible, page)
 		}
 	}

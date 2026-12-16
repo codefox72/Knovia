@@ -43,7 +43,7 @@ func addPermissionAccount(f *fixture, alias string, space int64) permissionAccou
 func permissionScenarioSpace(f *fixture, role string) Space {
 	f.t.Helper()
 	var space Space
-	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "财务空间", DefaultRole: role}, &space)
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "财务空间", DefaultRole: role, Sharing: true}, &space)
 	return space
 }
 
@@ -121,11 +121,11 @@ func TestPermissionScenarioPageDefaultsAndOverlappingInheritedRows(t *testing.T)
 		pageGrant{Group: finance, Role: "edit"}, pageGrant{Group: blocked, Role: "none"})
 	expectPagePermission(f, wang, root, "none")
 	expectPagePermission(f, wang, descendant, "edit")
-	expectPagePermission(f, li, descendant, "view")
+	expectPagePermission(f, li, descendant, "edit")
 	expectPagePermission(f, staff, descendant, "edit")
 	f.request(wang.client, "GET", child.api()+"/permissions", 404, nil, nil)
 	f.request(wang.client, "PUT", child.api()+"/permissions", 404, map[string]any{"defaultRole": "edit"}, nil)
-	f.request(li.client, "PUT", child.api(), 404, saveInput{Title: "未授权修改"}, nil)
+	f.request(li.client, "PUT", root.api(), 404, saveInput{Title: "未授权修改"}, nil)
 
 	type inheritedGrant struct {
 		User     int64
@@ -156,7 +156,7 @@ func TestPermissionScenarioPageDefaultsAndOverlappingInheritedRows(t *testing.T)
 	expectPagePermission(f, li, root, "view")
 	expectPagePermission(f, li, descendant, "edit")
 	expectPagePermission(f, wang, descendant, "none")
-	expectPagePermission(f, staff, descendant, "view")
+	expectPagePermission(f, staff, descendant, "none")
 	permissionGroupMembership(f, auditors, staff, true)
 	expectPagePermission(f, staff, descendant, "none")
 
@@ -267,7 +267,7 @@ func TestPermissionScenarioProjectedTreesAndRevokedAccess(t *testing.T) {
 		t.Fatalf("expected an editable collaboration session: notice=%+v err=%v", notice, err)
 	}
 	f.request(f.admin, "POST", fmt.Sprintf("/api/spaces/%d/settings", space.ID), 200,
-		map[string]any{"action": "spaceMember", "user": wang.id, "remove": true}, nil)
+		map[string]any{"action": "remove", "user": wang.id}, nil)
 	f.request(f.admin, "PUT", descendant.api(), 200, saveInput{
 		Title: descendant.Title, Revision: descendant.Revision, Epoch: descendant.Epoch,
 		HTML: "<p>撤权后的改动</p>", Body: "撤权后的改动",

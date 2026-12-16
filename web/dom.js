@@ -21,6 +21,21 @@ export function element(tag, attrs = {}, ...children) {
   return node
 }
 
+// Apply the account status only to the displayed name, never to adjacent
+// roles, emails or actions. Keep the original name for searches and editing.
+export function userName(name, suspended) {
+  return suspended ? element('s', { class: 'suspended-user', title: t('已停用') }, name) : name
+}
+
+export function personName(person) {
+  return userName(person.name, person.suspended)
+}
+
+export function personNames(people, render = personName) {
+  if (!people?.length) return null
+  return people.flatMap((person, index) => index ? [t('、'), render(person)] : [render(person)])
+}
+
 export function button(label, action, attrs = {}) {
   return element('button', { type: 'button', ...attrs, onclick: () => run(action) }, label)
 }
@@ -184,7 +199,11 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   }, options)
   window.addEventListener('resize', () => close(), options)
   window.addEventListener('scroll', event => {
-    if (!(event.target instanceof Node) || !panel.contains(event.target)) close()
+    if (event.target instanceof Node && panel.contains(event.target)) return
+    // A scroll enqueued before the click can arrive after a picker opens.
+    const rect = trigger?.getBoundingClientRect()
+    if (rect && rect.top === anchor.top && rect.left === anchor.left) return
+    close()
   }, options)
   return close
 }

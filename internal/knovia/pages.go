@@ -13,44 +13,53 @@ import (
 )
 
 type Page struct {
-	ID                int64  `json:"id"`
-	Space             int64  `json:"space"`
-	Parent            int64  `json:"parent"`
-	Title             string `json:"title"`
-	Sort              int64  `json:"sort"`
-	Deleted           bool   `json:"deleted"`
-	Public            bool   `json:"public,omitempty"`
-	Descendants       bool   `json:"descendants,omitempty"`
-	Indexable         bool   `json:"indexable,omitempty"`
-	Tags              string `json:"tags"`
-	HTML              string `json:"html,omitempty"`
-	Body              string `json:"body,omitempty"`
-	State             string `json:"state,omitempty"`
-	Revision          int64  `json:"revision"`
-	Epoch             int64  `json:"epoch"`
-	Updated           int64  `json:"updated"`
-	Created           int64  `json:"created,omitempty"`
-	Creator           string `json:"creator,omitempty"`
-	CreatorHasAvatar  bool   `json:"creatorHasAvatar,omitempty"`
-	ShareID           string `json:"shareId,omitempty"`
-	TrashExpiresAt    int64  `json:"trashExpiresAt,omitempty"`
-	OriginalPath      string `json:"originalPath,omitempty"`
-	Writable          bool   `json:"writable"`
-	ManagePermissions bool   `json:"managePermissions,omitempty"`
-	Restricted        bool   `json:"restricted,omitempty"`
-	CanManageReview   bool   `json:"canManageReview,omitempty"`
-	HasReviewRecords  bool   `json:"hasReviewRecords,omitempty"`
-	ReviewEnabled     bool   `json:"reviewEnabled,omitempty"`
-	document          string
+	Abilities          abilities `json:"abilities,omitempty"`
+	CanDelete          bool      `json:"canDelete,omitempty"`
+	CanPurgeDirectly   bool      `json:"canPurgeDirectly,omitempty"`
+	ID                 int64     `json:"id"`
+	Space              int64     `json:"space"`
+	Parent             int64     `json:"parent"`
+	Title              string    `json:"title"`
+	Sort               int64     `json:"sort"`
+	Deleted            bool      `json:"deleted"`
+	Public             bool      `json:"public,omitempty"`
+	Descendants        bool      `json:"descendants,omitempty"`
+	Indexable          bool      `json:"indexable,omitempty"`
+	Tags               string    `json:"tags"`
+	HTML               string    `json:"html,omitempty"`
+	Body               string    `json:"body,omitempty"`
+	State              string    `json:"state,omitempty"`
+	Revision           int64     `json:"revision"`
+	Epoch              int64     `json:"epoch"`
+	Updated            int64     `json:"updated"`
+	Created            int64     `json:"created,omitempty"`
+	Creator            string    `json:"creator,omitempty"`
+	CreatorSuspended   bool      `json:"creatorSuspended,omitempty"`
+	DeletedBySuspended bool      `json:"deletedBySuspended,omitempty"`
+	CreatorHasAvatar   bool      `json:"creatorHasAvatar,omitempty"`
+	ShareID            string    `json:"shareId,omitempty"`
+	DeletedBy          string    `json:"deletedBy,omitempty"`
+	DeletedAt          int64     `json:"deletedAt,omitempty"`
+	TrashRoot          int64     `json:"trashRoot,omitempty"`
+	TrashExpiresAt     int64     `json:"trashExpiresAt,omitempty"`
+	OriginalPath       string    `json:"originalPath,omitempty"`
+	Writable           bool      `json:"writable"`
+	ManagePermissions  bool      `json:"managePermissions,omitempty"`
+	Restricted         bool      `json:"restricted,omitempty"`
+	CanManageReview    bool      `json:"canManageReview,omitempty"`
+	HasReviewRecords   bool      `json:"hasReviewRecords,omitempty"`
+	ReviewEnabled      bool      `json:"reviewEnabled,omitempty"`
+	document           string
 }
 
 const trashFields = `CASE WHEN deleted THEN coalesce((SELECT path FROM trash_paths WHERE page_id=pages.id),'') ELSE '' END,
 	CASE WHEN deleted THEN coalesce((SELECT expires_at FROM page_trash WHERE page_id=pages.id),0) ELSE 0 END`
 const creationFields = `coalesce((SELECT created FROM page_creation WHERE page_id=pages.id),0),
 	coalesce((SELECT u.name FROM page_creation c JOIN users u ON u.id=c.creator_id WHERE c.page_id=pages.id),''),
-	EXISTS(SELECT 1 FROM page_creation c JOIN account_details a ON a.user_id=c.creator_id WHERE c.page_id=pages.id AND a.avatar IS NOT NULL)`
+	EXISTS(SELECT 1 FROM page_creation c JOIN account_details a ON a.user_id=c.creator_id WHERE c.page_id=pages.id AND a.avatar IS NOT NULL),
+	EXISTS(SELECT 1 FROM page_creation c JOIN suspended_users s ON s.user_id=c.creator_id WHERE c.page_id=pages.id)`
 const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashFields + "," + creationFields
-const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0"
+const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0,0"
 
 type scanner interface{ Scan(...any) error }
 type reader interface {
@@ -60,7 +69,7 @@ type reader interface {
 
 func scanPage(row scanner) (Page, error) {
 	var p Page
-	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar)
+	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar, &p.CreatorSuspended)
 	return p, err
 }
 
@@ -109,29 +118,11 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 func parseID(s string) int64       { n, _ := strconv.ParseInt(s, 10, 64); return n }
 func pageID(r *http.Request) int64 { return parseID(r.PathValue("id")) }
 
-const spaceRoleSQL = "CASE open WHEN 1 THEN 'edit' WHEN 2 THEN 'view' ELSE 'none' END"
-
-func spacePermissionCode(role string, legacyOpen bool) (int, error) {
-	switch role {
-	case "edit":
-		return 1, nil
-	case "view":
-		return 2, nil
-	case "none":
-		return 0, nil
-	case "":
-		if legacyOpen {
-			return 1, nil
-		}
-		return 0, nil
-	default:
-		return 0, problem{400, "请选择有效的页面默认权限"}
-	}
-}
-
 func can(q reader, u User, space int64, edit bool) bool {
-	code, manages, err := spaceAccess(q, u, space)
-	return err == nil && (manages || code == 1 || !edit && code == 2)
+	if edit {
+		return allowed(q, u, 0, space, "create")
+	}
+	return allowed(q, u, 0, space, "read")
 }
 
 func canEnterSpace(q reader, u User, space int64) bool {
@@ -144,22 +135,37 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	if err != nil {
 		return p, err
 	}
-	view, writable, err := checkedPageRights(q, u, p.ID, p.Space)
+	ops, manager, err := memberAbilities(q, u, id, p.Space)
 	if err != nil {
 		return p, err
 	}
-	if !view || edit && !writable {
+	if !ops.Has("read") || p.Deleted && !manager || edit && !ops.Has("edit") {
 		return p, sql.ErrNoRows
 	}
-	p.Writable = writable
-	p.ManagePermissions = canManagePagePermissions(q, u, p.Space)
+	if p.Deleted {
+		if err = trashMetadata(q, &p); err != nil {
+			return p, err
+		}
+		ops = readAbilities
+	}
+	p.Abilities = ops
+	p.Writable = ops.Has("edit")
+	p.ManagePermissions = manager
+	if !p.Deleted && ops.Has("create") {
+		var own bool
+		if err = q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_creation WHERE page_id=? AND creator_id=?)", id, u.ID).Scan(&own); err != nil {
+			return p, err
+		}
+		p.CanDelete = manager || own
+		p.CanPurgeDirectly = manager && own
+	}
 	redactTrashPath(q, u, &p)
 	p.Restricted, err = pageRestricted(q, p.ID)
 	if err != nil {
 		return p, err
 	}
 	p.ReviewEnabled, err = pageReviewEnabled(q, p.ID)
-	if err == nil && writable && !p.Deleted {
+	if err == nil && p.Writable && !p.Deleted {
 		p.CanManageReview = canManagePageReview(q, p, u)
 		if !p.ReviewEnabled {
 			p.HasReviewRecords, err = hasClosedReviewRecords(q, p, u)
@@ -176,19 +182,38 @@ func (s *Server) live(q reader, u User, id int64, edit bool) (Page, error) {
 }
 
 type Space struct {
-	ID              int64  `json:"id"`
-	Name            string `json:"name"`
-	Open            bool   `json:"open"`
+	Frozen       bool      `json:"frozen,omitempty"`
+	Visibility   string    `json:"visibility"`
+	Introduction string    `json:"introduction"`
+	Sharing      bool      `json:"sharing"`
+	Abilities    abilities `json:"abilities"`
+	ID           int64     `json:"id"`
+	Name         string    `json:"name"`
+
 	DefaultRole     string `json:"defaultRole"`
 	Writable        bool   `json:"writable"`
 	Manageable      bool   `json:"manageable"`
+	Visits          int64  `json:"visits"`
+	LastVisit       int64  `json:"lastVisit"`
 	DeletionPending bool   `json:"deletionPending,omitempty"`
 }
 
 func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
-	rows, err := s.db.Query("SELECT id,name,open=1," + spaceRoleSQL + `,
-		EXISTS(SELECT 1 FROM space_deletion_requests WHERE space_id=active_spaces.id)
-		FROM active_spaces ORDER BY name,id`)
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT s.id,s.name,p.visibility,p.introduction,p.sharing,s.default_role,
+        EXISTS(SELECT 1 FROM space_deletion_requests WHERE space_id=s.id),
+        coalesce(v.visits,0),coalesce(v.last_visit,0)
+        FROM active_spaces s JOIN space_profiles p ON p.space_id=s.id
+        JOIN space_memberships m ON m.space_id=s.id AND m.user_id=?
+        LEFT JOIN space_visits v ON v.space_id=m.space_id AND v.user_id=m.user_id
+        ORDER BY s.name,s.id`, u.ID)
 	if err != nil {
 		return err
 	}
@@ -196,7 +221,7 @@ func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
 	all := []Space{}
 	for rows.Next() {
 		var sp Space
-		if err = rows.Scan(&sp.ID, &sp.Name, &sp.Open, &sp.DefaultRole, &sp.DeletionPending); err != nil {
+		if err = rows.Scan(&sp.ID, &sp.Name, &sp.Visibility, &sp.Introduction, &sp.Sharing, &sp.DefaultRole, &sp.DeletionPending, &sp.Visits, &sp.LastVisit); err != nil {
 			return err
 		}
 		all = append(all, sp)
@@ -207,8 +232,10 @@ func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
 	rows.Close()
 	result := []Space{}
 	for _, sp := range all {
-		if code, manages, err := spaceAccess(s.db, u, sp.ID); err == nil {
-			sp.Writable = manages || code == 1
+		if ops, manages, err := memberAbilities(tx, u, 0, sp.ID); err == nil {
+			sp.Frozen = !manages && !spaceHasManager(tx, sp.ID)
+			sp.Abilities = ops
+			sp.Writable = ops.Has("create")
 			sp.Manageable = manages
 			result = append(result, sp)
 		}
@@ -216,17 +243,46 @@ func (s *Server) spaces(w http.ResponseWriter, r *http.Request, u User) error {
 	write(w, 200, result)
 	return nil
 }
+
+func (s *Server) visitSpace(w http.ResponseWriter, r *http.Request, u User) error {
+	space := pageID(r)
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	if _, _, err = spaceAccess(tx, u, space); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO space_visits(space_id,user_id,visits,last_visit)
+ VALUES(?,?,1,cast(unixepoch('subsec')*1000 AS INTEGER))
+ ON CONFLICT(space_id,user_id) DO UPDATE SET visits=visits+1,last_visit=excluded.last_visit`, space, u.ID); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	write(w, 200, nil)
+	return nil
+}
+
 func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) error {
 	var sp Space
 	if err := read(w, r, &sp); err != nil {
 		return err
 	}
-	code, err := spacePermissionCode(sp.DefaultRole, sp.Open)
-	if err != nil {
-		return err
+	if sp.Visibility == "" {
+		sp.Visibility = "private"
 	}
-	sp.Open = code == 1
-	sp.DefaultRole = map[int]string{0: "none", 1: "edit", 2: "view"}[code]
+	if sp.DefaultRole == "" {
+		sp.DefaultRole = "view"
+	}
+	if !validVisibility(sp.Visibility) || !validPageRole(sp.DefaultRole) || len([]rune(sp.Introduction)) > 300 {
+		return problem{400, "空间信息无效"}
+	}
 	sp.Name = strings.TrimSpace(sp.Name)
 	if sp.Name == "" {
 		return problem{400, "请输入空间名称"}
@@ -246,10 +302,14 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if !allowed {
 		return problem{403, "你没有创建空间的权限，请联系工作区管理员。"}
 	}
-	if err = tx.QueryRow(`INSERT INTO spaces(id,name,open)
-		SELECT latest+1,?,? FROM space_number WHERE singleton=1 RETURNING id`, sp.Name, code).Scan(&sp.ID); err != nil {
+	if err = tx.QueryRow(`INSERT INTO spaces(id,name,default_role)
+		SELECT latest+1,?,? FROM space_number WHERE singleton=1 RETURNING id`, sp.Name, sp.DefaultRole).Scan(&sp.ID); err != nil {
 		return err
 	}
+	if err = updateSpaceProfile(tx, sp.ID, spaceSettingsChange{Visibility: sp.Visibility, Introduction: sp.Introduction, Sharing: sp.Sharing}); err != nil {
+		return err
+	}
+	sp.Abilities = editAbilities
 	if err = assignSpaceAdministrator(tx, u.ID, sp.ID, u.ID); err != nil {
 		return err
 	}
@@ -282,14 +342,44 @@ func (s *Server) list(q reader, query string, args ...any) ([]Page, error) {
 }
 func (s *Server) pages(w http.ResponseWriter, r *http.Request, u User) error {
 	space := parseID(r.URL.Query().Get("space"))
-	if !canEnterSpace(s.db, u, space) {
-		return sql.ErrNoRows
-	}
-	pages, err := s.list(s.db, "SELECT "+listFields+" FROM pages WHERE space_id=? AND deleted=? ORDER BY sort,id", space, r.URL.Query().Get("trash") == "1")
+	trash := r.URL.Query().Get("trash") == "1"
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
-	write(w, 200, permittedPages(s.db, u, pages))
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	base, manager, err := spaceAccess(tx, u, space)
+	if err != nil {
+		return err
+	}
+	if trash && !manager {
+		return sql.ErrNoRows
+	}
+	pages, err := s.list(tx, "SELECT "+listFields+" FROM pages WHERE space_id=? AND deleted=? ORDER BY sort,id", space, trash)
+	if err != nil {
+		return err
+	}
+	if manager {
+		for i := range pages {
+			pages[i].Abilities = editAbilities
+			pages[i].Writable = !trash
+			if trash {
+				pages[i].Abilities = readAbilities
+				if err = trashMetadata(tx, &pages[i]); err != nil {
+					return err
+				}
+			}
+		}
+	} else {
+		pages, err = permittedPages(tx, u.ID, space, base, pages)
+		if err != nil {
+			return err
+		}
+	}
+	write(w, 200, pages)
 	return nil
 }
 func nextPageID(tx *sql.Tx) (int64, error) {
@@ -315,13 +405,19 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 		return err
 	}
 	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
 	if in.Parent == 0 && !can(tx, u, in.Space, true) {
 		return sql.ErrNoRows
 	}
 	if in.Parent != 0 {
-		parent, err := s.live(tx, u, in.Parent, true)
+		parent, err := s.live(tx, u, in.Parent, false)
 		if err != nil {
 			return err
+		}
+		if !parent.Abilities.Has("create") {
+			return sql.ErrNoRows
 		}
 		if parent.Space != in.Space {
 			return problem{400, "上级页面必须位于同一空间"}
@@ -350,7 +446,11 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, 201, in)
+	created, err := s.live(s.db, u, in.ID, false)
+	if err != nil {
+		return err
+	}
+	write(w, 201, created)
 	return nil
 }
 func (s *Server) getPage(w http.ResponseWriter, r *http.Request, u User) error {
@@ -410,13 +510,30 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
+	if change.Preview != "" {
+		if err := validateMovePreviewChange(change); err != nil {
+			return err
+		}
+	}
 	sharing := change.Public != nil || change.Descendants != nil || change.Indexable != nil
 	metadata := change
 	metadata.Public, metadata.Descendants, metadata.Indexable = nil, nil, nil
 	shareOnly := sharing && metadata == (pageChange{})
-	p, err := s.access(tx, u, pageID(r), !shareOnly)
+	p, err := s.access(tx, u, pageID(r), false)
 	if err != nil {
 		return err
+	}
+	if !p.ManagePermissions && !spaceHasManager(tx, p.Space) {
+		return sql.ErrNoRows
+	}
+	if p.Deleted && (change.Deleted == nil || *change.Deleted || sharing || change.Tags != nil || change.Title != nil || change.Sort != nil || change.Before != 0 || change.After != 0) {
+		return sql.ErrNoRows
+	}
+	if change.Deleted != nil && (!*change.Deleted && (!p.ManagePermissions || !p.Deleted) || *change.Deleted && (change.Parent != nil || change.Space != nil)) {
+		return sql.ErrNoRows
+	}
+	if (change.Title != nil || change.Tags != nil) && !p.Abilities.Has("properties") {
+		return sql.ErrNoRows
 	}
 	if change.Title != nil {
 		if err := requireDirectPageEdit(tx, p.ID); err != nil {
@@ -433,7 +550,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		if !allowed {
-			return problem{403, "只有页面作者、工作区管理员或本空间管理员可以分享此页"}
+			return problem{403, "站外分享未开启或你没有分享权限"}
 		}
 		if space != p.Space || parent != p.Parent || change.Deleted != nil {
 			return problem{400, "请分别保存移动、回收站和分享设置"}
@@ -453,9 +570,6 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}
 	if change.Preview != "" {
-		if err := validateMovePreviewChange(change); err != nil {
-			return err
-		}
 		impact, err := movePermissionImpact(tx, u, p, space, parent)
 		if err != nil {
 			return err
@@ -465,24 +579,40 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}
 	if change.Deleted != nil {
-		if err := checkSubtreeRights(tx, u, p.ID, true); err != nil {
+		if *change.Deleted {
+			if err = checkPageRemoval(tx, u, p); err != nil {
+				return err
+			}
+			if _, err = tx.Exec(subtree+"INSERT INTO trash_batches(page_id,root,actor) SELECT id,?,? FROM pages WHERE deleted=0 AND id IN (SELECT id FROM tree)", p.ID, p.ID, u.ID); err != nil {
+				return err
+			}
+		}
+		event := "restorePage"
+		if *change.Deleted {
+			event = "trashPage"
+		}
+		if err = logSpaceAction(tx, space, u.ID, p.ID, event, ""); err != nil {
 			return err
 		}
 		if err = recordTrashPaths(tx, p.ID, *change.Deleted); err != nil {
 			return err
 		}
 	}
-	if err := applyMovedPageSharing(tx, p, space); err != nil {
-		return err
-	}
 	if change.Deleted != nil {
-		if _, err = tx.Exec(subtree+`INSERT INTO page_updates(page_id,user_id)
-			SELECT id,? FROM pages WHERE id IN (SELECT id FROM tree) AND deleted<>?
-			ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id`, p.ID, u.ID, *change.Deleted); err != nil {
+		batch := subtree
+		if !*change.Deleted {
+			batch = restoreBranch
+		}
+		if _, err = tx.Exec(batch+`INSERT INTO page_updates(page_id,user_id) SELECT id,? FROM pages WHERE id IN (SELECT id FROM tree) AND deleted<>? ON CONFLICT(page_id) DO UPDATE SET user_id=excluded.user_id`, p.ID, u.ID, *change.Deleted); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(subtree+"UPDATE pages SET deleted=?,updated=unixepoch() WHERE id IN (SELECT id FROM tree) AND deleted<>?", p.ID, *change.Deleted, *change.Deleted); err != nil {
+		if _, err = tx.Exec(batch+"UPDATE pages SET deleted=?,updated=unixepoch() WHERE id IN (SELECT id FROM tree) AND deleted<>?", p.ID, *change.Deleted, *change.Deleted); err != nil {
 			return err
+		}
+		if !*change.Deleted {
+			if _, err = tx.Exec("DELETE FROM trash_batches WHERE page_id IN (SELECT id FROM pages WHERE deleted=0)"); err != nil {
+				return err
+			}
 		}
 	}
 	_, err = tx.Exec(`UPDATE pages SET parent_id=nullif(?,0), title=coalesce(?,title),tags=coalesce(?,tags),sort=coalesce(?,sort),updated=unixepoch() WHERE id=?`, parent, change.Title, change.Tags, change.Sort, p.ID)
@@ -493,6 +623,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if parent != p.Parent || space != p.Space || change.Deleted != nil && !*change.Deleted {
+		if err = revokeInvalidShares(tx, space); err != nil {
+			return err
+		}
 		if err = refreshBlockedReviews(tx, space); err != nil {
 			return err
 		}
@@ -524,6 +657,10 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		s.wakeHistory()
 		s.collab.publish(p.ID, revisionNotice{Revision: p.Revision + 1, Epoch: p.Epoch})
 	}
+	if change.Deleted != nil && *change.Deleted && !p.ManagePermissions {
+		write(w, 200, map[string]any{"id": p.ID, "deleted": true})
+		return nil
+	}
 	return s.getPage(w, r, u)
 }
 
@@ -538,7 +675,18 @@ func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChan
 	}
 	moving := space != p.Space || parent != p.Parent
 	reordering := change.Sort != nil || change.Before != 0 || change.After != 0
-	if moving && !can(tx, u, space, true) {
+	if moving && space != p.Space {
+		return 0, 0, problem{409, "不支持跨空间移动"}
+	}
+	if moving && !p.Deleted {
+		if err := checkBranch(tx, u, p.ID, "move", true); err != nil {
+			return 0, 0, err
+		}
+	}
+	if reordering && !p.Abilities.Has("sort") {
+		return 0, 0, sql.ErrNoRows
+	}
+	if moving && parent == 0 && !can(tx, u, space, true) {
 		return 0, 0, sql.ErrNoRows
 	}
 	if parent != 0 && (moving || reordering) {
@@ -546,9 +694,12 @@ func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChan
 		if err := tx.QueryRow(subtree+"SELECT EXISTS(SELECT 1 FROM tree WHERE id=?)", p.ID, parent).Scan(&cycle); err != nil {
 			return 0, 0, err
 		}
-		target, err := s.access(tx, u, parent, true)
+		target, err := s.live(tx, u, parent, false)
 		if err != nil {
 			return 0, 0, err
+		}
+		if moving && !target.Abilities.Has("create") {
+			return 0, 0, sql.ErrNoRows
 		}
 		if cycle || target.Space != space || target.Deleted && (change.Deleted == nil || !*change.Deleted) {
 			return 0, 0, problem{400, "无效的上级页面"}
@@ -567,7 +718,7 @@ func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChan
 		if err != nil {
 			return 0, 0, err
 		}
-		if p.Restricted || restricted {
+		if !p.ManagePermissions && (p.Restricted || restricted || parent != 0 && pageHasRestrictions(tx, parent)) {
 			return 0, 0, problem{409, "受限页面或包含受限页面的目录不能移动"}
 		}
 	}
@@ -702,6 +853,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, r, 409, tx, u, p)
 	}
+	if in.Title != p.Title && !p.Abilities.Has("properties") {
+		return sql.ErrNoRows
+	}
 	if in.Source {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
 			return err
@@ -717,7 +871,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = recordPageUpdate(tx, p.ID, u.ID); err != nil {
 		return err
 	}
-	if err = pointIndexedDocument(tx, p.ID, version, refs); err != nil {
+	if err = s.publishDocument(tx, p.ID, version, refs); err != nil {
 		return err
 	}
 	if err = updateLinks(tx, p.ID, in.HTML); err != nil {
@@ -799,12 +953,18 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
 	p, err := s.live(tx, u, pageID(r), true)
 	if err != nil {
 		return err
 	}
 	if err := requireDirectPageEdit(tx, p.ID); err != nil {
 		return err
+	}
+	if !p.Abilities.Has("restore") {
+		return sql.ErrNoRows
 	}
 	var title, version string
 	if err = tx.QueryRow("SELECT title,version FROM history JOIN history_documents ON history_id=id WHERE id=? AND page_id=?", in.ID, p.ID).Scan(&title, &version); err != nil {
@@ -843,6 +1003,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	s.wakeHistory()
 	s.collab.publish(p.ID, revisionNotice{Revision: p.Revision + 1, Epoch: p.Epoch + 1})
+
 	return s.getPage(w, r, u)
 }
 func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error {
@@ -869,6 +1030,7 @@ func (s *Server) backlinks(w http.ResponseWriter, r *http.Request, u User) error
 }
 
 type Comment struct {
+	Suspended                  bool `json:"suspended,omitempty"`
 	ID, ReplyTo, User, Created int64
 	Name, Quote, Body, Anchor  string
 	Resolved                   bool
@@ -879,7 +1041,7 @@ func (s *Server) comments(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.Query(`SELECT c.id,coalesce(c.reply_to,0),u.id,u.name,c.quote,c.body,c.resolved,c.created,coalesce((SELECT anchor FROM comment_anchors WHERE comment_id=c.id),'') FROM comments c JOIN users u ON u.id=c.user_id WHERE c.page_id=? ORDER BY c.id`, p.ID)
+	rows, err := s.db.Query(`SELECT c.id,coalesce(c.reply_to,0),u.id,u.name,u.id IN (SELECT user_id FROM suspended_users),c.quote,c.body,c.resolved,c.created,coalesce((SELECT anchor FROM comment_anchors WHERE comment_id=c.id),'') FROM comments c JOIN users u ON u.id=c.user_id WHERE c.page_id=? ORDER BY c.id`, p.ID)
 	if err != nil {
 		return err
 	}
@@ -887,7 +1049,7 @@ func (s *Server) comments(w http.ResponseWriter, r *http.Request, u User) error 
 	all := []Comment{}
 	for rows.Next() {
 		var c Comment
-		if err = rows.Scan(&c.ID, &c.ReplyTo, &c.User, &c.Name, &c.Quote, &c.Body, &c.Resolved, &c.Created, &c.Anchor); err != nil {
+		if err = rows.Scan(&c.ID, &c.ReplyTo, &c.User, &c.Name, &c.Suspended, &c.Quote, &c.Body, &c.Resolved, &c.Created, &c.Anchor); err != nil {
 			return err
 		}
 		all = append(all, c)
@@ -914,6 +1076,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 	p, err := s.live(tx, u, pageID(r), false)
 	if err != nil {
 		return err
+	}
+	if !p.Abilities.Has("comment") {
+		return sql.ErrNoRows
 	}
 	if c.ID != 0 {
 		var author int64

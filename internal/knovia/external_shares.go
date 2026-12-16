@@ -145,8 +145,8 @@ type shareRecord struct {
 const invalidShareAncestor = pageAncestorsByID + "p.id" + followPageAncestors + ` SELECT 1 FROM ancestors a JOIN pages parent ON parent.id=a.id
 	WHERE parent.deleted OR parent.space_id<>p.space_id`
 
-const shareManager = `(u.admin OR EXISTS(SELECT 1 FROM space_administrators a WHERE a.space_id=p.space_id AND a.user_id=u.id))`
-const shareableRoot = `(` + shareManager + ` OR EXISTS(SELECT 1 FROM page_creation c WHERE c.page_id=p.id AND c.creator_id=u.id))
+const shareManager = `(EXISTS(SELECT 1 FROM active_managers a WHERE a.space_id=p.space_id AND a.user_id=u.id))`
+const shareableRoot = `EXISTS(SELECT 1 FROM space_profiles WHERE space_id=p.space_id AND sharing=1)
 	AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
 	AND NOT EXISTS(` + invalidShareAncestor + `)`
 
@@ -164,8 +164,7 @@ func (item shareRecord) active(q reader) bool {
 	if !item.eligible {
 		return false
 	}
-	view, _ := pageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
-	return view
+	return allowed(q, User{ID: item.CreatorID}, item.PageID, item.space, "share")
 }
 
 func (item shareRecord) forManager(q reader, u User) shareRecord {
@@ -183,9 +182,9 @@ func (item shareRecord) forManager(q reader, u User) shareRecord {
 
 // The caller checks authenticated read access in the same transaction.
 func canCreateShare(q reader, page, user int64) (bool, error) {
-	var allowed bool
-	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM pages p JOIN users u ON u.id=? WHERE p.id=? AND "+shareableRoot+")", user, page).Scan(&allowed)
-	return allowed, err
+	var space int64
+	err := q.QueryRow("SELECT coalesce((SELECT p.space_id FROM pages p JOIN users u ON u.id=? WHERE p.id=? AND "+shareableRoot+"),0)", user, page).Scan(&space)
+	return space != 0 && allowed(q, User{ID: user}, page, space, "share"), err
 }
 
 func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
@@ -287,7 +286,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	}
 	if r.Method == http.MethodPut {
 		if !allowed {
-			return problem{403, "只有页面作者、工作区管理员或本空间管理员可以分享此页"}
+			return problem{403, "站外分享未开启或你没有分享权限"}
 		}
 		if err := options.checkCurrent(tx, id, u.ID); err != nil {
 			return err
@@ -536,9 +535,8 @@ func (item shareRecord) includesChapter(q reader, page int64, path string) (bool
 	if !item.eligible {
 		return false, nil
 	}
-	view, _, err := checkedPageRights(q, User{ID: item.CreatorID, Admin: item.creatorAdmin}, item.PageID, item.space)
-	if err != nil || !view {
-		return false, err
+	if !item.active(q) {
+		return false, nil
 	}
 	if item.PageID == page {
 		return true, nil
@@ -760,11 +758,11 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 		// Without a local rule, the owner's effective role is inherited
 		// from the parent we just admitted.
 		if c.localRules {
-			view, _, err := checkedPageRights(q, owner, c.ID, item.space)
+			ops, _, err := memberAbilities(q, owner, c.ID, item.space)
 			if err != nil {
 				return nil, err
 			}
-			if !view {
+			if !ops.Has("share") {
 				continue
 			}
 			source = c.ID
@@ -840,7 +838,7 @@ func (s *Server) shareEntryHeaders(w http.ResponseWriter, r *http.Request) error
 	if len(parts) == 2 {
 		chapter = parts[1]
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
@@ -938,7 +936,7 @@ func compareShareScopes(before, after map[int64]previewShare) shareImpact {
 		case !exists:
 			result.RevokedLinks++
 		case prev.Active && !curr.Active:
-			result.PausedLinks++
+			result.RevokedLinks++
 		case !prev.Active && curr.Active:
 			result.ResumedLinks++
 		case prev.Active && curr.Active:

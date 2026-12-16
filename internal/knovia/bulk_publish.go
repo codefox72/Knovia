@@ -10,6 +10,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,7 @@ type bulkPage struct {
 	refs  []string
 	links map[scopedPageLink]bool
 	files []attachment
+	size  int64
 }
 
 type bulkDocumentWriter func(int64, string, string, string, string) (string, error)
@@ -36,9 +38,12 @@ func reservePageIDs(tx *sql.Tx, count int) (int64, error) {
 }
 
 type bulkBatch struct {
-	s     *Server
-	pages []bulkPage
-	stage string
+	s                               *Server
+	pages                           []bulkPage
+	stage                           string
+	fileReservation, docReservation string
+	fileBytes, docBytes             int64
+	sizes                           map[string]int64
 	// Unknown commit outcomes must leave all files, including the staging links
 	// needed by recovery, until SQLite's committed references can be inspected.
 	attempted, committed bool
@@ -95,7 +100,27 @@ func (b *bulkBatch) installUploads(ctx context.Context) error {
 	return syncDirectory(b.s.uploads)
 }
 
+func (b *bulkBatch) reserve(r *http.Request, space, user, size int64) error {
+	key, total, fileSize := &b.fileReservation, &b.fileBytes, size
+	if user == 0 {
+		key, total, fileSize = &b.docReservation, &b.docBytes, 0
+	}
+	if *key == "" {
+		id, err := token()
+		if err != nil {
+			return err
+		}
+		*key = id
+	}
+	*total += size
+	return b.s.reserveBytes(r, *key, space, user, *total, fileSize, size)
+}
+
 func (b *bulkBatch) close() {
+	if !b.committed {
+		b.s.releaseReservation(b.fileReservation)
+		b.s.releaseReservation(b.docReservation)
+	}
 	if b.attempted && !b.committed {
 		return
 	}
@@ -181,13 +206,16 @@ func (s *Server) cleanBulkStage(dir string) error {
 
 func (s *Server) bulkTarget(tx *sql.Tx, u User, d bulkDestination) (Page, error) {
 	if d.Parent == 0 {
-		code, manages, err := spaceAccess(tx, u, d.Space)
-		if err == nil && !manages && code != 1 {
+		var err error
+		if !allowed(tx, u, 0, d.Space, "create") {
 			err = sql.ErrNoRows
 		}
 		return Page{}, err
 	}
-	p, err := s.live(tx, u, d.Parent, true)
+	p, err := s.live(tx, u, d.Parent, false)
+	if err == nil && !p.Abilities.Has("create") {
+		return Page{}, sql.ErrNoRows
+	}
 	if err == nil && p.Space != d.Space {
 		err = problem{400, "无效的目标空间"}
 	}
@@ -215,6 +243,9 @@ func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history 
 	if err = check(tx, u); err != nil {
 		return err
 	}
+	if _, err = tx.Exec("DELETE FROM storage_objects WHERE kind='reserved' AND oid IN (?,?)", b.fileReservation, b.docReservation); err != nil {
+		return err
+	}
 	created := time.Now().Unix()
 	for _, p := range b.pages {
 		if _, err = tx.Exec("INSERT INTO pages(id,space_id,title,tags,body,sort,updated) VALUES(?,?,?,?,?,?,?)", p.ID, d.Space, p.Title, p.Tags, p.Body, p.Sort, created); err != nil {
@@ -233,10 +264,20 @@ func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history 
 		if err = pointIndexedDocument(tx, p.ID, p.document, p.refs); err != nil {
 			return err
 		}
+		if err = putObject(tx, "document", p.document, p.ID, d.Space, 0, p.size); err != nil {
+			return err
+		}
 		if err = insertPageLinks(tx, p.ID, p.links); err != nil {
 			return err
 		}
 		for _, f := range p.files {
+			n := b.sizes[f.id]
+			if err = checkFileSize(tx, n); err != nil {
+				return err
+			}
+			if err = putObject(tx, "upload", f.id, p.ID, d.Space, u.ID, n); err != nil {
+				return err
+			}
 			if _, err = tx.Exec("INSERT INTO files(id,page_id,name,mime) VALUES(?,?,?,?)", f.id, p.ID, f.name, f.mime); err != nil {
 				return err
 			}
@@ -256,6 +297,13 @@ func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history 
 			return err
 		}
 	}
+	var uploader int64
+	if b.fileBytes > 0 {
+		uploader = u.ID
+	}
+	if err = b.s.checkStorage(tx, d.Space, uploader, 0, true); err != nil {
+		return err
+	}
 	b.attempted = true
 	err = tx.Commit()
 	finish()
@@ -265,7 +313,13 @@ func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history 
 
 func (s *Server) publishImport(r *http.Request, u User, space int64, entries []importEntry, assets map[string][]byte, write bulkDocumentWriter) error {
 	d := bulkDestination{Space: space}
-	check := func(tx *sql.Tx, u User) error { _, err := s.bulkTarget(tx, u, d); return err }
+	check := func(tx *sql.Tx, u User) error {
+		if !allowed(tx, u, 0, d.Space, "import") {
+			return sql.ErrNoRows
+		}
+		_, err := s.bulkTarget(tx, u, d)
+		return err
+	}
 	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
@@ -285,7 +339,9 @@ func (s *Server) publishImport(r *http.Request, u User, space int64, entries []i
 		return err
 	}
 	finish()
-	b := bulkBatch{s: s, pages: make([]bulkPage, len(entries))}
+	s.storageWork.RLock()
+	defer s.storageWork.RUnlock()
+	b := bulkBatch{s: s, sizes: map[string]int64{}, pages: make([]bulkPage, len(entries))}
 	defer b.close()
 	byPath, byStem := map[string]int64{}, map[string]int64{}
 	for i, e := range entries {
@@ -327,6 +383,10 @@ func (s *Server) publishImport(r *http.Request, u User, space int64, entries []i
 				if err != nil {
 					return "", err
 				}
+				b.sizes[id] = int64(len(content))
+				if err = b.reserve(r, d.Space, u.ID, b.sizes[id]); err != nil {
+					return "", err
+				}
 				if err := writeDocumentFile(dest, content); err != nil {
 					return "", err
 				}
@@ -344,6 +404,13 @@ func (s *Server) publishImport(r *http.Request, u User, space int64, entries []i
 		}
 		p.Body = plain(p.HTML)
 		if err = p.prepareDocument(write); err != nil {
+			return err
+		}
+		p.size, err = s.documentSize(p.ID, p.document)
+		if err != nil {
+			return err
+		}
+		if err = b.reserve(r, d.Space, 0, p.size); err != nil {
 			return err
 		}
 	}
@@ -372,12 +439,15 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 	if err != nil {
 		return m, err
 	}
-	if err = checkSubtreeRights(tx, u, root, false); err != nil {
+	if err = checkBranch(tx, u, root, "copy", false); err != nil {
 		return m, err
 	}
 	restricted, err := subtreeRestricted(tx, root)
 	if err != nil {
 		return m, err
+	}
+	if d.Space != src.Space && (!src.ManagePermissions || !canManagePagePermissions(tx, u, d.Space)) {
+		return m, sql.ErrNoRows
 	}
 	if src.Restricted || restricted {
 		return m, problem{409, "受限页面或包含受限页面的目录不能复制"}
@@ -446,7 +516,9 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 		return 0, err
 	}
 	finish()
-	b := bulkBatch{s: s, pages: make([]bulkPage, len(before.pages))}
+	s.storageWork.RLock()
+	defer s.storageWork.RUnlock()
+	b := bulkBatch{s: s, sizes: map[string]int64{}, pages: make([]bulkPage, len(before.pages))}
 	defer b.close()
 	copied := map[int64]int64{}
 	for i, src := range before.pages {
@@ -469,6 +541,14 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 			if os.IsNotExist(err) {
 				return 0, errBulkChanged
 			}
+			return 0, err
+		}
+		info, err := os.Stat(stage)
+		if err != nil {
+			return 0, err
+		}
+		b.sizes[id] = info.Size()
+		if err = b.reserve(r, d.Space, u.ID, b.sizes[id]); err != nil {
 			return 0, err
 		}
 		fd, err := os.Open(stage)
@@ -510,13 +590,20 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 		if err := p.prepareDocument(write); err != nil {
 			return 0, err
 		}
+		p.size, err = s.documentSize(p.ID, p.document)
+		if err != nil {
+			return 0, err
+		}
+		if err = b.reserve(r, d.Space, 0, p.size); err != nil {
+			return 0, err
+		}
 	}
 	check := func(tx *sql.Tx, u User) error {
 		after, err := s.copyManifest(tx, r, u, root, d)
 		if err != nil {
 			return err
 		}
-		if before.target != after.target || before.site != after.site || !slices.Equal(before.pages, after.pages) || !slices.Equal(before.files, after.files) {
+		if !reflect.DeepEqual(before.target, after.target) || before.site != after.site || !reflect.DeepEqual(before.pages, after.pages) || !slices.Equal(before.files, after.files) {
 			return errBulkChanged
 		}
 		return nil

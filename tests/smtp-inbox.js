@@ -49,12 +49,13 @@ export async function memberInviter(t, request, baseURL) {
     host: '127.0.0.1', port: relay.port, security: 'none', from: 'knovia@example.test', baseURL,
   } })
   assert.equal(config.status(), 200, await config.text())
-  return { relay, async add({ name, email, password }) {
+  return { relay, async add({ name, email, password, clientIP }) {
     const invite = await request.post('/api/admin', { data: { action: 'invite', email } })
     assert.equal(invite.status(), 200, await invite.text())
     const link = readAccountLink(relay, 'invite')
     const token = new URLSearchParams(link.hash.slice(1)).get('invite')
-    const accept = await request.post('/api/account/invitation', { data: { token, name, password } })
+    const headers = clientIP ? { 'X-Real-IP': clientIP } : undefined
+    const accept = await request.post('/api/account/invitation', { headers, data: { token, name, password } })
     assert.equal(accept.status(), 201, await accept.text())
     return (await request.get('/api/admin')).json()
   } }

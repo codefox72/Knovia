@@ -187,7 +187,7 @@ func TestShareActivityOverlappingAutoAddNotifiesOnceForAnotherSharer(t *testing.
 	space := permissionScenarioSpace(f, "edit")
 	writer := addPermissionAccount(f, "writer", space.ID)
 	root := f.page(space.ID, 0, "根页")
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": writer.id}, nil)
+	f.inviteManager(space.ID, writer)
 	var result struct{ Share shareRecord }
 	for _, client := range []*http.Client{f.admin, writer.client} {
 		f.request(client, "PUT", root.api()+"/share", 200, map[string]bool{"descendants": true, "autoNewChildren": true}, &result)
@@ -216,12 +216,11 @@ func TestShareActivityPausedWithdrawalAndCancellationRedactRoot(t *testing.T) {
 		f.request(writer.client, "PATCH", path+"/invitation", 200, map[string]any{"invitationId": view.InvitationID, "decisions": []shareDecision{{chapter.ID, state}}}, nil)
 	}
 	decide("approved")
-	setPermissionRows(f, root, "none")
 	decide("withdrawn")
-	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/%d/shares/%d", space.ID, record.ID), 200, nil, nil)
+	setPermissionRows(f, root, "none")
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/%d/shares/%d", space.ID, record.ID), 404, nil, nil)
 	raw := string(f.request(owner.client, "GET", "/api/notifications", 200, nil, nil))
-	if strings.Contains(raw, root.Title) || strings.Contains(raw, chapter.Title) || strings.Contains(raw, record.Token) ||
-		!strings.Contains(raw, "撤回") || !strings.Contains(raw, "撤销") {
+	if strings.Contains(raw, root.Title) || strings.Contains(raw, chapter.Title) || strings.Contains(raw, record.Token) {
 		t.Fatalf("unsafe or missing history when access was lost: %s", raw)
 	}
 	if got := shareActivity(f, owner.client, "shareRevoked"); len(got) != 0 {

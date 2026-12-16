@@ -25,35 +25,11 @@ func pageRights(q reader, u User, page, space int64) (view, edit bool) {
 }
 
 func checkedPageRights(q reader, u User, page, space int64) (bool, bool, error) {
-	defaultCode, manages, err := spaceAccess(q, u, space)
+	a, _, err := memberAbilities(q, u, page, space)
 	if err == sql.ErrNoRows {
 		return false, false, nil
 	}
-	if err != nil {
-		return false, false, err
-	}
-	if manages {
-		return true, true, nil
-	}
-	legacy, err := spacePermissionLegacy(q, space)
-	if err != nil {
-		return false, false, err
-	}
-	spaceRole := "none"
-	switch defaultCode {
-	case 1:
-		spaceRole = "edit"
-	case 2:
-		spaceRole = "view"
-	}
-	role, err := effectivePageRole(q, u.ID, page, spaceRole, legacy)
-	return role == "view" || role == "edit", role == "edit", err
-}
-
-func spacePermissionLegacy(q reader, space int64) (bool, error) {
-	var legacy bool
-	err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM space_permission_legacy WHERE space_id=?)", space).Scan(&legacy)
-	return legacy, err
+	return a.Has("read"), a.Has("edit"), err
 }
 
 type permissionSource struct {
@@ -71,36 +47,35 @@ type permissionGroupSource struct {
 	PrincipalName string `json:"principalName"`
 }
 
-// Inherited rules keep the nearest entry for each subject before applying
-// precedence. Legacy rules compare all matching grants at the nearest depth.
+// A user grant precedes groups and the default at the same location.
 var choosePagePermission = choosePagePermissionFor("?")
 
-// pageExpr is a bound placeholder or a column from an enclosing SQL query.
 func choosePagePermissionFor(pageExpr string) string {
-	return pageAncestorsByID + pageExpr + followPageAncestors + `, entries(source_id,depth,kind,principal,role) AS (
-	 SELECT a.id,a.depth,0,g.user_id,g.role FROM ancestors a JOIN page_user_grants g ON g.page_id=a.id WHERE g.user_id=?
-	 UNION ALL SELECT a.id,a.depth,1,g.group_id,g.role FROM ancestors a JOIN page_group_grants g ON g.page_id=a.id
-	  JOIN group_users gu USING(group_id) WHERE gu.user_id=?
-	 UNION ALL SELECT a.id,a.depth,2,0,d.role FROM ancestors a JOIN page_default_permissions d ON d.page_id=a.id
-	 UNION ALL SELECT space_id,9223372036854775807,3,0,? FROM pages WHERE id=` + pageExpr + `
-	), ranked AS (
-	 SELECT *, row_number() OVER (PARTITION BY kind,principal ORDER BY depth) AS nearest,
-	  CASE role WHEN 'edit' THEN 2 WHEN 'view' THEN 1 ELSE 0 END AS strength
-	 FROM entries
-	), chosen AS (
-	 SELECT source_id,kind,principal,role,depth FROM ranked
-	 WHERE CASE WHEN ? THEN kind<>2 ELSE nearest=1 END
-	 ORDER BY CASE WHEN ? THEN depth ELSE kind END,strength DESC,depth,kind,principal LIMIT 1
-	) `
+	return pageAncestorsByID + pageExpr + followPageAncestors + `,
+ ctx(uid,base,sid) AS (SELECT ?,?,space_id FROM pages WHERE id=` + pageExpr + `), entries(source_id,depth,kind,principal,role) AS (
+ SELECT a.id,a.depth,0,g.user_id,g.role FROM ancestors a JOIN page_user_grants g ON g.page_id=a.id WHERE g.user_id=(SELECT uid FROM ctx)
+ UNION ALL SELECT a.id,a.depth,1,g.group_id,g.role FROM ancestors a JOIN page_group_grants g ON g.page_id=a.id
+ JOIN group_users gu USING(group_id) WHERE gu.user_id=(SELECT uid FROM ctx)
+ UNION ALL SELECT a.id,a.depth,2,0,d.role FROM ancestors a JOIN page_default_permissions d ON d.page_id=a.id
+ UNION ALL SELECT sid,9223372036854775807,3,0,base FROM ctx
+ ), ranked AS (
+ SELECT *,
+ CASE role WHEN 'edit' THEN 3 WHEN 'view' THEN 2 WHEN 'none' THEN 1 ELSE 0 END AS strength FROM entries
+ ), winner AS (
+ SELECT * FROM ranked ORDER BY depth,kind,strength DESC,principal LIMIT 1
+ ), chosen AS (
+ SELECT source_id,kind,principal,depth,
+ CASE WHEN kind=1 AND strength=0 THEN (SELECT group_concat(DISTINCT r.role) FROM ranked r WHERE r.depth=winner.depth AND r.kind=1)
+ ELSE role END AS role FROM winner
+ ) `
 }
-
-func effectivePageRole(q reader, userID, pageID int64, spaceRole string, legacy bool) (string, error) {
+func effectivePageRole(q reader, userID, pageID int64, spaceRole string) (string, error) {
 	var role string
-	err := q.QueryRow(choosePagePermission+"SELECT role FROM chosen", pageID, userID, userID, spaceRole, pageID, legacy, legacy).Scan(&role)
+	err := q.QueryRow(choosePagePermission+"SELECT role FROM chosen", pageID, userID, spaceRole, pageID).Scan(&role)
 	return role, err
 }
 
-func effectivePagePermission(q reader, userID, pageID int64, spaceRole string, legacy bool) (permissionSource, error) {
+func effectivePagePermission(q reader, userID, pageID int64, spaceRole string) (permissionSource, error) {
 	var source permissionSource
 	var groups []byte
 	err := q.QueryRow(choosePagePermission+`SELECT c.role,c.source_id,coalesce(p.title,s.name,''),
@@ -108,13 +83,13 @@ func effectivePagePermission(q reader, userID, pageID int64, spaceRole string, l
 	 coalesce(u.name,g.name,''),coalesce((
 	  SELECT json_group_array(json_object('sourceId',r.source_id,'sourceTitle',p.title,'principalName',g.name) ORDER BY r.depth,r.principal)
 	  FROM ranked r JOIN groups g ON g.id=r.principal JOIN pages p ON p.id=r.source_id
-	  WHERE c.kind=1 AND r.kind=1 AND r.role=c.role AND CASE WHEN ? THEN r.depth=c.depth ELSE r.nearest=1 END
+	  WHERE c.kind=1 AND r.kind=1 AND instr(','||c.role||',',','||r.role||',')>0 AND r.depth=c.depth
 	  HAVING count(*)>1
 	 ),'[]') FROM chosen c
-	 LEFT JOIN pages p ON c.kind<3 AND p.id=c.source_id
+	 LEFT JOIN pages p ON c.kind<>3 AND p.id=c.source_id
 	 LEFT JOIN spaces s ON c.kind=3 AND s.id=c.source_id
 	 LEFT JOIN users u ON c.kind=0 AND u.id=c.principal
-	 LEFT JOIN groups g ON c.kind=1 AND g.id=c.principal`, pageID, userID, userID, spaceRole, pageID, legacy, legacy, legacy).
+	 LEFT JOIN groups g ON c.kind=1 AND g.id=c.principal`, pageID, userID, spaceRole, pageID).
 		Scan(&source.Role, &source.SourceID, &source.SourceTitle, &source.SourceType, &source.PrincipalName, &groups)
 	if err != nil {
 		return source, err
@@ -156,17 +131,79 @@ func redactTrashPath(q reader, u User, p *Page) {
 	}
 }
 
-func permittedPages(q reader, u User, pages []Page) []Page {
-	allowed := pages[:0]
-	for _, p := range pages {
-		if view, edit := pageRights(q, u, p.ID, p.Space); view {
-			p.Writable = edit
-			redactTrashPath(q, u, &p)
-			projectPageParent(q, u, &p)
-			allowed = append(allowed, p)
-		}
+// Only pages with their own rules can change the inherited role. Use the
+// same resolver as direct page access, including its handling of group sets.
+var treePermissionRules = `SELECT boundary.id, (` + choosePagePermissionFor("boundary.id") + `
+ SELECT role FROM chosen)
+ FROM pages boundary JOIN page_restrictions r ON r.page_id=boundary.id
+ WHERE boundary.space_id=? AND boundary.deleted=0`
+
+// The caller supplies the complete live tree from the same read transaction.
+// All memoized results are scoped to this request, including explicit denials.
+func permittedPages(q reader, user, space int64, base string, pages []Page) ([]Page, error) {
+	rows, err := q.Query(treePermissionRules, user, base, space)
+	if err != nil {
+		return nil, err
 	}
-	return allowed
+	roles := map[int64]string{0: base}
+	for rows.Next() {
+		var id int64
+		var role string
+		if err := rows.Scan(&id, &role); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		roles[id] = role
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	parents := make(map[int64]int64, len(pages))
+	for _, p := range pages {
+		parents[p.ID] = p.Parent
+	}
+	// The list is ordered for display. Children can precede their parents.
+	var resolve func(int64) string
+	resolve = func(id int64) string {
+		if role, ok := roles[id]; ok {
+			return role
+		}
+		roles[id] = "none" // Fail closed for a missing parent or a cycle.
+		if parent, ok := parents[id]; ok {
+			roles[id] = resolve(parent)
+		}
+		return roles[id]
+	}
+	frozen := !spaceHasManager(q, space)
+	byRole := make(map[string]abilities)
+	for i := range pages {
+		role := resolve(pages[i].ID)
+		ops, ok := byRole[role]
+		if !ok {
+			ops, err = roleAbilities(q, space, role)
+			if err != nil {
+				return nil, err
+			}
+			ops = limitFrozenAbilities(ops, frozen)
+			byRole[role] = ops
+		}
+		pages[i].Abilities = ops
+		pages[i].Writable = ops.Has("edit")
+	}
+	visible := pages[:0]
+	for _, p := range pages {
+		if !p.Abilities.Has("read") {
+			continue
+		}
+		if p.Parent != 0 && !byRole[roles[p.Parent]].Has("read") {
+			p.Parent = 0
+			p.OriginalPath = ""
+		}
+		visible = append(visible, p)
+	}
+	return visible, nil
 }
 
 func canManagePagePermissions(q reader, u User, space int64) bool {
@@ -198,10 +235,12 @@ type permissionPrincipal struct {
 	Name        string `json:"name"`
 	Email       string `json:"email,omitempty"`
 	Eligible    *bool  `json:"eligible,omitempty"`
+	Suspended   bool   `json:"suspended,omitempty"`
 	MemberCount *int   `json:"memberCount,omitempty"`
 }
 
 type pagePermissionDetails struct {
+	Sets []map[string]any `json:"sets"`
 	pagePermissions
 	Model            string                `json:"model"`
 	InheritedDefault permissionSource      `json:"inheritedDefault"`
@@ -244,6 +283,12 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		if err := applyPagePermissions(tx, id, space, change); err != nil {
 			return err
 		}
+		if err := logSpaceAction(tx, space, u.ID, id, "permissions", ""); err != nil {
+			return err
+		}
+		if err := revokeInvalidShares(tx, space); err != nil {
+			return err
+		}
 		if err := refreshBlockedReviews(tx, space); err != nil {
 			return err
 		}
@@ -264,14 +309,11 @@ func validPageRole(role string) bool {
 }
 
 func applyPagePermissions(tx *sql.Tx, id, space int64, change pagePermissions) error {
-	legacy, err := spacePermissionLegacy(tx, space)
-	if err != nil {
-		return err
-	}
-	if change.DefaultRole != "" && change.DefaultRole != "inherit" && (legacy || !validPageRole(change.DefaultRole)) {
+	var err error
+	if change.DefaultRole != "" && change.DefaultRole != "inherit" && (!validSpaceRole(tx, space, change.DefaultRole)) {
 		return problem{400, "请选择有效的页面默认权限"}
 	}
-	if (legacy || change.DefaultRole == "") && !change.Restricted && len(change.Grants) > 0 {
+	if (change.DefaultRole == "") && !change.Restricted && len(change.Grants) > 0 {
 		return problem{400, "继承权限时不能设置页面授权"}
 	}
 	// Clients using the original endpoint shape update the grant rows only.
@@ -284,15 +326,13 @@ func applyPagePermissions(tx *sql.Tx, id, space int64, change pagePermissions) e
 	seen := map[[2]int64]bool{}
 	for _, grant := range change.Grants {
 		key := [2]int64{grant.User, grant.Group}
-		if grant.User < 0 || grant.Group < 0 || (grant.User == 0) == (grant.Group == 0) || !validPageRole(grant.Role) || seen[key] {
+		if grant.User < 0 || grant.Group < 0 || (grant.User == 0) == (grant.Group == 0) || !validSpaceRole(tx, space, grant.Role) || seen[key] {
 			return problem{400, "页面授权无效或重复"}
 		}
 		seen[key] = true
 		var exists bool
 		if grant.Group != 0 {
 			err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM groups WHERE id=?)", grant.Group).Scan(&exists)
-		} else if legacy || change.DefaultRole == "" {
-			err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM users WHERE id=?)", grant.User).Scan(&exists)
 		} else {
 			err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM space_memberships m WHERE m.space_id=? AND m.user_id=?
 			 AND NOT EXISTS(SELECT 1 FROM suspended_users s WHERE s.user_id=m.user_id)) OR
@@ -338,13 +378,7 @@ func readPagePermissions(q reader, u User, id, space, parent int64) (pagePermiss
 		pagePermissions: pagePermissions{Grants: []pageGrant{}},
 		Model:           "inherited", InheritedGrants: []inheritedPageGrant{},
 	}
-	legacy, err := spacePermissionLegacy(q, space)
-	if err != nil {
-		return result, err
-	}
-	if legacy {
-		result.Model = "legacy"
-	}
+	var err error
 	err = q.QueryRow(`SELECT EXISTS(SELECT 1 FROM page_restrictions WHERE page_id=?),
 	 coalesce((SELECT role FROM page_default_permissions WHERE page_id=?),'inherit')`, id, id).Scan(&result.Restricted, &result.DefaultRole)
 	if err != nil {
@@ -358,10 +392,15 @@ func readPagePermissions(q reader, u User, id, space, parent int64) (pagePermiss
 	if err != nil {
 		return result, err
 	}
-	if err := readGrantRows(q, id, legacy, &result); err != nil {
+	if err := readGrantRows(q, id, &result); err != nil {
 		return result, err
 	}
-	result.Users, result.Groups, err = readPermissionPrincipals(q, u, id, space, legacy)
+	sets, err := readSettings(q, map[string]settingsQuery{"sets": {setList, []any{space}}})
+	if err != nil {
+		return result, err
+	}
+	result.Sets = sets["sets"]
+	result.Users, result.Groups, err = readPermissionPrincipals(q, u, id, space)
 	return result, err
 }
 
@@ -369,20 +408,20 @@ func readInheritedDefault(q reader, space, parent int64) (permissionSource, erro
 	var source permissionSource
 	err := q.QueryRow(pageAncestors+`, defaults(role,id,title,kind,depth) AS (
 	 SELECT d.role,p.id,p.title,'page',a.depth FROM ancestors a JOIN page_default_permissions d ON d.page_id=a.id JOIN pages p ON p.id=a.id
-	 UNION ALL SELECT `+spaceRoleSQL+`,id,name,'space',9223372036854775807 FROM spaces WHERE id=?
+	 UNION ALL SELECT default_role,id,name,'space',9223372036854775807 FROM spaces WHERE id=?
 	) SELECT role,id,title,kind FROM defaults ORDER BY depth LIMIT 1`, parent, space).
 		Scan(&source.Role, &source.SourceID, &source.SourceTitle, &source.SourceType)
 	return source, err
 }
 
-func readGrantRows(q reader, page int64, legacy bool, result *pagePermissionDetails) error {
+func readGrantRows(q reader, page int64, result *pagePermissionDetails) error {
 	rows, err := q.Query(pageAncestors+`, entries(user_id,group_id,role,page_id,depth) AS (
 	 SELECT g.user_id,0,g.role,a.id,a.depth FROM ancestors a JOIN page_user_grants g ON g.page_id=a.id
 	 UNION ALL SELECT 0,g.group_id,g.role,a.id,a.depth FROM ancestors a JOIN page_group_grants g ON g.page_id=a.id
 	), ranked AS (
 	 SELECT *,row_number() OVER (PARTITION BY user_id,group_id,(depth=0) ORDER BY depth) AS nearest FROM entries
 	) SELECT user_id,group_id,role,page_id,p.title,depth FROM ranked JOIN pages p ON p.id=page_id
-	 WHERE nearest=1 AND (depth=0 OR NOT ?) ORDER BY depth=0 DESC,group_id,user_id`, page, legacy)
+	 WHERE nearest=1 ORDER BY depth=0 DESC,group_id,user_id`, page)
 	if err != nil {
 		return err
 	}
@@ -402,30 +441,28 @@ func readGrantRows(q reader, page int64, legacy bool, result *pagePermissionDeta
 	return rows.Err()
 }
 
-func readPermissionPrincipals(q reader, u User, page, space int64, legacy bool) ([]permissionPrincipal, []permissionPrincipal, error) {
+func readPermissionPrincipals(q reader, u User, page, space int64) ([]permissionPrincipal, []permissionPrincipal, error) {
 	users := []permissionPrincipal{}
 	groups := []permissionPrincipal{}
 	rows, err := q.Query(pageAncestors+`, candidates AS (
 	 SELECT u.id,u.name,CASE WHEN ? THEN u.email ELSE '' END AS email,
-	  m.user_id IS NOT NULL AND s.user_id IS NULL AS eligible
+	  m.user_id IS NOT NULL AND s.user_id IS NULL AS eligible, s.user_id IS NOT NULL AS suspended
 	 FROM users u LEFT JOIN space_memberships m ON m.space_id=? AND m.user_id=u.id
 	 LEFT JOIN suspended_users s ON s.user_id=u.id
-	) SELECT id,name,email,eligible FROM candidates c WHERE ? OR eligible OR EXISTS(
+	) SELECT id,name,email,eligible,suspended FROM candidates c WHERE eligible OR EXISTS(
 	 SELECT 1 FROM page_user_grants g JOIN ancestors a ON a.id=g.page_id WHERE g.user_id=c.id
-	) ORDER BY name,id`, page, u.Admin, space, legacy)
+	) ORDER BY name,id`, page, u.Admin, space)
 	if err != nil {
 		return nil, nil, err
 	}
 	for rows.Next() {
 		var user permissionPrincipal
 		var eligible bool
-		if err := rows.Scan(&user.ID, &user.Name, &user.Email, &eligible); err != nil {
+		if err := rows.Scan(&user.ID, &user.Name, &user.Email, &eligible, &user.Suspended); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
-		if !legacy {
-			user.Eligible = &eligible
-		}
+		user.Eligible = &eligible
 		users = append(users, user)
 	}
 	rows.Close()
@@ -452,6 +489,10 @@ func readPermissionPrincipals(q reader, u User, page, space int64, legacy bool) 
 	return users, groups, rows.Err()
 }
 
+func pageHasRestrictions(q reader, id int64) bool {
+	v, e := pageRestricted(q, id)
+	return v || e != nil
+}
 func subtreeRestricted(q reader, id int64) (bool, error) {
 	var restricted bool
 	err := q.QueryRow(subtree+"SELECT EXISTS(SELECT 1 FROM tree JOIN page_restrictions ON page_id=id)", id).Scan(&restricted)

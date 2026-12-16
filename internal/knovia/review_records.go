@@ -103,9 +103,14 @@ func (s *Server) discardReviewDraft(tx *sql.Tx, page Page, user User, draft revi
 	if err = pruneDraftAttachments(tx, draft.ID); err != nil {
 		return err
 	}
-	_, err = tx.Exec(`UPDATE page_review_drafts SET abandoned_at=unixepoch(),abandoned_by=?,abandon_reason=?,
+	var remaining int64
+	err = tx.QueryRow(`UPDATE page_review_drafts SET abandoned_at=unixepoch(),abandoned_by=?,abandon_reason=?,
 		title=COALESCE((SELECT title FROM page_review_rounds WHERE draft_id=? ORDER BY id DESC LIMIT 1),?),
-		html='',body='',yjs='',revision=revision+1,updated=unixepoch() WHERE id=?`, user.ID, in.Note, draft.ID, page.Title, draft.ID)
+		html='',body='',yjs='',revision=revision+1,updated=unixepoch() WHERE id=? RETURNING length(CAST(title AS BLOB))`, user.ID, in.Note, draft.ID, page.Title, draft.ID).Scan(&remaining)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE storage_objects SET bytes=? WHERE kind='draft' AND oid=CAST(? AS TEXT)", remaining, draft.ID)
 	return err
 }
 
@@ -180,23 +185,26 @@ func (s *Server) archivedDraftFileAccess(q reader, u User, draftID int64) error 
 }
 
 type reviewRecord struct {
-	DraftID      int64  `json:"draftId"`
-	BaseRevision int64  `json:"baseRevision"`
-	State        string `json:"state"`
-	Title        string `json:"title"`
-	Author       string `json:"author"`
-	Updated      int64  `json:"updated"`
-	Actor        string `json:"actor,omitempty"`
-	Reason       string `json:"reason,omitempty"`
+	AuthorSuspended bool   `json:"authorSuspended,omitempty"`
+	ActorSuspended  bool   `json:"actorSuspended,omitempty"`
+	DraftID         int64  `json:"draftId"`
+	BaseRevision    int64  `json:"baseRevision"`
+	State           string `json:"state"`
+	Title           string `json:"title"`
+	Author          string `json:"author"`
+	Updated         int64  `json:"updated"`
+	Actor           string `json:"actor,omitempty"`
+	Reason          string `json:"reason,omitempty"`
 }
 
 const reviewRecordFields = `d.id,d.base_revision,CASE WHEN d.abandoned_at IS NOT NULL THEN 'abandoned' ELSE d.state END,
 	d.title,(SELECT name FROM users WHERE id=d.author_id),d.updated,
-	coalesce((SELECT name FROM users WHERE id=d.abandoned_by),''),d.abandon_reason`
+	coalesce((SELECT name FROM users WHERE id=d.abandoned_by),''),d.abandon_reason,
+	d.author_id IN (SELECT user_id FROM suspended_users), EXISTS(SELECT 1 FROM suspended_users WHERE user_id=d.abandoned_by)`
 
 func scanReviewRecord(row scanner) (reviewRecord, error) {
 	var r reviewRecord
-	err := row.Scan(&r.DraftID, &r.BaseRevision, &r.State, &r.Title, &r.Author, &r.Updated, &r.Actor, &r.Reason)
+	err := row.Scan(&r.DraftID, &r.BaseRevision, &r.State, &r.Title, &r.Author, &r.Updated, &r.Actor, &r.Reason, &r.AuthorSuspended, &r.ActorSuspended)
 	return r, err
 }
 

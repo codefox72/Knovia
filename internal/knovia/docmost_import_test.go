@@ -75,8 +75,8 @@ func TestDocmostImport(t *testing.T) {
 	if err := s.db.QueryRow("SELECT id FROM pages WHERE title='Open'").Scan(&openPage); err != nil {
 		t.Fatal(err)
 	}
-	if view, edit := pageRights(s.db, User{ID: member}, openPage, p.Space); !view || !edit {
-		t.Fatalf("Docmost grants group editing even with a personal read role: view=%v edit=%v", view, edit)
+	if view, edit := pageRights(s.db, User{ID: member}, openPage, p.Space); !view || edit {
+		t.Fatalf("personal view overrides the imported group edit: view=%v edit=%v", view, edit)
 	}
 	var outsider int64
 	if err := s.db.QueryRow("SELECT id FROM users WHERE email='outsider@example.test'").Scan(&outsider); err != nil {
@@ -92,9 +92,9 @@ func TestDocmostImport(t *testing.T) {
 	if err := bcrypt.CompareHashAndPassword(stored, []byte("sample-password")); err != nil {
 		t.Fatal(err)
 	}
-	var open int
-	if err = s.db.QueryRow("SELECT open FROM spaces").Scan(&open); err != nil || open != 0 {
-		t.Fatalf("open=%d, err=%v", open, err)
+	var defaultRole string
+	if err = s.db.QueryRow("SELECT default_role FROM spaces").Scan(&defaultRole); err != nil || defaultRole != "none" {
+		t.Fatalf("default=%s, err=%v", defaultRole, err)
 	}
 }
 

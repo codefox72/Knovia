@@ -33,7 +33,7 @@ func TestTrashRemembersOriginalPathsAndPurgesIndependently(t *testing.T) {
 	f.request(f.admin, "DELETE", grandchild.api(), 200, nil, nil)
 	f.request(f.admin, "GET", child.api(), 200, nil, nil)
 	f.request(f.admin, "GET", grandchild.api(), 404, nil, nil)
-	f.request(f.admin, "DELETE", "/api/spaces/1/trash", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/spaces/1/trash", 200, map[string]string{"name": "知识库", "password": "admin secret"}, nil)
 	f.request(f.admin, "GET", "/api/pages?space=1&trash=1", 200, nil, &listing)
 	if len(listing) != 0 {
 		t.Fatalf("trash still has %d entries", len(listing))

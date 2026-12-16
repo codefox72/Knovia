@@ -54,7 +54,7 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	space := pageID(r)
-	code, manages, err := spaceAccess(tx, user, space)
+	spaceRole, manages, err := spaceAccess(tx, user, space)
 	if err != nil {
 		return err
 	}
@@ -63,18 +63,15 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 			return "2"
 		}
 		return "(" + choosePagePermissionFor(pageColumn) + `SELECT CASE
-			WHEN role='edit' THEN 2
-			WHEN role='view' AND EXISTS(SELECT 1 FROM page_review_draft_members WHERE page_id=` + pageColumn + ` AND user_id=?) THEN 1
+			WHEN role='edit' OR EXISTS(SELECT 1 FROM permission_sets ps JOIN json_each(ps.abilities) a
+ WHERE instr(','||chosen.role||',',',set:'||ps.id||',')>0 AND a.value='edit') THEN 2
+			WHEN role<>'none' AND EXISTS(SELECT 1 FROM page_review_draft_members WHERE page_id=` + pageColumn + ` AND user_id=?) THEN 1
 			ELSE 0 END FROM chosen)`
 	}
 	var permissionArgs []any
 	if !manages {
-		legacy, err := spacePermissionLegacy(tx, space)
-		if err != nil {
-			return err
-		}
-		spaceRole := map[int]string{0: "none", 1: "edit", 2: "view"}[code]
-		permissionArgs = []any{user.ID, user.ID, spaceRole, legacy, legacy, user.ID}
+
+		permissionArgs = []any{user.ID, spaceRole, user.ID}
 	}
 	args := append(permissionArgs, space)
 	if filter != "" {
@@ -100,7 +97,7 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 		SELECT *,count(*) OVER () AS total FROM matching WHERE access>=?
 		ORDER BY updated DESC,id DESC LIMIT ?
 	)
-	SELECT s.id,s.page_id,s.title,s.author_id,u.name,s.updated,s.total,
+	SELECT s.id,s.page_id,s.title,s.author_id,u.name,u.id IN (SELECT user_id FROM suspended_users),s.updated,s.total,
 		CASE WHEN s.state='draft' AND coalesce((
 			SELECT kind FROM page_review_comments WHERE draft_id=s.id
 				AND kind IN ('return','withdraw','submit','transfer','publish')
@@ -119,7 +116,7 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 	result := reviewOverview{Drafts: []reviewOverviewItem{}}
 	for rows.Next() {
 		var item reviewOverviewItem
-		if err := rows.Scan(&item.DraftID, &item.PageID, &item.Title, &item.Author.ID, &item.Author.Name,
+		if err := rows.Scan(&item.DraftID, &item.PageID, &item.Title, &item.Author.ID, &item.Author.Name, &item.Author.Suspended,
 			&item.Updated, &result.Total, &item.State, &item.Approved, &item.Waiting, &item.AwaitingMe, &item.IApproved); err != nil {
 			return err
 		}
@@ -132,7 +129,7 @@ func (s *Server) reviewDraftOverview(w http.ResponseWriter, r *http.Request, u U
 	if !result.CanEdit {
 		args := append([]any{space}, permissionArgs...)
 		// In a new space, members with root creation rights can start its first draft.
-		args = append(args, code == 1, space)
+		args = append(args, allowed(tx, user, 0, space, "create"), space)
 		err = tx.QueryRowContext(r.Context(), `SELECT EXISTS(
 			SELECT 1 FROM pages listed WHERE listed.space_id=? AND listed.deleted=0 AND `+accessLevel("listed.id")+`>0)
 			OR (? AND NOT EXISTS(SELECT 1 FROM pages WHERE space_id=? AND deleted=0))`, args...).Scan(&result.CanEdit)

@@ -15,7 +15,7 @@ func excludingMembershipAlerts(alerts []notification) []notification {
 func TestActivityCommentsAndSpaceMembership(t *testing.T) {
 	f := setupFixture(t)
 	user := f.addAccountTestMember()
-	f.allowDefaultPages(user, "view")
+	f.allowDefaultPages(user, "edit")
 	f.addSpaceMember(1, user)
 	alerts := func() []notification {
 		t.Helper()
@@ -55,7 +55,7 @@ func TestActivityCommentsAndSpaceMembership(t *testing.T) {
 	if got := alerts(); len(got) != 1 || got[0].Kind != "spaceMember" {
 		t.Fatalf("lost access: %+v", got)
 	}
-	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "spaceMember", "user": user, "remove": true}, nil)
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "remove", "user": user}, nil)
 	if got := alerts(); len(got) != 0 {
 		t.Fatalf("lost membership: %+v", got)
 	}
@@ -64,7 +64,7 @@ func TestActivityCommentsAndSpaceMembership(t *testing.T) {
 func TestNotificationPreferencesAndCommentReplyMail(t *testing.T) {
 	f := setupFixture(t)
 	user := f.addAccountTestMember()
-	f.allowDefaultPages(user, "view")
+	f.allowDefaultPages(user, "edit")
 	mail := f.configureAccountMail()
 	var got map[string]bool
 	const path = "/api/account/notification-preferences"
@@ -119,6 +119,11 @@ func TestSpaceDeletionReportsOutcomeToApplicant(t *testing.T) {
 		}
 		checkAccountNotice(t, mail, "member@example.test", []string{"已撤销", "保留 30 天"}[i], "?settings=spaces")
 	}
+	f.request(f.admin, "POST", fmt.Sprintf("/api/admin/space-trash/%d/restore", s.ID), 200, nil, nil)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "retention", "immediate": true}, nil)
+	f.request(f.member, "POST", path+"/deletion", 202, nil, nil)
+	f.request(f.admin, "DELETE", path, 200, map[string]string{"name": s.Name, "password": "admin secret"}, nil)
+	checkAccountNotice(t, mail, "member@example.test", "已永久删除", "保留 30 天", "如需恢复")
 }
 
 func TestSignupApprovalMailAndPrivateInbox(t *testing.T) {

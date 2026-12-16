@@ -1,3 +1,4 @@
+import { enableSharing, inviteSpace, acceptSpace, settingsChange } from './space-access.js'
 import assert from 'node:assert/strict'
 import { chooseOption } from './select-controls.js'
 import { execFileSync, spawn } from 'node:child_process'
@@ -107,11 +108,12 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   const path = `/api/pages/${id}`
 
   await until(async () => (await (await one.request.get(path)).json()).body?.includes('初始段落'), 'initial edit did not persist')
+  await enableSharing(one.request)
   const inviter = await memberInviter(t, one.request, base)
   const { users } = await inviter.add({ name: '作者乙', email: 'b@example.test', password: 'b test password' })
   const collaborator = users.find(user => user.email === 'b@example.test')
   assert.equal((await one.request.post('/api/spaces/1/settings', {
-    data: { action: 'spaceMember', user: collaborator.id },
+    data: { action: 'invite', user: collaborator.id },
   })).status(), 200)
   assert.equal((await one.request.post('/api/spaces/1/settings', {
     data: { action: 'space', name: '知识库', defaultRole: 'edit' },
@@ -120,6 +122,9 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await b.getByLabel('邮箱').fill('b@example.test')
   await b.getByLabel('密码').fill('b test password')
   await b.getByRole('button', { name: '登录', exact: true }).click()
+  await until(async () => (await two.request.get('/api/spaces/directory')).ok(), 'sign in')
+  await acceptSpace(two.request, 1)
+  await b.goto(a.url())
   const editorB = b.locator('.tiptap')
   await b.getByRole('switch', { name: '编辑模式' }).click()
   await b.locator('.tiptap[contenteditable=true]').waitFor()
@@ -322,7 +327,7 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   const hasOfflineDraft = () => b.evaluate(() => Object.keys(localStorage).some(key =>
     key.startsWith('knovia-draft') && (localStorage.getItem(key) || '').includes('保留到本地的草稿')))
   await until(hasOfflineDraft, 'the collaborator did not save an offline draft')
-  assert.equal((await one.request.post('/api/admin', { data: {
+  assert.equal((await one.request.post('/api/spaces/1/settings', { data: {
     action: 'space', space: 1, name: '常规', defaultRole: 'view',
   } })).status(), 200)
   await two.setOffline(false)
@@ -441,13 +446,13 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await until(async () => await sidebarWidth() <= 300, 'sidebar did not adapt to the narrower window')
     await page.setViewportSize(desktopViewport)
     await until(async () => await sidebarWidth() === chosenWidth, 'sidebar did not restore its chosen width')
-    const spaceActions = page.getByRole('button', { name: '空间操作', exact: true })
+    const actions = page.locator('.quick-actions')
+    const spaceActions = actions.getByRole('button', { name: '更多', exact: true })
+    await actions.getByRole('button', { name: '空间设置' }).waitFor()
     await spaceActions.click()
-    const singleMenu = page.getByRole('menu', { name: '空间操作', exact: true })
-    const deleteSpace = singleMenu.getByRole('menuitem', { name: '删除空间' })
-    assert.ok((await singleMenu.boundingBox()).height < 45)
-    assert.ok((await deleteSpace.boundingBox()).height < 30)
-    assert.equal(await deleteSpace.locator('svg').count(), 1)
+    const singleMenu = page.getByRole('menu', { name: '更多', exact: true })
+    await singleMenu.getByRole('menuitem', { name: '退出空间管理' }).waitFor()
+    assert.equal(await singleMenu.getByRole('menuitem', { name: '删除空间' }).count(), 0)
     await page.keyboard.press('Escape')
     await singleMenu.waitFor({ state: 'hidden' })
     assert.equal(await spaceActions.getAttribute('aria-expanded'), 'false')
@@ -543,6 +548,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
       const { html } = await (await owner.request.get(scoped(path))).json()
       return html?.includes('alt="drawio"') && html.includes('像素.png')
     }, 'prefixed Draw.io preview and standalone image did not persist')
+    await enableSharing(owner.request, prefix)
     const { share: { token: shareId } } = await (await owner.request.put(scoped(path + '/share'), { data: { descendants: false } })).json()
     await page.reload()
     await page.getByRole('button', { name: '分享', exact: true }).click()
@@ -737,7 +743,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
       'opening source mode must preserve the local visual draft')
 
     const removable = await (await owner.request.post(scoped('/api/spaces'), {
-      data: { name: '临时测试空间', open: false },
+      data: { name: '临时测试空间', defaultRole: 'none' },
     })).json()
     await page.goto(base + scoped(`/?space=${removable.id}`))
     await page.getByRole('heading', { name: '临时测试空间', exact: true }).waitFor()
@@ -776,6 +782,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await trash.getByText('临时测试空间 / 废弃页面甲', { exact: true }).waitFor({ state: 'hidden' })
     assert.equal((await owner.request.get(trashPages[0])).status(), 404)
     await page.getByRole('button', { name: '清空回收站', exact: true }).click()
+    await page.getByRole('dialog', { name: '清空回收站' }).getByLabel('空间名称').fill('临时测试空间')
+    await page.getByRole('dialog', { name: '清空回收站' }).getByLabel('当前密码').fill('proxy test password')
     await page.getByRole('dialog', { name: '清空回收站' }).getByRole('button', { name: '清空回收站', exact: true }).click()
     await trash.getByText('回收站为空。').waitFor()
     assert.equal((await owner.request.get(trashPages[1])).status(), 404)
@@ -796,23 +804,25 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await snapshots.getByRole('button', { name: '保存快照设置' }).click()
     await snapshots.getByText('快照设置已保存').waitFor()
     await settings.getByRole('button', { name: '返回设置首页' }).click()
-    await settings.getByRole('button', { name: '空间', exact: true }).click()
+    await settings.getByRole('button', { name: '空间设置', exact: true }).click()
     const selectSpace = settings.getByRole('combobox', { name: '要修改的空间', exact: true })
     const openSpace = settings.getByRole('combobox', { name: '页面默认权限', exact: true })
     await chooseOption(selectSpace, String(removable.id))
     await settings.getByLabel('名称', { exact: true }).fill('临时测试空间已编辑')
     await chooseOption(openSpace, 'edit')
     await settings.getByRole('button', { name: '更新空间', exact: true }).click()
-    const readSettings = async () => (await (await owner.request.get(scoped('/api/admin'))).json()).spaces.find(space => space.id === removable.id)
+    const readSettings = async () => (await (await owner.request.get(scoped(`/api/spaces/${removable.id}/settings`))).json()).spaces[0]
     await until(async () => {
       const space = await readSettings()
-      return space.name === '临时测试空间已编辑' && Boolean(space.open)
+      return space.name === '临时测试空间已编辑' && space.defaultRole === 'edit'
     }, 'space settings did not accept enabling editing')
     await page.locator('.toast', { hasText: '设置已保存' }).waitFor()
     await chooseOption(selectSpace, String(removable.id))
     await chooseOption(openSpace, 'none')
     await settings.getByRole('button', { name: '更新空间', exact: true }).click()
-    await until(async () => !(await readSettings()).open, 'space settings did not accept disabling editing')
+    await until(async () => (await readSettings()).defaultRole === 'none', 'space settings did not accept disabling editing')
+    await settings.getByRole('button', { name: '返回设置首页' }).click()
+    await settings.getByRole('button', { name: '空间', exact: true }).click()
     await settings.getByRole('button', { name: '删除空间 临时测试空间已编辑', exact: true }).click()
     await page.getByRole('button', { name: '移入空间回收站', exact: true }).click()
     await until(async () => !(await (await owner.request.get(scoped('/api/spaces'))).json()).some(space => space.id === removable.id), 'temporary space not deleted')
@@ -943,7 +953,13 @@ test('page tree previews sibling and child drops and clears cancelled targets', 
   await add('目标的子页面', folder)
   await page.goto('/')
   const tree = page.getByRole('navigation', { name: '页面树' })
-  await tree.getByRole('button', { name: '目标页面的子页面' }).click()
+  const toggle = tree.getByRole('button', { name: '目标页面的子页面' })
+  await toggle.waitFor()
+  assert.equal(await tree.locator('.tree-link').count(), 2)
+  await toggle.click()
+  await toggle.click()
+  await toggle.click()
+  assert.equal(await tree.locator('.tree-link').count(), 3)
   const row = name => tree.locator('.tree-row').filter({ has: page.getByRole('button', { name, exact: true }) })
   const sourceRow = row('移动页面')
   const folderRow = row('目标页面')
@@ -1020,6 +1036,7 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   reader.setDefaultTimeout(7000)
   const account = reader.request
   assert.equal((await account.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '设计组', email: 'design@example.test', password: 'reader password' } })).status(), 201)
+  await enableSharing(account)
   const page = await (await account.post('/api/pages', { data: { space: 1, title: '对外手册' } })).json()
   const path = '/?page=' + page.id
   const html = '<h2><a href="https://example.org/guide">文档说明</a></h2><p>参考<a href="https://example.org/guide">使用指南</a>。</p>' +
@@ -1246,6 +1263,13 @@ test('Office attachments render inside an isolated viewer and archives download 
   await page.getByRole('button', { name: '附件', exact: true }).click()
   const drawer = page.getByRole('dialog', { name: '附件', exact: true })
   await drawer.getByRole('link', { name: 'structure5.rar', exact: true }).waitFor()
+  await drawer.getByRole('button', { name: 'sample.docx', exact: true }).click()
+  const inline = drawer.getByRole('region', { name: '附件预览' })
+  const documentFrame = inline.frameLocator('iframe')
+  await documentFrame.getByText('文档预览样本', { exact: true }).first().waitFor()
+  assert.equal(await documentFrame.locator('body').evaluate(() => window.origin), 'null')
+  assert.ok((await inline.locator('iframe').boundingBox()).height <= 340)
+  await inline.getByRole('button', { name: '收起预览' }).click()
   assert.equal(await modal.count(), 0)
   assert.ok(requests.every(path => !path.endsWith('/archive')))
 })

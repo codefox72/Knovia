@@ -8,16 +8,17 @@ import (
 )
 
 type shareCandidate struct {
-	ID          int64    `json:"id"`
-	Parent      int64    `json:"parent"`
-	TreeParent  int64    `json:"treeParent"`
-	Depth       int      `json:"depth"`
-	ParentTitle string   `json:"parentTitle,omitempty"`
-	ParentTrail []string `json:"parentTrail,omitempty"`
-	Title       string   `json:"title"`
-	Author      string   `json:"author"`
-	State       string   `json:"state"`
-	authorID    int64
+	AuthorSuspended bool     `json:"authorSuspended,omitempty"`
+	ID              int64    `json:"id"`
+	Parent          int64    `json:"parent"`
+	TreeParent      int64    `json:"treeParent"`
+	Depth           int      `json:"depth"`
+	ParentTitle     string   `json:"parentTitle,omitempty"`
+	ParentTrail     []string `json:"parentTrail,omitempty"`
+	Title           string   `json:"title"`
+	Author          string   `json:"author"`
+	State           string   `json:"state"`
+	authorID        int64
 }
 
 func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidate, error) {
@@ -26,7 +27,7 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 		UNION ALL SELECT p.id,p.parent_id,t.depth+1 FROM tree t JOIN pages p ON p.parent_id=t.id
 			WHERE p.space_id=? AND p.deleted=0
 	)
-	SELECT t.id,t.parent,t.depth,p.title,coalesce(u.id,0),coalesce(u.name,''),CASE WHEN ? AND g.page_id IS NOT NULL THEN 'included' ELSE coalesce(c.state,'available') END
+	SELECT t.id,t.parent,t.depth,p.title,coalesce(u.id,0),coalesce(u.name,''),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id),CASE WHEN ? AND g.page_id IS NOT NULL THEN 'included' ELSE coalesce(c.state,'available') END
 	FROM tree t JOIN pages p ON p.id=t.id
 	LEFT JOIN page_creation pc ON pc.page_id=p.id LEFT JOIN users u ON u.id=pc.creator_id
 	LEFT JOIN share_selected_chapters g ON g.share_id=? AND g.page_id=p.id
@@ -44,7 +45,7 @@ func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidat
 	pages := []shareCandidate{}
 	for rows.Next() {
 		var p shareCandidate
-		if err := rows.Scan(&p.ID, &p.Parent, &p.Depth, &p.Title, &p.authorID, &p.Author, &p.State); err != nil {
+		if err := rows.Scan(&p.ID, &p.Parent, &p.Depth, &p.Title, &p.authorID, &p.Author, &p.AuthorSuspended, &p.State); err != nil {
 			return nil, err
 		}
 		parent, ok := visible[p.Parent]

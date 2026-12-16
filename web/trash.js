@@ -30,6 +30,6 @@ export function requestSpaceDeletion(space, openPanel, onSubmitted) {
   }, { class: 'danger' })
   const editor = openPanel(t('申请删除空间'), e('div', { class: 'destructive-dialog' },
     e('p', {}, t('确定申请删除「'), e('strong', {}, space.name), t('」吗？审批期间空间仍可使用。')),
-    e('p', {}, t('系统管理员确认后，空间才会移入空间回收站。'), retentionNotice),
+    e('p', {}, t('工作区管理员确认后将按工作区设置删除空间，可能立即永久删除。')),
     error, e('div', { class: 'actions end-actions' }, button(t('取消'), () => editor.close(), { autofocus: true }), submit)))
 }

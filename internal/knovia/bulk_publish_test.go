@@ -110,7 +110,7 @@ func TestBulkPublishWhileSaving(t *testing.T) {
 			case "remove target":
 				f.request(f.admin, "PATCH", dest.api(), 200, map[string]bool{"deleted": true}, nil)
 			case "revoke":
-				f.request(f.admin, "POST", fmt.Sprintf("/api/spaces/%d/settings", space.ID), 200, map[string]any{"action": "spaceMember", "user": member.id, "remove": true}, nil)
+				f.request(f.admin, "POST", fmt.Sprintf("/api/spaces/%d/settings", space.ID), 200, map[string]any{"action": "remove", "user": member.id}, nil)
 			case "disk":
 				// The second page cannot create its directory after the first
 				// immutable version and the attachments have been staged.

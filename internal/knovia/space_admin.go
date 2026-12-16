@@ -6,24 +6,33 @@ import (
 	"strings"
 )
 
-const spacesWithAdministrator = `SELECT s.id,s.name,s.open=1 AS open,` + spaceRoleSQL + ` AS defaultRole,coalesce(a.user_id,0) AS admin_id
-	FROM active_spaces s LEFT JOIN space_administrators a ON a.space_id=s.id`
+const spaceMetadata = `SELECT s.id,s.name,pr.visibility,
+ (SELECT group_concat(u.name,', ') FROM active_managers a JOIN users u ON u.id=a.user_id WHERE a.space_id=s.id) AS managers,
+ (SELECT count(*) FROM active_managers WHERE space_id=s.id) AS adminCount,
+ (SELECT count(*) FROM space_memberships WHERE space_id=s.id) AS memberCount,
+ (SELECT count(*) FROM pages WHERE space_id=s.id AND deleted=0) AS pageCount,
+ (SELECT count(*) FROM pages WHERE space_id=s.id AND deleted=1) AS trashCount,
+ (SELECT count(*) FROM files f JOIN pages p ON p.id=f.page_id WHERE p.space_id=s.id) AS fileCount,
+ (SELECT count(*) FROM external_shares WHERE space_id=s.id) AS shareCount,
+ (SELECT coalesce(sum(bytes),0) FROM storage_objects WHERE space_id=s.id AND kind<>'retired') AS bytes,
+ coalesce((SELECT bytes FROM storage_limits WHERE scope='space' AND id=s.id),(SELECT space_bytes FROM storage_settings)) AS quota`
+const spacesWithAdministrator = spaceMetadata + ` FROM active_spaces s JOIN space_profiles pr ON s.id=pr.space_id`
+const spaceDetails = spaceMetadata + `,s.default_role AS defaultRole,pr.introduction,pr.sharing
+ FROM active_spaces s JOIN space_profiles pr ON s.id=pr.space_id`
 
 type spaceSettingsChange struct {
-	Action, Name, DefaultRole string
-	Preview                   string
-	Space, User               int64
-	Open, Remove, NameOnly    bool
+	Action, Name, DefaultRole                   string
+	Set, Request                                int64
+	Visibility, Introduction, Description, Note string
+	Abilities                                   abilities
+	Sharing                                     bool
+	Preview                                     string
+	Space, User                                 int64
+	NameOnly                                    bool
 }
 
 func requireSpaceManagement(q reader, user User, space int64) error {
-	var manager int64
-	err := q.QueryRow(`SELECT coalesce(a.user_id,0) FROM active_spaces s
-		LEFT JOIN space_administrators a ON a.space_id=s.id WHERE s.id=?`, space).Scan(&manager)
-	if err != nil {
-		return err
-	}
-	if !user.Admin && (user.ID == 0 || manager != user.ID) {
+	if !canManagePagePermissions(q, user, space) {
 		return sql.ErrNoRows
 	}
 	return nil
@@ -59,17 +68,20 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 	}
 	args := []any{space}
 	data, err := readSettings(tx, map[string]settingsQuery{
-		"spaces": {spacesWithAdministrator + " WHERE s.id=?", args},
+		"spaces": {spaceDetails + " WHERE s.id=?", args},
 		"users": {statement: `SELECT u.id,u.name,su.user_id IS NOT NULL AS suspended
 			FROM users u LEFT JOIN suspended_users su ON su.user_id=u.id ORDER BY u.id`},
-		"groups":         {statement: "SELECT id,name FROM groups ORDER BY id"},
+		"admins":         {"SELECT user_id FROM active_managers WHERE space_id=?", args},
+		"requests":       {`SELECT r.id,r.user_id,r.kind,r.note,r.created,u.name FROM space_requests r JOIN users u ON u.id=r.user_id WHERE space_id=? ORDER BY r.id DESC`, args},
+		"bans":           {"SELECT user_id FROM space_bans WHERE space_id=?", args},
+		"sets":           {setList, args},
+		"events":         {`SELECT e.id,e.created,e.actor,u.name,e.action,e.subject,e.detail FROM space_events e LEFT JOIN users u ON u.id=e.actor WHERE e.space_id=? ORDER BY e.id DESC LIMIT 50`, args},
 		"spaceMembers":   {"SELECT space_id,user_id FROM space_memberships WHERE space_id=?", args},
 		"spaceDeletions": {spaceDeletionDetails + " WHERE d.space_id=?", args},
 	})
 	if err != nil {
 		return err
 	}
-	data["members"] = []map[string]any{}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -77,56 +89,36 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 	return nil
 }
 
-func (s *Server) changeWorkspaceSpace(r *http.Request, u User, space int64, change spaceSettingsChange) error {
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
-		return err
-	}
-	if err = requireSpaceManagement(tx, u, space); err != nil {
-		return err
-	}
-	if change.Action == "spaceAdmin" {
-		err = assignSpaceAdministrator(tx, u.ID, space, change.User)
-		if err == nil {
-			err = refreshBlockedReviews(tx, space)
-		}
-	} else {
-		err = applySpaceSettingsWithPreview(tx, u, space, change)
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 func assignSpaceAdministrator(tx *sql.Tx, actor, space, user int64) error {
-	if user == 0 {
-		_, err := tx.Exec("DELETE FROM space_administrators WHERE space_id=?", space)
+	if user <= 0 {
+		return sql.ErrNoRows
+	}
+	if _, err := tx.Exec(`DELETE FROM space_administrators WHERE space_id=? AND user_id IN (SELECT user_id FROM suspended_users)`, space); err != nil {
 		return err
 	}
-	result, err := tx.Exec(`INSERT INTO space_administrators(space_id,user_id)
-		SELECT ?,u.id FROM users u WHERE u.id=? AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
-		ON CONFLICT(space_id) DO UPDATE SET user_id=excluded.user_id`, space, user)
+	result, err := tx.Exec(`INSERT INTO space_administrators(space_id,user_id) SELECT ?,id FROM users
+ WHERE id=? AND id NOT IN (SELECT user_id FROM suspended_users) AND (SELECT count(*) FROM space_administrators WHERE space_id=?)<2`, space, user, space)
 	if err != nil {
 		return err
 	}
-	count, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if count == 0 {
-		return problem{400, "请选择有效且未停用的成员"}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return problem{409, "管理员席位不可用"}
 	}
 	return addSpaceMember(tx, actor, space, user)
 }
 
 func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change spaceSettingsChange) error {
+	if settingsNeedsPreview(change) {
+		impact, err := settingsImpact(tx, actor, space, change)
+		if err != nil {
+			return err
+		}
+		if err = confirmPermissionImpact(change.Preview, impact); err != nil {
+			return err
+		}
+	}
 	if change.Action == "space" && !change.NameOnly && change.Preview != "" {
-		impact, err := spaceDefaultImpact(tx, actor, space, change.DefaultRole, change.Open)
+		impact, err := spaceDefaultImpact(tx, actor, space, change.DefaultRole)
 		if err != nil {
 			return err
 		}
@@ -137,6 +129,15 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 	if err := applySpaceSettings(tx, actor.ID, space, change); err != nil {
 		return err
 	}
+	switch change.Action {
+	case "space", "profile", "set", "deleteSet":
+		if err := logSpaceAction(tx, space, actor.ID, change.User, change.Action, change.Name); err != nil {
+			return err
+		}
+	}
+	if err := revokeInvalidShares(tx, space); err != nil {
+		return err
+	}
 	if change.NameOnly && change.Action == "space" {
 		return nil
 	}
@@ -145,8 +146,14 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 
 func applySpaceSettings(tx *sql.Tx, actor, space int64, change spaceSettingsChange) error {
 	switch change.Action {
-	case "spaceMember":
-		return changeSpaceMember(tx, actor, space, change.User, change.Remove)
+	case "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
+		return participation(tx, actor, space, change)
+	case "profile":
+		return updateSpaceProfile(tx, space, change)
+	case "set":
+		return updateSet(tx, space, change)
+	case "deleteSet":
+		return deleteSet(tx, space, change.Set)
 	case "space":
 		name := strings.TrimSpace(change.Name)
 		if name == "" {
@@ -156,11 +163,10 @@ func applySpaceSettings(tx *sql.Tx, actor, space int64, change spaceSettingsChan
 			_, err := tx.Exec("UPDATE spaces SET name=? WHERE id=?", name, space)
 			return err
 		}
-		code, err := spacePermissionCode(change.DefaultRole, change.Open)
-		if err != nil {
-			return err
+		if !validSpaceRole(tx, space, change.DefaultRole) {
+			return problem{400, "无效的授权"}
 		}
-		_, err = tx.Exec("UPDATE spaces SET name=?,open=? WHERE id=?", name, code, space)
+		_, err := tx.Exec("UPDATE spaces SET name=?,default_role=? WHERE id=?", name, change.DefaultRole, space)
 		return err
 	default:
 		return problem{403, "此处仅可修改当前空间设置"}

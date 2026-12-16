@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, appPath, button, dialog, element as e, form, htmlView, input, notice } from './dom.js'
+import { api, appPath, button, dialog, element as e, form, htmlView, input, notice, userName } from './dom.js'
 import { renderBlocks } from './editor.js'
 import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
@@ -103,9 +103,10 @@ function chapterPickerTree(pages, direct, collapsed) {
     const selectable = page.state === 'available'
     const state = direct && page.state === 'included' ? t('已分享') : direct && page.state === 'available' ? '' : shareState[page.state]
     const details = e('span', { class: 'share-page-info' }, e('strong', {}, title), trail ? e('small', {}, t`上级「${trail}」`) : null)
+    const author = () => !direct && page.author ? [userName(page.author, page.authorSuspended), ' · '] : null
     const status = e('span', { class: 'share-tree-status' },
-      e('span', {}, [direct ? '' : page.author, state].filter(Boolean).join(' · ')),
-      selectable ? e('span', { class: 'share-pending' }, direct ? t('待加入') : [page.author, t('待邀请')].filter(Boolean).join(' · ')) : null)
+      e('span', {}, author(), state),
+      selectable ? e('span', { class: 'share-pending' }, direct ? t('待加入') : [author(), t('待邀请')]) : null)
     const choice = selectable ? e('label', { class: 'share-page-choice' },
       input('pages', { type: 'checkbox', value: page.id, 'aria-label': direct ? t`选择《${title}》` : t`邀请《${title}》的作者` }), details, status)
       : e('div', { class: 'share-page-choice' }, details, status)
@@ -250,7 +251,7 @@ export async function managePageShare(page) {
             box.querySelector('input[name=scope]:checked')?.focus()
           })))
       } else {
-        body.append(e('p', { class: 'share-help' }, t('页面作者、工作区管理员和本空间管理员可以发起站外分享。')))
+        body.append(e('p', { class: 'share-help' }, t('站外分享未开启或你没有分享权限。')))
       }
       box.replaceChildren(body)
       return

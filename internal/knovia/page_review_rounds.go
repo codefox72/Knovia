@@ -107,10 +107,10 @@ type reviewRound struct {
 func readReviewRound(q reader, draftID, roundID int64) (*reviewRound, error) {
 	var round reviewRound
 	err := q.QueryRow(`SELECT r.id,(SELECT count(*) FROM page_review_rounds p WHERE p.draft_id=r.draft_id AND p.id<=r.id),
-		r.revision,r.mode,r.state,u.id,u.name,r.note,r.section,r.created,r.ended
+		r.revision,r.mode,r.state,u.id,u.name,u.id IN (SELECT user_id FROM suspended_users),r.note,r.section,r.created,r.ended
 		FROM page_review_rounds r JOIN users u ON u.id=r.author_id
 		WHERE r.draft_id=? AND (?=0 OR r.id=?) ORDER BY r.id DESC LIMIT 1`, draftID, roundID, roundID).
-		Scan(&round.ID, &round.Number, &round.Revision, &round.Mode, &round.State, &round.Author.ID, &round.Author.Name,
+		Scan(&round.ID, &round.Number, &round.Revision, &round.Mode, &round.State, &round.Author.ID, &round.Author.Name, &round.Author.Suspended,
 			&round.Note, &round.Section, &round.Created, &round.Ended)
 	if errors.Is(err, sql.ErrNoRows) && roundID == 0 {
 		return nil, nil
@@ -118,7 +118,7 @@ func readReviewRound(q reader, draftID, roundID int64) (*reviewRound, error) {
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(`SELECT u.id,u.name,v.decision,v.note,v.section,v.decided FROM page_review_round_votes v
+	rows, err := q.Query(`SELECT u.id,u.name,u.id IN (SELECT user_id FROM suspended_users),v.decision,v.note,v.section,v.decided FROM page_review_round_votes v
 		JOIN users u ON v.user_id=u.id WHERE v.round_id=? ORDER BY u.name,u.id`, round.ID)
 	if err != nil {
 		return nil, err
@@ -127,7 +127,7 @@ func readReviewRound(q reader, draftID, roundID int64) (*reviewRound, error) {
 	round.Reviewers = []reviewVote{}
 	for rows.Next() {
 		var vote reviewVote
-		if err = rows.Scan(&vote.ID, &vote.Name, &vote.Decision, &vote.Note, &vote.Section, &vote.Decided); err != nil {
+		if err = rows.Scan(&vote.ID, &vote.Name, &vote.Suspended, &vote.Decision, &vote.Note, &vote.Section, &vote.Decided); err != nil {
 			return nil, err
 		}
 		round.Reviewers = append(round.Reviewers, vote)
@@ -162,7 +162,7 @@ func configuredReviewPolicy(q reader, pageID int64) (reviewPolicy, error) {
 	if err != nil {
 		return policy, err
 	}
-	rows, err := q.Query(`SELECT u.id,u.name FROM page_review_reviewers r JOIN users u ON u.id=r.user_id
+	rows, err := q.Query(`SELECT u.id,u.name,u.id IN (SELECT user_id FROM suspended_users) FROM page_review_reviewers r JOIN users u ON u.id=r.user_id
 		WHERE r.page_id=? ORDER BY u.name,u.id`, pageID)
 	if err != nil {
 		return policy, err
@@ -170,7 +170,7 @@ func configuredReviewPolicy(q reader, pageID int64) (reviewPolicy, error) {
 	defer rows.Close()
 	for rows.Next() {
 		var person reviewPerson
-		if err = rows.Scan(&person.ID, &person.Name); err != nil {
+		if err = rows.Scan(&person.ID, &person.Name, &person.Suspended); err != nil {
 			return policy, err
 		}
 		policy.Reviewers = append(policy.Reviewers, person)
@@ -274,7 +274,7 @@ func previousReviewComparison(q reader, draftID, roundID, userID int64) (*priorR
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, err
 	}
-	rows, err := q.Query(`SELECT r.id,u.id,u.name,v.note,v.section FROM page_review_rounds r
+	rows, err := q.Query(`SELECT r.id,u.id,u.name,u.id IN (SELECT user_id FROM suspended_users),v.note,v.section FROM page_review_rounds r
 		JOIN page_review_round_votes v ON v.round_id=r.id JOIN users u ON u.id=v.user_id
 		WHERE r.draft_id=? AND (?=0 OR r.id<?) AND v.decision='returned' ORDER BY r.id DESC`, draftID, roundID, roundID)
 	if err != nil {
@@ -284,7 +284,7 @@ func previousReviewComparison(q reader, draftID, roundID, userID int64) (*priorR
 	feedback := []reviewFeedback{}
 	for rows.Next() {
 		var item reviewFeedback
-		if err = rows.Scan(&item.RoundID, &item.Author.ID, &item.Author.Name, &item.Text, &item.Section); err != nil {
+		if err = rows.Scan(&item.RoundID, &item.Author.ID, &item.Author.Name, &item.Author.Suspended, &item.Text, &item.Section); err != nil {
 			return nil, nil, err
 		}
 		feedback = append(feedback, item)

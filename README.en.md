@@ -21,7 +21,7 @@ One Go executable runs one workspace. It includes the web interface, diagram edi
 
 ## Quick start
 
-Run these commands at the repository root. Building requires Go 1.26.4 or later, Node.js 22.12 or later, npm, Make, curl and unzip. The first build downloads Go modules, npm dependencies and a verified Draw.io release.
+Run these commands at the repository root. Building requires Go 1.27.5 or later, Node.js 22.12 or later, npm, Make, curl and unzip. The first build downloads Go modules, npm dependencies and a verified Draw.io release.
 
 ```sh
 make build

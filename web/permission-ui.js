@@ -1,23 +1,24 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, form, iconButton, input, notice } from './dom.js'
+import { api, button, dialog, element as e, form, iconButton, input, notice, personName } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import './page-permissions.css'
 
-const roles = [['view', t('可查看')], ['edit', t('可编辑')], ['none', t('不可查看')]]
-const roleNames = new Map([...roles, ['inherit', t('继承上级')]])
-const roleName = role => roleNames.get(role) ?? roleNames.get('none')
+import { roleOptions, presets, operationNames } from './space-access.js'
+const roleNames = new Map([...presets, ['inherit', t('继承上级')]])
+const roleName = role => (role || 'none').split(',').map(key => roleNames.get(key) ?? key).join(' + ')
 const keyOf = grant => grant.user ? `user:${grant.user}` : `group:${grant.group}`
 const inheritanceLabel = grant => grant?.sourceTitle ? t`继承自「${grant.sourceTitle}」` : t('继承上级')
 const sourceLabel = text => e('span', { class: 'permission-source-label', title: text }, text)
 const groupOrigin = source => `${source.sourceTitle ? t`「${source.sourceTitle}」` : ''} ${source.principalName}`.trim()
 
-function describeChange({ userName, pageTitle, before, after, treeEntry }) {
-  const change = t`${userName}在「${pageTitle}」的权限从「${roleName(before)}」变为「${roleName(after)}」`
+function describeChange({ userName, pageTitle, before, after, treeEntry, beforeAbilities, afterAbilities }) {
+  const display = (role, ops) => ops?.length ? operationNames(ops) : roleName(role)
+  const change = t`${userName}在「${pageTitle}」的权限从「${display(before, beforeAbilities)}」变为「${display(after, afterAbilities)}」`
   return treeEntry ? t`${change}。${userName}可以从页面树顶层进入「${pageTitle}」` : change
 }
 
-function impactContent(impact, { target, force }) {
+function impactContent(impact, { target }) {
   const changes = impact.changes ?? []
   const kept = impact.kept ?? []
   const summary = changes.length === 1 ? describeChange(changes[0])
@@ -30,7 +31,6 @@ function impactContent(impact, { target, force }) {
   return e('div', { class: 'permission-impact-copy' },
     e('p', {}, summary),
     target ? e('p', {}, target) : null,
-    force ? e('p', {}, t('切换后，页面将逐行继承授权。个人设置优先于用户组权限。')) : null,
     (impact.revokedLinks || impact.publicLinks) ? e('p', {}, t`保存会关闭 ${impact.revokedLinks || impact.publicLinks} 个公开链接。`) : null,
     impact.pausedLinks ? e('p', {}, t`${impact.pausedLinks} 条分享链接将暂停访问。`) : null,
     impact.resumedLinks ? e('p', {}, t`${impact.resumedLinks} 条已暂停的分享链接将恢复公开访问。`) : null,
@@ -100,7 +100,7 @@ function paginatedPrincipals(searchLabel, entries, render) {
 }
 
 const identity = principal => e('div', { class: 'permission-principal' },
-  e('strong', {}, principal.name), principal.email ? e('span', {}, principal.email) : null,
+  e('strong', {}, personName(principal)), principal.email ? e('span', {}, principal.email) : null,
   principal.eligible === false ? e('span', {}, t('当前不在可授权范围内')) : null)
 
 function principalPicker(openStep, title, label, entries, choose, details = null) {
@@ -124,13 +124,13 @@ function inspectPermissions(openStep, endpoint, entries) {
     const request = ++currentRequest
     output.textContent = t`正在查询 ${person.name} 的权限…`
     try {
-      const { role, source } = await api(`${endpoint}/inspect`, { method: 'POST', body: { user: person.id } })
+      const { role, source, abilities } = await api(`${endpoint}/inspect`, { method: 'POST', body: { user: person.id } })
       if (request !== currentRequest || !output.isConnected) return
       const location = source?.sourceTitle ? t`「${source.sourceTitle}」` : ''
       const reason = source?.principalName ? t`${groupOrigin(source)}的授权`
         : ({ space: t`${location}的成员默认权限`, page: t`${location}的成员默认权限`, administrator: t('管理员权限') }[source?.sourceType] ?? '')
       const origins = source?.groupSources ?? []
-      output.replaceChildren(e('strong', {}, `${person.name} · ${roleName(role)}`), origins.length > 1
+      output.replaceChildren(e('strong', {}, `${person.name} · ${roleName(role)}`), e('span', {}, operationNames(abilities)), origins.length > 1
         ? e('ul', {}, origins.map(origin => e('li', {}, groupOrigin(origin))))
         : reason ? e('span', {}, reason) : null)
     } catch (error) {
@@ -142,13 +142,14 @@ function inspectPermissions(openStep, endpoint, entries) {
 export async function showPagePermissions(page, afterSave) {
   const endpoint = `/api/pages/${page.id}/permissions`
   const data = await api(endpoint)
-  const modern = data.model === 'inherited'
+  const roles = roleOptions(data.sets)
+  for (const [id, name] of roles) roleNames.set(id, name)
   const principals = new Map([
     ...data.users.map(user => [`user:${user.id}`, { ...user, type: t('用户') }]),
     ...data.groups.map(group => [`group:${group.id}`, { ...group, type: t('用户组', 'role') }]),
   ])
   const grants = new Map(data.grants.map(grant => [keyOf(grant), grant.role]))
-  const inherited = new Map((modern ? data.inheritedGrants ?? [] : []).map(grant => [keyOf(grant), grant]))
+  const inherited = new Map((data.inheritedGrants ?? []).map(grant => [keyOf(grant), grant]))
   const rows = e('ul', { class: 'permission-grants', 'aria-label': t('页面授权') })
   const defaultSource = e('span')
   const defaultChoice = select('defaultRole', [
@@ -178,9 +179,9 @@ export async function showPagePermissions(page, afterSave) {
     const localRole = grants.get(key)
     const source = localRole ? t('本页设置') : inheritanceLabel(inheritedGrant)
     function controls(mobile) {
-      const availableRoles = modern ? [
+      const availableRoles = [
         ['inherit', inheritedGrant ? t`继承上级 · ${roleName(inheritedGrant.role)}` : t('继承上级')], ...roles,
-      ] : roles
+      ]
       const choice = select('role', availableRoles, { 'aria-label': t`${principal.name}的权限` })
       choice.value = localRole ?? 'inherit'
       function update(role) {
@@ -197,7 +198,7 @@ export async function showPagePermissions(page, afterSave) {
         iconButton(inheritedGrant ? 'back' : 'trash', label, () => update('inherit'))) : null
       return e('div', { class: 'permission-grant-controls' }, choice, remove)
     }
-    const details = button([e('strong', {}, principal.name), e('strong', {}, roleName(localRole ?? inheritedGrant?.role)),
+    const details = button([e('strong', {}, personName(principal)), e('strong', {}, roleName(localRole ?? inheritedGrant?.role)),
       sourceLabel(principal.type + ' · ' + source), icon('chevronRight')], () => {
       openStep(t('授权详情'), e('section', { class: 'permission-grant-detail' },
         identity(principal), sourceLabel(source), controls(true)))
@@ -221,10 +222,8 @@ export async function showPagePermissions(page, afterSave) {
 
   const assess = button(t('查看某人的权限'), () => inspectPermissions(openStep, endpoint, () => [...principals]
     .filter(([key, principal]) => key.startsWith('user:') && principal.eligible !== false)), { class: 'permission-assess' })
-  const defaultRow = modern ? e('section', { class: 'permission-default', 'aria-label': t('空间成员默认权限') },
-    e('div', {}, e('strong', {}, t('空间成员默认权限')), defaultSource), defaultChoice) :
-    e('p', { class: 'permission-hint' }, data.inherited ? t('未单独授权时，继承上级页面授权。授权仅对空间成员生效。')
-      : t('未单独授权时，使用页面默认权限。授权仅对空间成员生效。'))
+  const defaultRow = e('section', { class: 'permission-default', 'aria-label': t('空间成员默认权限') },
+    e('div', {}, e('strong', {}, t('空间成员默认权限')), defaultSource), defaultChoice)
 
   const editor = form(async () => {
     const changes = [...grants].map(([key, role]) => {
@@ -232,10 +231,8 @@ export async function showPagePermissions(page, afterSave) {
       return { [kind]: Number(id), role }
     })
     const draft = { restricted: changes.length > 0, grants: changes }
-    if (modern) {
-      draft.defaultRole = defaultChoice.value
-      draft.restricted ||= draft.defaultRole !== 'inherit'
-    }
+    draft.defaultRole = defaultChoice.value
+    draft.restricted ||= draft.defaultRole !== 'inherit'
     editor.inert = true
     try {
       const saved = await saveWithPermissionPreview(`${endpoint}/preview`, draft,
@@ -252,7 +249,7 @@ export async function showPagePermissions(page, afterSave) {
   }, [defaultRow, e('div', { class: 'permission-list-heading' }, e('h3', {}, t('单独授权')), add),
     list.search, e('div', { class: 'permission-grant-scroll' }, rows), list.navigation], t('保存权限'))
   const submit = editor.lastElementChild
-  editor.append(e('footer', { class: 'actions end-actions permission-editor-actions' }, modern ? assess : null,
+  editor.append(e('footer', { class: 'actions end-actions permission-editor-actions' }, assess,
     button(t('取消'), () => modal.close(), { class: 'permission-cancel' }), submit))
   const step = e('div', { class: 'permission-step', hidden: true })
   const modal = dialog(t('页面权限'), [editor, step])

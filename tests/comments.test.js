@@ -35,7 +35,7 @@ test('a populated comments panel keeps the composer and displays no placeholder 
   await page.evaluate(async ([comment, peerComment]) => {
     const { showCommentsPanel } = await import('/comments.js')
     showCommentsPanel({
-      page: { id: 7, writable: false }, user: { id: 9 }, host: document.querySelector('main'), comments: [comment],
+      page: { id: 7, writable: false, abilities: ['comment'] }, user: { id: 9 }, host: document.querySelector('main'), comments: [comment],
       controller: { commentSelection: () => ({ anchor: 'new-anchor', quote: '阅读选区' }) },
       onComments: next => { window.updatedComments = next },
       locate: selected => { window.located = selected.Anchor; return window.allowLocate === true },

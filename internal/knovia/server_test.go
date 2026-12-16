@@ -13,12 +13,16 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 )
 
 type fixture struct {
+	clientIPs     sync.Map
+	nextIP        atomic.Uint32
 	t             *testing.T
 	app           *Server
 	generation    int
@@ -45,6 +49,9 @@ func setupLanguageFixture(t *testing.T, lang string) *fixture {
 	f.start()
 	t.Cleanup(func() { f.app.Close() })
 	f.request(f.admin, "POST", "/api/setup", 201, map[string]string{"defaultLanguage": lang, "email": "admin@example.test", "name": "管理员", "password": "admin secret"}, nil)
+	if _, err := f.app.db.Exec("UPDATE space_profiles SET sharing=1 WHERE space_id=1"); err != nil {
+		t.Fatal(err)
+	}
 	return f
 }
 
@@ -79,6 +86,9 @@ func (f *fixture) request(client *http.Client, method, path string, status int, 
 	if err != nil {
 		f.t.Fatal(err)
 	}
+	// Each simulated browser has a stable address, including across requests.
+	ip, _ := f.clientIPs.LoadOrStore(client, fmt.Sprintf("[2001:db8::%x]:8080", f.nextIP.Add(1)))
+	req.RemoteAddr = ip.(string)
 	if kind != "" {
 		req.Header.Set("Content-Type", kind)
 	}
@@ -118,8 +128,17 @@ func (f *fixture) addTestMember(email, name, password string) {
 
 func (f *fixture) addSpaceMember(space, user int64) {
 	f.t.Helper()
-	f.request(f.admin, "POST", fmt.Sprintf("/api/spaces/%d/settings", space), 200,
-		map[string]any{"action": "spaceMember", "user": user}, nil)
+	tx, err := f.app.db.Begin()
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = addSpaceMember(tx, 1, space, user); err != nil {
+		f.t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 func (f *fixture) allowDefaultPages(user int64, role string) {
@@ -164,7 +183,7 @@ func TestPermissionsSharingAndDiskAttachments(t *testing.T) {
 	f.addTestMember("member@example.test", "成员", "member secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
 	var space Space
-	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "专用"}, &space)
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "专用", Sharing: true, DefaultRole: "none"}, &space)
 	root := f.page(space.ID, 0, "内部")
 	child := f.page(space.ID, root.ID, "设计说明")
 	f.request(f.member, "GET", child.api(), 404, nil, nil)
@@ -608,7 +627,7 @@ func TestHistoricalAttachmentSurvivesPurgingItsOriginalPage(t *testing.T) {
 func TestFavoritesArePersonalAndRespectSpaceAccess(t *testing.T) {
 	f := setupFixture(t)
 	var space Space
-	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "仅成员"}, &space)
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "仅成员", DefaultRole: "none"}, &space)
 	p := f.page(space.ID, 0, "标星")
 	f.addTestMember("favorite@example.test", "读者", "reader password")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "favorite@example.test", "password": "reader password"}, nil)

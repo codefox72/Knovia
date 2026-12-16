@@ -2,5 +2,6 @@
   "listen": "127.0.0.1:8080",
   "data": "/var/lib/knovia",
   "base_path": "",
+  "trusted_proxies": "",
   "secure_cookie": false
 }

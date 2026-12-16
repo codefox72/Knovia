@@ -496,7 +496,13 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 			return errInvalidSignupVerification
 		}
 	}
-	hash, err := hashAccountPassword(in.Password)
+	// The code and email link resolve to the same single-use key. Avoid
+	// spending another bcrypt slot on a concurrent redemption of that key.
+	if _, busy := s.auth.signups.LoadOrStore(key, struct{}{}); busy {
+		return errInvalidSignupVerification
+	}
+	defer s.auth.signups.Delete(key)
+	hash, err := s.auth.hash(in.Password)
 	if err != nil {
 		return err
 	}

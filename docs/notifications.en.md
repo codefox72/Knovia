@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **20 in-app notification types**. Under **Settings → Account → Email notifications**, members have **9 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **25 in-app notification types**. Under **Settings → Account → Email notifications**, members have **9 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 
@@ -39,11 +39,18 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Sharing | Decision `shareResult` | The sharer receives a summary of approvals, declines and withdrawals that leave the public scope unchanged. | In-app only |
 | Sharing | Revocation `shareRevoked` | The link creator when an administrator revokes their link or an author withdraws permission and removes an active page from the share. | A share link or permission is revoked |
 | Watching | Page update `pageWatch` | Published snapshots grouped by watcher, page and Beijing calendar day. Compare versions the next day. | Updates to pages I watch |
+| Storage | Personal quota across spaces `personalQuota` | The user when their combined usage across all spaces reaches a warning threshold. | In-app only |
+| Storage | Member quota in a space `memberQuota` | The member when their usage in one space reaches a warning threshold. | In-app only |
+| Storage | Space quota `spaceQuota` | The current space managers when total usage in their space reaches a warning threshold. | In-app only |
+| Space | Space activity `spaceUpdate` | Members or managers involved in applications, invitations, denials, changes to authorized groups or space deletion. When a space manager changes their own member quota, the other current manager is notified. | In-app only |
+| Space | Immediate deletion `spacePurged` | The requester receives confirmation when immediate permanent deletion applies. | Decisions on my space deletion requests |
 | Space | New membership `spaceMember` | Newly added space members. Repeated additions do not trigger duplicate alerts. | In-app only |
 | Space | Request canceled `spaceDeletionCancelled` | The requester when an administrator cancels a deletion request. | Decisions on my space deletion requests |
 | Space | Space trashed `spaceTrashed` | The requester receives the decision, 30-day retention period and restoration instructions. | Decisions on my space deletion requests |
 | Administration | Space deletion `spaceDeletion` | Active workspace administrators other than the requester. The task clears after a decision. | Space deletion requests awaiting approval |
 | Administration | Registration `signupApproval` | Active workspace administrators after form submission and email verification. The task clears after a decision. | Registration requests awaiting approval |
+
+Knovia checks quotas when a write increases actual usage. Temporary upload reservations are excluded. It sends the alert for the highest threshold reached, starting at the configured warning level (80% by default), then 90% and 100%. Each recipient receives at most one alert per quota and level in any 24-hour period.
 
 When **This review only** ends in publication, a temporary draft owner who can still read the published page can see the result even after the temporary list is cleared. The notification links only to the published page. It grants no access to the draft or feedback. Historical publications do not generate retroactive notifications.
 

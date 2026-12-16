@@ -9,7 +9,7 @@ import (
 	"strconv"
 )
 
-const spaceDeletionDetails = `SELECT d.id,d.space_id,d.requested_by,d.requested_at,u.name AS requester
+const spaceDeletionDetails = `SELECT d.id,d.space_id,d.requested_by,d.requested_at,u.name AS requester,u.id IN (SELECT user_id FROM suspended_users) AS suspended
 	FROM space_deletion_requests d JOIN users u ON u.id=d.requested_by`
 
 type spaceDeletionRequest struct {
@@ -18,6 +18,7 @@ type spaceDeletionRequest struct {
 	RequestedBy int64  `json:"requested_by"`
 	RequestedAt int64  `json:"requested_at"`
 	Requester   string `json:"requester"`
+	Suspended   bool   `json:"suspended,omitempty"`
 }
 
 func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u User) error {
@@ -45,7 +46,7 @@ func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u 
 	}
 	var pending spaceDeletionRequest
 	if err = tx.QueryRow(spaceDeletionDetails+" WHERE d.space_id=?", space).
-		Scan(&pending.ID, &pending.Space, &pending.RequestedBy, &pending.RequestedAt, &pending.Requester); err != nil {
+		Scan(&pending.ID, &pending.Space, &pending.RequestedBy, &pending.RequestedAt, &pending.Requester, &pending.Suspended); err != nil {
 		return err
 	}
 	if inserted == 1 {
@@ -115,6 +116,18 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if space <= 0 {
 		return sql.ErrNoRows
 	}
+	var immediate bool
+	if err := s.db.QueryRow("SELECT immediate FROM space_retention").Scan(&immediate); err != nil {
+		return err
+	}
+	var confirm string
+	if immediate {
+		var err error
+		confirm, err = s.confirmDestruction(w, r, u)
+		if err != nil {
+			return err
+		}
+	}
 	var approval int64
 	if query := r.URL.Query(); query.Has("deletionRequest") {
 		var err error
@@ -133,18 +146,41 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
 		return err
 	}
+	var current bool
+	var name string
 	var pendingID int64
-	if err = tx.QueryRow(`SELECT coalesce((SELECT id FROM space_deletion_requests WHERE space_id=spaces.id),0)
-		FROM active_spaces spaces WHERE id=?`, space).Scan(&pendingID); err != nil {
+	if err = tx.QueryRow(`SELECT name,(SELECT immediate FROM space_retention),coalesce((SELECT id FROM space_deletion_requests WHERE space_id=spaces.id),0)
+		FROM active_spaces spaces WHERE id=?`, space).Scan(&name, &current, &pendingID); err != nil {
 		return err
 	}
 	// Check the exact request in the same transaction as moving the space into trash.
-	if approval != pendingID {
+	if immediate != current || immediate && confirm != name {
+		return problem{409, "请核对空间名和删除方式"}
+	}
+	if approval != 0 && approval != pendingID {
 		return problem{409, "删除申请已变更，请刷新后再操作"}
 	}
 
+	action := "trashSpace"
+	if immediate {
+		action = "purgeSpace"
+	}
+	if err = logSpaceAction(tx, space, u.ID, 0, action, name); err != nil {
+		return err
+	}
+	approval = pendingID
+	if _, err = tx.Exec(`INSERT INTO activity_alerts(user_id,actor_id,kind,title,detail)
+ SELECT user_id,?,'spaceUpdate',?,CASE WHEN ? THEN '空间已永久删除' ELSE '空间已移入回收站' END FROM space_memberships
+ WHERE space_id=? AND user_id<>? AND user_id NOT IN (SELECT requested_by FROM space_deletion_requests WHERE id=?)`, u.ID, name, immediate, space, u.ID, approval); err != nil {
+		return err
+	}
+
 	if approval != 0 {
-		if err = spaceDeletionOutcome(tx, approval, space, u.ID, "spaceTrashed"); err != nil {
+		outcome := "spaceTrashed"
+		if immediate {
+			outcome = "spacePurged"
+		}
+		if err = spaceDeletionOutcome(tx, approval, space, u.ID, outcome); err != nil {
 			return err
 		}
 	}
@@ -153,15 +189,30 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 		"INSERT INTO space_trash(space_id) VALUES(?)",
 		"DELETE FROM external_shares WHERE space_id=?",
 		"DELETE FROM space_deletion_requests WHERE space_id=?",
+		"DELETE FROM space_requests WHERE space_id=?",
 	} {
 		if _, err = tx.Exec(statement, space); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec("INSERT INTO space_trash_info(space_id,actor) VALUES(?,?)", space, u.ID); err != nil {
+		return err
+	}
+	if immediate {
+		if err = deleteSpaceData(tx, space); err != nil {
+			return err
+		}
+		if err = s.enqueueUnusedFiles(tx); err != nil {
 			return err
 		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, http.StatusOK, nil)
+	if immediate {
+		s.cleanupDeletedSpaceFiles()
+	}
+	write(w, 200, nil)
 	return nil
 }
 
@@ -176,6 +227,14 @@ func (s *Server) purgeSpace(w http.ResponseWriter, r *http.Request, u User) erro
 func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u User, purge bool) error {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
+	}
+	var confirm string
+	if purge {
+		var e error
+		confirm, e = s.confirmDestruction(w, r, u)
+		if e != nil {
+			return e
+		}
 	}
 	s.documentWrites.Lock()
 	defer s.documentWrites.Unlock()
@@ -192,7 +251,21 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 	if err = tx.QueryRow("SELECT expires_at<=unixepoch() FROM space_trash WHERE space_id=?", space).Scan(&expired); err != nil {
 		return err
 	}
+	action := "restoreSpace"
 	if purge {
+		action = "purgeSpace"
+	}
+	if _, err = tx.Exec("INSERT INTO space_events(space_id,actor,subject,action,detail) SELECT id,?,0,?,name FROM spaces WHERE id=?", u.ID, action, space); err != nil {
+		return err
+	}
+	if purge {
+		var name string
+		if err = tx.QueryRow("SELECT name FROM spaces WHERE id=?", space).Scan(&name); err != nil {
+			return err
+		}
+		if name != confirm {
+			return problem{409, "空间名称不匹配"}
+		}
 		if err = deleteSpaceData(tx, space); err != nil {
 			return err
 		}
@@ -202,6 +275,10 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 	} else {
 		if expired {
 			return problem{409, "空间已过保留期，无法恢复"}
+		}
+		if _, err = tx.Exec(`UPDATE page_trash SET expires_at=expires_at+max(0,unixepoch()-coalesce((SELECT created FROM space_trash_info WHERE space_id=?),unixepoch()))
+ WHERE page_id IN (SELECT id FROM pages WHERE space_id=?)`, space, space); err != nil {
+			return err
 		}
 		if _, err = tx.Exec("DELETE FROM space_trash WHERE space_id=?", space); err != nil {
 			return err
@@ -222,7 +299,7 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 
 func deleteSpaceData(tx *sql.Tx, space int64) error {
 	// Keep only attachments referenced by surviving documents or their history.
-	// Without the source space's permissions, those attachments are admin-only.
+	// Detached files carry no independent download rights.
 	if _, err := tx.Exec(`INSERT INTO detached_files(id,name,mime)
 		SELECT f.id,f.name,f.mime FROM files f JOIN pages p ON p.id=f.page_id WHERE p.space_id=?
 		UNION ALL SELECT id,name,mime FROM retained_files WHERE space_id=?`, space, space); err != nil {
@@ -295,4 +372,90 @@ func spaceDeletionOutcome(tx *sql.Tx, request, space, actor int64, kind string) 
 		return err
 	}
 	return addActivity(tx, a)
+}
+
+// Verify outside the write transaction, then recheck the session and the
+// selected objects while holding the transaction.
+func (s *Server) confirmDestruction(w http.ResponseWriter, r *http.Request, u User) (string, error) {
+	if r.Body == nil {
+		return "", problem{400, "请确认操作"}
+	}
+	if err := s.guardAuth(w, r, "POST /api/account/password"); err != nil {
+		return "", err
+	}
+	var in struct{ Name, Password string }
+	if err := read(w, r, &in); err != nil {
+		return "", err
+	}
+	var hash []byte
+	if err := s.db.QueryRow("SELECT password FROM users WHERE id=?", u.ID).Scan(&hash); err != nil {
+		return "", err
+	}
+	ok, err := s.auth.matches(hash, in.Password)
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", problem{403, "密码不正确"}
+	}
+	return in.Name, nil
+}
+
+func (s *Server) emptySpaceTrash(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	confirm, err := s.confirmDestruction(w, r, u)
+	if err != nil {
+		return err
+	}
+	s.documentWrites.Lock()
+	defer s.documentWrites.Unlock()
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+		return err
+	}
+	rows, err := tx.Query("SELECT space_id,expires_at FROM space_trash ORDER BY space_id")
+	if err != nil {
+		return err
+	}
+	var ids []int64
+	var expected string
+	for rows.Next() {
+		var id, deadline int64
+		if err = rows.Scan(&id, &deadline); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+		expected += strconv.FormatInt(id, 10) + "@" + strconv.FormatInt(deadline, 10) + ","
+	}
+	rows.Close()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if expected != confirm {
+		return problem{409, "空间回收站已变化，请重新确认"}
+	}
+	for _, id := range ids {
+		if _, err = tx.Exec("INSERT INTO space_events(space_id,actor,subject,action,detail) SELECT id,?,0,'purgeSpace',name FROM spaces WHERE id=?", u.ID, id); err != nil {
+			return err
+		}
+		if err = deleteSpaceData(tx, id); err != nil {
+			return err
+		}
+	}
+	if err = s.enqueueUnusedFiles(tx); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	s.cleanupDeletedSpaceFiles()
+	write(w, 200, ids)
+	return nil
 }

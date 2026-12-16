@@ -20,7 +20,7 @@ test('admins can find and manage a member across workspace settings', { timeout:
   const listen = `127.0.0.1:${listener.address().port}`
   await new Promise(resolve => listener.close(resolve))
   const base = `http://${listen}`
-  const child = spawn(binary, ['-listen', listen, '-data', dir])
+  const child = spawn(binary, ['-listen', listen, '-data', dir, '-trusted-proxies', '127.0.0.1/32'])
   t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
     child.once('exit', resolve)
     child.kill()
@@ -44,7 +44,7 @@ test('admins can find and manage a member across workspace settings', { timeout:
   }
   const inviter = await memberInviter(t, request, base)
   for (let i = 1; i <= 24; i++) {
-    await inviter.add({ name: `成员 ${i}`, email: `user${i}@example.test`, password })
+    await inviter.add({ name: `成员 ${i}`, email: `user${i}@example.test`, password, clientIP: `192.0.2.${i}` })
   }
   const { groups, users } = await change({ action: 'group', name: '编辑组' })
   const target = users.find(user => user.email === 'user24@example.test')
@@ -122,26 +122,28 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
   await management.getByRole('button', { name: '重置密码', exact: true }).click()
   await page.getByRole('region', { name: '重置密码', exact: true }).getByRole('button', { name: '确认重置' }).click()
-  const generated = page.getByRole('region', { name: '随机密码', exact: true })
-  const passwordValue = await generated.getByLabel('生成的密码').inputValue()
-  assert.match(passwordValue, /^[ACDEFHJKMNPQRTUVWXYacdefhjkmnpqrtuvwxy3479]{20}$/)
+  await page.getByRole('region', { name: '重置密码', exact: true }).waitFor({ state: 'hidden' })
+  assert.equal(await page.getByLabel('生成的密码').count(), 0)
   for (let attempt = 0; attempt < 50 && !inviter.relay.messages.length; attempt++) await delay(50)
-  assert.equal(inviter.relay.messages.length, 1)
-  const resetNotice = inviter.relay.messages.shift().replaceAll('=\r\n', '')
-  assert.ok(resetNotice.includes('To: ' + target.email))
-  assert.ok(!resetNotice.includes(passwordValue))
-  await generated.getByRole('button', { name: '完成' }).click()
+  const linkForMember = readAccountLink(inviter.relay, 'reset')
   const member = await browser.newContext({ baseURL: base })
   t.after(() => member.close())
+  const passwordValue = 'reset-by-owner'
+  const token = new URLSearchParams(linkForMember.hash.slice(1)).get('reset')
+  assert.equal((await member.request.post('/api/account/reset', { data: { token, password: passwordValue } })).status(), 200)
   assert.equal((await member.request.post('/api/login', { data: { email: target.email, password: passwordValue } })).status(), 200)
-  await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
   await management.getByRole('button', { name: '停用账号' }).click()
   await page.getByRole('region', { name: '停用账号' }).getByRole('button', { name: '确认停用' }).click()
   await memberRow.getByText('已停用').waitFor()
+  const disabledName = memberRow.locator('.suspended-user')
+  assert.equal(await disabledName.textContent(), target.name)
+  assert.equal(await disabledName.evaluate(el => getComputedStyle(el).textDecorationLine), 'line-through')
+  assert.equal(await memberRow.locator('td .suspended-user').count(), 0)
   assert.equal((await member.request.get('/api/spaces')).status(), 401)
   await memberRow.getByRole('button', { name: '管理 成员 24' }).click()
   await management.getByRole('button', { name: '启用账号' }).click()
   await memberRow.getByText('正常').waitFor()
+  assert.equal(await disabledName.count(), 0)
 
   await settings.getByRole('button', { name: '返回设置首页' }).click()
   await settings.getByRole('button', { name: '用户组', exact: true }).click()
@@ -197,14 +199,9 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await settings.getByRole('button', { name: '返回用户组' }).click()
   await settings.getByRole('button', { name: '返回设置首页' }).click()
   await settings.getByRole('button', { name: '空间', exact: true }).click()
-  await chooseOption(settings.getByRole('combobox', { name: '页面默认权限', exact: true }), 'view')
-  await Promise.all([
-    page.waitForResponse(response => response.url().endsWith('/api/admin') && response.request().postDataJSON()?.defaultRole === 'view'),
-    settings.getByRole('button', { name: '更新空间', exact: true }).click(),
-  ])
-  assert.ok((await adminData()).spaces.some(item => item.defaultRole === 'view'))
-  assert.equal(await settings.getByRole('button', { name: '添加授权', exact: true }).count(), 0)
-
+  await settings.getByRole('heading', { name: '空间统计' }).waitFor()
+  assert.equal(await settings.getByRole('combobox', { name: '页面默认权限' }).count(), 0)
+  assert.ok((await adminData()).spaces.every(item => !('defaultRole' in item)))
   await page.goto('/?settings=groups')
   await create.click()
   await page.reload()

@@ -1,4 +1,4 @@
-.document:has(.page-byline) .page-title { margin-bottom: 12px; }
+.document:has(.page-byline) > .title-field { margin-bottom: 12px; }
 .page-byline {
   display: flex;
   align-items: center;

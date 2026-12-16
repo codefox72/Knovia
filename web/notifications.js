@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { $, api, button, dialog, element as e, form, input } from './dom.js'
+import { $, api, button, dialog, element as e, form, input, userName } from './dom.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
 import './notifications.css'
@@ -43,12 +43,27 @@ const closedReviewLabels = {
   published: t('草稿已发布'), returned: t('草稿已退回修改'), withdrawn: t('已撤回送审'), transferred: t('草稿已转交'),
 }
 
+function spaceUpdateDetail(detail) {
+  if (!detail) return ''
+  // The inbox shows the space name, while the home page names the inviter.
+  if (detail === '邀请你加入空间') return t('邀请你加入空间', 'notification')
+  if (detail === '邀请你共同管理空间') return t('邀请你共同管理空间', 'notification')
+  if (detail.startsWith('加入申请未通过')) return t('加入申请未通过') + detail.slice('加入申请未通过'.length)
+  return t(detail)
+}
+
 function notificationLabel(alert) {
-  const { Actor: actor, Title: title, Detail: detail } = alert
+  const { Title: title, Detail: detail } = alert
+  const actor = userName(alert.Actor, alert.actorSuspended)
   switch (alert.Kind) {
     case 'signupApproval': return t`${title}（${detail}）申请加入工作区`
+    case 'personalQuota': return [t('跨空间个人总额'), t(detail)].join(' · ')
+    case 'spaceQuota': return [title, t('空间总配额'), t(detail)].join(' · ')
+    case 'memberQuota': return [title, t('本空间成员配额'), t(detail)].join(' · ')
+    case 'spaceUpdate': return [title, spaceUpdateDetail(detail)].filter(Boolean).join(' · ')
     case 'spaceMember': return t`${actor} 将你加入空间「${title}」`
     case 'spaceDeletionCancelled': return t`${actor} 已撤销你对空间「${title}」的删除申请`
+    case 'spacePurged': return t`${actor} 已永久删除空间「${title}」`
     case 'spaceTrashed': return t`${actor} 已将空间「${title}」移入回收站`
     case 'commentReply': return t`${actor} 回复了你在「${title}」中的评论`
     case 'commentResolved': return t`${actor} 将你在「${title}」中的评论标记为已解决`
@@ -59,22 +74,23 @@ function notificationLabel(alert) {
     case 'pageShared': return t`${actor} 对外分享了你创建的「${title}」${detail ? t('等页面，') + detail : ''}`
     case 'shareResult': return t`${actor} 处理了「${title}」的分享邀请 · ${detail}`
     case 'shareRevoked': return t`「${title}」的站外分享已变更 · ${actor} · ${detail}`
-    case 'spaceDeletion': return t`${alert.Actor} 申请删除空间「${alert.Title}」`
-    case 'shareInvite': return t`站外分享邀请 · ${alert.Actor} 邀请你将页面加入「${alert.Title}」`
+    case 'spaceDeletion': return t`${actor} 申请删除空间「${alert.Title}」`
+    case 'shareInvite': return t`站外分享邀请 · ${actor} 邀请你将页面加入「${alert.Title}」`
     case 'pageWatch': return t`「${alert.Title}」的更新摘要（${alert.Day}）`
-    case 'reviewInvite': return t`${alert.Actor} 请你处理「${alert.Title}」的草稿`
+    case 'reviewInvite': return t`${actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return closedReviewLabels[detail]
       ? t`「${title}」本轮审阅已结束 · ${closedReviewLabels[detail]}` : t`${actor} 请你审阅「${title}」`
     case 'reviewResult': {
       const outcome = { returned: t('退回修改', 'status'), published: t('已发布') }[detail] || t('已更新')
-      return t`「${title}」的审阅结果 · ${outcome}${actor ? ' · ' + actor : ''}`
+      return t`「${title}」的审阅结果 · ${outcome}${actor ? e('span', {}, ' · ', actor) : ''}`
     }
-    case 'mention': return t`${alert.Actor} 在「${alert.Title}」中提及你`
+    case 'mention': return t`${actor} 在「${alert.Title}」中提及你`
   }
 }
 
 const notificationActions = {
-  signupApproval: t('查看注册申请'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
+  personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
+  signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
   reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
   shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
@@ -131,7 +147,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       let action = notificationActions[alert.Kind]
       if (alert.Kind === 'reviewResult' && !alert.Draft) action = t('打开正式页')
       if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = t('查看审阅记录')
-      if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval')) footer.append(button(action, async () => {
+      if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval' || alert.Kind === 'personalQuota')) footer.append(button(action, async () => {
         modal.close()
         await openAlert(alert)
       }, { class: 'primary' }))

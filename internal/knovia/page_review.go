@@ -122,8 +122,9 @@ func requireDirectPageEdit(q reader, pageID int64) error {
 }
 
 type reviewPerson struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
+	Suspended bool   `json:"suspended,omitempty"`
+	ID        int64  `json:"id"`
+	Name      string `json:"name"`
 }
 
 type reviewDraft struct {
@@ -241,8 +242,8 @@ type reviewTransfer struct {
 }
 
 func reviewComments(q reader, draftID int64) ([]reviewComment, error) {
-	rows, err := q.Query(`SELECT c.id,u.id,u.name,c.text,c.section,c.kind,c.revision,c.created,
-		coalesce(v.id,0),coalesce(v.name,'') FROM page_review_comments c JOIN users u ON u.id=c.author_id
+	rows, err := q.Query(`SELECT c.id,u.id,u.name,u.id IN (SELECT user_id FROM suspended_users),c.text,c.section,c.kind,c.revision,c.created,
+		coalesce(v.id,0),coalesce(v.name,''),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=v.id) FROM page_review_comments c JOIN users u ON u.id=c.author_id
 		LEFT JOIN users v ON v.id=c.recipient_id WHERE c.draft_id=? ORDER BY c.id`, draftID)
 	if err != nil {
 		return nil, err
@@ -252,8 +253,8 @@ func reviewComments(q reader, draftID int64) ([]reviewComment, error) {
 	for rows.Next() {
 		var comment reviewComment
 		var recipient reviewPerson
-		if err := rows.Scan(&comment.ID, &comment.Author.ID, &comment.Author.Name, &comment.Text,
-			&comment.Section, &comment.Kind, &comment.Revision, &comment.Created, &recipient.ID, &recipient.Name); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.Author.ID, &comment.Author.Name, &comment.Author.Suspended, &comment.Text,
+			&comment.Section, &comment.Kind, &comment.Revision, &comment.Created, &recipient.ID, &recipient.Name, &recipient.Suspended); err != nil {
 			return nil, err
 		}
 		switch comment.Kind {
@@ -268,7 +269,7 @@ func reviewComments(q reader, draftID int64) ([]reviewComment, error) {
 }
 
 func reviewParticipants(q reader, draftID int64) ([]reviewPerson, error) {
-	rows, err := q.Query(`SELECT u.id,u.name FROM page_review_editors p JOIN users u ON u.id=p.user_id
+	rows, err := q.Query(`SELECT u.id,u.name,u.id IN (SELECT user_id FROM suspended_users) FROM page_review_editors p JOIN users u ON u.id=p.user_id
 		WHERE p.draft_id=? ORDER BY u.name,u.id`, draftID)
 	if err != nil {
 		return nil, err
@@ -277,7 +278,7 @@ func reviewParticipants(q reader, draftID int64) ([]reviewPerson, error) {
 	result := []reviewPerson{}
 	for rows.Next() {
 		var person reviewPerson
-		if err = rows.Scan(&person.ID, &person.Name); err != nil {
+		if err = rows.Scan(&person.ID, &person.Name, &person.Suspended); err != nil {
 			return nil, err
 		}
 		result = append(result, person)
@@ -293,12 +294,12 @@ func describeReviewDraft(q reader, draft reviewDraft, role reviewRole, pageEdito
 		CanWithdraw: role.author && draft.State == "pending", CanComment: draft.State != "published",
 		Note: draft.Note, Section: draft.Section, Author: reviewPerson{ID: draft.AuthorID},
 	}
-	if err := q.QueryRow("SELECT name FROM users WHERE id=?", draft.AuthorID).Scan(&status.Author.Name); err != nil {
+	if err := q.QueryRow("SELECT name,id IN (SELECT user_id FROM suspended_users) FROM users WHERE id=?", draft.AuthorID).Scan(&status.Author.Name, &status.Author.Suspended); err != nil {
 		return nil, err
 	}
 	if draft.ReviewerID != 0 {
 		status.Reviewer = &reviewPerson{ID: draft.ReviewerID}
-		if err := q.QueryRow("SELECT name FROM users WHERE id=?", draft.ReviewerID).Scan(&status.Reviewer.Name); err != nil {
+		if err := q.QueryRow("SELECT name,id IN (SELECT user_id FROM suspended_users) FROM users WHERE id=?", draft.ReviewerID).Scan(&status.Reviewer.Name, &status.Reviewer.Suspended); err != nil {
 			return nil, err
 		}
 	}
@@ -396,6 +397,9 @@ func (s *Server) reviewPage(tx *sql.Tx, r *http.Request, u User, requireDraftAcc
 		return Page{}, User{}, err
 	}
 	page, err := s.live(tx, user, pageID(r), false)
+	if err == nil && r.Method != http.MethodGet && !spaceHasManager(tx, page.Space) {
+		return Page{}, User{}, sql.ErrNoRows
+	}
 	if err == nil && requireDraftAccess {
 		err = requireReviewContent(tx, page, user.ID)
 	}
@@ -711,6 +715,9 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 	if _, err = tx.Exec("UPDATE page_review_drafts SET epoch=id WHERE id=?", draftID); err != nil {
 		return err
 	}
+	if err = s.storeInline(tx, "draft", draftID, page.ID, page.Space, 0, int64(len(page.Title)+len(page.HTML)+len(page.Body)+len(page.State))); err != nil {
+		return err
+	}
 	return writePageReviewStatus(w, tx, page, user, 201)
 }
 
@@ -825,6 +832,9 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	if changed {
+		if err = s.storeInline(tx, "draft", draft.ID, data.ID, data.Space, 0, int64(len(in.Title)+len(in.HTML)+len(in.Body)+len(in.State))); err != nil {
+			return err
+		}
 		if _, err = tx.Exec("INSERT OR IGNORE INTO page_review_editors VALUES(?,?)", draft.ID, user.ID); err != nil {
 			return err
 		}

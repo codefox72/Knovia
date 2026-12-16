@@ -53,7 +53,7 @@ func currentDraftParticipant(q reader, pageID, userID int64) (User, error) {
 }
 
 func configuredDraftMembers(q reader, pageID int64) ([]reviewPerson, error) {
-	rows, err := q.Query(`SELECT u.id,u.name FROM page_review_draft_members m JOIN users u ON u.id=m.user_id
+	rows, err := q.Query(`SELECT u.id,u.name,u.id IN (SELECT user_id FROM suspended_users) FROM page_review_draft_members m JOIN users u ON u.id=m.user_id
 		WHERE m.page_id=? ORDER BY u.name,u.id`, pageID)
 	if err != nil {
 		return nil, err
@@ -62,7 +62,7 @@ func configuredDraftMembers(q reader, pageID int64) ([]reviewPerson, error) {
 	members := []reviewPerson{}
 	for rows.Next() {
 		var person reviewPerson
-		if err := rows.Scan(&person.ID, &person.Name); err != nil {
+		if err := rows.Scan(&person.ID, &person.Name, &person.Suspended); err != nil {
 			return nil, err
 		}
 		members = append(members, person)
@@ -119,7 +119,7 @@ func pageReviewCandidates(q *sql.Tx, page Page) (reviewCandidates, error) {
 	rows, err := q.Query(`SELECT u.id,u.name,u.admin,m.user_id IS NOT NULL FROM users u
 		LEFT JOIN page_review_draft_members m ON m.user_id=u.id AND m.page_id=?
 		WHERE NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
-		AND (u.admin OR EXISTS(SELECT 1 FROM space_memberships WHERE space_id=? AND user_id=u.id))
+		AND (EXISTS(SELECT 1 FROM space_memberships WHERE space_id=? AND user_id=u.id))
 		ORDER BY u.name,u.id`, page.ID, page.Space)
 	if err != nil {
 		return result, err

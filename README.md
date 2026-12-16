@@ -21,7 +21,7 @@ Knovia 是面向个人和小团队的自托管知识库。团队可以在浏览�
 
 ## 快速启动
 
-在仓库根目录运行以下命令。构建需要 Go 1.26.4 或更高版本、Node.js 22.12 或更高版本、npm、Make、curl 和 unzip。首次构建会下载 Go 模块、npm 依赖及经过校验的 Draw.io 编辑器。
+在仓库根目录运行以下命令。构建需要 Go 1.27.5 或更高版本、Node.js 22.12 或更高版本、npm、Make、curl 和 unzip。首次构建会下载 Go 模块、npm 依赖及经过校验的 Draw.io 编辑器。
 
 ```sh
 make build

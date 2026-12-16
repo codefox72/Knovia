@@ -174,6 +174,7 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		"commentReply": "有人回复了你的评论", "reviewRequest": "有草稿需要你审阅", "reviewInvite": "有草稿已转交给你",
 		"reviewResult": "你的草稿已发布", "reviewBlocked": "审阅需要处理", "pageShared": "你的页面已被他人对外分享",
 		"shareInvite": "站外分享邀请待确认", "shareRevoked": "站外分享链接或授权已撤销",
+		"spacePurged":  "你申请删除的空间已永久删除",
 		"spaceTrashed": "你申请删除的空间已移入回收站", "spaceDeletionCancelled": "你的空间删除申请已撤销",
 		"signupApproval": "新用户注册申请待审批", "pageWatch": "关注页面更新摘要",
 	}[a.Kind]

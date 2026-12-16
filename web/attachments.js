@@ -110,26 +110,127 @@ function imagePreview(image, stage, modal) {
   modal.addEventListener('close', () => observer.disconnect(), { once: true })
 }
 
-function previewAttachment(id) {
+const previewKind = file => file.preview === 'zip' ? 'archive' : file.preview
+const loadingPreview = () => e('div', { class: 'attachment-preview' },
+  e('p', { class: 'preview-status', role: 'status' }, t('正在读取附件…')))
+
+function previewError(stage, error) {
+  const message = [401, 403, 404].includes(error.status) ? t('附件不存在或无权访问。') : error.message || error
+  stage.dataset.kind = 'message'
+  stage.replaceChildren(e('div', { class: 'preview-message', role: 'status' },
+    e('span', { class: 'preview-message-icon' }, icon('file')), e('p', {}, message)))
+}
+
+// List rows and document links share the same renderers and file access checks.
+async function renderAttachment(file, stage, signal, modal) {
+  const kind = previewKind(file)
+  const renderer = { text: textAttachmentPreview, markdown: textAttachmentPreview,
+    archive: archiveAttachmentPreview, office: officeAttachmentPreview }[kind]
+  if (renderer) {
+    const content = await renderer(file, signal, fileSize)
+    if (signal.aborted) return
+    stage.dataset.kind = kind
+    stage.replaceChildren(content)
+    return
+  }
+  let media
+  if (kind === 'image') media = e('img', { alt: file.name, decoding: 'async' })
+  if (kind === 'pdf' && navigator.pdfViewerEnabled !== false) media = e('iframe', { title: file.name })
+  if (kind === 'video' || kind === 'audio') {
+    const player = e(kind, { controls: true, preload: 'metadata', playsinline: true })
+    if (player.canPlayType(file.mime)) media = player
+  }
+  if (!media) {
+    if (/\.zip$/i.test(file.name)) return previewError(stage, t('无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。'))
+    if (/\.(docx|xlsx?|pptx)$/i.test(file.name)) return previewError(stage, t('这份文档无法在线预览，可下载原文件查看。'))
+    return previewError(stage, t('此浏览器无法预览该格式，可下载原文件查看。'))
+  }
+  stage.replaceChildren()
+  stage.dataset.kind = kind
+  if (kind === 'image' && modal) imagePreview(media, stage, modal)
+  else if (kind === 'audio') stage.append(e('div', { class: 'preview-audio' },
+    e('span', { class: 'preview-message-icon' }, icon('audio')), media))
+  else stage.append(media)
+  media.addEventListener('error', () => previewError(stage, t('附件未能载入，可下载原文件查看。')), { once: true, signal })
+  if (kind === 'audio' || kind === 'video') {
+    signal.addEventListener('abort', () => {
+      media.pause()
+      media.removeAttribute('src')
+      media.load()
+    }, { once: true })
+  }
+  media.src = appPath('/files/' + file.id + '?preview=1')
+}
+
+// Resolve the file type on demand. Only one row in a list may own a preview.
+export function attachmentListPreview() {
+  let active
+  function close() {
+    if (!active) return
+    active.request.abort()
+    active.panel.remove()
+    active.trigger.setAttribute('aria-expanded', 'false')
+    active = null
+  }
+  function fileButton(file) {
+    const trigger = button(file.name, async () => {
+      const collapse = active?.trigger === trigger
+      close()
+      if (collapse || !trigger.isConnected) return
+      const request = new AbortController()
+      const { signal } = request
+      const stage = loadingPreview()
+      const controls = e('div', { class: 'inline-preview-tools' },
+        iconButton('close', t('收起预览'), () => { close(); trigger.focus() }))
+      const panel = e('div', { class: 'inline-attachment-preview', role: 'region', 'aria-label': t('附件预览') }, controls, stage)
+      active = { trigger, request, panel }
+      trigger.setAttribute('aria-expanded', 'true')
+      trigger.closest('li, .inventory-row').append(panel)
+      const reveal = () => panel.parentElement?.scrollIntoView({ block: 'nearest' })
+      try {
+        const info = file.mime ? file : (await metadata([file.id], signal))[0]
+        if (signal.aborted || !panel.isConnected) return
+        if (!info) throw new Error(t('附件不存在或无权访问。'))
+        if (archiveDownloadOnly(info)) {
+          close()
+          return downloadAttachment('/files/' + info.id)
+        }
+        if (info.preview === 'image') {
+          controls.prepend(e('a', { href: appPath('/files/' + file.id), target: '_blank', rel: 'noopener noreferrer' },
+            icon('resize'), t('显示原图')))
+          stage.addEventListener('load', reveal, { capture: true, once: true, signal })
+        } else if (info.preview) {
+          controls.prepend(button([icon('resize'), t('放大预览')], () => {
+            stage.querySelector('video, audio')?.pause()
+            previewAttachment(info.id, info)
+          }, { class: 'inline-enlarge' }))
+        }
+        await renderAttachment(info, stage, signal)
+      } catch (error) {
+        if (!signal.aborted) previewError(stage, error)
+      }
+      if (!signal.aborted) reveal()
+    }, { class: 'attachment-file-name', title: file.name, 'aria-expanded': 'false' })
+    return trigger
+  }
+  return { fileButton, close }
+}
+
+function previewAttachment(id, info) {
   const title = e('h2', {}, t('附件预览'))
   const details = e('small')
   const mark = e('span', { class: 'preview-file-icon', 'aria-hidden': 'true' }, icon('file'))
   const close = iconButton('close', t('关闭'), () => modal.close(), { autofocus: true })
   const actions = e('div', { class: 'preview-actions' }, close)
-  const stage = e('div', { class: 'attachment-preview' },
-    e('p', { class: 'preview-status', role: 'status' }, t('正在读取附件…')))
+  const stage = loadingPreview()
   const modal = e('dialog', { class: 'attachment-preview-dialog', 'aria-label': t('附件预览') },
     e('header', {}, mark, e('div', { class: 'preview-title' }, title, details), actions), stage)
   const request = new AbortController()
   modal.addEventListener('close', () => { request.abort(); modal.remove() }, { once: true })
   document.body.append(modal)
 
-  function showMessage(message) {
-    stage.dataset.kind = 'message'
-    stage.replaceChildren(e('div', { class: 'preview-message', role: 'status' },
-      e('span', { class: 'preview-message-icon' }, icon('file')), e('p', {}, message)))
-  }
-  metadata([id], request.signal).then(async ([file]) => {
+  const detailsRequest = info ? Promise.resolve([info]) : metadata([id], request.signal)
+  detailsRequest.then(async ([file]) => {
     if (!modal.isConnected) return
     if (file && archiveDownloadOnly(file)) {
       modal.remove()
@@ -137,50 +238,20 @@ function previewAttachment(id) {
       return
     }
     modal.showModal()
-    if (!file) { showMessage(t('附件不存在或无权访问。')); return }
+    if (!file) { previewError(stage, t('附件不存在或无权访问。')); return }
     const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
-    const kind = file.preview === 'zip' ? 'archive' : file.preview
+    const kind = previewKind(file)
     const type = { image: t('图片'), pdf: t('文档'), video: t('视频'), audio: t('音频'), text: t('纯文本'), markdown: t('Markdown 文档'), archive: t('压缩包'), office: t('Office 文档') }[kind]
     title.textContent = title.title = file.name
     details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
     mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', archive: 'folder' })[kind] || 'file'))
     actions.prepend(downloadLink(file))
 
-    const renderer = { text: textAttachmentPreview, markdown: textAttachmentPreview,
-      archive: archiveAttachmentPreview, office: officeAttachmentPreview }[kind]
-    if (renderer) {
-      const content = await renderer(file, request.signal, fileSize)
-      if (modal.open) {
-        stage.dataset.kind = kind
-        stage.replaceChildren(content)
-      }
-      return
-    }
-    let media
-    if (kind === 'image') media = e('img', { alt: file.name })
-    if (kind === 'pdf' && navigator.pdfViewerEnabled !== false) media = e('iframe', { title: file.name })
-    if (kind === 'video' || kind === 'audio') {
-      const player = e(kind, { controls: true, preload: 'metadata', playsinline: true })
-      if (player.canPlayType(file.mime)) media = player
-    }
-    if (!media) {
-      if (suffix === 'ZIP') showMessage(t('无法读取 ZIP 目录，文件可能不完整。可下载原文件查看。'))
-      else if (['DOCX', 'XLS', 'XLSX', 'PPTX'].includes(suffix)) showMessage(t('这份文档无法在线预览，可下载原文件查看。'))
-      else showMessage(t('此浏览器无法预览该格式，可下载原文件查看。'))
-      return
-    }
-    stage.replaceChildren()
-    stage.dataset.kind = kind
-    if (kind === 'image') imagePreview(media, stage, modal)
-    else if (kind === 'audio') stage.append(e('div', { class: 'preview-audio' },
-      e('span', { class: 'preview-message-icon' }, icon('audio')), media))
-    else stage.append(media)
-    media.addEventListener('error', () => showMessage(t('附件未能载入，可下载原文件查看。')), { once: true })
-    media.src = appPath(`/files/${id}?preview=1`)
+    await renderAttachment(file, stage, request.signal, modal)
   }).catch(error => {
     if (request.signal.aborted || !modal.isConnected) return
     if (!modal.open) modal.showModal()
-    showMessage([401, 403, 404].includes(error.status) ? t('附件不存在或无权访问。') : error.message)
+    previewError(stage, error)
   })
 }
 
@@ -197,6 +268,7 @@ export function handleAttachmentClick(event) {
 
 // The saved markup determines membership. Each metadata lookup rechecks file access.
 export function showAttachments({ html, editor, host }) {
+  const preview = attachmentListPreview()
   const list = e('div', { class: 'attachment-list', 'aria-live': 'polite' })
   const panel = host ? openDrawerPane(host, 'page-attachments', t('附件'), list) : dialog(t('附件'), list)
   panel.classList.add('attachment-panel')
@@ -208,6 +280,7 @@ export function showAttachments({ html, editor, host }) {
     const fingerprint = ids.join('/')
     if (fingerprint === previous) return
     previous = fingerprint
+    preview.close()
     request?.abort()
     const current = new AbortController()
     request = current
@@ -219,7 +292,7 @@ export function showAttachments({ html, editor, host }) {
       list.replaceChildren(e('ul', {}, files.map(file => e('li', {},
         e('div', {}, archiveDownloadOnly(file)
           ? e('a', { href: appPath(`/files/${file.id}?download=1`), download: file.name }, file.name)
-          : button(file.name, () => previewAttachment(file.id)), e('small', {}, fileDetails(file))),
+          : preview.fileButton(file), e('small', {}, fileDetails(file))),
         downloadLink(file, true)))))
     }).catch(error => {
       if (!current.signal.aborted && panel.isConnected) {
@@ -235,6 +308,7 @@ export function showAttachments({ html, editor, host }) {
   editor?.on('destroy', close)
   editor?.on('update', refresh)
   panel.addEventListener('close', () => {
+    preview.close()
     request?.abort()
     editor?.off('destroy', close)
     editor?.off('update', refresh)

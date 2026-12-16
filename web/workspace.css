@@ -118,12 +118,6 @@
   color: var(--tone);
   border-radius: 8px;
 }
-.space-picker .custom-select { min-width: 0; flex: 1; }
-.space-picker .select-trigger { min-height: 36px; padding: 4px 7px; border-color: transparent; background: transparent; font-weight: 650; }
-:lang(en) .space-picker .select-trigger { gap: 4px; padding-inline: 3px; font-size: 14px; }
-:lang(en) .space-picker .select-value { white-space: normal; overflow-wrap: anywhere; line-height: 1.25; }
-.space-picker .select-trigger > .ui-icon { width: 20px; height: 20px; }
-.space-picker .select-trigger:is(:hover, [aria-expanded=true]) { background: var(--wash); }
 .sidebar-label { margin-top: 11px; font-weight: 650; }
 .space-menu-trigger[aria-expanded=true] { color: var(--tone); background: var(--accent); }
 .space-actions-menu { min-width: 162px; padding: 5px; }
@@ -208,6 +202,8 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
 
 .topbar { padding-inline: clamp(12px, 2.4vw, 36px); background: var(--paper); }
 .breadcrumbs .workspace-nav-controls { min-height: 0; padding: 0; }
+.breadcrumbs { min-width: 0; max-width: 100%; }
+.breadcrumbs button:not(.icon-button) { max-width: min(38vw, 28ch); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .breadcrumb-current {
   max-width: min(38vw, 28ch);
   color: var(--muted);
@@ -230,7 +226,7 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
   background: var(--tone);
 }
 .document:not(.document-wide) { width: min(calc(100% - 56px), 780px); }
-.page-title { font-size: clamp(31px, 4vw, 48px); margin-bottom: 25px; letter-spacing: -.025em; }
+.document > .title-field { font-size: clamp(31px, 4vw, 48px); margin-bottom: 25px; letter-spacing: -.025em; }
 .prose { line-height: 1.82; }
 
 .space-dashboard { width: min(calc(100% - 64px), 1160px); margin: clamp(24px, 6vh, 68px) auto 0; }

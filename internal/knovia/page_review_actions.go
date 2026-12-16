@@ -71,7 +71,7 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	published := false
 	switch in.Action {
 	case "submit":
-		err = submitPageReview(tx, page, user, draft, role, in)
+		err = s.submitPageReview(tx, page, user, draft, role, in)
 	case "withdraw", "return", "publish":
 		var round *reviewRound
 		round, err = readReviewRound(tx, draft.ID, 0)
@@ -124,7 +124,7 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	return nil
 }
 
-func submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role reviewRole, in pageReviewAction) error {
+func (s *Server) submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role reviewRole, in pageReviewAction) error {
 	if !role.author {
 		return problem{403, "只有草稿发起人可以送审"}
 	}
@@ -159,11 +159,15 @@ func submitPageReview(tx *sql.Tx, p Page, u User, draft reviewDraft, role review
 	if err != nil {
 		return err
 	}
-	var roundID int64
+	var roundID, size int64
 	err = tx.QueryRow(`INSERT INTO page_review_rounds(draft_id,revision,author_id,mode,state,title,html,body,note,section)
-		SELECT id,revision,author_id,?,'pending',title,html,body,note,section FROM page_review_drafts WHERE id=? RETURNING id`,
-		policy.Mode, draft.ID).Scan(&roundID)
+		SELECT id,revision,author_id,?,'pending',title,html,body,note,section FROM page_review_drafts WHERE id=? RETURNING id,
+        length(CAST(title AS BLOB))+length(CAST(html AS BLOB))+length(CAST(body AS BLOB))`,
+		policy.Mode, draft.ID).Scan(&roundID, &size)
 	if err != nil {
+		return err
+	}
+	if err = s.storeInline(tx, "round", roundID, p.ID, p.Space, 0, size); err != nil {
 		return err
 	}
 	if err = addReviewComment(tx, draft, u.ID, "submit", in.Note, in.Section); err != nil {
@@ -363,6 +367,11 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	page.Title, page.HTML, page.Body, page.State = data.Title, data.HTML, data.Body, ""
 	if page.HTML != "" {
 		page.Body = plain(page.HTML)
+	}
+	// Publication clears the draft payload below. Release its space in this
+	// transaction before checking the replacement document.
+	if err = s.storeInline(tx, "draft", draft.ID, page.ID, page.Space, 0, int64(len(page.Title))); err != nil {
+		return page, nil, err
 	}
 	if err = s.storePage(tx, page.ID, page.Title, page.HTML, page.Body, page.State); err != nil {
 		return page, nil, err

@@ -33,20 +33,20 @@ func TestVersionFlagPrintsBuildDate(t *testing.T) {
 }
 
 func TestParseRuntimeOptionsLoadsConfig(t *testing.T) {
-	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true}`)
+	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true,"trusted_proxies":"127.0.0.1/32"}`)
 	got, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), []string{"-config", path, "-backup", "backup.zip"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := runtimeOptions{Listen: "127.0.0.1:9090", Data: filepath.Join(filepath.Dir(path), "pages"), BasePath: "/docs", SecureCookie: true, Backup: "backup.zip"}
+	want := runtimeOptions{Listen: "127.0.0.1:9090", Data: filepath.Join(filepath.Dir(path), "pages"), BasePath: "/docs", SecureCookie: true, TrustedProxies: "127.0.0.1/32", Backup: "backup.zip"}
 	if got != want {
 		t.Fatalf("options = %+v, want %+v", got, want)
 	}
 }
 
 func TestParseRuntimeOptionsExplicitFlagsOverrideConfig(t *testing.T) {
-	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true}`)
-	args := []string{"-listen", "127.0.0.1:8080", "-data", "cli-data", "-base-path=", "-config", path, "-secure-cookie=false"}
+	path := writeRuntimeConfig(t, `{"listen":"127.0.0.1:9090","data":"pages","base_path":"/docs","secure_cookie":true,"trusted_proxies":"127.0.0.1/32"}`)
+	args := []string{"-listen", "127.0.0.1:8080", "-data", "cli-data", "-base-path=", "-config", path, "-secure-cookie=false", "-trusted-proxies="}
 	got, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), args)
 	if err != nil {
 		t.Fatal(err)

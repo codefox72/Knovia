@@ -55,8 +55,23 @@ export function readLastSpace(storage, path, userID) {
   return readID(storage, lastSpaceKey(path, userID))
 }
 
+export function recentSpaceIDs(storage, path, userID) {
+  try {
+    const ids = JSON.parse(storage.getItem(lastSpaceKey(path, userID) + ':recent'))
+    return Array.isArray(ids) ? ids.filter(Number.isSafeInteger).slice(0, 3) : []
+  } catch {
+    return []
+  }
+}
+
 export function saveLastSpace(storage, path, userID, spaceID) {
-  saveID(storage, lastSpaceKey(path, userID), spaceID)
+  const key = lastSpaceKey(path, userID)
+  saveID(storage, key, spaceID)
+  const recent = recentSpaceIDs(storage, path, userID)
+  if (recent[0] !== spaceID) {
+    const next = [spaceID, ...recent.filter(id => id !== spaceID)].slice(0, 3)
+    saveID(storage, key + ':recent', JSON.stringify(next))
+  }
 }
 
 export function readLastPage(storage, path, userID, spaceID) {

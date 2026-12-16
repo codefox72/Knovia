@@ -102,10 +102,14 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user Use
 	if err := s.db.QueryRowContext(ctx, "SELECT password FROM users WHERE id=?", user.ID).Scan(&currentHash); err != nil {
 		return err
 	}
-	if len(in.CurrentPassword) > 72 || bcrypt.CompareHashAndPassword(currentHash, []byte(in.CurrentPassword)) != nil {
+	ok, err := s.auth.matches(currentHash, in.CurrentPassword)
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return problem{400, "当前密码错误"}
 	}
-	nextHash, err := hashAccountPassword(in.NewPassword)
+	nextHash, err := s.auth.hash(in.NewPassword)
 	if err != nil {
 		return err
 	}
@@ -145,6 +149,7 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user Use
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.auth.reset(user.Email)
 	go s.accountNotice(user.Email, "Knovia 密码已修改", "你的账号密码已修改。如非本人操作，请立即联系工作区管理员。")
 	s.writeSessionCookie(w, r, value)
 	write(w, 200, nil)
@@ -232,6 +237,14 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 		}
 	} else if _, err = tx.Exec("DELETE FROM suspended_users WHERE user_id=?", member); err != nil {
 		return err
+	}
+	if suspended {
+		if _, err = tx.Exec("DELETE FROM space_requests WHERE user_id=? OR actor=?", member, member); err != nil {
+			return err
+		}
+		if err = revokeInvalidShares(tx, 0); err != nil {
+			return err
+		}
 	}
 	if err = refreshBlockedReviews(tx, 0); err != nil {
 		return err

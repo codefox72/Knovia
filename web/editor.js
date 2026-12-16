@@ -21,7 +21,7 @@ import { attachmentDownloadURL, handleAttachmentClick } from './attachments.js'
 import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
 import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
-import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu } from './dom.js'
+import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
 
 const LocalImage = Image.extend({
@@ -204,6 +204,31 @@ function attachmentEndpoint(editor, pageID) {
   return editorAttachmentEndpoints.get(editor) ?? `/api/pages/${pageID}/files`
 }
 
+// A hidden copy sizes the grid for soft wrapping, including when the sidebar
+// changes width. Keep a single logical title when pasting multiline text.
+export function titleField(value, label, readOnly = false) {
+  const title = element('textarea', { name: 'title', class: 'page-title', rows: 1, 'aria-label': label, readonly: readOnly }, value)
+  const field = element('div', { class: 'title-field', 'data-value': value }, title)
+  title.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.isComposing) event.preventDefault()
+  })
+  title.addEventListener('input', () => {
+    if (title.value.includes('\n')) {
+      const caret = title.selectionStart
+      title.value = title.value.replaceAll('\n', ' ')
+      title.setSelectionRange(caret, caret)
+    }
+    field.dataset.value = title.value
+  })
+  return { field, title }
+}
+
+function setTitleValue(title, value) {
+  if (title.value === value) return
+  title.value = value
+  if (title.parentElement?.classList.contains('title-field')) title.parentElement.dataset.value = value
+}
+
 export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
   onPresence, onComment, onSourceComments, onAccessLost, draft = null }) {
   let activeComment = 0
@@ -242,7 +267,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const draft = JSON.parse(localStorage.getItem(draftKey()))
       if (!draft || draft.epoch !== epoch || !editable()) return
       Y.applyUpdate(doc, decode(draft.state), localOrigin)
-      if (draft.titleDirty) title.value = draft.title
+      if (draft.titleDirty) setTitleValue(title, draft.title)
       dirty = true
       titleDirty = draft.titleDirty
     } catch {
@@ -341,7 +366,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     }
     if (remote.revision < revision) return true
     if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
-    if (!titleDirty) title.value = remote.title
+    if (!titleDirty) setTitleValue(title, remote.title)
     revision = remote.revision
     page = remote
     onPage(remote)
@@ -851,7 +876,7 @@ async function insertMention(editor) {
   function render() {
     const term = query.value.trim().toLocaleLowerCase()
     const matches = members.filter(member => member.name.toLocaleLowerCase().includes(term))
-    list.replaceChildren(...matches.map(member => button(member.name, () => {
+    list.replaceChildren(...matches.map(member => button(personName(member), () => {
       editor.chain().focus().insertContent([{ type: 'mention', attrs: { id: member.id, label: member.name } }, { type: 'text', text: ' ' }]).run()
       modal.close()
     })))

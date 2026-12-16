@@ -41,25 +41,21 @@ func TestMemberCanChangeOnlyTheirOwnName(t *testing.T) {
 	}
 }
 
-func TestAdminPasswordResetRevokesMemberSessions(t *testing.T) {
+func TestAdminResetSendsOnlyToMember(t *testing.T) {
 	f := setupFixture(t)
 	member := f.addAccountTestMember()
-	reset := map[string]any{"action": "resetPassword", "user": member, "password": "ignored old format"}
+	reset := map[string]any{"action": "resetPassword", "user": member}
 	f.request(f.member, "POST", "/api/admin", 403, reset, nil)
-	var generated struct{ Password string }
-	f.request(f.admin, "POST", "/api/admin", 200, reset, &generated)
-	checkGeneratedPassword(t, generated.Password)
-	if generated.Password == "ignored old format" {
-		t.Fatal("admin supplied the reset password")
+	f.request(f.admin, "POST", "/api/admin", 400, reset, nil)
+	mail := f.configureAccountMail()
+	dataSent := f.request(f.admin, "POST", "/api/admin", 200, reset, nil)
+	code := accountMailToken(t, mail, "member@example.test", "reset")
+	if strings.Contains(string(dataSent), code) || strings.Contains(string(dataSent), "password") {
+		t.Fatal("credential sent to admin")
 	}
+	f.request(f.member, "GET", "/api/spaces", 200, nil, nil)
+	f.request(browser(t), "POST", "/api/account/reset", 200, map[string]string{"token": code, "password": "new-password"}, nil)
 	f.request(f.member, "GET", "/api/spaces", 401, nil, nil)
-	f.request(f.member, "POST", "/api/login", 401, map[string]string{
-		"email": "member@example.test", "password": "member secret",
-	}, nil)
-	f.request(f.member, "POST", "/api/login", 200, map[string]string{
-		"email": "member@example.test", "password": generated.Password,
-	}, nil)
-
 	var data struct{ Users []map[string]any }
 	f.request(f.admin, "GET", "/api/admin", 200, nil, &data)
 	for _, user := range data.Users {
@@ -297,11 +293,14 @@ func TestAccountSecurityNotices(t *testing.T) {
 
 	var result struct{ Password string }
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "resetPassword", "user": member}, &result)
-	checkAccountNotice(t, inbox, email, "管理员已重置", recovered, result.Password)
+	if result.Password != "" {
+		t.Fatal("password disclosed")
+	}
+	accountMailToken(t, inbox, email, "reset")
 
 	status := map[string]any{"action": "status", "user": member, "suspended": true}
 	f.request(f.admin, "POST", "/api/admin", 200, status, nil)
-	checkAccountNotice(t, inbox, email, "账号已停用", result.Password)
+	checkAccountNotice(t, inbox, email, "账号已停用", recovered)
 	f.request(f.admin, "POST", "/api/admin", 200, status, nil)
 	select {
 	case <-inbox:
@@ -336,7 +335,7 @@ func TestBlockedDraftTracksWorkspaceAccountAndGroupChanges(t *testing.T) {
 	permissionGroupMembership(f, group, owner, true)
 	check(1)
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": owner.id, "role": "admin"}, nil)
-	check(0)
+	check(1)
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": owner.id, "role": "member"}, nil)
 	check(1)
 	permissionGroupMembership(f, group, owner, false)

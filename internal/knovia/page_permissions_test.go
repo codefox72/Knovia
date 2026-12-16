@@ -1,10 +1,61 @@
 package knovia
 
 import (
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+type countingTreeReader struct {
+	reader
+	queries int
+}
+
+func (r *countingTreeReader) Query(query string, args ...any) (*sql.Rows, error) {
+	r.queries++
+	return r.reader.Query(query, args...)
+}
+
+func (r *countingTreeReader) QueryRow(query string, args ...any) *sql.Row {
+	r.queries++
+	return r.reader.QueryRow(query, args...)
+}
+
+func TestTreePermissionQueriesDoNotScaleWithDescendants(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "none")
+	member := addPermissionAccount(f, "tree-reader", space.ID)
+	root := f.page(space.ID, 0, "Shared")
+	setPermissionRows(f, root, "inherit", pageGrant{User: member.id, Role: "edit"})
+	// Sort descendants before the ancestor that supplies the inherited grant.
+	if _, err := f.app.db.Exec(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ INSERT INTO pages(space_id,parent_id,title,sort) SELECT ?,?,'Child '||i,-i FROM n`, space.ID, root.ID); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.app.readers.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	pages, err := f.app.list(tx, "SELECT "+listFields+" FROM pages WHERE space_id=? ORDER BY sort,id", space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &countingTreeReader{reader: tx}
+	visible, err := permittedPages(r, member.id, space.ID, "none", pages)
+	if err != nil || len(visible) != 1001 || visible[1000].ID != root.ID {
+		t.Fatalf("unexpected tree: %d pages, %v", len(visible), err)
+	}
+	for _, p := range visible {
+		if !p.Writable || p.ID != root.ID && p.Parent != root.ID {
+			t.Fatalf("incorrect inheritance for page %d", p.ID)
+		}
+	}
+	if r.queries > 2 {
+		t.Fatalf("expected one rules query and one manager check, got %d", r.queries)
+	}
+}
 
 func TestInheritedPagePermissionRows(t *testing.T) {
 	f := setupFixture(t)
@@ -26,8 +77,8 @@ func TestInheritedPagePermissionRows(t *testing.T) {
 	}, nil)
 	var got Page
 	f.request(f.member, "GET", grandchild.api(), 200, nil, &got)
-	if got.Writable {
-		t.Fatal("the inherited personal view must override the nearer group edit")
+	if !got.Writable {
+		t.Fatal("a nearer group edit must take precedence over the parent personal view")
 	}
 	var details struct {
 		Model            string `json:"model"`
@@ -135,7 +186,7 @@ func TestPagePermissionOverridesSpaceDefault(t *testing.T) {
 	f.addTestMember("member@example.test", "Member", "member secret")
 	f.addSpaceMember(1, 2)
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "space", "space": 1, "name": "Knovia", "defaultRole": "view"}, nil)
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "space", "space": 1, "name": "Knovia", "defaultRole": "view"}, nil)
 	root := f.page(1, 0, "root")
 	child := f.page(1, root.ID, "child")
 	var got Page
@@ -154,34 +205,10 @@ func TestPagePermissionOverridesSpaceDefault(t *testing.T) {
 	if !got.Writable {
 		t.Fatal("admin lost edit access")
 	}
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": 1, "user": 2}, nil)
+	f.inviteManager(1, permissionAccount{2, f.member})
 	f.request(f.member, "GET", root.api(), 200, nil, &got)
 	if !got.Writable {
 		t.Fatal("space administrator lost edit access")
 	}
 	f.request(f.admin, "POST", "/api/admin", 400, map[string]any{"action": "access", "space": 1, "user": 2, "role": "view"}, nil)
-}
-
-func TestLegacySpaceGrantsMoveToExistingRootPages(t *testing.T) {
-	f := setupFixture(t)
-	f.addTestMember("member@example.test", "Member", "member secret")
-	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
-	var space Space
-	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "Private"}, &space)
-	root := f.page(space.ID, 0, "Existing")
-	child := f.page(space.ID, root.ID, "Inherited")
-	if _, err := f.app.db.Exec("CREATE TABLE space_users(space_id INTEGER,user_id INTEGER,role TEXT); INSERT INTO space_users VALUES(?,2,'view')", space.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.app.Close(); err != nil {
-		t.Fatal(err)
-	}
-	f.start()
-	var got Page
-	f.request(f.member, "GET", child.api(), 200, nil, &got)
-	if got.Writable {
-		t.Fatal("legacy read grant increased to edit")
-	}
-	newRoot := f.page(space.ID, 0, "New")
-	f.request(f.member, "GET", newRoot.api(), 404, nil, nil)
 }

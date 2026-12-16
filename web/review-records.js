@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e } from './dom.js'
+import { api, button, dialog, element as e, userName, personName, personNames } from './dom.js'
 import { renderReviewDiff } from './history.js'
 import './review-records.css'
 
@@ -74,7 +74,7 @@ export function showReviewRecords(page, renderContent, { draftId, roundId, comme
       }
       index.replaceChildren(e('div', { class: 'review-record-list' }, records.map(record =>
         button([e('strong', {}, record.title), e('span', {}, states[record.state]),
-          e('small', {}, `${record.author} · ${time(record.updated)}`)], () => openRecord(record.draftId, undefined, true),
+          e('small', {}, userName(record.author, record.authorSuspended), ' · ', time(record.updated))], () => openRecord(record.draftId, undefined, true),
         { 'data-draft': record.draftId }))))
       markSelected()
       openFirstOnDesktop()
@@ -91,8 +91,8 @@ export function showReviewRecords(page, renderContent, { draftId, roundId, comme
     if (selected && !current) throw new Error(t('找不到这次送审的记录'))
     const result = e('section', {},
       e('h3', {}, record.title),
-      e('p', {}, t`${states[record.state]} · 基于正式版 V${record.baseRevision} · 负责人 ${record.author}`),
-      record.state === 'abandoned' ? e('p', {}, t`${record.actor} 于 ${time(record.updated)} 放弃本稿。原因：${record.reason}`) : null)
+      e('p', {}, t`${states[record.state]} · 基于正式版 V${record.baseRevision} · 负责人 ${userName(record.author, record.authorSuspended)}`),
+      record.state === 'abandoned' ? e('p', {}, t`${userName(record.actor, record.actorSuspended)} 于 ${time(record.updated)} 放弃本稿。原因：${record.reason}`) : null)
     if (current) {
       const picker = e('select', { 'aria-label': t('送审轮次'), onchange: () => openRecord(id, Number(picker.value), true) },
         rounds.map((round, i) => e('option', { value: round.id }, t`第 ${rounds.length - i} 轮 · ${states[round.state]} · ${time(round.created)}`)))
@@ -105,7 +105,7 @@ export function showReviewRecords(page, renderContent, { draftId, roundId, comme
       const full = () => content.replaceChildren(renderContent(view.after.html))
       diff()
       result.append(e('p', {}, round.mode === 'all' ? t('全员通过') : t('任一人处理'), ' · ',
-        round.reviewers.map(person => person.name + t('（') + decisions[person.decision] + t('）')).join(t('、'))),
+        personNames(round.reviewers, person => [personName(person), t('（'), decisions[person.decision], t('）')])),
       round.note ? e('p', {}, t('修改说明　') + round.note) : e('span'),
       e('div', { class: 'actions' }, button(t('与正式版比较'), diff), button(t('查看送审全文'), full)), content)
     } else if (published) {
@@ -115,8 +115,8 @@ export function showReviewRecords(page, renderContent, { draftId, roundId, comme
     }
     function eventList(events) {
       return e('ul', { class: 'review-record-events' }, events.map(event =>
-        e('li', { class: opinion && event.id === commentId ? 'review-highlight' : null }, e('strong', {}, event.author.name), ' · ', actions[event.kind] ?? event.kind, ' · ', time(event.created),
-          event.reviewer ? ' · ' + event.reviewer.name : '', event.section ? e('p', {}, event.section) : null,
+        e('li', { class: opinion && event.id === commentId ? 'review-highlight' : null }, e('strong', {}, personName(event.author)), ' · ', actions[event.kind] ?? event.kind, ' · ', time(event.created),
+          event.reviewer ? [' · ', personName(event.reviewer)] : '', event.section ? e('p', {}, event.section) : null,
           event.text ? e('p', {}, event.text) : null)))
     }
     const next = current ? rounds.findLast(round => round.revision > current.revision) : null

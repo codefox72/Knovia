@@ -73,8 +73,8 @@ func TestPageShareStatusFollowsAnyPublicLink(t *testing.T) {
 	f.request(f.member, "GET", own.api()+"/share-status?details=1", 404, nil, nil)
 	f.request(browser(t), "GET", root.api()+"/share-status?details=1", 401, nil, nil)
 	setPermissionRows(f, root, "edit")
-	check(own, true)
-	revoke(main)
+	check(own, false)
+	f.request(browser(t), "GET", "/api/public/"+main.Token, 404, nil, nil)
 	check(root, false)
 	check(own, false)
 }
@@ -170,11 +170,11 @@ func TestAttributedSharesAndManagerVisibility(t *testing.T) {
 		t.Fatalf("incorrect author settings: %+v", settings)
 	}
 	f.request(f.member, "GET", adminPage.api()+"/share", 200, nil, &settings)
-	if settings.CanShare || settings.Share != nil {
-		t.Fatal("ordinary editor can share another author's page")
+	if !settings.CanShare || settings.Share != nil {
+		t.Fatal("editors need an independent share")
 	}
-	f.request(f.member, "PUT", adminPage.api()+"/share", 403, map[string]bool{}, nil)
-	f.request(f.member, "PATCH", adminPage.api(), 403, map[string]bool{"public": true}, nil)
+	f.request(f.member, "PUT", adminPage.api()+"/share", 200, map[string]bool{}, nil)
+	f.request(f.member, "PATCH", adminPage.api(), 200, map[string]bool{"public": false}, nil)
 	f.request(f.admin, "GET", page.api()+"/share", 200, nil, &settings)
 	if !settings.CanShare || settings.Share != nil {
 		t.Fatal("manager should create a separate link")
@@ -215,7 +215,7 @@ func TestAttributedSharesAndManagerVisibility(t *testing.T) {
 	f.request(guest, "GET", publicChapterPath(fresh.Token, child.ID), 404, nil, nil)
 }
 
-func TestShareSuspendsAndCanBeCancelledWithoutRootAccess(t *testing.T) {
+func TestShareRevocationSurvivesAccountAndAccessRestoration(t *testing.T) {
 	f := setupFixture(t)
 	user := f.addAccountTestMember()
 	f.allowDefaultPages(user, "edit")
@@ -226,23 +226,16 @@ func TestShareSuspendsAndCanBeCancelledWithoutRootAccess(t *testing.T) {
 	f.request(guest, "GET", "/api/public/"+member.Token, 404, nil, nil)
 	var rows struct{ Shares []shareRecord }
 	b := f.request(f.member, "GET", "/api/spaces/1/shares", 200, nil, &rows)
-	if strings.Contains(string(b), member.Token) || strings.Contains(string(b), page.Title) || len(rows.Shares) != 1 || !rows.Shares[0].Paused || rows.Shares[0].PageID != 0 {
+	if strings.Contains(string(b), member.Token) || strings.Contains(string(b), page.Title) || len(rows.Shares) != 0 {
 		t.Fatalf("inaccessible page leaked: %s", b)
 	}
 	f.allowDefaultPages(user, "edit")
-	f.request(guest, "GET", "/api/public/"+member.Token, 200, nil, nil)
-	if _, err := f.app.db.Exec("INSERT INTO suspended_users VALUES(?)", user); err != nil {
-		t.Fatal(err)
-	}
 	f.request(guest, "GET", "/api/public/"+member.Token, 404, nil, nil)
-	if _, err := f.app.db.Exec("DELETE FROM suspended_users WHERE user_id=?", user); err != nil {
-		t.Fatal(err)
+	fresh := testShare(f, f.member, page, true, false)
+	for _, suspended := range []bool{true, false} {
+		f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "status", "user": user, "suspended": suspended}, nil)
+		f.request(guest, "GET", "/api/public/"+fresh.Token, 404, nil, nil)
 	}
-	f.request(guest, "GET", "/api/public/"+member.Token, 200, nil, nil)
-	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "space", "name": "知识库", "defaultRole": "none"}, nil)
-	f.request(f.member, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", member.ID), 200, nil, nil)
-	f.allowDefaultPages(user, "edit")
-	f.request(guest, "GET", "/api/public/"+member.Token, 404, nil, nil)
 }
 
 func TestShareResourcesFollowBothTheSourceAndThePublishedReference(t *testing.T) {
@@ -362,7 +355,7 @@ func TestShareTreeAndImpactTrackLinksAcrossMovesAndRestrictions(t *testing.T) {
 	f.request(guest, "GET", publicChapterPath(individual.Token, c.ID), 200, nil, nil)
 	preview = permissionImpact{}
 	f.request(f.admin, "POST", c.api()+"/permissions/preview", 200, map[string]string{"defaultRole": "none"}, &preview)
-	if preview.shareImpact != (shareImpact{RemovedLinks: 1, PausedLinks: 1}) {
+	if preview.shareImpact != (shareImpact{RemovedLinks: 1, RevokedLinks: 1}) {
 		t.Fatalf("incorrect restriction preview: %+v", preview)
 	}
 	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "none", "preview": preview.Preview}, nil)
@@ -370,16 +363,16 @@ func TestShareTreeAndImpactTrackLinksAcrossMovesAndRestrictions(t *testing.T) {
 	f.request(guest, "GET", publicChapterPath(to.Token, b.ID), 200, nil, nil)
 	preview = permissionImpact{}
 	f.request(f.admin, "POST", c.api()+"/permissions/preview", 200, map[string]string{"defaultRole": "inherit"}, &preview)
-	if preview.shareImpact != (shareImpact{ResumedLinks: 1, AddedLinks: 1}) {
+	if preview.shareImpact != (shareImpact{AddedLinks: 1}) {
 		t.Fatalf("incorrect restored access preview: %+v", preview)
 	}
 	f.request(f.admin, "PUT", c.api()+"/permissions", 200, map[string]string{"defaultRole": "inherit", "preview": preview.Preview}, nil)
 	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
-	f.request(guest, "GET", publicChapterPath(individual.Token, c.ID), 200, nil, nil)
+	f.request(guest, "GET", publicChapterPath(individual.Token, c.ID), 404, nil, nil)
 	preview = permissionImpact{}
 	f.request(f.admin, "POST", "/api/spaces/1/settings/preview", 200, map[string]string{"defaultRole": "view"}, &preview)
-	if preview.shareImpact != (shareImpact{}) {
-		t.Fatalf("incorrect pause preview: %+v", preview)
+	if preview.RevokedLinks < 1 {
+		t.Fatalf("incorrect revocation preview: %+v", preview)
 	}
 	person := testShare(f, f.member, c, true, false)
 	f.request(f.admin, "PATCH", c.api(), 200, map[string]bool{"deleted": true}, nil)
@@ -387,14 +380,10 @@ func TestShareTreeAndImpactTrackLinksAcrossMovesAndRestrictions(t *testing.T) {
 	f.request(f.admin, "PATCH", c.api(), 200, map[string]bool{"deleted": false}, nil)
 	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
 	f.request(guest, "GET", publicChapterPath(person.Token, c.ID), 404, nil, nil)
-	// Crossing a space boundary also revokes independent links permanently.
 	person = testShare(f, f.member, c, true, false)
-	var outside Space
-	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "另一空间"}, &outside)
-	f.request(f.admin, "PATCH", c.api(), 200, map[string]int64{"space": outside.ID}, nil)
-	f.request(f.admin, "PATCH", c.api(), 200, map[string]int64{"space": 1, "parent": b.ID}, nil)
-	f.request(guest, "GET", publicChapterPath(person.Token, c.ID), 404, nil, nil)
-	f.request(guest, "GET", publicChapterPath(to.Token, grand.ID), 200, nil, nil)
+	outside := permissionScenarioSpace(f, "none")
+	f.request(f.admin, "PATCH", c.api(), 409, map[string]int64{"space": outside.ID}, nil)
+	f.request(guest, "GET", publicChapterPath(person.Token, c.ID), 200, nil, nil)
 }
 
 func TestLegacyShareMigrationRetiresEveryOldTokenAndKeepsNewTokens(t *testing.T) {
@@ -513,7 +502,7 @@ func TestAttributedShareMigrationKeepsOnlyAuthorRootsAndRequiresNewDescendantOpt
 	}
 }
 
-func TestReadOnlyAuthorSharesRestrictedRootWithoutDisclosingAncestor(t *testing.T) {
+func TestCustomSharerPublishesWithoutDisclosingAncestor(t *testing.T) {
 	f := setupFixture(t)
 	author := f.addAccountTestMember()
 	f.allowDefaultPages(author, "edit")
@@ -527,11 +516,11 @@ func TestReadOnlyAuthorSharesRestrictedRootWithoutDisclosingAncestor(t *testing.
 	f.request(f.admin, "PUT", ancestor.api()+"/permissions", 200, map[string]string{"defaultRole": "none"}, nil)
 	f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]string{"defaultRole": "view"}, nil)
 	f.request(f.member, "GET", ancestor.api(), 404, nil, nil)
-	// A read-only author can use either share API. Injecting a metadata field
-	// must require edit access and roll the entire request back.
-	for _, patch := range []map[string]any{
-		{"public": true, "title": "改名"}, {"public": true, "tags": "changed"}, {"public": true, "sort": 7}, {"public": true, "deleted": true},
-	} {
+	f.request(f.member, "PUT", root.api()+"/share", 403, map[string]bool{}, nil)
+	f.request(f.member, "PATCH", root.api(), 403, map[string]bool{"public": true}, nil)
+	f.request(f.admin, "POST", settingsURL(1), 200, map[string]any{"action": "set", "name": "发布者", "abilities": []string{"share"}}, nil)
+	setPermissionRows(f, root, "set:1")
+	for _, patch := range []map[string]any{{"public": true, "title": "改名"}, {"public": true, "tags": "changed"}, {"public": true, "sort": 7}} {
 		f.request(f.member, "PATCH", root.api(), 404, patch, nil)
 	}
 	var current Page
@@ -573,9 +562,8 @@ func TestShareManagersAreScopedToTheirOwnSpace(t *testing.T) {
 	manager := addPermissionAccount(f, "manager", 1)
 	other := addPermissionAccount(f, "other-manager", 1)
 	second := permissionScenarioSpace(f, "view")
-	for _, assignment := range []struct{ user, space int64 }{{manager.id, 1}, {other.id, second.ID}} {
-		f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": assignment.space, "user": assignment.user}, nil)
-	}
+	f.inviteManager(1, manager)
+	f.inviteManager(second.ID, other)
 	page := shareTestPage(f, member.client, 1, 0, "第一空间文档")
 	record := testShare(f, member.client, page, false, false)
 	f.request(manager.client, "GET", "/api/spaces/1/shares", 200, nil, nil)
@@ -587,15 +575,15 @@ func TestShareManagersAreScopedToTheirOwnSpace(t *testing.T) {
 	revoke := fmt.Sprintf("/api/spaces/1/shares/%d", record.ID)
 	f.request(other.client, "DELETE", revoke, 404, nil, nil)
 	f.request(other.client, "DELETE", fmt.Sprintf("/api/spaces/%d/shares/%d", second.ID, record.ID), 404, nil, nil)
-	f.request(manager.client, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "spaceMember", "user": member.id, "remove": true}, nil)
+	f.request(manager.client, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "remove", "user": member.id}, nil)
 	f.request(member.client, "GET", "/api/spaces/1/shares", 404, nil, nil)
 	f.request(member.client, "DELETE", revoke, 404, nil, nil)
 	f.request(browser(t), "GET", "/api/public/"+record.Token, 404, nil, nil)
 	f.request(manager.client, "GET", "/api/spaces/1/shares", 200, nil, &list)
-	if len(list.Shares) != 1 || !list.Shares[0].Paused || list.Shares[0].Title != page.Title {
-		t.Fatalf("wrong administrator view of paused link: %+v", list)
+	if len(list.Shares) != 0 {
+		t.Fatalf("revoked link remained visible: %+v", list)
 	}
-	f.request(manager.client, "DELETE", revoke, 200, nil, nil)
+	f.request(manager.client, "DELETE", revoke, 404, nil, nil)
 	f.addSpaceMember(1, member.id)
 	f.request(member.client, "PUT", page.api()+"/share", 409, map[string]any{"id": record.ID, "descendants": true}, nil)
 	f.request(member.client, "GET", "/api/spaces/1/shares", 200, nil, &list)
@@ -910,7 +898,7 @@ func TestManagerUpgradePreservesExistingAuthorSubtree(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.start()
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": author.id}, nil)
+	f.inviteManager(space.ID, author)
 	guest := browser(t)
 	f.request(guest, "GET", publicChapterPath(link.Token, own.ID), 200, nil, nil)
 	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 404, nil, nil)

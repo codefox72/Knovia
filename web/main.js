@@ -1,14 +1,18 @@
 import { t, locale, languages } from './i18n.js'
 import './style.css'
+import { homePage } from './space-home.js'
+import { showSpaceAttachments } from './space-attachments.js'
+import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
 import 'katex/dist/katex.min.css'
-import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run, userName } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { enableSidebarResize } from './sidebar-resize.js'
 import { documentHeadings } from './document-headings.js'
-import { editorToolbar, mountEditor, renderBlocks } from './editor.js'
+import { editorToolbar, mountEditor, renderBlocks, titleField } from './editor.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
+import { leaveSpace, spaceFields, presets, summary, can, operationNames } from './space-access.js'
 import { showCommentsPanel } from './comments.js'
 import './comments.css'
 import { icon } from './icons.js'
@@ -23,7 +27,7 @@ import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
 import { showReviewRecords } from './review-records.js'
-import { isLocalDraftKey, migrateBrowserStorage, readLastPage, readLastSpace, saveLastPage, saveLastSpace } from './local-storage.js'
+import { isLocalDraftKey, migrateBrowserStorage, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
 import './document-actions.css'
@@ -94,7 +98,9 @@ async function boot() {
   }
   state.readOnly = !preferences.editMode
   await loadWorkspaceURL(new URL(location.href))
+  if (!new URL(location.href).searchParams.has('settings')) notifyStorageWarning(state.space).catch(() => {})
   window.addEventListener('focus', refreshSession)
+  window.setInterval(refreshSpaceAccess, 30000)
   document.addEventListener('visibilitychange', refreshSession)
   watchNotifications()
   watchPageShareStatus()
@@ -123,7 +129,7 @@ async function boot() {
     if (event.key === 'Escape' && !event.defaultPrevented && !$('dialog[open], .insert-menu, .action-popover')) {
       $('.workspace.mobile-nav-open .mobile-nav-toggle')?.click()
     }
-    if ($('.settings-layout') || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || $('dialog[open]:not(.side-panel), .insert-menu, .action-popover')) return
+    if (!state.space || $('.settings-layout') || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || $('dialog[open]:not(.side-panel), .insert-menu, .action-popover')) return
     event.preventDefault()
     run(() => showSearch(''))
   })
@@ -313,7 +319,7 @@ async function loadSpaceContents(space, trash) {
 
 async function loadWorkspace(id = 0, requestedSpace = 0) {
   const route = ++state.route
-  const trash = state.trash
+  let trash = state.trash
   if (!(await leaveSource()) || route !== state.route) return
   await state.controller?.sync()
   if (route !== state.route) return
@@ -323,6 +329,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0) {
   const chooseSpace = () => page?.space || spaces.find(item => item.id === requestedSpace)?.id ||
     spaces.find(item => item.id === state.space)?.id || spaces[0]?.id || 0
   let space = chooseSpace()
+  if (trash && !spaces.find(s => s.id === space)?.manageable) trash = false
   let contents
   try {
     contents = await loadSpaceContents(space, trash)
@@ -333,12 +340,30 @@ async function loadWorkspace(id = 0, requestedSpace = 0) {
     if (route !== state.route) return
     if (spaces.some(item => item.id === space)) throw error
     space = chooseSpace()
+    trash = false
     contents = await loadSpaceContents(space, trash)
   }
   if (route !== state.route || !(await flushEditor()) || route !== state.route) return
   const [pages, favorites] = contents
   if (page?.id !== state.page?.id) dismissedOutline = 0
-  Object.assign(state, { spaces, space, pages, favorites, page, comments })
+  const entering = space && space !== state.space
+  if (entering && (state.space || performance.getEntriesByType('navigation')[0]?.type !== 'reload')) {
+    const item = spaces.find(s => s.id === space)
+    if (item) {
+      item.visits = (item.visits || 0) + 1
+      item.lastVisit = Date.now()
+      // Recording a preference must not delay navigation or reopen a failed route.
+      void put(`/api/spaces/${space}/visit`).catch(() => {})
+    }
+  }
+  Object.assign(state, { spaces, space, pages, favorites, page, comments, trash })
+  const currentURL = new URL(location.href)
+  if (!page && !currentURL.searchParams.has('settings') && ((requestedSpace && space !== requestedSpace) || (!trash && currentURL.searchParams.has('trash')))) {
+    currentURL.searchParams.delete('trash')
+    if (space) currentURL.searchParams.set('space', space)
+    else currentURL.searchParams.delete('space')
+    history.replaceState(history.state, '', currentURL)
+  }
   if (space) saveLastSpace(localStorage, basePath, state.user.id, space)
   for (const ancestor of ancestors(page, pages)) expandedPages.add(ancestor.id)
   renderWorkspace()
@@ -352,13 +377,33 @@ function workspaceURL(id, space, trash) {
   return appPath(params.size ? `/?${params}` : '/')
 }
 
-async function visit(id, space = 0, trash = false) {
+async function visit(id, space = 0, trash = false, home = '') {
   const navigation = ++state.navigation
   if (!(await leaveSource()) || navigation !== state.navigation) return
+  await state.controller?.waitForUploads()
+  await state.controller?.sync()
+  if (navigation !== state.navigation) return
+  closeFloatingPanel()
+  const previousTrash = state.trash
   state.readOnly = !preferences.editMode
   state.trash = trash
-  history.pushState(null, '', workspaceURL(id, space, trash))
-  return loadWorkspace(id, space)
+  const url = new URL(workspaceURL(id, space, trash), location.href)
+  if (home) url.searchParams.set('home', home)
+  const switching = space && space !== state.space ? $('.workspace') : null
+  if (switching) switching.inert = true
+  const previous = location.href
+  history.pushState(null, '', url)
+  try {
+    await loadWorkspace(id, space)
+  } catch (error) {
+    if (navigation === state.navigation) {
+      state.trash = previousTrash
+      history.replaceState(null, '', previous)
+    }
+    throw error
+  } finally {
+    if (switching) switching.inert = false
+  }
 }
 
 function ancestors(page, pages = state.pages) {
@@ -409,7 +454,7 @@ function pageTree() {
     const relative = (event.clientY - bounds.top) / bounds.height
     const placement = relative < 0.25 ? 'before' : relative > 0.75 ? 'after' : 'inside'
     const parent = placement === 'inside' ? page.id : page.parent
-    if (parent && !pagesByID.get(parent)?.writable) return null
+    if (parent && !can(pagesByID.get(parent), 'create')) return null
     for (let ancestor = pagesByID.get(parent); ancestor; ancestor = pagesByID.get(ancestor.parent)) {
       if (ancestor.id === moving.id) return null
     }
@@ -417,7 +462,7 @@ function pageTree() {
   }
 
   function branch(parent, level = 0) {
-    return (rows.get(parent) || []).map(page => {
+    return (rows.get(parent) || []).flatMap(page => {
       const current = page.id === state.page?.id
       const link = button(page.title, () => visit(page.id, 0, state.trash), { class: current ? 'active tree-link' : 'tree-link', title: page.title })
       if (current) link.setAttribute('aria-current', 'page')
@@ -427,16 +472,18 @@ function pageTree() {
         else expandedPages.add(page.id)
         const expanded = expandedPages.has(page.id)
         toggle.setAttribute('aria-expanded', String(expanded))
+        if (expanded && !children.hasChildNodes()) children.append(...branch(page.id, level + 1))
         children.hidden = !expanded
       }, { class: 'tree-toggle', 'aria-label': t`${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
         : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
-      const add = !state.trash && page.writable ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
+      const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
       const actions = !state.trash ? iconButton('more', t`${page.title}的页面操作`, () => {
         popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
       }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
       const indent = Math.min(level, 10) * 14
-      const row = e('div', { class: 'tree-row', draggable: String(Boolean(writable && page.writable)), style: `padding-left:${indent}px` }, toggle, link, actions, add)
-      const children = folder ? e('div', { hidden: !expandedPages.has(page.id) }, branch(page.id, level + 1)) : null
+      const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
+      const children = folder ? e('div', { hidden: !expandedPages.has(page.id) },
+        expandedPages.has(page.id) ? branch(page.id, level + 1) : null) : null
       row.addEventListener('dragstart', event => {
         if (!row.draggable) {
           event.preventDefault()
@@ -478,7 +525,7 @@ function pageTree() {
           await loadWorkspace(state.page?.id)
         })
       })
-      return [row, children]
+      return children ? [row, children] : [row]
     })
   }
   const tree = e('nav', { class: 'page-tree', tabindex: 0, 'aria-label': state.trash ? t('回收站') : t('页面树') }, branch(0))
@@ -497,28 +544,25 @@ function renderWorkspace() {
   if (settings) return renderSettings(settings)
   const returningFromSettings = !!$('.settings-layout')
   const space = state.spaces.find(item => item.id === state.space)
-  const spacePicker = select('space', state.spaces.map(item => [item.id, item.name]), { 'aria-label': t('选择空间') })
-  spacePicker.value = String(state.space)
-  spacePicker.addEventListener('change', () => run(() => visit(0, Number(spacePicker.value))))
   const shortcut = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'
   const sidebarBrand = e('div', { class: 'sidebar-brand' }, brand(state.version))
-  const overview = space ? button([icon('home'), t('空间概览')], () => visit(0, space.id), {
+  const overview = button([icon('home'), t('首页')], () => visit(0, space?.id), {
     class: 'sidebar-item has-icon', 'aria-current': !state.page && !state.trash ? 'page' : null,
-  }) : null
+  })
   const search = button([icon('search'), e('span', {}, t('搜索文档')), e('kbd', { 'aria-hidden': 'true' }, shortcut)],
     () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
   const settingsButton = button([icon('settings'), t('设置')], () => showSettings(compactSettings() ? 'home' : 'profile'),
     { class: 'sidebar-item has-icon' })
-  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, search, overview, settingsButton)
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, space ? search : null, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },
     e('div', { class: 'sidebar-top' }, sidebarBrand, mainNav),
-    e('div', { class: 'space-picker' }, e('span', { class: 'space-picker-icon' }, icon('folder')),
-      spacePicker, spaceMenu, iconButton('plus', t('新建空间'), createSpace, { 'data-create-space': true, hidden: !state.canCreateSpace })),
-    e('div', { class: 'sidebar-label' }, state.trash ? t('回收站') : t('文档', 'sidebar'),
-      space?.writable && !state.trash ? iconButton('plus', t('新建页面'), () => createPage()) : null),
-    pageTree(),
+    space ? e('div', { class: 'space-picker' }, e('span', { class: 'space-picker-icon' }, icon('folder')),
+      e('strong', { title: space.name }, space.name), spaceMenu) : null,
+    space ? e('div', { class: 'sidebar-label' }, state.trash ? t('回收站') : t('文档', 'sidebar'),
+      space?.writable && !state.trash ? iconButton('plus', t('新建页面'), () => createPage()) : null) : null,
+    space ? pageTree() : null,
     e('footer', { class: 'sidebar-footer' },
       notificationButton(openNotification),
       button([avatar('sidebar-avatar'),
@@ -549,9 +593,10 @@ function renderWorkspace() {
   function toggleSidebar(open) {
     workspace.classList.toggle('mobile-nav-open', open)
     toggle.setAttribute('aria-expanded', String(open))
-    if (open) (space ? spacePicker : search).focus()
+    if (open) overview.focus()
     else toggle.focus()
   }
+  if (!state.page && !state.trash && space) navigationControls.append(e('span', { class: 'mobile-space-name' }, space.name))
   body.append(navigationControls)
   app.replaceChildren(workspace)
   enableSidebarResize(workspace, side)
@@ -562,7 +607,7 @@ function renderWorkspace() {
     $('.breadcrumbs', body).prepend(navigationControls)
   } else renderOverview(body, space)
   if (returningFromSettings) {
-    void refreshSpaceCreation()
+    void refreshSession()
     const target = toggle.getClientRects().length ? toggle : state.sidebarCollapsed ? desktopToggle : settingsButton
     target.focus({ preventScroll: true })
   }
@@ -572,17 +617,60 @@ function trashReturnButton(space) {
   return button([icon('back'), t('返回')], () => visit(0, space.id), { class: 'has-icon trash-return' })
 }
 
-function showSpaceMenu(space, trigger) {
-  popoverMenu(trigger, t('空间菜单'), [
-    space.manageable && !state.trash ? button([icon('settings'), t('空间设置')], () => showSettings('spaces')) : null,
-    space.writable && !state.trash ? button(t('导入文件'), () => importDialog(space.id)) : null,
-    !state.trash ? button(t('导出空间'), () => exportSpaceMenu(space)) : null,
-    state.trash ? button([icon('home'), t('返回页面')], () => visit(0, space.id))
-      : button(t('回收站'), () => visit(0, space.id, true)),
-    !space.manageable && !state.trash ? button(space.deletionPending ? t('删除申请待确认') : t('申请删除空间'),
-      () => requestSpaceDeletion(space, shortDialog, () => { space.deletionPending = true }),
-      { disabled: space.deletionPending }) : null,
+function spaceCommands(space) {
+  const quick = [], more = []
+  const add = (group, glyph, label, action, disabled = false) => group.push(button([icon(glyph), label], () => {
+    if (space.id === state.space && state.spaces.includes(space)) return action()
+  }, { class: 'has-icon', disabled }))
+  if (state.trash) {
+    add(quick, 'home', t('返回页面'), () => visit(0, space.id))
+  } else {
+    if (space.manageable) add(quick, 'settings', t('空间设置'), () => showSettings('managed'))
+    if (can(space, 'import')) add(quick, 'upload', t('导入文件'), () => importDialog(space.id))
+    if (can(space, 'export')) add(quick, 'download', t('导出空间'), () => exportSpaceMenu(space))
+    add(quick, 'clip', t('空间附件'), () => showSpaceAttachments(space, async target => {
+      await visit(target.id, space.id, !!target.deleted)
+      if (target.version && state.page?.id === target.id) await showHistory(state.page, { version: target.version })
+    }, () => {
+      if (!state.page && space.id === state.space && !state.trash) return loadWorkspace(0, space.id)
+    }))
+    if (space.manageable) add(quick, 'trash', t('回收站'), () => visit(0, space.id, true))
+    add(more, 'back', space.manageable ? t('退出空间管理') : t('退出空间'), () => leaveSpace(space, visit))
+    if (!space.manageable) add(more, 'file', space.deletionPending ? t('删除申请待确认') : t('申请删除空间'),
+      () => requestSpaceDeletion(space, shortDialog, () => { space.deletionPending = true }), space.deletionPending)
+  }
+  return { quick, more }
+}
+
+function showSpaceMenu(space, trigger, compact = false, moreOnly = false) {
+  const { quick, more } = spaceCommands(space)
+  popoverMenu(trigger, compact ? t('空间操作') : moreOnly ? t('更多') : t('空间菜单'), [
+    compact ? e('span', { class: 'space-menu-name' }, space.name) : null,
+    moreOnly ? null : quick, more,
   ], 'end')?.classList.add('space-actions-menu')
+}
+
+function currentSpaceOverview(space, last) {
+  const attrs = { class: 'has-icon', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }
+  const compact = button([t('空间操作'), icon('chevron')], () => showSpaceMenu(space, compact, true), { ...attrs, class: 'has-icon compact-actions' })
+  const more = button([t('更多'), icon('chevron')], () => showSpaceMenu(space, more, false, true), attrs)
+  const manage = async () => {
+    await showSettings('managed')
+    const section = $('.member-quotas')
+    section?.scrollIntoView({ block: 'start' })
+    section?.querySelector('input')?.focus({ preventScroll: true })
+  }
+  return e('section', { class: 'home-overview', 'aria-label': t('空间概览') },
+    e('div', { class: 'home-context' },
+      e('div', { class: 'home-eyebrow' }, icon('folder'), t('空间概览')),
+      e('div', { class: 'home-title' }, e('h2', {}, space.name), compact),
+      space.introduction ? e('p', {}, space.introduction) : null,
+      space.frozen ? e('p', { role: 'status' }, t('当前没有有效空间管理员，暂时只能阅读。')) : null,
+      e('section', { class: 'home-continue', 'aria-label': t('继续阅读') },
+        last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => visit(last.id), { class: 'has-icon' }) : null,
+        space.writable ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'has-icon' }) : null)),
+    space.manageable ? storageCard(space, manage, () => run(() => loadWorkspace(0, space.id))) : null,
+    e('div', { class: 'quick-actions' }, spaceCommands(space).quick, more))
 }
 
 function exportSpaceMenu(space) {
@@ -622,48 +710,50 @@ function renderOverview(host, space) {
       }
     }
     void refreshPending()
-    return e('div', { class: 'overview-grid overview-home' },
-      e('section', { class: 'overview-list', 'aria-label': t('继续阅读') }, e('h2', {}, icon('file'), t('继续阅读')),
-        last ? button([e('span', {}, last.title), icon('chevronRight')], () => visit(last.id), { class: 'overview-resume' })
-          : e('p', {}, t('读过的页面会在这里显示。'))),
+    const favorites = state.favorites
+    return e('div', { class: 'overview-home' }, currentSpaceOverview(space, last),
+      e('div', { class: 'home-grid' },
+        e('section', { class: 'overview-list', 'aria-label': t('最近更新') }, e('h2', {}, icon('clock'), t('最近更新')),
+          byRecent.length ? pageRows(byRecent.slice(0, 5), visit) : e('p', {}, t('暂时没有可查看的页面')),
+          byRecent.length > 5 ? button(t('查看全部更新'), () => showPages(t('最近更新'), byRecent), { class: 'overview-more' }) : null),
+        e('section', { class: 'overview-list', 'aria-label': t('收藏') }, e('h2', {}, icon('star'), t('收藏')),
+          favorites.length ? pageRows(favorites.slice(0, 5), visit) : e('p', {}, t('此空间暂无收藏的页面。')),
+          favorites.length > 5 ? button(t('查看全部收藏'), () => showPages(t('收藏'), favorites), { class: 'overview-more' }) : null),
       e('section', { class: 'overview-list', 'aria-label': t('待处理') }, e('h2', {}, icon('check'), t('待处理')),
         reviewOverview(space, openDraft),
         button([t('收到的分享邀请'), pending, icon('chevronRight')], () => {
           const inbox = showNotifications(openNotification, { filter: 'invitations', space })
           inbox.addEventListener('close', refreshPending, { once: true })
         }, { class: 'overview-task-button', 'aria-haspopup': 'dialog' })),
-      e('section', { class: 'overview-list overview-recent', 'aria-label': t('最近更新') }, e('h2', {}, icon('clock'), t('最近更新')),
-        byRecent.length ? pageRows(byRecent.slice(0, 3), visit) : e('p', {}, t('这个空间还没有页面。')),
-        byRecent.length > 3 ? button(t('查看全部更新'), () => showPages(t('最近更新'), byRecent), { class: 'overview-more' }) : null),
-      e('nav', { class: 'overview-links', 'aria-label': t('空间快捷入口') },
-        button([icon('star'), t('收藏')], () => showPages(t('收藏'), state.favorites, t('此空间暂无收藏的页面。')), { class: 'has-icon' }),
-        button([icon('link'), t('站外分享')], () => dialog(t('站外分享'), spaceShares(space)), { class: 'has-icon' })))
+        e('section', { class: 'overview-list', 'aria-label': t('站外分享') },
+          e('h2', {}, icon('link'), t('协作与分享')),
+          button([t('站外分享'), icon('chevronRight')], () => dialog(t('站外分享'), spaceShares(space)), { class: 'overview-task-button' }))))
   }
   const trashList = () => e('section', { class: 'overview-list trash-list', 'aria-label': t('已删除页面') },
     e('p', { class: 'trash-retention' }, retentionNotice),
     byRecent.length ? e('ul', {}, byRecent.map(page => e('li', {},
       e('div', { class: 'trash-page' }, button([icon('file'), e('span', {}, page.title)], () => visit(page.id, 0, true)),
-        e('small', { title: page.originalPath }, page.originalPath)),
+        e('small', { title: page.originalPath }, page.originalPath),
+        page.deletedAt ? e('small', {}, page.creator ? [t`创建者 ${userName(page.creator, page.creatorSuspended)}`, ' · '] : null,
+          t`${userName(page.deletedBy, page.deletedBySuspended)} 移入回收站`, ' · ', time(page.deletedAt)) : null),
       trashDeadline(page.trashExpiresAt),
-      space.writable ? iconButton('trash', t`永久删除 ${page.title}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
+      space.manageable ? iconButton('trash', t`永久删除 ${page.title}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
       e('p', {}, t('回收站为空。')))
-  const options = space && state.user.admin && !state.trash ? iconButton('more', t('空间操作'), () => popoverMenu(options,
-    t('空间操作'), [button(t('删除空间'), () => confirmSpaceDeletion(space))], 'end'),
-  { 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
-  const create = !state.trash && (space?.writable
-    ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'primary has-icon' })
-    : !space ? button([icon('plus'), t('新建空间')], createSpace,
-      { class: 'primary has-icon', 'data-create-space': true, hidden: !state.canCreateSpace }) : null)
+  if (!state.trash || !space) {
+    document.title = t('首页') + ' · Knovia'
+    const recent = recentSpaceIDs(localStorage, basePath, state.user.id)
+    const rank = item => recent.includes(item.id) ? recent.indexOf(item.id) : recent.length
+    const spaces = [...state.spaces].sort((a, b) =>
+      (b.visits || 0) - (a.visits || 0) || (b.lastVisit || 0) - (a.lastVisit || 0) || rank(a) - rank(b))
+    host.append(homePage({ spaces, space, visit, create: createSpace, canCreate: state.canCreateSpace, dashboard }))
+    return
+  }
   host.append(e('section', { class: 'space-dashboard' },
-    e('header', { class: 'space-dashboard-header' }, e('div', { class: 'space-heading' },
-      state.trash && space ? trashReturnButton(space) : e('span', { class: 'space-symbol' }, icon('folder')),
-      e('h1', {}, state.trash ? t('回收站') : space?.name || t('工作区'))),
-    e('div', { class: 'actions' }, create || null, options,
-      state.trash && space?.writable && byRecent.length
-        ? button([icon('trash'), t('清空回收站')], () => confirmTrashDeletion(space), { class: 'has-icon trash-action' })
-        : null)),
-    space ? (state.trash ? e('div', { class: 'overview-grid' }, trashList()) : dashboard()) :
-      e('p', { class: 'overview-empty' }, t('暂无可访问的空间。'))))
+    e('header', { class: 'space-dashboard-header' },
+      e('div', { class: 'space-heading' }, trashReturnButton(space), e('h1', {}, t('回收站'))),
+      space.manageable && byRecent.length
+        ? button([icon('trash'), t('清空回收站')], () => confirmTrashDeletion(space), { class: 'has-icon trash-action' }) : null),
+    e('div', { class: 'overview-grid' }, trashList())))
 }
 
 function shortDialog(title, body) {
@@ -676,33 +766,59 @@ function shortDialog(title, body) {
   return modal
 }
 
-function confirmPageTrash(page) {
-  const confirm = button(t('移入回收站'), async () => {
+async function confirmPageRemoval(page, permanent = false) {
+  const path = pageAPI(page, '/permanent')
+  if (permanent) {
+    await state.controller?.waitForUploads()
+    await state.controller?.sync()
+  }
+  const scope = permanent ? await api(path) : null
+  if (state.page?.id !== page.id) return
+  const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
+  const confirm = button(permanent ? t('永久删除') : t('移入回收站'), async () => {
     if (confirm.disabled) return
     confirm.disabled = true
     try {
-      if (!(await flushEditor())) return
-      await patch(page, { deleted: true })
+      if (state.page?.id !== page.id || !await leaveSource()) return
+      const controller = state.controller
+      await controller?.waitForUploads()
+      await controller?.sync()
+      if (permanent) await put(path, { preview: scope.preview }, 'DELETE')
+      else await patch(page, { deleted: true })
+      controller?.close()
+      if (state.controller === controller) state.controller = null
       modal.close()
       await visit(0, page.space)
-      notice(t('页面已移入回收站'))
+      notice(permanent ? t('页面已永久删除') : t('页面已移入回收站'))
+    } catch (failure) {
+      error.textContent = failure.message
+      if (permanent && failure.status === 409) confirm.hidden = true
     } finally {
       confirm.disabled = false
     }
   }, { class: 'danger' })
-  const modal = shortDialog(t('将页面移入回收站'), e('div', { class: 'destructive-dialog' },
+  const details = permanent ? [
+    e('p', {}, t`将永久删除「${scope.title}」及其子页面，共 ${scope.pages} 页。`),
+    scope.others ? e('p', {}, t`其中 ${scope.others} 页由其他成员创建，无需他们确认。`) : null,
+    e('p', {}, t('此操作会撤销相关分享，跳过回收站，且无法恢复。')),
+  ] : [
     e('p', {}, t('确定将「'), e('strong', {}, page.title), t('」及其子页面移入回收站吗？')),
     e('p', {}, retentionNotice, t('站外分享链接将失效。')),
-    e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close(), { autofocus: true }), confirm)))
+  ]
+  const modal = shortDialog(permanent ? t('永久删除页面') : t('将页面移入回收站'),
+    e('div', { class: 'destructive-dialog' }, details, error,
+      e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close(), { autofocus: true }), confirm)))
 }
 
 function confirmTrashDeletion(space, page) {
+  const name = input('name', { required: true })
+  const password = input('password', { type: 'password', required: true })
   const path = page ? pageAPI(page) : `/api/spaces/${space.id}/trash`
   const confirm = button(page ? t('永久删除') : t('清空回收站'), async () => {
     if (confirm.disabled) return
     confirm.disabled = true
     try {
-      await put(path, undefined, 'DELETE')
+      await put(path, page ? undefined : { name: name.value, password: password.value }, 'DELETE')
       modal.close()
       await visit(0, space.id, true)
       notice(page ? t('页面已永久删除') : t('回收站已清空'))
@@ -712,15 +828,18 @@ function confirmTrashDeletion(space, page) {
   }, { class: 'danger' })
   const modal = shortDialog(page ? t('永久删除页面') : t('清空回收站'), e('div', { class: 'destructive-dialog' },
     e('p', {}, page ? t`将永久删除「${page.title}」及其回收站内的子页面。` : t`将永久删除「${space.name}」回收站内的所有页面。`),
+    page ? null : [field(t('空间名称'), name), field(t('当前密码'), password)],
     e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), confirm)))
   return modal
 }
 
-function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel = shortDialog } = {}) {
+function confirmSpaceDeletion(space, { immediate, request, onDeleted, onRefresh, openPanel = shortDialog } = {}) {
   const path = `/api/spaces/${space.id}`
   const details = e('div')
   const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
   const refresh = button(t('刷新申请状态'), loadRequest, { hidden: true })
+  const name = input('name', { required: true })
+  const password = input('password', { type: 'password', required: true })
   const confirm = button(t('移入空间回收站'), async () => {
     if (confirm.disabled) return
     const currentSpace = state.space === space.id
@@ -729,7 +848,7 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
     error.textContent = ''
     try {
       const url = request ? `${path}?deletionRequest=${request.id}` : path
-      await put(url, undefined, 'DELETE')
+      await put(url, immediate ? { name: name.value, password: password.value } : undefined, 'DELETE')
     } catch (failure) {
       const stale = failure.status === 409 || failure.status === 404
       error.textContent = stale ? t('删除申请或空间状态已变更，请刷新后再操作。') : failure.message
@@ -758,9 +877,9 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
       state.spaces = await api('/api/spaces')
       syncSidebarSpaces()
     }
-    notice(t('空间已移入空间回收站'))
+    notice(immediate ? t('空间已永久删除') : t('空间已移入空间回收站'))
   }, { class: 'danger', disabled: true })
-  const modal = openPanel(t('将空间移入回收站'), e('div', { class: 'destructive-dialog' }, details, error,
+  const modal = openPanel(t('删除整个空间'), e('div', { class: 'destructive-dialog' }, details, error,
     e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), refresh, confirm)))
   if (request) {
     const requestID = String(request.id)
@@ -773,11 +892,12 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
   }
 
   function render() {
-    details.replaceChildren(
-      e('p', {}, t('确定将「'), e('strong', {}, space.name), t('」移入空间回收站吗？')),
-      e('p', {}, retentionNotice, t('期间系统管理员可恢复空间、页面、附件、历史版本和成员权限。')),
-      e('p', {}, t('站外分享链接将失效。已在页面回收站中的内容仍按原到期时间清理。')))
-    if (request) details.prepend(e('p', {}, t`${request.requester} 于 ${time(request.requested_at)} 提交了删除申请。`))
+    confirm.textContent = immediate ? t('立即永久删除') : t('移入空间回收站')
+    details.replaceChildren(e('strong', {}, space.name), e('p', {}, summary(space)),
+      e('p', {}, t('站外分享链接将失效。')),
+      ...(immediate ? [e('p', {}, t('此操作无法撤销。')), field(t('空间名称'), name), field(t('当前密码'), password)]
+        : [e('p', {}, retentionNotice, t('空间在回收站期间，页面保留时间暂停计算。'))]))
+    if (request) details.prepend(e('p', {}, t`${userName(request.requester, request.suspended)} 于 ${time(request.requested_at)} 提交了删除申请。`))
     confirm.disabled = false
   }
 
@@ -792,8 +912,11 @@ function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel 
         return
       }
       details.replaceChildren(e('p', { role: 'status' }, t('正在检查删除申请…')))
-      const settings = await api(`${path}/settings`)
-      request = settings.spaceDeletions?.find(entry => entry.space_id === space.id) || null
+      const settings = await api('/api/admin')
+      immediate = !!settings.retention[0].immediate
+      space = settings.spaces.find(item => item.id === space.id)
+      if (!space) throw new Error(t('空间已删除'))
+      request = null
       render()
     } catch (failure) {
       details.replaceChildren()
@@ -812,12 +935,42 @@ function setSpaceCreation(allowed) {
   for (const control of document.querySelectorAll('[data-create-space]')) control.hidden = !allowed
 }
 
+let accessCheck = 0
+async function refreshSpaceAccess() {
+  const view = $('.home-view, .settings-layout[data-active="managed"]')
+  if (document.hidden || !view || $('.workspace[inert]')) return
+  const route = state.route
+  const check = ++accessCheck
+  try {
+    const spaces = await api('/api/spaces')
+    if (!view.isConnected || route !== state.route || check !== accessCheck) return
+    if (JSON.stringify(state.spaces) === JSON.stringify(spaces)) return
+    // Keep active forms intact for unrelated membership changes.
+    const lost = state.spaces.some(old => {
+      const next = spaces.find(item => item.id === old.id)
+      return !next || (old.manageable && !next.manageable) ||
+        old.abilities?.some(key => !next.abilities?.includes(key))
+    })
+    if (!lost && (view.matches('.settings-layout') || $('dialog[open], .directory-row form'))) return
+    if (lost) {
+      closeFloatingPanel()
+      for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
+      view.replaceChildren()
+    }
+    await loadWorkspace(0, state.space)
+  } catch (error) {
+    if (error.status === 401 && view.isConnected) location.reload()
+  }
+}
+
 async function refreshSession() {
-  const view = $('.workspace, .settings-layout[data-active="preferences"]')
+  const view = $('.workspace, .settings-layout[data-active="preferences"], .settings-layout[data-active="managed"]')
   if (document.hidden || !view) return
   try {
     const session = await api('/api/session')
-    if (!view.isConnected || session.user.id !== state.user.id) return
+    if (!view.isConnected) return
+    if (session.user?.id !== state.user.id) return location.reload()
+    if (!session.language || session.language === locale) void refreshSpaceAccess()
     setSpaceCreation(session.canCreateSpace ?? true)
     if (session.defaultLanguage !== state.defaultLanguage) {
       state.defaultLanguage = session.defaultLanguage
@@ -838,7 +991,7 @@ function createSpace() {
   const modal = shortDialog(t('新建空间'), form(async values => {
     let space
     try {
-      space = await put('/api/spaces', { name: values.name, defaultRole: values.defaultRole })
+      space = await put('/api/spaces', { ...values, sharing: !!values.sharing })
     } catch (error) {
       if (error.status === 403) {
         setSpaceCreation(false)
@@ -848,7 +1001,8 @@ function createSpace() {
     }
     modal.close()
     await visit(0, space.id)
-  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', [['none', t('不可查看')], ['view', t('可查看')], ['edit', t('可编辑')]]))], t('创建空间')))
+    notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
+  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', presets)), ...spaceFields()], t('创建空间')))
 }
 
 async function createPage(parent = 0) {
@@ -872,6 +1026,8 @@ function refreshAvatars() {
 }
 
 function renderProfile(host) {
+  const storage = e('section', { class: 'settings-card', 'aria-label': t('个人存储') })
+  run(() => showPersonalStorage(storage, state.spaces.find(s => s.id === state.space)))
   const name = accountNameField(state.user.name)
   const picture = avatar('account-avatar')
   const pictureInput = input('photo', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': t('选择头像图片'), required: true })
@@ -880,6 +1036,7 @@ function renderProfile(host) {
     avatarRevision++
     refreshAvatars()
     remove.hidden = !profile.hasAvatar
+    run(() => showPersonalStorage(storage, state.spaces.find(s => s.id === state.space)))
     notice(file ? t('头像已更新') : t('头像已移除'))
   }
   const remove = button(t('移除头像'), () => saveAvatar(), { hidden: !profile.hasAvatar })
@@ -902,6 +1059,7 @@ function renderProfile(host) {
         await saveAvatar(data.get('photo'))
         pictureInput.value = ''
       }, [pictureInput], t('上传头像')), remove)),
+    storage,
     e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, t('账号操作')),
       e('div', { class: 'actions' }, password, button([icon('mail'), t('收到的分享邀请')],
         () => showNotifications(openNotification, { filter: 'invitations' }), { class: 'has-icon' }),
@@ -995,7 +1153,7 @@ function renderPage(host, page, space) {
   const writable = page.writable && !page.reviewEnabled && !page.deleted && !state.readOnly
   const status = e('span', { class: 'save-status', role: 'status' }, writable ? t('已保存') : t('只读'))
   const presence = e('span', { class: 'presence' })
-  const title = input('title', { class: 'page-title', value: page.title, 'aria-label': t('页面标题'), readonly: !writable })
+  const { title, field: heading } = titleField(page.title, t('页面标题'), !writable || !can(page, 'properties'))
   const canSwitchMode = current => current.writable && !current.reviewEnabled && !current.deleted
   const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
     const navigation = ++state.navigation
@@ -1016,7 +1174,7 @@ function renderPage(host, page, space) {
     class: 'icon-button page-details-trigger', 'aria-expanded': 'false', 'aria-controls': 'page-details',
   })
   const author = page.creator ? e('span', { class: 'page-byline-author' }, t('作者'),
-    pagePerson({ name: page.creator, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
+    pagePerson({ name: page.creator, suspended: page.creatorSuspended, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
   const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
   const attachments = button([icon('clip'), t('附件')], toggleAttachments, {
@@ -1049,16 +1207,16 @@ function renderPage(host, page, space) {
     e('nav', { class: 'breadcrumbs', 'aria-label': t('页面路径') },
     state.trash && space ? trashReturnButton(space) : button([icon('folder'), space?.name || t('空间')],
       () => visit(0, page.space), { class: 'has-icon' }),
-    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id, 0, state.trash))]),
+    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id, 0, state.trash), { title: parent.title })]),
     e('span', { 'aria-hidden': 'true' }, '/'), currentCrumb, mobileMore),
     e('div', { class: 'page-actions' }, presence, status,
       mode, readingMode,
       !page.deleted ? button([icon('comment'), t('评论')], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
-      !page.deleted ? button([icon('link'), t('分享')], () => managePageShare(state.page), { class: 'has-icon', title: t('站外分享'), 'aria-haspopup': 'dialog' }) : null,
+      !page.deleted && can(page, 'share') && space.sharing ? button([icon('link'), t('分享')], () => managePageShare(state.page), { class: 'has-icon', title: t('站外分享'), 'aria-haspopup': 'dialog' }) : null,
       more))
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
-  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, title, byline)
+  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, heading, byline)
   host.append(e('div', { class: 'workspace-page' }, header, doc))
   if (!page.deleted) {
     const editorHost = e('div', { class: 'editor-host' })
@@ -1075,7 +1233,7 @@ function renderPage(host, page, space) {
       onPage: remote => {
         if (state.page?.id === remote.id) {
           const policyChanged = Boolean(state.page.reviewEnabled) !== Boolean(remote.reviewEnabled)
-          const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable
+          const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable || JSON.stringify(state.page.abilities) !== JSON.stringify(remote.abilities)
           state.page = remote
           mode.hidden = !canSwitchMode(remote)
           readingMode.hidden = !mode.hidden
@@ -1146,7 +1304,7 @@ function renderPage(host, page, space) {
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
-      page.writable ? button(t('恢复页面'), async () => {
+      page.managePermissions ? button(t('恢复页面'), async () => {
         await patch(page, { deleted: false })
         await visit(page.id)
       }, { class: 'primary' }) : null), content(page.html))
@@ -1158,7 +1316,7 @@ function selectionToolbar(controller, page, fixedBar) {
   const bold = button(t('加粗'), () => editor.chain().focus().toggleBold().run())
   const italic = button(t('斜体'), () => editor.chain().focus().toggleItalic().run())
   const toolbar = e('div', { class: 'selection-tools', role: 'toolbar', 'aria-label': t('选区操作'), hidden: true },
-    bold, italic, button(t('添加评论'), () => showComments(page, undefined, controller.commentSelection())))
+    bold, italic, can(page, 'comment') ? button(t('添加评论'), () => showComments(page, undefined, controller.commentSelection())) : null)
   toolbar.addEventListener('mousedown', event => event.preventDefault())
   function update() {
     const range = controller.selectedRange()
@@ -1217,7 +1375,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   ] : []
   const attachments = live ? button(t('附件'), toggleAttachments) : null
   const details = live ? button(t('页面详情'), toggleDetails) : null
-  const history = button(t('版本历史'), () => showHistory(page))
+  const history = can(page, 'history') ? button(t('版本历史'), () => showHistory(page)) : null
   const watch = live ? pageWatchAction(page) : null
   const review = [
     page.canManageReview ? button(page.reviewEnabled ? t('审阅设置') : t('启用审阅发布'),
@@ -1226,26 +1384,35 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   ]
   const permissions = live && page.managePermissions
     ? button(t('页面权限'), () => showPagePermissions(page, () => visit(page.id, page.space))) : null
+  if (live && !page.managePermissions) {
+    reading.push(button(t('我的权限'), async () => {
+      const { abilities, source } = await put(pageAPI(page, '/permissions/inspect'), { user: state.user.id })
+      const origin = { user: t('个人授权'), group: t('用户组授权'), page: t('页面默认权限'), space: t('空间默认权限') }
+      dialog(t('我的权限'), [e('strong', {}, origin[source.sourceType]), e('p', {}, operationNames(abilities))])
+    }))
+  }
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
-  const management = page.writable && live ? [
-    button(t('创建子页面'), () => createPage(page.id)),
-    !page.restricted ? button(t('移动页面'), () => movePage(page)) : null,
-    !page.restricted ? button(t('复制页面'), async () => {
+  const management = live ? [
+    can(page, 'create') ? button(t('创建子页面'), () => createPage(page.id)) : null,
+    can(page, 'move') && (!page.restricted || page.managePermissions) ? button(t('移动页面'), () => movePage(page)) : null,
+    can(page, 'copy') && !page.restricted ? button(t('复制页面'), async () => {
       await state.controller?.sync()
       const copy = await put(pageAPI(page, '/copy'), { space: page.space, parent: page.parent })
       await visit(copy.id)
     }) : null,
   ] : []
   const mobile = trigger.classList.contains('mobile-document-more')
-  const exports = live ? [
+  const exports = live && can(page, 'export') ? [
     button(mobile ? t('导出页面') : t('导出'), () => exportMenu(page)),
     button(t('复制为 Markdown'), () => copyPageMarkdown(page)),
     button(t('打印为 PDF'), () => window.print()),
   ] : []
-  const deletion = !page.writable ? null : page.deleted
+  const deletion = !page.canDelete && !page.deleted ? null : page.deleted
     ? button(t('永久删除'), () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })
-    : button(t('移入回收站'), () => confirmPageTrash(page), { class: 'page-menu-destructive' })
+    : button(t('移入回收站'), () => confirmPageRemoval(page), { class: 'page-menu-destructive' })
+  const permanent = live && page.canPurgeDirectly
+    ? button(t('直接永久删除'), () => confirmPageRemoval(page, true), { class: 'page-menu-destructive' }) : null
   const metadata = pageMenuMetadata(page)
   if (mobile) {
     const source = state.source
@@ -1260,15 +1427,15 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       [t('目录、详情与附件'), [outline, details, attachments, metadata]],
       [t('版本与审阅'), [history, ...review]],
       [t('导出与打印'), exports],
-      [t('页面管理'), [insertLink, permissions, ...management, deletion]],
+      [t('页面管理'), [insertLink, permissions, ...management, deletion, permanent]],
     ])
   }
-  const share = live ? button(t('站外分享'), () => managePageShare(state.page)) : null
+  const share = live && can(page, 'share') && state.spaces.find(s => s.id === page.space)?.sharing ? button(t('站外分享'), () => managePageShare(state.page)) : null
   const menu = popoverMenu(trigger, t('页面操作'), [
     menuGroup(t('查看与收藏'), [share, ...reading, attachments, history, watch, details]),
     menuGroup(t('页面管理'), [insertLink, permissions, ...review, ...management]),
     menuGroup(t('导出与打印'), exports),
-    menuGroup(t('删除'), [deletion]),
+    menuGroup(t('删除'), [deletion, permanent]),
     metadata,
   ], 'end', 'grouped-menu page-menu')
   menu?.setAttribute('aria-describedby', metadata.id)
@@ -1336,7 +1503,23 @@ function pageWatchAction(page) {
 }
 
 async function openNotification(alert) {
+  if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
+  if (alert.Kind === 'personalQuota') return showSettings('profile')
+  if (alert.Kind === 'memberQuota') {
+    await visit(0, alert.Space)
+    if (state.space === alert.Space) return showSettings('profile')
+    return
+  }
   if (alert.Kind === 'signupApproval') return showSettings('members', alert.Request)
+  if (alert.Kind === 'spaceUpdate') {
+    const managed = state.spaces.find(s => s.id === alert.Space && s.manageable)
+    if (managed) {
+      await visit(0, managed.id)
+      return showSettings('managed')
+    }
+    const invite = ['邀请你加入空间', '邀请你共同管理空间'].includes(alert.Detail)
+    return visit(0, state.space, false, invite ? 'invites' : 'discover')
+  }
   if (alert.Kind === 'spaceMember') return visit(0, alert.Space)
   if (alert.Kind === 'spaceDeletion') return showSettings('spaces', alert.Request)
   await visit(alert.Page)
@@ -1376,7 +1559,7 @@ function pageMenuMetadata(page) {
   const created = page.created ? e('time', { datetime: new Date(page.created * 1000).toISOString() }, time(page.created)) : t('未记录')
   return e('dl', { class: 'page-menu-meta', id: 'page-menu-meta' },
     e('div', {}, e('dt', {}, t('字数')), e('dd', {}, count.toLocaleString(locale))),
-    e('div', {}, e('dt', {}, t('创建者')), e('dd', {}, page.creator || t('未记录'))),
+    e('div', {}, e('dt', {}, t('创建者')), e('dd', {}, userName(page.creator, page.creatorSuspended) || t('未记录'))),
     e('div', {}, e('dt', {}, t('创建时间')), e('dd', {}, created)))
 }
 
@@ -1387,7 +1570,7 @@ function moveWithPermissionPreview(page, draft, destination) {
 }
 
 function movePage(page) {
-  const spaces = state.spaces.filter(item => item.writable)
+  const spaces = state.spaces.filter(item => item.id === page.space)
   const picker = select('space', spaces.map(item => [item.id, item.name]))
   picker.value = String(page.space)
   const parent = select('parent', [[0, t('空间根目录')]])
@@ -1526,6 +1709,7 @@ function showSearch(query, initialTag = '') {
 async function showHistory(page, range = {}) {
   await state.controller?.sync()
   const query = new URLSearchParams({ compare: '1' })
+  if (range.version) query.set('version', range.version)
   if (range.initialFrom && range.initialTo) {
     query.set('from', range.initialFrom)
     query.set('to', range.initialTo)
@@ -1533,7 +1717,7 @@ async function showHistory(page, range = {}) {
   const { versions, current, currentEditors, currentEditorsComplete } = await api(pageAPI(page, '/history?' + query))
   return showVersionHistory({
     page, current, versions, currentEditors, currentEditorsComplete, renderContent: content, ...range,
-    onRestore: page.reviewEnabled ? undefined : async id => {
+    onRestore: page.reviewEnabled || page.deleted || !can(page, 'restore') ? undefined : async id => {
       if (!(await flushEditor())) throw new Error(t('源码修改尚未保存。'))
       await put(pageAPI(page, '/restore'), { id })
       await loadWorkspace(page.id)
@@ -1573,14 +1757,14 @@ function showComments(page, commentID, selection) {
 }
 
 function syncSidebarSpaces() {
-  const picker = $('#workspace-sidebar [data-select="space"]')
-  picker?.setChoices(state.spaces.map(item => [item.id, item.name]), state.space)
+  const name = $('#workspace-sidebar .space-picker strong')
+  if (name) name.textContent = name.title = state.spaces.find(item => item.id === state.space)?.name || ''
 }
 
-function updateWorkspaceSpace({ id, name, open }) {
+function updateWorkspaceSpace({ id, name, sharing, visibility }) {
   const space = state.spaces.find(item => item.id === id)
   if (!space) return
-  Object.assign(space, { name, open: Boolean(open) })
+  Object.assign(space, { name, sharing: !!sharing, visibility })
   syncSidebarSpaces()
   if (state.space !== id) return
   if (state.page) {
@@ -1603,7 +1787,7 @@ async function showSettings(section, request = 0) {
   const returning = navigateSettings(section, request)
   if (returning) return returning
   closeFloatingPanel()
-  renderSettings(section, true)
+  await renderSettings(section, true)
   window.scrollTo(0, 0)
 }
 
@@ -1619,12 +1803,13 @@ async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
   prepareSettingsHistory(key)
   const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail']]]]
-  const managedSpaces = state.user.admin ? null : state.spaces.filter(space => space.manageable)
+  const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['snapshots', t('快照设置'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
-  } else if (managedSpaces.length) {
-    groups.push([t('工作区'), [['spaces', t('空间'), 'folder']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+  }
+  if (managedSpaces.length) {
+    groups.push([t('空间'), [['managed', t('空间设置'), 'folder']]])
   }
   groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
@@ -1652,7 +1837,7 @@ async function renderSettings(key, focus = false) {
   else {
     view.dataset.loading = 'true'
     await showAdminSettings(view, {
-      section, spaceID: state.space, managedSpaces,
+      section, spaceID: state.space, managedSpaces: section === 'managed' ? managedSpaces : null,
       signupRequest: state.user.admin && section === 'members' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
       deletionRequest: state.user.admin && section === 'spaces' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
       currentUserID: state.user.id, adminEmail: state.user.email,

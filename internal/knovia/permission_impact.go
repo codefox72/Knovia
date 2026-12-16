@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
+	"strings"
 )
 
 var permissionPreviewKey = func() [32]byte {
@@ -17,13 +19,15 @@ var permissionPreviewKey = func() [32]byte {
 }()
 
 type permissionChange struct {
-	UserID    int64  `json:"userId"`
-	UserName  string `json:"userName"`
-	PageID    int64  `json:"pageId"`
-	PageTitle string `json:"pageTitle"`
-	Before    string `json:"before"`
-	After     string `json:"after"`
-	TreeEntry bool   `json:"treeEntry,omitempty"`
+	UserID          int64     `json:"userId"`
+	UserName        string    `json:"userName"`
+	PageID          int64     `json:"pageId"`
+	PageTitle       string    `json:"pageTitle"`
+	Before          string    `json:"before"`
+	After           string    `json:"after"`
+	TreeEntry       bool      `json:"treeEntry,omitempty"`
+	BeforeAbilities abilities `json:"beforeAbilities,omitempty"`
+	AfterAbilities  abilities `json:"afterAbilities,omitempty"`
 }
 
 type permissionImpact struct {
@@ -42,28 +46,23 @@ type permissionPreviewPage struct {
 	ID, Space, Parent int64
 	Title, Rules      string
 	Roles             map[int64]string
+	Custom            map[int64]abilities
 	TreeEntries       map[int64]bool
 }
 
 type permissionPreviewMember struct {
-	ID   int64
-	Name string
-}
-
-type permissionPreviewSpace struct {
-	role    string
-	legacy  bool
-	manager int64
+	ID      int64
+	Name    string
+	Manager bool
 }
 
 type permissionDefaultChange struct {
 	before, after string
-	manager       int64
 }
 
 func previewMembers(q reader, scope permissionScope) ([]permissionPreviewMember, map[int64]map[int64]bool, error) {
-	rows, err := q.Query(`SELECT u.id,u.name,m.space_id FROM space_memberships m JOIN users u ON u.id=m.user_id
-		WHERE (m.space_id=? OR m.space_id=?) AND u.admin=0
+	rows, err := q.Query(`SELECT u.id,u.name,m.space_id,EXISTS(SELECT 1 FROM active_managers a WHERE a.user_id=m.user_id AND a.space_id=m.space_id) FROM space_memberships m JOIN users u ON u.id=m.user_id
+		WHERE (m.space_id=? OR m.space_id=?)
 		AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id) ORDER BY u.id,m.space_id`, scope.Space, scope.Destination)
 	if err != nil {
 		return nil, nil, err
@@ -74,7 +73,7 @@ func previewMembers(q reader, scope permissionScope) ([]permissionPreviewMember,
 	for rows.Next() {
 		var user permissionPreviewMember
 		var space int64
-		if err := rows.Scan(&user.ID, &user.Name, &space); err != nil {
+		if err := rows.Scan(&user.ID, &user.Name, &space, &user.Manager); err != nil {
 			return nil, nil, err
 		}
 		if membership[user.ID] == nil {
@@ -115,43 +114,44 @@ func permissionPreviewPages(q reader, scope permissionScope, users []permissionP
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	spaces := make(map[int64]permissionPreviewSpace, 2)
-	for _, id := range []int64{scope.Space, scope.Destination} {
-		if _, exists := spaces[id]; id == 0 || exists {
-			continue
-		}
-		var space permissionPreviewSpace
-		err := q.QueryRow(`SELECT `+spaceRoleSQL+`,coalesce(a.user_id,0)
-			FROM spaces LEFT JOIN space_administrators a ON a.space_id=spaces.id WHERE spaces.id=?`, id).
-			Scan(&space.role, &space.manager)
-		if err != nil {
-			return nil, err
-		}
-		space.legacy, err = spacePermissionLegacy(q, id)
-		if err != nil {
-			return nil, err
-		}
-		spaces[id] = space
+	var base string
+	if err := q.QueryRow("SELECT default_role FROM spaces WHERE id=?", scope.Space).Scan(&base); err != nil {
+		return nil, err
 	}
+	sets := map[string]abilities{}
 	for i := range pages {
 		page := &pages[i]
 		page.Roles = make(map[int64]string)
-		space := spaces[page.Space]
+
 		for _, user := range users {
 			if !membership[user.ID][page.Space] {
 				continue
 			}
-			if user.ID == space.manager {
+			if user.Manager {
 				page.Roles[user.ID] = "edit"
 				continue
 			}
-			role, err := effectivePageRole(q, user.ID, page.ID, space.role, space.legacy)
+			role, err := effectivePageRole(q, user.ID, page.ID, base)
 			if err != nil {
 				return nil, err
 			}
 			page.Roles[user.ID] = role
+			if strings.HasPrefix(role, "set:") {
+				if _, ok := sets[role]; !ok {
+					ops, e := roleAbilities(q, page.Space, role)
+					if e != nil {
+						return nil, e
+					}
+					slices.Sort(ops)
+					sets[role] = ops
+				}
+				if page.Custom == nil {
+					page.Custom = make(map[int64]abilities)
+				}
+				page.Custom[user.ID] = sets[role]
+			}
 			if page.ID == scope.Page && page.Parent != 0 && role != "none" {
-				parentRole, err := effectivePageRole(q, user.ID, page.Parent, space.role, space.legacy)
+				parentRole, err := effectivePageRole(q, user.ID, page.Parent, base)
 				if err != nil {
 					return nil, err
 				}
@@ -198,12 +198,13 @@ func comparePermissions(scope permissionScope, users []permissionPreviewMember, 
 				Before: previewRole(prior.Roles, user.ID), After: previewRole(page.Roles, user.ID),
 				TreeEntry: page.TreeEntries[user.ID] && !prior.TreeEntries[user.ID],
 			}
-			if change.Before != change.After {
+			change.BeforeAbilities, change.AfterAbilities = prior.Custom[user.ID], page.Custom[user.ID]
+			if change.Before != change.After || !slices.Equal(change.BeforeAbilities, change.AfterAbilities) {
 				impact.Changes = append(impact.Changes, change)
 				continue
 			}
 			keepsPageAccess := scope.Page != 0 && page.ID != scope.Page && keepsHigherPermission(previewRole(rootBefore, user.ID), previewRole(rootAfter, user.ID), change.After)
-			keepsSpaceAccess := defaults.before != "" && user.ID != defaults.manager && keepsHigherPermission(defaults.before, defaults.after, change.After)
+			keepsSpaceAccess := defaults.before != "" && !user.Manager && keepsHigherPermission(defaults.before, defaults.after, change.After)
 			if keepsPageAccess || keepsSpaceAccess {
 				impact.Kept = append(impact.Kept, change)
 			}
@@ -219,6 +220,15 @@ func keepsHigherPermission(oldRoot, newRoot, retained string) bool {
 
 func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissionScope, mutation any, apply func() error) (permissionImpact, error) {
 	users, membership, err := previewMembers(tx, scope)
+	if err != nil {
+		return permissionImpact{}, err
+	}
+	// A set or the space default can change even in a space with no pages.
+	args := []any{scope.Space}
+	state, err := readSettings(tx, map[string]settingsQuery{
+		"sets":  {"SELECT id,name,description,abilities FROM permission_sets WHERE space_id=? ORDER BY id", args},
+		"space": {"SELECT default_role,visibility,sharing,introduction FROM spaces JOIN space_profiles ON space_id=id WHERE id=?", args},
+	})
 	if err != nil {
 		return permissionImpact{}, err
 	}
@@ -240,15 +250,13 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	var after []permissionPreviewPage
 	var defaults permissionDefaultChange
 	if kind == "space default" {
-		err = tx.QueryRow(`SELECT `+spaceRoleSQL+`,coalesce(a.user_id,0) FROM spaces
-			LEFT JOIN space_administrators a ON a.space_id=spaces.id WHERE spaces.id=?`, scope.Space).
-			Scan(&defaults.before, &defaults.manager)
+		err = tx.QueryRow("SELECT default_role FROM spaces WHERE id=?", scope.Space).Scan(&defaults.before)
 	}
 	if err == nil {
 		err = apply()
 	}
 	if err == nil && defaults.before != "" {
-		err = tx.QueryRow("SELECT "+spaceRoleSQL+" FROM spaces WHERE id=?", scope.Space).Scan(&defaults.after)
+		err = tx.QueryRow("SELECT default_role FROM spaces WHERE id=?", scope.Space).Scan(&defaults.after)
 	}
 	if err == nil {
 		after, err = permissionPreviewPages(tx, scope, users, membership)
@@ -270,7 +278,7 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	impact.shareImpact = compareShareScopes(sharesBefore, sharesAfter)
 	impact.Changed = impact.Changed || impact.shareImpact != (shareImpact{})
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
-	if err = json.NewEncoder(mac).Encode([]any{actor.ID, kind, scope, mutation, before, after, defaults.before, defaults.after, sharesBefore, sharesAfter, impact}); err != nil {
+	if err = json.NewEncoder(mac).Encode([]any{actor.ID, kind, scope, mutation, state, users, before, after, defaults.before, defaults.after, sharesBefore, sharesAfter, impact}); err != nil {
 		return permissionImpact{}, err
 	}
 	impact.Preview = hex.EncodeToString(mac.Sum(nil))
@@ -332,13 +340,12 @@ func (s *Server) previewPagePermissions(w http.ResponseWriter, r *http.Request, 
 	return nil
 }
 
-func spaceDefaultImpact(tx *sql.Tx, actor User, space int64, role string, open bool) (permissionImpact, error) {
-	code, err := spacePermissionCode(role, open)
-	if err != nil {
-		return permissionImpact{}, err
+func spaceDefaultImpact(tx *sql.Tx, actor User, space int64, role string) (permissionImpact, error) {
+	if !validSpaceRole(tx, space, role) {
+		return permissionImpact{}, problem{400, "无效的授权"}
 	}
-	return permissionImpactPreview(tx, actor, "space default", permissionScope{Space: space}, code, func() error {
-		_, err := tx.Exec("UPDATE spaces SET open=? WHERE id=?", code, space)
+	return permissionImpactPreview(tx, actor, "space default", permissionScope{Space: space}, role, func() error {
+		_, err := tx.Exec("UPDATE spaces SET default_role=? WHERE id=?", role, space)
 		return err
 	})
 }
@@ -360,7 +367,14 @@ func (s *Server) previewSpaceDefault(w http.ResponseWriter, r *http.Request, act
 	if err := requireSpaceManagement(tx, actor, space); err != nil {
 		return err
 	}
-	impact, err := spaceDefaultImpact(tx, actor, space, change.DefaultRole, change.Open)
+	var impact permissionImpact
+	if settingsNeedsPreview(change) {
+		impact, err = settingsImpact(tx, actor, space, change)
+	} else if change.Action == "" || change.Action == "space" {
+		impact, err = spaceDefaultImpact(tx, actor, space, change.DefaultRole)
+	} else {
+		return problem{400, "无效的操作"}
+	}
 	if err != nil {
 		return err
 	}
@@ -368,89 +382,9 @@ func (s *Server) previewSpaceDefault(w http.ResponseWriter, r *http.Request, act
 	return nil
 }
 
-func activatePermissionPolicy(tx *sql.Tx, space int64) error {
-	_, err := tx.Exec("DELETE FROM space_permission_legacy WHERE space_id=?", space)
-	return err
-}
-
-func (s *Server) spacePermissionPolicy(w http.ResponseWriter, r *http.Request, actor User) error {
-	return s.handleSpacePermissionPolicy(w, r, actor, false)
-}
-
-func (s *Server) previewSpacePermissionPolicy(w http.ResponseWriter, r *http.Request, actor User) error {
-	return s.handleSpacePermissionPolicy(w, r, actor, true)
-}
-
-func (s *Server) handleSpacePermissionPolicy(w http.ResponseWriter, r *http.Request, actor User, preview bool) error {
-	var change struct{ Preview string }
-	if r.Method != http.MethodGet {
-		if err := read(w, r, &change); err != nil {
-			return err
-		}
-	}
-	tx, finish, err := s.timedWrite(r)
-	if err != nil {
-		return err
-	}
-	defer finish()
-	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
-		return err
-	}
-	space := pageID(r)
-	if err := requireSpaceManagement(tx, actor, space); err != nil {
-		return err
-	}
-	legacy, err := spacePermissionLegacy(tx, space)
-	if err != nil {
-		return err
-	}
-	if r.Method == http.MethodGet {
-		write(w, 200, map[string]bool{"legacy": legacy})
-		return nil
-	}
-	impact, err := permissionImpactPreview(tx, actor, "space policy", permissionScope{Space: space}, legacy, func() error {
-		return activatePermissionPolicy(tx, space)
-	})
-	if err != nil {
-		return err
-	}
-	if preview {
-		write(w, 200, impact)
-		return nil
-	}
-	if err := confirmPermissionImpact(change.Preview, impact); err != nil {
-		return err
-	}
-	if err := activatePermissionPolicy(tx, space); err != nil {
-		return err
-	}
-	if err := refreshBlockedReviews(tx, space); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	write(w, 200, map[string]bool{"legacy": false})
-	return nil
-}
-
-func applyMovedPageSharing(tx *sql.Tx, page Page, space int64) error {
-	if space == page.Space {
-		return nil
-	}
-	if err := revokeSubtreeShares(tx, page.ID); err != nil {
-		return err
-	}
-	_, err := tx.Exec(subtree+"UPDATE pages SET space_id=? WHERE id IN (SELECT id FROM tree)", page.ID, space)
-	return err
-}
-
 func movePermissionImpact(tx *sql.Tx, actor User, page Page, space, parent int64) (permissionImpact, error) {
 	scope := permissionScope{Page: page.ID, Space: page.Space, Destination: space, DestinationParent: parent}
 	return permissionImpactPreview(tx, actor, "move", scope, [2]int64{space, parent}, func() error {
-		if err := applyMovedPageSharing(tx, page, space); err != nil {
-			return err
-		}
 		_, err := tx.Exec("UPDATE pages SET parent_id=nullif(?,0) WHERE id=?", parent, page.ID)
 		return err
 	})
@@ -516,17 +450,18 @@ func (s *Server) inspectPagePermission(w http.ResponseWriter, r *http.Request, a
 	if err := tx.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", page).Scan(&space); err != nil {
 		return err
 	}
-	if !canManagePagePermissions(tx, actor, space) {
+	manager := canManagePagePermissions(tx, actor, space)
+	if !manager && (actor.ID != request.User || !allowed(tx, actor, page, space, "read")) {
 		return sql.ErrNoRows
 	}
 	var user User
 	err = tx.QueryRow(`SELECT u.id,u.admin FROM users u WHERE u.id=? AND
-		(u.admin OR EXISTS(SELECT 1 FROM space_memberships m WHERE m.space_id=? AND m.user_id=u.id))
+		(EXISTS(SELECT 1 FROM space_memberships m WHERE m.space_id=? AND m.user_id=u.id))
 		AND NOT EXISTS(SELECT 1 FROM suspended_users su WHERE su.user_id=u.id)`, request.User, space).Scan(&user.ID, &user.Admin)
 	if err != nil {
 		return err
 	}
-	code, manages, err := spaceAccess(tx, user, space)
+	spaceRole, manages, err := spaceAccess(tx, user, space)
 	if err != nil {
 		return err
 	}
@@ -534,19 +469,18 @@ func (s *Server) inspectPagePermission(w http.ResponseWriter, r *http.Request, a
 	if manages {
 		source.Role, source.SourceType = "edit", "administrator"
 	} else {
-		legacy, err := spacePermissionLegacy(tx, space)
-		if err != nil {
-			return err
-		}
-		spaceRole := map[int]string{0: "none", 1: "edit", 2: "view"}[code]
-		source, err = effectivePagePermission(tx, user.ID, page, spaceRole, legacy)
+		source, err = effectivePagePermission(tx, user.ID, page, spaceRole)
 		if err != nil {
 			return err
 		}
 	}
-	write(w, 200, struct {
-		Role   string           `json:"role"`
-		Source permissionSource `json:"source"`
-	}{source.Role, source})
+	ops, _, err := memberAbilities(tx, user, page, space)
+	if err != nil {
+		return err
+	}
+	if !manager {
+		source = permissionSource{Role: source.Role, SourceType: source.SourceType}
+	}
+	write(w, 200, map[string]any{"role": source.Role, "source": source, "abilities": ops})
 	return nil
 }

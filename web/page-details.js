@@ -1,6 +1,6 @@
 import { t, locale } from './i18n.js'
 import { openDrawerPane } from './page-drawer.js'
-import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run } from './dom.js'
+import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run, personName } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import './page-details.css'
@@ -25,7 +25,7 @@ export function pagePerson(person, pageID, role, updated) {
     })
     avatar.append(image)
   }
-  return e('span', { class: 'page-person' }, avatar, e('span', { class: 'page-person-name', title: person.name }, person.name))
+  return e('span', { class: 'page-person' }, avatar, e('span', { class: 'page-person-name', title: person.name }, personName(person)))
 }
 
 function time(unix, relative = false) {
@@ -82,7 +82,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   panel.classList.add('page-details')
   trigger.setAttribute('aria-expanded', 'true')
 
-  let data = { creator: { name: page.creator, hasAvatar: page.creatorHasAvatar }, created: page.created, updated: page.updated }
+  let data = { creator: { name: page.creator, suspended: page.creatorSuspended, hasAvatar: page.creatorHasAvatar }, created: page.created, updated: page.updated }
   let tags = []
   let refreshRequest
   let picker

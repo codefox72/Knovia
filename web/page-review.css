@@ -74,7 +74,7 @@ dialog.review-dialog {
 }
 .review-editor, .review-editor-host { display: flex; flex-direction: column; }
 .review-editor-host, .review-editor .tiptap { flex: 1; }
-.review-editor > input {
+.review-editor > .title-field {
   width: 100%; flex: none; padding: 0 0 12px; margin-bottom: 10px; color: var(--ink); background: transparent;
   border: 0; border-bottom: 1px solid var(--rule); border-radius: 0; font-size: clamp(25px, 2.6vw, 38px); font-weight: 700;
 }

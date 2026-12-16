@@ -10,12 +10,20 @@ func (s *Server) runTrashCleanup(ctx context.Context) {
 	defer close(s.trashDone)
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	nextGC, nextCheck := time.Now().Add(30*time.Minute), time.Now().Add(24*time.Hour)
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-ticker.C:
+		case now := <-ticker.C:
+			s.auth.clean(now)
 			s.sweepTrash()
+			if !now.Before(nextGC) && s.maintainStorage(now, !now.Before(nextCheck)) {
+				nextGC = now.Add(30 * time.Minute)
+				if !now.Before(nextCheck) {
+					nextCheck = now.Add(24 * time.Hour)
+				}
+			}
 		}
 	}
 }
@@ -67,18 +75,18 @@ func (s *Server) expireTrash() error {
 			return err
 		}
 	}
-	// Pages already in trash keep their original deadline when their space moves.
+	// The page retention clock is paused while the entire space is in trash.
 	if pagesDue {
 		// A later child deadline (for example after an import) must not shorten
 		// its retention or cause a parent FK failure to block the entire sweep.
 		const due = `WITH RECURSIVE due(id) AS (
-			SELECT page_id FROM page_trash WHERE expires_at<=?
+			SELECT page_id FROM page_trash JOIN pages ON pages.id=page_id WHERE expires_at<=? AND space_id NOT IN (SELECT space_id FROM space_trash)
 		), blocked(id) AS (
 			SELECT d.id FROM due d JOIN pages c ON c.parent_id=d.id WHERE c.id NOT IN (SELECT id FROM due)
 			UNION SELECT p.parent_id FROM pages p JOIN blocked b ON p.id=b.id WHERE p.parent_id IS NOT NULL
 		) `
 		const expired = "deleted=1 AND id IN (SELECT id FROM due EXCEPT SELECT id FROM blocked)"
-		if err = deleteTrashedPages(tx, due, expired, cutoff, nil); err != nil {
+		if err = purgePages(tx, due, expired, cutoff, nil); err != nil {
 			return err
 		}
 	}

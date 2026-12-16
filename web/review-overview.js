@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, notice } from './dom.js'
+import { api, button, dialog, element as e, notice, personName } from './dom.js'
 import { icon } from './icons.js'
 import './review-overview.css'
 
@@ -26,7 +26,7 @@ function draftList(items, scope, openDraft) {
     return e('li', {}, button([
       e('span', { class: 'review-overview-title' }, icon('file'), item.title),
       e('span', { class: 'review-overview-status', 'data-awaiting': item.awaitingMe || null }, draftStatus(item)),
-      e('span', { class: 'review-overview-byline' }, e('span', {}, t`${item.author.name} 发起`),
+      e('span', { class: 'review-overview-byline' }, e('span', {}, t`${personName(item.author)} 发起`),
         e('time', { datetime: updated.toISOString() }, t`${dateTime.format(updated)} 更新`)),
     ], () => openDraft(item), { class: 'review-overview-row' }))
   }))

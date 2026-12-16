@@ -2,14 +2,14 @@ CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNI
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS group_users(group_id INTEGER REFERENCES groups(id) ON DELETE CASCADE, user_id INTEGER REFERENCES users(id) ON DELETE CASCADE, PRIMARY KEY(group_id,user_id));
-CREATE TABLE IF NOT EXISTS spaces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, open INTEGER NOT NULL DEFAULT 1);
+CREATE TABLE IF NOT EXISTS spaces(id INTEGER PRIMARY KEY, name TEXT NOT NULL, default_role TEXT NOT NULL DEFAULT 'view' CHECK(default_role IN ('view','edit','none') OR default_role GLOB 'set:[0-9]*'));
 CREATE TABLE IF NOT EXISTS space_trash(
  space_id INTEGER PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
  expires_at INTEGER NOT NULL DEFAULT (unixepoch() + 30 * 86400)
 );
 CREATE INDEX IF NOT EXISTS space_trash_expiry ON space_trash(expires_at);
 CREATE VIEW IF NOT EXISTS active_spaces AS SELECT * FROM spaces WHERE id NOT IN (SELECT space_id FROM space_trash);
-CREATE TABLE IF NOT EXISTS space_administrators(space_id INTEGER PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE);
+CREATE TABLE IF NOT EXISTS space_administrators(space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,PRIMARY KEY(space_id,user_id));
 CREATE INDEX IF NOT EXISTS space_administrators_user ON space_administrators(user_id,space_id);
 CREATE TABLE IF NOT EXISTS space_deletion_requests(id INTEGER PRIMARY KEY AUTOINCREMENT,space_id INTEGER NOT NULL UNIQUE REFERENCES spaces(id) ON DELETE CASCADE,requested_by INTEGER NOT NULL REFERENCES users(id),requested_at INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE TABLE IF NOT EXISTS space_number(singleton INTEGER PRIMARY KEY CHECK(singleton=1), latest INTEGER NOT NULL);
@@ -83,9 +83,9 @@ CREATE TABLE IF NOT EXISTS history_pending_editors(page_id INTEGER REFERENCES hi
 CREATE TABLE IF NOT EXISTS history_attribution(history_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,complete INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS history_editors(history_id INTEGER REFERENCES history(id) ON DELETE CASCADE,user_id INTEGER REFERENCES users(id),PRIMARY KEY(history_id,user_id));
 CREATE TABLE IF NOT EXISTS page_restrictions(page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE);
-CREATE TABLE IF NOT EXISTS page_default_permissions(page_id INTEGER PRIMARY KEY REFERENCES page_restrictions(page_id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')));
-CREATE TABLE IF NOT EXISTS page_user_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')),PRIMARY KEY(page_id,user_id));
-CREATE TABLE IF NOT EXISTS page_group_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none')),PRIMARY KEY(page_id,group_id));
+CREATE TABLE IF NOT EXISTS page_default_permissions(page_id INTEGER PRIMARY KEY REFERENCES page_restrictions(page_id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none') OR role GLOB 'set:[0-9]*'));
+CREATE TABLE IF NOT EXISTS page_user_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none') OR role GLOB 'set:[0-9]*'),PRIMARY KEY(page_id,user_id));
+CREATE TABLE IF NOT EXISTS page_group_grants(page_id INTEGER NOT NULL REFERENCES page_restrictions(page_id) ON DELETE CASCADE,group_id INTEGER NOT NULL REFERENCES groups(id) ON DELETE CASCADE,role TEXT NOT NULL CHECK(role IN ('view','edit','none') OR role GLOB 'set:[0-9]*'),PRIMARY KEY(page_id,group_id));
 CREATE TABLE IF NOT EXISTS member_invitations (
   id INTEGER PRIMARY KEY AUTOINCREMENT, email TEXT NOT NULL UNIQUE COLLATE NOCASE, token TEXT NOT NULL UNIQUE,
   admin INTEGER NOT NULL, expires INTEGER NOT NULL
@@ -178,3 +178,49 @@ WHEN OLD.version<>NEW.version BEGIN
   SELECT 1 FROM history h JOIN history_documents d ON d.history_id=h.id WHERE h.page_id=OLD.page_id AND d.version=OLD.version
  );
 END;
+
+CREATE TABLE IF NOT EXISTS space_profiles(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ visibility TEXT NOT NULL DEFAULT 'private' CHECK(visibility IN ('private','open','approval')),
+ introduction TEXT NOT NULL DEFAULT '',
+ sharing INTEGER NOT NULL DEFAULT 0
+);
+CREATE TRIGGER IF NOT EXISTS space_defaults AFTER INSERT ON spaces BEGIN
+ INSERT INTO space_profiles(space_id) VALUES(new.id);
+END;
+CREATE TABLE IF NOT EXISTS space_memberships(space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,PRIMARY KEY(space_id,user_id));
+CREATE TABLE IF NOT EXISTS space_visits(
+ space_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+ visits INTEGER NOT NULL, last_visit INTEGER NOT NULL,
+ PRIMARY KEY(space_id,user_id),
+ FOREIGN KEY(space_id,user_id) REFERENCES space_memberships(space_id,user_id) ON DELETE CASCADE
+);
+CREATE VIEW IF NOT EXISTS active_managers AS SELECT a.* FROM space_administrators a
+ JOIN space_memberships m USING(space_id,user_id)
+ WHERE NOT EXISTS(SELECT 1 FROM suspended_users s WHERE s.user_id=a.user_id);
+CREATE TABLE IF NOT EXISTS space_requests(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+ actor INTEGER NOT NULL REFERENCES users,
+ kind TEXT NOT NULL CHECK(kind IN ('invite','apply','manager')),
+ note TEXT NOT NULL DEFAULT '',
+ created INTEGER NOT NULL DEFAULT (unixepoch()),
+ UNIQUE(space_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS space_bans(space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,PRIMARY KEY(space_id,user_id));
+CREATE TABLE IF NOT EXISTS permission_sets(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ name TEXT NOT NULL,description TEXT NOT NULL,abilities TEXT NOT NULL, UNIQUE(space_id,name)
+);
+CREATE TABLE IF NOT EXISTS space_events(
+ id INTEGER PRIMARY KEY AUTOINCREMENT,space_id INTEGER NOT NULL,actor INTEGER NOT NULL,
+ subject INTEGER NOT NULL,action TEXT NOT NULL,detail TEXT NOT NULL DEFAULT '',created INTEGER NOT NULL DEFAULT(unixepoch())
+);
+CREATE INDEX IF NOT EXISTS space_events_space ON space_events(space_id,id);
+CREATE TABLE IF NOT EXISTS space_retention(singleton INTEGER PRIMARY KEY CHECK(singleton=1),immediate INTEGER NOT NULL DEFAULT 0);
+INSERT OR IGNORE INTO space_retention VALUES(1,0);
+CREATE TABLE IF NOT EXISTS space_trash_info(space_id INTEGER PRIMARY KEY REFERENCES space_trash(space_id) ON DELETE CASCADE,
+ actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
+CREATE TABLE IF NOT EXISTS trash_batches(page_id INTEGER PRIMARY KEY REFERENCES pages ON DELETE CASCADE,root INTEGER NOT NULL,actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));

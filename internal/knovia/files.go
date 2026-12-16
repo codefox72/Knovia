@@ -41,8 +41,12 @@ END;
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
 	page := pageID(r)
-	return s.receiveAttachment(w, r, func(q reader) error {
-		if _, err := s.live(q, u, page, true); err != nil {
+	return s.receiveAttachment(w, r, u, page, func(q reader) error {
+		p, err := s.live(q, u, page, false)
+		if err == nil && !p.Abilities.Has("upload") {
+			return sql.ErrNoRows
+		}
+		if err != nil {
 			return err
 		}
 		return requireDirectPageEdit(q, page)
@@ -54,80 +58,17 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
 
 func (s *Server) uploadReviewDraftFile(w http.ResponseWriter, r *http.Request, u User) error {
 	page, draft := pageID(r), parseID(r.URL.Query().Get("draftId"))
-	return s.receiveAttachment(w, r, func(q reader) error {
+	return s.receiveAttachment(w, r, u, page, func(q reader) error {
+		if p, err := s.live(q, u, page, false); err != nil || !spaceHasManager(q, p.Space) || (p.Writable && !p.Abilities.Has("upload")) {
+			return sql.ErrNoRows
+		}
 		return reviewDraftUploadAccess(q, u, page, draft)
 	}, func(tx *sql.Tx, file attachment) error {
-		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
-			return err
-		}
 		_, err := tx.Exec("INSERT INTO review_draft_files(id,draft_id,name,mime) VALUES(?,?,?,?)", file.id, draft, file.name, file.mime)
 		return err
 	})
 }
 
-func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, authorize func(reader) error, insert func(*sql.Tx, attachment) error) error {
-	if err := authorize(s.db); err != nil {
-		return err
-	}
-	r.Body = maxRequestBody(w, r.Body, maxFile+65536)
-	reader, err := r.MultipartReader()
-	if err != nil {
-		return problem{400, "请选择一个文件"}
-	}
-	part, err := reader.NextPart()
-	if err != nil || part.FileName() == "" {
-		return problem{400, "请选择一个文件"}
-	}
-	defer part.Close()
-	b, err := io.ReadAll(io.LimitReader(part, maxFile+1))
-	if err != nil || len(b) > maxFile {
-		return problem{400, "附件最大 20 MiB"}
-	}
-	id, err := token()
-	if err != nil {
-		return err
-	}
-	path := filepath.Join(s.uploads, id)
-	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	committed := false
-	defer func() {
-		if !committed {
-			os.Remove(path)
-		}
-	}()
-	_, err = out.Write(b)
-	if err == nil {
-		err = out.Sync()
-	}
-	closeErr := out.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = authorize(tx); err != nil {
-		return err
-	}
-	kind := attachmentMIME(b, part.FileName())
-	if err = insert(tx, attachment{id: id, name: part.FileName(), mime: kind}); err != nil {
-		return err
-	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	committed = true
-	write(w, 201, map[string]string{"id": id, "url": "/files/" + id, "name": part.FileName(), "mime": kind})
-	return nil
-}
 func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, error) {
 	if u.ID == 0 {
 		return attachment{}, sql.ErrNoRows
@@ -140,7 +81,12 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 		err = q.QueryRow("SELECT draft_id,name,mime FROM review_draft_files WHERE id=?", id).Scan(&draft, &file.name, &file.mime)
 		if !errors.Is(err, sql.ErrNoRows) {
 			if err == nil {
-				_, err = reviewDraftFileAccess(q, u, draft, false)
+				page, err = reviewDraftFileAccess(q, u, draft, false)
+				if err == nil {
+					if p, e := s.live(q, u, page, false); e != nil || !p.Abilities.Has("download") {
+						return file, sql.ErrNoRows
+					}
+				}
 				if errors.Is(err, sql.ErrNoRows) {
 					err = s.archivedDraftFileAccess(q, u, draft)
 				}
@@ -149,11 +95,7 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 		}
 		var space int64
 		err = q.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
-		if errors.Is(err, sql.ErrNoRows) && u.Admin {
-			err = q.QueryRow("SELECT name,mime FROM detached_files WHERE id=?", id).Scan(&file.name, &file.mime)
-			return file, err
-		}
-		if err == nil && !can(q, u, space, false) {
+		if err == nil && !allowed(q, u, 0, space, "download") {
 			err = sql.ErrNoRows
 		}
 		return file, err
@@ -161,7 +103,10 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 	if err != nil {
 		return file, err
 	}
-	_, err = s.live(q, u, page, false)
+	p, err := s.access(q, u, page, false)
+	if err == nil && !p.Abilities.Has("download") {
+		return file, sql.ErrNoRows
+	}
 	return file, err
 }
 
@@ -396,6 +341,9 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 	}
 	q := exportQueries{ctx, s.db}
 	p, err := s.live(q, u, pageID(r), false)
+	if err == nil && !p.Abilities.Has("export") {
+		return sql.ErrNoRows
+	}
 	if err != nil {
 		return err
 	}
@@ -447,7 +395,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 	}
-	return s.exportArchive(ctx, w, releaseDocuments, p.Title, permittedPages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
+	return s.exportArchive(ctx, w, releaseDocuments, p.Title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
@@ -472,7 +420,7 @@ func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err != nil {
 		return err
 	}
-	return s.exportArchive(ctx, w, releaseDocuments, name, permittedPages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
+	return s.exportArchive(ctx, w, releaseDocuments, name, exportablePages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
 }
 
 func exportHTML(title, document string) string {
@@ -684,6 +632,9 @@ func (s *Server) collectExportAttachments(q reader, u User, pages []Page, includ
 	}
 	set := &exportAttachments{server: s, q: q, user: u, names: map[string]string{}}
 	for _, page := range pages {
+		if u.ID != 0 && !allowed(q, u, page.ID, page.Space, "download") {
+			continue
+		}
 		files, err := attachments(q, page.ID)
 		if err != nil {
 			return nil, err
@@ -830,6 +781,12 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 	if !can(s.db, u, space, true) {
 		return sql.ErrNoRows
 	}
+	select {
+	case s.imports <- struct{}{}:
+		defer func() { <-s.imports }()
+	default:
+		return problem{503, "上传服务繁忙，请稍后重试"}
+	}
 	r.Body = maxRequestBody(w, r.Body, maxFile+65536)
 	multipart, err := r.MultipartReader()
 	if err != nil {
@@ -837,8 +794,12 @@ func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	entries := []importEntry{}
 	assets := map[string][]byte{}
-	total := 0
+	total, count := 0, 0
 	add := func(name string, data []byte) error {
+		count++
+		if count > 1000 {
+			return problem{400, "ZIP 无效或文件过多"}
+		}
 		total += len(data)
 		if total > 64<<20 {
 			return problem{400, "解压后的导入内容超过 64 MiB"}

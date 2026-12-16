@@ -129,9 +129,23 @@ func (s *Server) saveAccountAvatar(w http.ResponseWriter, r *http.Request, user 
 		}
 		mime = "image/" + format
 	}
-	_, err := s.db.ExecContext(r.Context(), `INSERT INTO account_details(user_id,avatar,avatar_type) VALUES(?,?,?)
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
+		return err
+	}
+	if err = s.storeInline(tx, "avatar", user.ID, 0, 0, user.ID, int64(len(data))); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO account_details(user_id,avatar,avatar_type) VALUES(?,?,?)
 		ON CONFLICT(user_id) DO UPDATE SET avatar=excluded.avatar,avatar_type=excluded.avatar_type`, user.ID, data, mime)
 	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 	return s.accountDetails(w, r, user)

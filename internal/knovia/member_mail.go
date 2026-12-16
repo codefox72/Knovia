@@ -146,7 +146,7 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, _ User
 	if err != nil {
 		return err
 	}
-	hash, err := hashAccountPassword(in.Password)
+	hash, err := s.auth.hash(in.Password)
 	if err != nil {
 		return err
 	}
@@ -284,7 +284,7 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 		}
 		return err
 	}
-	hash, err := hashAccountPassword(in.Password)
+	hash, err := s.auth.hash(in.Password)
 	if err != nil {
 		return err
 	}
@@ -312,6 +312,7 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.auth.reset(email)
 	go s.accountNotice(email, "Knovia 密码已重置", "你的账号密码已重置。如非本人操作，请立即联系工作区管理员。")
 	write(w, http.StatusOK, nil)
 	return nil

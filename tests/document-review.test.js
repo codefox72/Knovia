@@ -1,3 +1,4 @@
+import { enableSharing, inviteSpace, acceptSpace, settingsChange } from './space-access.js'
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtemp, rm } from 'node:fs/promises'
@@ -46,15 +47,16 @@ async function reviewWorkspace(t, defaultRole = 'edit') {
     return response.json()
   }
   await succeeded(request.post('/api/setup', { data: { defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password } }), 201)
-  await succeeded(request.post('/api/admin', { data: { action: 'space', space: 1, name: '研发空间', defaultRole } }))
+  await enableSharing(request)
+  await succeeded(request.post('/api/spaces/1/settings', { data: { action: 'space', space: 1, name: '研发空间', defaultRole } }))
   const inviter = await memberInviter(t, request, baseURL)
   async function member(name, address) {
     const email = `${address}@example.test`
     const { users } = await inviter.add({ name, email, password })
     const { id } = users.find(user => user.email === email)
-    await succeeded(request.post('/api/admin', { data: { action: 'spaceMember', space: 1, user: id } }))
     const page = await browser.newPage({ baseURL })
     await succeeded(page.request.post('/api/login', { data: { email, password } }))
+    await inviteSpace(request, page.request, 1, id)
     return { page, id }
   }
   return { admin, request, member, succeeded, browser, baseURL }
@@ -219,10 +221,10 @@ test('a shared draft goes through multi-reviewer decisions, resubmission and dis
   await authorDraft.getByRole('button', { name: '附件', exact: true }).click()
   const draftFiles = author.page.getByRole('dialog', { name: '附件', exact: true })
   await draftFiles.getByRole('button', { name: '联调补充.txt' }).click()
-  const preview = author.page.getByRole('dialog', { name: '附件预览' })
+  const preview = draftFiles.getByRole('region', { name: '附件预览' })
   await preview.getByText('draft attachment', { exact: true }).waitFor()
-  assert.match(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), /\?download=1$/)
-  await preview.getByRole('button', { name: '关闭' }).click()
+  assert.match(await draftFiles.getByRole('link', { name: '下载 联调补充.txt' }).getAttribute('href'), /\?download=1$/)
+  await preview.getByRole('button', { name: '收起预览' }).click()
   await draftFiles.getByRole('button', { name: '关闭' }).click()
   assert.equal((await reader.page.request.get(file)).status(), 200)
   const sharedFile = publicPath + '/' + id + file
@@ -816,7 +818,7 @@ test('enabling review explains both durations and defaults to closing after this
   assert.equal((await succeeded(request.get(`/api/pages/${id}/review`))).enabled, false)
 })
 
-test('a read-only author shares selected chapters with their authors’ consent', { timeout: 90000 }, async t => {
+test('a custom publisher shares selected chapters with their authors’ consent', { timeout: 90000 }, async t => {
   const { admin, request, member, succeeded, browser, baseURL } = await reviewWorkspace(t)
   const author = await member('手册作者', 'manual-author')
   const guest = await browser.newPage({ baseURL })
@@ -841,8 +843,9 @@ test('a read-only author shares selected chapters with their authors’ consent'
   }
   await publish('初版安装步骤')
   await succeeded(request.put(apiPage(outer) + '/permissions', { data: { restricted: true, defaultRole: 'none', grants: [] } }))
+  const { sets } = await succeeded(request.post('/api/spaces/1/settings', { data: { action: 'set', name: '可发布', abilities: ['share', 'download'] } }))
   await succeeded(request.put(apiPage(root) + '/permissions', { data: {
-    restricted: true, defaultRole: 'inherit', grants: [{ user: author.id, role: 'view' }],
+    restricted: true, defaultRole: 'inherit', grants: [{ user: author.id, role: 'set:' + sets[0].id }],
   } }))
   assert.equal((await succeeded(author.page.request.get(apiPage(root)))).writable, false)
   assert.equal((await succeeded(request.get(apiPage(root) + '/share'))).canAddChapters, true)
@@ -937,7 +940,7 @@ test('two review managers merge independent settings and confirm overlapping or 
   const manager = await member('空间管理员', 'manager')
   const reader = await member('小陈', 'reader')
   const peer = await member('小李', 'peer')
-  await succeeded(request.post('/api/admin', { data: { action: 'spaceAdmin', space: 1, user: manager.id } }))
+  await inviteSpace(request, manager.page.request, 1, manager.id, 'manager')
   const { id } = await succeeded(request.post('/api/pages', { data: { space: 1, title: '并发修订' } }), 201)
   const path = `/api/pages/${id}/review`
   const get = () => succeeded(request.get(path + '/settings'))

@@ -24,7 +24,7 @@ import (
 	"time"
 
 	"github.com/microcosm-cc/bluemonday"
-	"golang.org/x/crypto/bcrypt"
+
 	"modernc.org/sqlite"
 )
 
@@ -35,6 +35,12 @@ var schema embed.FS
 var shareUnavailablePage []byte
 
 type Server struct {
+	database            string
+	transfers           chan struct{}
+	storageWork         sync.RWMutex
+	imports             chan struct{}
+	auth                *authLimits
+	localSetupOnly      bool
 	db                  *sql.DB
 	readers             *sql.DB
 	metrics             sqliteMetrics
@@ -75,9 +81,11 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
-	BasePath     string
-	SecureCookie bool
-	Version      string
+	TrustedProxies string
+	LocalSetupOnly bool
+	BasePath       string
+	SecureCookie   bool
+	Version        string
 }
 
 var pathPrefix = regexp.MustCompile(`^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$`)
@@ -92,6 +100,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, fmt.Errorf("invalid URL base path %q", options.BasePath)
 	}
 
+	auth, err := newAuthLimits(options.TrustedProxies)
+	if err != nil {
+		return nil, err
+	}
 	lock, err := os.OpenFile(filepath.Join(filepath.Dir(path), dataLockName), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -121,9 +133,6 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeExternalShares(db)
 	}
 	if err == nil {
-		err = upgradePagePermissions(db)
-	}
-	if err == nil {
 		err = upgradeReviewAbandonment(db)
 	}
 	if err == nil {
@@ -133,7 +142,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema)
 	}
 	if err != nil {
 		db.Close()
@@ -160,7 +169,13 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, err
 	}
-	s := &Server{dataLock: lock, documents: documents, closed: make(chan struct{}), db: db, mux: http.NewServeMux(), clean: p, uploads: uploads, basePath: basePath, secureCookie: options.SecureCookie, version: options.Version}
+	s := &Server{
+		auth: auth, localSetupOnly: options.LocalSetupOnly,
+		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
+		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
+		closed: make(chan struct{}), mux: http.NewServeMux(), clean: p,
+		basePath: basePath, secureCookie: options.SecureCookie, version: options.Version,
+	}
 	if err = s.migrateDocuments(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
@@ -174,6 +189,13 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, fmt.Errorf("prune documents: %w", err)
 	}
 	s.sweepTrash()
+	if err = s.cleanUploadStages(time.Time{}); err == nil {
+		err = s.reconcileStorage(true)
+	}
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("initialize storage: %w", err)
+	}
 	uri.RawQuery = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	s.readers, err = sql.Open("sqlite", uri.String())
 	if err == nil {
@@ -311,7 +333,11 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 		if jsonResult {
 			target = &result
 		}
-		user, err := s.user(r)
+		var user User
+		err := s.guardAuth(w, r, pattern)
+		if err == nil {
+			user, err = s.user(r)
+		}
 		if err == nil {
 			if auth && user.ID == 0 {
 				err = problem{401, "请先登录"}
@@ -345,6 +371,9 @@ func writeRouteError(w http.ResponseWriter, r *http.Request, pattern string, err
 	var dbErr *sqlite.Error
 	switch {
 	case errors.As(err, &p):
+		if p == errPasswordBusy {
+			w.Header().Set("Retry-After", "1")
+		}
 		body := map[string]string{"error": lang.text(p.message)}
 		if p == errPermissionImpactChanged {
 			body["code"] = "permission_impact_changed"
@@ -405,6 +434,14 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/logout", true, s.logout)
 	s.route("POST /api/account/password", true, s.changePassword)
 	s.route("POST /api/account/profile", true, s.updateAccountProfile)
+	s.route("GET /api/spaces/{id}/storage", true, s.spaceStorage)
+	s.route("POST /api/spaces/{id}/visit", true, s.visitSpace)
+	s.route("GET /api/spaces/{id}/attachments", true, s.spaceAttachments)
+	s.route("POST /api/spaces/{id}/attachments/cleanup", true, s.cleanSpaceAttachments)
+	s.route("PUT /api/spaces/{id}/storage", true, s.updateMemberStorage)
+	s.route("GET /api/account/storage", true, s.accountStorage)
+	s.route("GET /api/admin/storage", true, s.storageReport)
+	s.route("PUT /api/admin/storage", true, s.updateStorage)
 	s.route("GET /api/account/details", true, s.accountDetails)
 	s.route("PUT /api/account/details", true, s.saveAccountDetails)
 	s.rawRoute("GET /api/account/avatar", true, s.getAccountAvatar)
@@ -434,9 +471,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/spaces/{id}/settings", true, s.spaceSettings)
 	s.route("POST /api/spaces/{id}/settings", true, s.spaceSettings)
 	s.route("POST /api/spaces/{id}/settings/preview", true, s.previewSpaceDefault)
-	s.route("GET /api/spaces/{id}/permission-policy", true, s.spacePermissionPolicy)
-	s.route("POST /api/spaces/{id}/permission-policy", true, s.spacePermissionPolicy)
-	s.route("POST /api/spaces/{id}/permission-policy/preview", true, s.previewSpacePermissionPolicy)
+	s.route("GET /api/spaces/directory", true, s.spaceDirectory)
+	s.route("POST /api/spaces/{id}/participation", true, s.participate)
 	s.route("GET /api/members", true, s.memberDirectory)
 	s.route("GET /api/account/notification-preferences", true, s.notificationPreferences)
 	s.route("PUT /api/account/notification-preferences", true, s.notificationPreferences)
@@ -448,6 +484,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/blocks/{id}/{block}", true, s.readBlock)
 	s.route("POST /api/spaces", true, s.createSpace)
 	s.route("DELETE /api/spaces/{id}", true, s.deleteSpace)
+	s.route("POST /api/admin/space-trash/empty", true, s.emptySpaceTrash)
 	s.route("POST /api/admin/space-trash/{id}/restore", true, s.restoreSpace)
 	s.route("DELETE /api/admin/space-trash/{id}", true, s.purgeSpace)
 	s.route("POST /api/spaces/{id}/deletion", true, s.requestSpaceDeletion)
@@ -472,6 +509,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.rawRoute("GET /api/pages/{id}/collaboration", false, s.collaboration)
 	s.route("POST /api/pages/{id}/copy", true, s.copyPage)
 	s.route("DELETE /api/pages/{id}", true, s.purgePage)
+	s.route("GET /api/pages/{id}/permanent", true, s.previewPagePurge)
+	s.route("DELETE /api/pages/{id}/permanent", true, s.purgeLivePage)
 	s.route("GET /api/pages/{id}/history", true, s.history)
 	s.route("POST /api/pages/{id}/restore", true, s.restore)
 	s.route("GET /api/pages/{id}/comments", true, s.comments)
@@ -576,17 +615,27 @@ func validateAccountDetails(c credentials) error {
 	return validateAccountName(c.Name)
 }
 
-func password(c credentials) ([]byte, error) {
+func (s *Server) password(c credentials) ([]byte, error) {
 	if !strings.Contains(c.Email, "@") || len(c.Email) > 254 {
 		return nil, problem{400, "请输入有效的邮箱地址"}
 	}
 	if err := validateAccountDetails(c); err != nil {
 		return nil, err
 	}
-	return bcrypt.GenerateFromPassword([]byte(c.Password), bcrypt.DefaultCost)
+	return s.auth.hash(c.Password)
 }
 
 func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
+	var exists bool
+	if err := s.readers.QueryRowContext(r.Context(), "SELECT EXISTS(SELECT 1 FROM users)").Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return problem{409, "工作区已初始化"}
+	}
+	if s.localSetupOnly && !s.auth.localRequest(r) {
+		return problem{403, "请在服务器本机完成初始化"}
+	}
 	var c struct {
 		credentials
 		DefaultLanguage language `json:"defaultLanguage"`
@@ -600,7 +649,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
 	if !c.DefaultLanguage.valid() {
 		return problem{400, "请选择有效的语言"}
 	}
-	hash, err := password(c.credentials)
+	hash, err := s.password(c.credentials)
 	if err != nil {
 		return err
 	}
@@ -624,7 +673,7 @@ func (s *Server) setup(w http.ResponseWriter, r *http.Request, _ User) error {
 		return err
 	}
 	var space int64
-	if err = tx.QueryRow("INSERT INTO spaces(name,open) VALUES(?,0) RETURNING id", c.DefaultLanguage.text("知识库")).Scan(&space); err != nil {
+	if err = tx.QueryRow("INSERT INTO spaces(name) VALUES(?) RETURNING id", c.DefaultLanguage.text("知识库")).Scan(&space); err != nil {
 		return err
 	}
 	if err = assignSpaceAdministrator(tx, id, space, id); err != nil {
@@ -645,19 +694,29 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err := read(w, r, &c); err != nil {
 		return err
 	}
-	var id int64
-	var hash []byte
-	err := s.db.QueryRowContext(r.Context(), `SELECT u.id,u.password FROM users u
-		WHERE u.email=? AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=u.id)
-        UNION ALL SELECT 0,password FROM pending_signups WHERE email=?1`,
-		strings.TrimSpace(c.Email)).Scan(&id, &hash)
-	if errors.Is(err, sql.ErrNoRows) {
+	email := strings.TrimSpace(c.Email)
+	if len(email) > 254 || len(c.Password) > 72 {
 		return problem{401, "邮箱或密码错误"}
 	}
+	key := loginKey(email)
+	if wait := s.auth.cooldown(key, time.Now()); wait > 0 {
+		return retryAuth(w, wait)
+	}
+	var id int64
+	var hash []byte
+	err := s.readers.QueryRowContext(r.Context(), `SELECT u.id,u.password FROM users u
+		WHERE u.email=? AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=u.id)
+        UNION ALL SELECT 0,password FROM pending_signups WHERE email=?1`,
+		email).Scan(&id, &hash)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	ok, err := s.auth.matches(hash, c.Password)
 	if err != nil {
 		return err
 	}
-	if len(c.Password) > 72 || bcrypt.CompareHashAndPassword(hash, []byte(c.Password)) != nil {
+	s.auth.record(key, ok, time.Now())
+	if !ok {
 		return problem{401, "邮箱或密码错误"}
 	}
 	if id == 0 {

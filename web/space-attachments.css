@@ -1,0 +1,93 @@
+dialog.space-inventory[open] {
+  --inventory-columns: minmax(0, 1fr) 86px minmax(0, 1.25fr) 94px 68px;
+  --inventory-red: #b33830;
+  --inventory-amber: #884500;
+  --inventory-warm: #ffedc7;
+  display: flex;
+  flex-direction: column;
+  width: min(1100px, calc(100vw - 28px));
+  height: min(940px, calc(100dvh - 36px));
+}
+:root[data-theme=dark] dialog.space-inventory {
+  --inventory-red: #ff9589;
+  --inventory-amber: #ffcf7d;
+  --inventory-warm: #523711;
+}
+@media (prefers-color-scheme: dark) {
+  :root[data-theme=system] dialog.space-inventory {
+    --inventory-red: #ff9589;
+    --inventory-amber: #ffcf7d;
+    --inventory-warm: #523711;
+  }
+}
+.space-inventory > .dialog-content { display: flex; flex-direction: column; min-height: 0; gap: 9px; flex: 1; }
+.inventory-filters { display: grid; grid-template-columns: minmax(0, 1fr) repeat(2, minmax(140px, auto)) auto; align-items: center; gap: 8px; }
+.inventory-filters .custom-select { width: 100%; min-width: 0; }
+.inventory-summary { display: flex; align-items: center; gap: 5px 14px; flex-wrap: wrap; min-height: 32px; font-size: 13px; }
+.inventory-summary strong { font-weight: 600; }
+.inventory-summary .inventory-clean { margin-left: auto; padding: 4px 6px; }
+.inventory-clean { color: var(--inventory-red); }
+.space-inventory [hidden] { display: none; }
+.inventory-unused, .inventory-unused-filter {
+  border-radius: 5px; color: var(--inventory-amber); background: var(--inventory-warm); font-size: 12px; font-weight: 600;
+}
+.inventory-unused-filter { display: inline-flex; gap: 6px; align-items: center; padding: 3px 9px; }
+.inventory-unused-filter:hover, .inventory-unused-filter[aria-pressed=true] { border-color: currentColor; }
+.inventory-unused { padding: 1px 6px; white-space: nowrap; }
+.inventory-list { flex: 1; overflow: auto; overscroll-behavior: contain; border-block: 1px solid var(--rule); scroll-padding-top: 34px; }
+.inventory-results > p { color: var(--muted); text-align: center; padding: 36px 0; }
+.inventory-head, .inventory-row {
+  display: grid; grid-template-columns: var(--inventory-columns); gap: 0 14px; padding: 4px 10px; align-items: center;
+  min-height: 40px; border-bottom: 1px solid var(--rule); font-size: 13px;
+}
+.inventory-head { position: sticky; z-index: 1; top: 0; background: var(--panel); min-height: 32px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.inventory-head > :last-child { text-align: end; padding-right: 6px; }
+.inventory-row:hover, .inventory-row:focus-within { background: color-mix(in srgb, var(--panel) 60%, transparent); }
+.inventory-name, .inventory-actions, .inventory-refs { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.inventory-name > .ui-icon { color: var(--muted); }
+.inventory-name > :is(button, strong), .inventory-page span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; text-align: start;
+}
+.inventory-name .attachment-file-name { color: var(--ink); font-weight: 600; padding: 3px 0; }
+.inventory-name .attachment-file-name:hover, .inventory-page:hover span { color: var(--tone); text-decoration: underline; text-underline-offset: 3px; }
+.inventory-size { font-variant-numeric: tabular-nums; white-space: nowrap; color: var(--muted); }
+.inventory-state { display: inline-flex; align-items: center; gap: 5px; color: var(--tone); font-size: 12px; }
+.inventory-state::before { content: ""; flex: none; background: currentColor; width: 6px; height: 6px; border-radius: 50%; }
+.inventory-state:not([data-status=ok]) { color: var(--inventory-red); font-weight: 600; }
+.inventory-refs { flex-wrap: wrap; gap: 3px 6px; }
+.inventory-refs > small { font-size: 12px; color: var(--muted); }
+.inventory-page { display: flex; align-items: baseline; gap: 6px; padding: 3px 0; max-width: 100%; min-width: 0; color: var(--tone); }
+.inventory-refs > .inventory-page { flex: 1 1 0; }
+.inventory-page small { flex: none; color: var(--muted); font-size: 11px; }
+.inventory-toggle { display: flex; gap: 3px; align-items: center; color: var(--tone); padding: 2px 5px; font-size: 12px; background: var(--panel); }
+.inventory-toggle .ui-icon { width: 12px; height: 12px; }
+.inventory-toggle[aria-expanded=true] .ui-icon { transform: rotate(180deg); }
+.inventory-extra { flex: 0 0 100%; min-width: 0; border-top: 1px dashed var(--rule); padding-top: 3px; }
+.inventory-extra .inventory-page span { overflow-wrap: anywhere; white-space: normal; }
+.inventory-actions { justify-content: flex-end; gap: 4px; }
+.inventory-actions a:hover { background: var(--wash); }
+.inventory-more { width: 100%; color: var(--tone); }
+.inventory-selection { max-height: 34dvh; overflow: auto; font-size: 14px; padding-inline-start: 22px; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  dialog.space-inventory[open] { width: calc(100vw - 10px); max-width: none; height: calc(100dvh - 12px); max-height: none; }
+  dialog.space-inventory[open] > .dialog-content { padding: 10px; gap: 6px; }
+  .inventory-filters { grid-template-columns: repeat(2, minmax(0, 1fr)) auto; gap: 5px; }
+  .inventory-filters input[type=search] { grid-column: 1 / 3; }
+  .inventory-filters > .icon-button { grid-column: 3; grid-row: 1; }
+  .inventory-filters [data-select=order] { grid-column: 2 / 4; }
+  .inventory-filters :is(input, .select-trigger) { font-size: 14px; min-height: 34px; padding-block: 5px; }
+  .inventory-summary { font-size: 12px; gap: 4px 7px; }
+  .inventory-summary .inventory-clean { padding-inline: 2px; gap: 3px; }
+  .inventory-unused-filter { padding: 2px 5px; }
+  .inventory-head { display: none; }
+  .inventory-list { scroll-padding-top: 0; }
+  .inventory-row { grid-template-columns: minmax(0, 1fr) auto auto; gap: 2px 7px; padding: 6px 2px; }
+  .inventory-name { grid-row: 1; grid-column: 1 / 3; gap: 5px; }
+  .inventory-size { grid-row: 1; grid-column: 3; font-size: 12px; text-align: end; }
+  .inventory-refs { grid-row: 2; grid-column: 1; gap: 4px; }
+  .inventory-state { grid-row: 2; grid-column: 2; font-size: 11px; }
+  .inventory-actions { grid-row: 2; grid-column: 3; gap: 2px; }
+  .inventory-actions .icon-button { min-width: 27px; min-height: 28px; }
+  .inventory-page { font-size: 12px; gap: 4px; }
+  .inventory-unused { padding-inline: 4px; }
+}

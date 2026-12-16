@@ -6,7 +6,7 @@ Give each workspace a separate data directory. On first startup, listen on local
 
 ## Run locally
 
-Building from source requires Go 1.26.4 or later, Node.js 22.12 or later, npm, Make, curl and unzip. See [Editor assets](development.en.md#editor-assets) for cache locations.
+Building from source requires Go 1.27.5 or later, Node.js 22.12 or later, npm, Make, curl and unzip. See [Editor assets](development.en.md#editor-assets) for cache locations.
 
 ```sh
 make build
@@ -70,6 +70,7 @@ Pass a [JSON configuration file](../deploy/knovia.json) with `-config`. Explicit
 | `listen` | `-listen` | Listen address, default `127.0.0.1:8080` |
 | `data` | `-data` | Relative paths in JSON resolve from the configuration file directory. Command-line paths resolve from the working directory. |
 | `base_path` | `-base-path` | Site subpath such as `/knovia`. Leave blank for the site root. |
+| `trusted_proxies` | `-trusted-proxies` | Comma-separated CIDRs for immediate proxies that overwrite `X-Real-IP`. Empty by default. |
 | `secure_cookie` | `-secure-cookie` | Enable for HTTPS access, including TLS termination at a proxy. |
 
 Configure SMTP and registration in the workspace. See [Registration and notifications](notifications.en.md).
@@ -79,7 +80,7 @@ Configure SMTP and registration in the workspace. See [Registration and notifica
 For a public URL of `https://example.com/knovia/`, start the service as follows.
 
 ```sh
-./knovia -listen 127.0.0.1:8080 -data ./data -base-path /knovia -secure-cookie
+./knovia -listen 127.0.0.1:8080 -data ./data -base-path /knovia -secure-cookie -trusted-proxies 127.0.0.1/32
 ```
 
 Add the following to the HTTPS `server` block in Nginx. Preserve the browser’s Host header and forward WebSocket upgrades.
@@ -89,17 +90,47 @@ location = /knovia {
     return 308 /knovia/;
 }
 
+location = /knovia/api/setup {
+    return 404;
+}
+
 location /knovia/ {
+    client_max_body_size 25m;
+
     proxy_pass http://127.0.0.1:8080/;
     proxy_http_version 1.1;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection "upgrade";
     proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 }
 ```
 
 The trailing slash in `proxy_pass` strips the prefix. Knovia also accepts requests with the prefix intact. Keep the public URL, proxy path and `base_path` consistent. Use the default `secure_cookie: false` for local HTTP testing only.
+
+## Public access and authentication
+
+Create the first administrator on the server using a loopback address or localhost. An SSH tunnel to the loopback port also works. Enable public access only after setup. The executable checks the peer address, effective client address and Host during setup. Keep the setup path blocked at the proxy. Existing workspaces reject initialization before hashing a password.
+
+Trust only the last proxy, restrict access to the upstream port and have that proxy replace the entire `X-Real-IP` header. Missing, malformed or duplicate headers fall back to the TCP peer. Knovia ignores `X-Forwarded-For` for rate limiting. With an empty trust list, users behind a proxy share its IP budget. The example assumes Nginx connects directly to the visitor. For a CDN, configure verified client address handling there first.
+
+Login and setup each allow a burst of five per IP and refill at 20 requests per minute. Signup and password reset emails each refill at 10 per hour. Signup verification, reset confirmation, invitation acceptance and password changes each refill at 10 per minute. These endpoints have an 8 KiB body limit. Failed logins for a normalized email share a cooldown across IPs. At 5, 7, 10 and 15 failures the delays are 30 seconds, 2 minutes, 5 minutes and 15 minutes. Success or 15 minutes of inactivity clears the count. The bounded counters are local to one process and reset on restart. Respect `Retry-After` on HTTP 429 and on HTTP 503 when all bcrypt slots are busy. The slot count is half of GOMAXPROCS rounded down, with a minimum of one.
+
+Public share pages, JSON and files use the two read-only SQLite connections. They share capacity with member reads. Limit anonymous requests, concurrent downloads and bandwidth at the edge. Exclude share tokens, query strings and cookies from logs.
+
+## Storage and retention
+
+In **Settings → Storage**, configure workspace capacity, default quotas, warning percentage and the attachment limit. The defaults are 5 GiB per person, 20 GiB per space, 20 MiB per attachment and an 80% warning. Strong warnings start at 90%. The workspace has no logical cap until configured. Set one for the actual volume, leaving space for the database, backups and other services. A quota of 0 means unlimited. Custom quotas in the member and space lists take precedence until reset. Members see their own usage in **Profile**.
+
+The workspace administrator controls the overall personal quota across spaces. It covers uploads, attachment reservations and the account avatar. A separate per-space member quota covers attachments and reservations in one space. It starts unlimited. Space administrators can change the inherited default and individual overrides under **Space settings → Storage**. Leaving and rejoining preserves usage and overrides. An upload must fit all applicable workspace, space, personal and local member limits.
+
+Review and confirm quota changes before saving. Reload stale previews. Changing your own member quota as a manager notifies the other manager. In-app usage warnings go to the account holder or the relevant space managers, at most once per warning level and scope in 24 hours.
+
+- Uploads, including review files, count toward the uploader, space and workspace. Avatars count toward the user and the database. Current documents, unique history versions, draft content and review rounds count toward the space. The workspace includes the database and its WAL. Database size fluctuates and can grow between checks. Use volume monitoring and filesystem limits as well.
+- Links and review publication keep the same file ID. A copy receives its own ID and counts toward the copier, even on a hard link. A move transfers the entire subtree to the destination space. Older uploads with unknown owners still count toward workspace usage and their space where known.
+- In-flight bytes count toward quotas. A shared 512 MiB staging budget applies to attachment, copy and import reservations. Uploads use at most eight concurrent streams and imports use at most two slots. Growth can return HTTP 413 when a quota is exhausted or HTTP 507 when the temporary budget or 512 MiB disk reserve would be exceeded. Reducing a quota preserves data. Reading, trashing and purging remain available.
+- Trash counts until purge or the existing 30-day expiry. Startup and daily checks reconcile storage records. Every 30 minutes, maintenance reclaims unreferenced document versions older than 30 minutes and retries abandoned uploads. Retired versions count toward workspace usage until removed. History retention defaults to 0 days, keeping all snapshots. Back up before enabling expiration. Each pass deletes at most 1,000 eligible snapshots, preserving the latest snapshot per page, review baselines and watch comparisons.
 
 ## Backup and restore
 

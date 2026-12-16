@@ -60,8 +60,18 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 		return nil, publicDocument{}, err
 	}
 	render := &shareRenderer{
-		server: s, q: q, lang: s.requestLanguage(r), shareScope: scope, site: site, wantedFile: r.PathValue("file"),
+		server: s, q: q, shareScope: scope, site: site, wantedFile: r.PathValue("file"),
 		files: map[string]attachment{}, blocks: map[int64]map[string]string{},
+	}
+	// Resolve language on this snapshot without acquiring a second reader.
+	var uid int64
+	if cookie, err := readSessionCookie(r); err == nil {
+		if err = q.QueryRow("SELECT u.id"+activeSessionQuery, digest(cookie.Value)).Scan(&uid); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, publicDocument{}, err
+		}
+	}
+	if err = q.QueryRow("SELECT coalesce((SELECT language FROM account_languages WHERE user_id=?),language) FROM workspace_language WHERE singleton=1", uid).Scan(&render.lang); err != nil {
+		return nil, publicDocument{}, err
 	}
 	body := doc.HTML
 	if body == "" && doc.Body != "" {
@@ -98,19 +108,22 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 	return render, publicDocument{scope.current, out.String()}, nil
 }
 
-func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) error {
-	w.Header().Set("X-Robots-Tag", "noindex")
-	tx, err := s.db.BeginTx(r.Context(), nil)
+func (s *Server) readPublicContent(r *http.Request) (*shareRenderer, publicDocument, error) {
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return err
+		return nil, publicDocument{}, err
 	}
 	defer tx.Rollback()
-	render, page, err := s.publicContent(tx, r)
+	return s.publicContent(tx, r)
+}
+
+func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) error {
+	w.Header().Set("X-Robots-Tag", "noindex")
+	render, page, err := s.readPublicContent(r)
 	if err != nil {
 		return publicError(err)
-	}
-	if err := tx.Commit(); err != nil {
-		return err
 	}
 	write(w, 200, map[string]any{"page": page, "rootId": render.PageID, "creatorName": render.CreatorName, "descendants": render.Descendants, "chapters": render.chapters})
 	return nil
@@ -121,21 +134,13 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) erro
 	if !documentVersion.MatchString(r.PathValue("file")) {
 		return publicError(sql.ErrNoRows)
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	render, _, err := s.publicContent(tx, r)
+	render, _, err := s.readPublicContent(r)
 	if err != nil {
 		return publicError(err)
 	}
 	file, ok := render.files[r.PathValue("file")]
 	if !ok || file.id == "" {
 		return publicError(sql.ErrNoRows)
-	}
-	if err := tx.Commit(); err != nil {
-		return err
 	}
 	// Anonymous links expose images inline and allow downloading. Member-only
 	// preview modes never apply to the shared resource URL.

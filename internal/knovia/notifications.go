@@ -7,6 +7,7 @@ import (
 )
 
 type notification struct {
+	ActorSuspended                    bool `json:"actorSuspended,omitempty"`
 	ID, Page, Space, Request, Created int64
 	Title, Actor, Kind                string
 	Seen                              bool
@@ -37,31 +38,31 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 
 // The inbox and mail delivery share the same permission checks. Delivery looks
 // up specific events, independently of the 100 items shown in the inbox.
-const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,kind,seen,first_version,last_version,day,draft,round,detail) AS (
-		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,'mention',n.seen,0,0,'',0,0,''
+const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_suspended,kind,seen,first_version,last_version,day,draft,round,detail) AS (
+		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,a.id IN (SELECT user_id FROM suspended_users),'mention',n.seen,0,0,'',0,0,''
 		FROM notifications n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
 		WHERE n.user_id=?1 AND p.deleted=0 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
-		SELECT d.id,0,d.space_id,d.id,d.requested_at,s.name,a.name,'spaceDeletion',n.seen,0,0,'',0,0,''
+		SELECT d.id,0,d.space_id,d.id,d.requested_at,s.name,a.name,a.id IN (SELECT user_id FROM suspended_users),'spaceDeletion',n.seen,0,0,'',0,0,''
 		FROM space_deletion_notifications n JOIN space_deletion_requests d ON d.id=n.request_id
 		JOIN spaces s ON s.id=d.space_id JOIN users a ON a.id=d.requested_by
 		WHERE n.user_id=?1 AND ?3 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
-		SELECT n.id,p.id,p.space_id,0,n.available_at,p.title,'','pageWatch',n.seen,n.from_history_id,n.to_history_id,n.day,0,0,''
+		SELECT n.id,p.id,p.space_id,0,n.available_at,p.title,'',0,'pageWatch',n.seen,n.from_history_id,n.to_history_id,n.day,0,0,''
 		FROM page_watch_digests n JOIN pages p ON p.id=n.page_id
 		WHERE n.user_id=?1 AND p.deleted=0 AND n.available_at<=unixepoch() AND (NOT ?2 OR n.seen=0)
 		UNION ALL
-		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,n.kind,n.seen,0,0,'',n.draft_id,coalesce(ar.round_id,0),coalesce(r.state,'')
+		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,a.id IN (SELECT user_id FROM suspended_users),n.kind,n.seen,0,0,'',n.draft_id,coalesce(ar.round_id,0),coalesce(r.state,'')
 		FROM page_review_alerts n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
 		LEFT JOIN page_review_alert_rounds ar ON ar.alert_id=n.id LEFT JOIN page_review_rounds r ON r.id=ar.round_id
 		WHERE n.user_id=?1 AND p.deleted=0 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
-		SELECT n.id,0,0,x.id,n.created,'',u.name,'shareInvite',n.seen,0,0,'',0,0,''
+		SELECT n.id,0,0,x.id,n.created,'',u.name,u.id IN (SELECT user_id FROM suspended_users),'shareInvite',n.seen,0,0,'',0,0,''
 		FROM share_invite_alerts n JOIN external_shares x ON x.id=n.share_id JOIN users u ON u.id=x.user_id
 		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
 		SELECT n.id,coalesce(p.id,0),coalesce(p.space_id,n.space_id),n.request_id,n.created,
-			coalesce(p.title,s.name,n.title),coalesce(a.name,''),n.kind,n.seen,0,0,'',n.draft_id,0,n.detail
+			coalesce(p.title,s.name,n.title),coalesce(a.name,''),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=a.id),n.kind,n.seen,0,0,'',n.draft_id,0,n.detail
 		FROM activity_alerts n LEFT JOIN pages p ON p.id=n.page_id
 		LEFT JOIN users a ON a.id=n.actor_id
 		LEFT JOIN active_spaces s ON s.id=n.space_id AND n.kind='spaceMember'
@@ -78,7 +79,7 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 	for rows.Next() {
 		var alert notification
 		if err = rows.Scan(&alert.ID, &alert.Page, &alert.Space, &alert.Request, &alert.Created, &alert.Title,
-			&alert.Actor, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round, &alert.Detail); err != nil {
+			&alert.Actor, &alert.ActorSuspended, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round, &alert.Detail); err != nil {
 			return nil, err
 		}
 		if alert.Kind == "shareInvite" {
@@ -125,10 +126,19 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return pageReviewNotificationVisible(q, user, alert)
 	case "reviewBlocked", "draftMember", "reviewComment":
 		return reviewActivityVisible(q, user, *alert)
-	case "spaceMember":
+	case "personalQuota":
+		return true
+	case "spaceQuota":
+		return canManagePagePermissions(q, user, alert.Space)
+	case "spaceMember", "memberQuota":
 		_, _, err := spaceAccess(q, user, alert.Space)
 		return err == nil
-	case "spaceTrashed", "spaceDeletionCancelled":
+	case "spaceUpdate":
+		if alert.Detail == "另一位管理员调整了自己的成员配额" {
+			return canManagePagePermissions(q, user, alert.Space)
+		}
+		return true
+	case "spaceTrashed", "spacePurged", "spaceDeletionCancelled":
 		return true
 	case "spaceDeletion", "signupApproval":
 		return user.Admin
@@ -186,7 +196,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
-	case "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceTrashed", "spaceDeletionCancelled", "signupApproval":
+	case "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval":
 		if kind == "signupApproval" && !user.Admin {
 			return sql.ErrNoRows
 		}
@@ -251,7 +261,7 @@ var emailEvents = map[string][]string{
 	"emailShareRevoked":         {"shareRevoked"},
 	"emailPageWatch":            {"pageWatch"},
 	"emailSignupApproval":       {"signupApproval"},
-	"emailSpaceDeletionResults": {"spaceTrashed", "spaceDeletionCancelled"},
+	"emailSpaceDeletionResults": {"spaceTrashed", "spacePurged", "spaceDeletionCancelled"},
 }
 
 func (s *Server) notificationPreferences(w http.ResponseWriter, r *http.Request, user User) error {

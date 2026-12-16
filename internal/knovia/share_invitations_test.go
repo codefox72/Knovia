@@ -34,8 +34,8 @@ func TestShareFormPreviewsAndCommitsSettingsWithChapters(t *testing.T) {
 		f.request(client, "GET", path+"?candidates=1", 200, nil, &result)
 		return result
 	}
-	if got := preview(writer.client); got.CanShare || len(got.Pages) != 0 {
-		t.Fatal("a non-author received the share picker")
+	if got := preview(writer.client); !got.CanShare {
+		t.Fatal("an editor could not share")
 	}
 	if got := preview(author.client); got.Share != nil || len(got.Pages) != 1 || got.Pages[0].ID != chapter.ID {
 		t.Fatalf("unexpected author preview: %+v", got)
@@ -194,7 +194,7 @@ func TestShareInvitationRedactsUnreadableTitlesAndAllowsWithdrawOnPause(t *testi
 	page := createInvitationPage(f, writer.client, space.ID, root.ID, "我的章节")
 	hidden := createInvitationPage(f, writer.client, space.ID, root.ID, "不可见的章节")
 	nested := createInvitationPage(f, writer.client, space.ID, hidden.ID, "不可见路径上的孙章节")
-	setPermissionRows(f, root, "none", pageGrant{User: owner.id, Role: "view"})
+	setPermissionRows(f, root, "none", pageGrant{User: owner.id, Role: "edit"})
 	setPermissionRows(f, page, "inherit", pageGrant{User: writer.id, Role: "view"})
 	setPermissionRows(f, hidden, "inherit", pageGrant{User: owner.id, Role: "none"})
 	setPermissionRows(f, nested, "inherit", pageGrant{User: owner.id, Role: "view"})
@@ -235,12 +235,9 @@ func TestShareInvitationRedactsUnreadableTitlesAndAllowsWithdrawOnPause(t *testi
 	f.request(browser(t), "GET", publicChapterPath(item.Token, page.ID), 200, nil, nil)
 	setPermissionRows(f, root, "none")
 	f.request(owner.client, "GET", candidates, 404, nil, nil)
-	f.request(writer.client, "GET", invitation, 200, nil, &view)
-	if len(view.Pages) != 1 || view.Pages[0].State != "approved" {
-		t.Fatalf("original author cannot revisit approval: %+v", view)
-	}
-	f.request(writer.client, "PATCH", invitation, 200, decide("withdrawn"), nil)
-	setPermissionRows(f, root, "none", pageGrant{User: owner.id, Role: "view"})
+	f.request(writer.client, "GET", invitation, 404, nil, nil)
+	f.request(writer.client, "PATCH", invitation, 404, decide("withdrawn"), nil)
+	setPermissionRows(f, root, "none", pageGrant{User: owner.id, Role: "edit"})
 	f.request(browser(t), "GET", publicChapterPath(item.Token, page.ID), 404, nil, nil)
 }
 
@@ -282,7 +279,7 @@ func TestShareWithdrawalWhileChapterHiddenOrMoved(t *testing.T) {
 }
 
 func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
-	for _, role := range []string{"workspace", "space"} {
+	for _, role := range []string{"space", "workspace-and-space"} {
 		t.Run(role, func(t *testing.T) {
 			f := setupFixture(t)
 			space := permissionScenarioSpace(f, "edit")
@@ -290,18 +287,17 @@ func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
 			writer := addPermissionAccount(f, "writer", space.ID)
 			changeRole := func(enable bool) {
 				t.Helper()
-				if role == "workspace" {
+				if role == "workspace-and-space" {
 					value := "member"
 					if enable {
 						value = "admin"
 					}
 					f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "role", "user": manager.id, "role": value}, nil)
+				}
+				if enable {
+					f.inviteManager(space.ID, manager)
 				} else {
-					var value int64
-					if enable {
-						value = manager.id
-					}
-					f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": value}, nil)
+					f.request(manager.client, "POST", participationURL(space.ID), 200, map[string]string{"action": "resign"}, nil)
 				}
 			}
 			root := shareTestPage(f, writer.client, space.ID, 0, "Root")
@@ -313,10 +309,10 @@ func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
 			var file map[string]string
 			f.request(writer.client, "POST", chapter.api()+"/files", 201, uploadBody(t, "doc.txt", []byte("hello")), &file)
 			f.request(writer.client, "PUT", chapter.api(), 200, saveInput{Title: chapter.Title, HTML: `<a href="` + file["url"] + `">doc</a>`}, nil)
-			f.request(manager.client, "PUT", root.api()+"/share", 403, map[string]bool{}, nil)
+			f.request(manager.client, "PUT", root.api()+"/share", 403, map[string]bool{"autoNewChildren": true}, nil)
 			changeRole(true)
 			if role == "space" {
-				another := permissionScenarioSpace(f, "edit")
+				another := permissionScenarioSpace(f, "view")
 				f.addSpaceMember(another.ID, manager.id)
 				out := f.page(another.ID, 0, "Outside")
 				f.request(manager.client, "PUT", out.api()+"/share", 403, map[string]bool{}, nil)
@@ -361,7 +357,7 @@ func TestManagersShareSelectedChaptersWithoutInvitations(t *testing.T) {
 			changeRole(false)
 			whileDemoted := shareTestPage(f, writer.client, space.ID, ownedRoot.ID, "Created after demotion")
 			f.request(guest, "GET", publicChapterPath(ownLink.Token, auto.ID), 404, nil, nil)
-			f.request(guest, "GET", "/api/public/"+record.Token, 404, nil, nil)
+			f.request(guest, "GET", "/api/public/"+record.Token, 200, nil, nil)
 			f.request(guest, "GET", fileURL, 404, nil, nil)
 			f.request(guest, "GET", publicChapterPath(ownLink.Token, own.ID), 200, nil, nil)
 			f.request(guest, "GET", publicChapterPath(ownLink.Token, other.ID), 404, nil, nil)
@@ -395,7 +391,11 @@ func TestAuthorAndAdministratorChapterGrantsStayIndependent(t *testing.T) {
 	f.request(contributor.client, "PATCH", invite, 200, map[string]any{"invitationId": view.InvitationID, "decisions": []shareDecision{{approved.ID, "approved"}}}, nil)
 	manager := func(user int64) {
 		t.Helper()
-		f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": user}, nil)
+		if user > 0 {
+			f.inviteManager(space.ID, author)
+		} else {
+			f.request(author.client, "POST", participationURL(space.ID), 200, map[string]string{"action": "resign"}, nil)
+		}
 	}
 	guest := browser(t)
 	check := func(page Page, code int) {

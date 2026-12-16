@@ -238,7 +238,7 @@ func (m *docmostImporter) run(t map[string][]docmostRow) error {
 		}
 	}
 	for _, r := range t["spaces"] {
-		id := m.exec("INSERT INTO spaces(name,open) VALUES(?,0)", r.str("name"))
+		id := m.exec("INSERT INTO spaces(name,default_role) VALUES(?,'none')", r.str("name"))
 		m.spaces[r.str("id")] = id
 		m.report.Spaces++
 	}
@@ -575,7 +575,7 @@ func (m *docmostImporter) importPermissions(t map[string][]docmostRow, parents, 
 		if !restricted && (parents[source] != "" || len(membership.users)+len(membership.groups) == 0) {
 			continue
 		}
-		m.exec("INSERT OR IGNORE INTO space_permission_legacy(space_id) VALUES(?)", m.spaces[space])
+
 		m.exec("INSERT INTO page_restrictions VALUES(?)", id)
 		if restricted {
 			m.report.RestrictedPages++

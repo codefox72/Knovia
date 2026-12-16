@@ -1,6 +1,6 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu } from './dom.js'
-import { editorToolbar, mountEditor } from './editor.js'
+import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu, personName, personNames } from './dom.js'
+import { editorToolbar, mountEditor, titleField } from './editor.js'
 import { renderReviewDiff } from './history.js'
 import { icon } from './icons.js'
 import { showReviewRecords } from './review-records.js'
@@ -28,7 +28,7 @@ function memberPicker({ legend, candidates, people, addLabel, empty, hint, self,
   function update() {
     chips.replaceChildren(...Array.from(selected.values(), person => {
       const eligible = candidates.some(candidate => candidate.id === person.id)
-      return e('span', { class: 'review-chip' }, person.name, eligible ? '' : t('（当前不符合条件）'),
+      return e('span', { class: 'review-chip' }, personName(person), eligible ? '' : t('（当前不符合条件）'),
         iconButton('close', t`移除${person.name}`, () => { selected.delete(person.id); update() }))
     }))
     const available = candidates.filter(person => !selected.has(person.id))
@@ -83,12 +83,11 @@ function mergeReviewSettings(base, mine, latest) {
   return { values, reviewerConflict, memberConflict }
 }
 
-const personNames = people => people.map(person => person.name).join(t('、')) || t('无')
 function latestPolicySummary(policy) {
   if (!policy.enabled) return e('p', {}, t('当前已关闭审阅发布。'))
   return e('div', {}, e('p', {}, t('当前审阅时长：') + durations[policy.duration][0]),
-    e('p', {}, t('最新审阅人和发布规则：') + personNames(policy.reviewers) + ' · ' + modeNames[policy.mode]),
-    e('p', {}, t('最新草稿成员：') + personNames(policy.draftMembers)))
+    e('p', {}, t('最新审阅人和发布规则：'), policy.reviewers.length ? personNames(policy.reviewers) : t('无'), ' · ', modeNames[policy.mode]),
+    e('p', {}, t('最新草稿成员：'), policy.draftMembers.length ? personNames(policy.draftMembers) : t('无')))
 }
 
 const settingsChanged = error => error.status === 409 && error.value?.code === 'review_settings_changed'
@@ -375,7 +374,7 @@ function reviewFeedback(draft, version, comment, locate) {
   return e('section', { class: 'review-feedback', 'aria-label': t('审阅记录') },
     e('h3', {}, t('审阅记录')),
     events.length ? e('ul', {}, events.map(event => e('li', { 'data-review-comment': event.id },
-      e('p', {}, e('strong', {}, event.author.name), ' · ', eventNames[event.kind] ?? event.kind, event.recipient ? t`给${event.recipient.name}` : event.reviewer ? t`给${event.reviewer.name}` : '', ' · ',
+      e('p', {}, e('strong', {}, personName(event.author)), ' · ', eventNames[event.kind] ?? event.kind, event.recipient ? t`给${personName(event.recipient)}` : event.reviewer ? t`给${personName(event.reviewer)}` : '', ' · ',
         formatDate.format(event.created * 1000)),
       quote(event.section),
       event.text ? e('p', { class: 'review-feedback-message' }, event.text) : null))) : e('p', {}, t('暂无审阅意见')),
@@ -630,7 +629,7 @@ export async function showPageReview(page, user, {
         if (latest.draft?.id !== draft.id || !latest.draft.canSubmit || latest.draft.round?.id !== draft.round?.id) throw new Error(t('草稿状态已变化，请关闭窗口后刷新草稿。'))
         const recipients = latest.eligibleReviewers ?? []
         const exclusions = latest.exclusions?.length ? e('div', { class: 'review-exclusions' },
-          e('strong', {}, t('未列入本轮')), e('ul', {}, latest.exclusions.map(person => e('li', {}, person.name + ' · ' + person.reason)))) : null
+          e('strong', {}, t('未列入本轮')), e('ul', {}, latest.exclusions.map(person => e('li', {}, personName(person), ' · ', person.reason)))) : null
         if (latest.submitIssue) {
           return e('div', {}, e('p', { role: 'status' }, latest.submitIssue), e('p', {}, modeNames[latest.mode]),
             exclusions, latest.canManage ? button(t('审阅设置'), () => editReviewPolicy(page, reload)) : null, button(t('刷新状态'), reload))
@@ -639,7 +638,7 @@ export async function showPageReview(page, user, {
           await act('submit', { reviewerIds: recipients.map(person => person.id), mode: latest.mode, note })
           confirmation.close()
         }, [e('div', {}, e('p', {}, t('本轮将通知')), e('div', { class: 'review-chips' },
-          recipients.map(person => e('strong', { class: 'review-chip' }, person.name)))),
+          recipients.map(person => e('strong', { class: 'review-chip' }, personName(person))))),
           e('p', {}, modeNames[latest.mode], ' · ', rules[latest.mode]), exclusions,
           field(t('修改说明'), e('textarea', { name: 'note', rows: 3, maxlength: 2000 })), button(t('刷新名单'), reload)], t('提交审阅'))
       })
@@ -673,8 +672,9 @@ export async function showPageReview(page, user, {
     ].filter(Boolean))
     const meta = e('dl', { class: 'review-meta' })
     for (const [label, value] of [
-      [t('基于版本'), t`正式版 V${draft.baseRevision}`], [t('作者'), draft.author.name], [t('审阅人'), (pendingRound ? votes : state.reviewers)?.map(person => person.name).join(t('、'))],
-      [t('参与编写'), draft.participants?.map(person => person.name).join(t('、'))], [t('修改说明'), draft.note],
+      [t('基于版本'), t`正式版 V${draft.baseRevision}`], [t('作者'), personName(draft.author)],
+      [t('审阅人'), personNames(pendingRound ? votes : state.reviewers)],
+      [t('参与编写'), personNames(draft.participants)], [t('修改说明'), draft.note],
     ]) if (value) meta.append(e('dt', {}, label), e('dd', {}, value))
     const toggle = button([icon('comment'), e('span', {}, t('记录'))], () => setRecords(!recordsOpen), {
       class: 'review-record-toggle', 'aria-label': t('审阅记录'), 'aria-controls': 'draft-review-records',
@@ -741,13 +741,13 @@ export async function showPageReview(page, user, {
       const status = e('section', { class: 'review-progress', 'aria-label': t('本轮审阅进度') },
         e('strong', {}, t`第 ${round.number} 轮 · ${modeNames[round.mode]}`),
         e('span', {}, t`已同意 ${approved.length}/${votes.length}`),
-        approved.length ? e('span', {}, t('已同意：') + approved.map(person => person.name).join(t('、'))) : null,
-        e('span', {}, t('待处理：') + waiting.map(person => person.name).join(t('、'))),
+        approved.length ? e('span', {}, t('已同意：'), personNames(approved)) : null,
+        e('span', {}, t('待处理：'), personNames(waiting)),
         mine?.decision === 'approved' ? e('strong', {}, t('你已同意本版')) : draft.canReview ? e('strong', {}, t('等待你处理')) : null)
       top.append(status)
     }
     if (returned) top.append(e('section', { class: 'review-return', 'aria-label': t('退回原因') },
-      e('strong', {}, t`第 ${round.number} 轮由${returned.name}退回`), e('p', {}, returned.note),
+      e('strong', {}, t`第 ${round.number} 轮由${personName(returned)}退回`), e('p', {}, returned.note),
       returned.section ? e('blockquote', {}, returned.section) : null))
     surface.replaceChildren(bar, ...(top.childNodes.length ? [top] : []), layout)
     if (commentId) {
@@ -760,9 +760,9 @@ export async function showPageReview(page, user, {
     }
     if (nextOpinion && previousOpinion?.focus && !aside.hidden) nextOpinion.elements.text.focus({ preventScroll: true })
     if (isEditing) {
-      const title = input('title', { value: version.title, 'aria-label': t('草稿标题') })
+      const { title, field: heading } = titleField(version.title, t('草稿标题'))
       const editorHost = e('div', { class: 'review-editor-host', 'data-page': page.id })
-      canvas.append(e('section', { class: 'review-editor', 'aria-label': t('草稿编辑器') }, title, editorHost))
+      canvas.append(e('section', { class: 'review-editor', 'aria-label': t('草稿编辑器') }, heading, editorHost))
       controller = mountEditor({ host: editorHost, title, page: version, user,
         draft: { id: draft.id, path: `${draftPath}?draftId=${draft.id}`, room: `${draftPath}/${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}` },
         status: text => { if (saveStatus.textContent !== text) saveStatus.textContent = text },
@@ -799,7 +799,7 @@ export async function showPageReview(page, user, {
           previous.note ? e('p', {}, previous.note) : null, previous.section ? e('blockquote', {}, previous.section) : null)
         const decisions = (view.feedback ?? []).filter(item => item.roundId === previous.id && item.author.id !== user.id)
         const comments = draft.comments.filter(item => item.kind === 'comment' && item.revision === previous.revision)
-        for (const item of [...decisions, ...comments]) prior.append(e('p', {}, item.author.name + ' · ' + item.text),
+        for (const item of [...decisions, ...comments]) prior.append(e('p', {}, personName(item.author), ' · ', item.text),
           ...(item.section ? [e('blockquote', {}, item.section)] : []))
         const options = e('div', { class: 'actions', 'aria-label': t('比较基准') },
           ...[['previous', t('与上次审阅稿比较')], ['formal', t('与正式版比较')]].map(([value, label]) =>

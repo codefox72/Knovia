@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { migrateBrowserStorage } from '../web/local-storage.js'
+import { migrateBrowserStorage, recentSpaceIDs, saveLastSpace } from '../web/local-storage.js'
 
 test('Knovia keeps drafts and display preferences saved before the rename', () => {
   const entries = new Map([
@@ -32,4 +32,13 @@ test('Knovia keeps drafts and display preferences saved before the rename', () =
   })
   migrateBrowserStorage(storage)
   assert.deepEqual(Object.fromEntries(entries), renamed)
+})
+
+test('recent spaces are ordered, bounded and scoped to an account and workspace', () => {
+  const map = new Map()
+  const storage = { getItem: key => map.get(key), setItem: (key, value) => map.set(key, value) }
+  for (const id of [1, 2, 3, 4, 3]) saveLastSpace(storage, '/docs', 1, id)
+  assert.deepEqual(recentSpaceIDs(storage, '/docs', 1), [3, 4, 2])
+  assert.deepEqual(recentSpaceIDs(storage, '/docs', 2), [])
+  assert.deepEqual(recentSpaceIDs(storage, '/other', 1), [])
 })

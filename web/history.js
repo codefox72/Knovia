@@ -2,7 +2,7 @@ import { t, locale } from './i18n.js'
 import './history.css'
 import { showAttachments } from './attachments.js'
 import { canonicalLanguage, codeLanguages } from './code-highlight.js'
-import { button, dialog, element as e } from './dom.js'
+import { button, dialog, element as e, personName, personNames } from './dom.js'
 import { select } from './select.js'
 
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
@@ -284,24 +284,25 @@ const description = version => version.id ? t`版本 ${version.revision} · ${da
 
 function editingAttribution(intervals) {
   const editors = new Map()
-  const recordedAuthors = new Set()
+  const recordedAuthors = new Map()
+  const identity = person => JSON.stringify([person.name, !!person.suspended])
   let complete = true
   for (const version of intervals) {
-    for (const { id, name } of version.editors ?? []) editors.set(id, name)
+    for (const person of version.editors ?? []) editors.set(person.id, person)
     if (!version.editorsComplete) {
       complete = false
-      if (version.author) recordedAuthors.add(version.author)
+      if (version.author?.name) recordedAuthors.set(identity(version.author), version.author)
     }
   }
-  const names = [...editors].sort(([left], [right]) => left - right).map(([, name]) => name)
-  for (const name of names) recordedAuthors.delete(name)
-  return { names, recordedAuthors: [...recordedAuthors], complete }
+  const names = [...editors.values()].sort((a, b) => a.id - b.id)
+  for (const person of names) recordedAuthors.delete(identity(person))
+  return { names, recordedAuthors: [...recordedAuthors.values()], complete }
 }
 
 function attributionRows({ names, recordedAuthors, complete }, label) {
   const rows = []
-  if (names.length) rows.push(e('p', {}, e('strong', {}, label), ' ', names.join(t('、'))))
-  if (recordedAuthors.length) rows.push(e('p', {}, e('strong', {}, t('旧版本记录人')), ' ', recordedAuthors.join(t('、'))))
+  if (names.length) rows.push(e('p', {}, e('strong', {}, label), ' ', personNames(names)))
+  if (recordedAuthors.length) rows.push(e('p', {}, e('strong', {}, t('旧版本记录人')), ' ', personNames(recordedAuthors)))
   if (!complete) {
     rows.push(e('p', {}, names.length ? t('部分编辑缺少记录，无法确认每处改动的编辑者。') : t('此范围缺少编辑者记录，无法确认每处改动的编辑者。')))
   } else if (names.length > 1) {
@@ -312,9 +313,9 @@ function attributionRows({ names, recordedAuthors, complete }, label) {
   return rows
 }
 
-export async function showVersionHistory({ page, current, versions, currentEditors, currentEditorsComplete, renderContent, onRestore, initialFrom, initialTo }) {
+export async function showVersionHistory({ page, current, versions, currentEditors, currentEditorsComplete, renderContent, onRestore, initialFrom, initialTo, version }) {
   const snapshots = (versions ?? []).map(item => ({
-    id: item.ID, revision: item.Revision, created: item.Created, author: item.Author,
+    id: item.ID, revision: item.Revision, created: item.Created, author: { name: item.Author, suspended: item.authorSuspended },
     title: item.Title ?? '', html: item.HTML ?? '', body: item.Body ?? '',
     editors: item.Editors, editorsComplete: item.EditorsComplete,
   }))
@@ -368,7 +369,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   const rows = snapshots.map((version, index) => button([
     e('strong', {}, t`版本 ${version.revision}`),
     e('time', { datetime: new Date(version.created * 1000).toISOString() }, date.format(version.created * 1000)),
-    e('span', {}, version.author),
+    e('span', {}, personName(version.author)),
   ], () => {
     selected = index
     updateTargets(compare.value)
@@ -387,7 +388,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   compare.addEventListener('change', render)
   narrowLayout.addEventListener('change', resetFormatNavigation)
   modal.addEventListener('close', () => narrowLayout.removeEventListener('change', resetFormatNavigation), { once: true })
-  updateTargets(initialRange ? String(initialFrom) : 'current')
+  updateTargets(version ? 'preview' : initialRange ? String(initialFrom) : 'current')
   render()
   return modal
 
@@ -407,7 +408,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     const details = editingAttribution(intervals)
     attribution.hidden = !hasChanges && !details.names.length
     if (attribution.hidden) return
-    const modifier = hasChanges && details.complete && details.names.length === 1 ? details.names[0] : ''
+    const modifier = hasChanges && details.complete && details.names.length === 1 ? details.names[0].name : ''
     attribution.replaceChildren(...attributionRows(details, modifier ? t('修改者') : t('参与编辑者')))
     if (modifier) {
       for (const group of highlights) {

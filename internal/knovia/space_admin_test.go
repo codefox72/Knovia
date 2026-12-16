@@ -27,7 +27,7 @@ func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "member", "group": 1, "user": 3}, nil)
 	var scoped map[string][]map[string]any
 	f.request(f.member, "GET", current, 200, nil, &scoped)
-	if len(scoped["spaces"]) != 1 || scoped["spaces"][0]["admin_id"] != float64(2) ||
+	if len(scoped["spaces"]) != 1 || scoped["admins"][0]["user_id"] != float64(2) ||
 		len(scoped["usersAccess"]) != 0 || len(scoped["groupsAccess"]) != 0 || len(scoped["members"]) != 0 {
 		t.Fatalf("settings snapshot had the wrong scope: %+v", scoped)
 	}
@@ -50,7 +50,7 @@ func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	f.request(f.member, "POST", outside, 404, map[string]any{"action": "access", "user": 3, "role": "edit"}, nil)
 
 	f.request(f.member, "POST", current, 200, map[string]any{
-		"action": "space", "space": created.ID, "name": "新空间名称", "open": false,
+		"action": "space", "space": created.ID, "name": "新空间名称", "defaultRole": "none",
 	}, &scoped)
 	if scoped["spaces"][0]["name"] != "新空间名称" {
 		t.Fatalf("space rename was not persisted: %+v", scoped["spaces"])
@@ -60,7 +60,8 @@ func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	f.request(member, "GET", page.api(), 404, nil, nil)
 	f.request(f.member, "PUT", page.api()+"/permissions", 200, map[string]any{"restricted": true, "grants": []pageGrant{{Group: 1, Role: "view"}}}, nil)
 	f.request(member, "GET", page.api(), 404, nil, nil)
-	f.request(f.member, "POST", current, 200, map[string]any{"action": "spaceMember", "user": 3}, nil)
+	f.request(f.member, "POST", current, 200, map[string]any{"action": "invite", "user": 3}, nil)
+	f.acceptRequest(created.ID, member)
 	f.request(member, "GET", page.api(), 200, nil, &page)
 	if page.Writable {
 		t.Fatal("a view grant gave edit access")
@@ -81,25 +82,16 @@ func TestSpaceCreatorCanManageOnlyTheirSpaces(t *testing.T) {
 	if len(workspace["spaces"]) != 3 {
 		t.Fatalf("workspace administrator cannot see all space permissions: %+v", workspace)
 	}
-	if workspace["spaces"][0]["admin_id"] != float64(1) || workspace["spaces"][1]["admin_id"] != float64(1) {
-		t.Fatalf("the workspace administrator did not become manager of their own spaces: %+v", workspace["spaces"])
+	if workspace["spaces"][0]["adminCount"] != float64(1) {
+		t.Fatal("missing statistics")
 	}
-	assignment := map[string]any{"action": "spaceAdmin", "space": created.ID, "user": 3}
-	f.request(f.admin, "POST", "/api/admin", 200, assignment, nil)
-	f.request(f.member, "GET", current, 404, nil, nil)
-	f.request(f.member, "GET", page.api(), 404, nil, nil)
+	f.request(f.admin, "GET", current, 404, nil, nil)
+	f.request(f.admin, "POST", "/api/admin", 403, map[string]any{"action": "spaceAdmin", "space": created.ID, "user": 3}, nil)
+	f.request(f.member, "POST", current, 200, map[string]any{"action": "manager", "user": 3}, nil)
+	f.acceptRequest(created.ID, member)
 	f.request(member, "GET", current, 200, nil, &scoped)
-	if scoped["spaces"][0]["admin_id"] != float64(3) {
-		t.Fatalf("transfer did not replace the previous administrator: %+v", scoped["spaces"])
-	}
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "status", "user": 3, "suspended": true}, nil)
-	f.request(member, "GET", current, 401, nil, nil)
-	f.request(f.admin, "POST", "/api/admin", 400, assignment, nil)
-	assignment["user"] = 0
-	f.request(f.admin, "POST", "/api/admin", 200, assignment, nil)
-	f.request(f.admin, "GET", current, 200, nil, &scoped)
-	if scoped["spaces"][0]["admin_id"] != float64(0) {
-		t.Fatal("the workspace administrator could not clear the assignment")
+	if len(scoped["admins"]) != 2 {
+		t.Fatal("missing second manager")
 	}
 }
 

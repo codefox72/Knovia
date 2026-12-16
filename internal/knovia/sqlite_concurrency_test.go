@@ -239,6 +239,8 @@ func TestCommentUsesCurrentPermissions(t *testing.T) {
 	if code := <-done; code != 404 {
 		t.Fatalf("stale editor resolved another user's comment: %d", code)
 	}
+	f.request(member.client, "POST", p.api()+"/comments", 404, Comment{ID: own, Resolved: true}, nil)
+	setPermissionRows(f, p, "edit")
 	f.request(member.client, "POST", p.api()+"/comments", 200, Comment{ID: own, Resolved: true}, &comments)
 	if comments[0].Resolved || !comments[1].Resolved {
 		t.Fatal("unexpected resolution")

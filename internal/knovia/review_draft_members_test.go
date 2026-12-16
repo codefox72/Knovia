@@ -30,13 +30,13 @@ func TestDraftMemberSettingsUseEffectivePageRights(t *testing.T) {
 		var settings struct{ DraftMembers, DraftMemberCandidates, Candidates []reviewPerson }
 		f.request(f.admin, "GET", review+"/settings", 200, nil, &settings)
 		if settings.DraftMembers == nil || !slices.Equal(settings.DraftMembers, want) ||
-			!slices.Equal(settings.DraftMemberCandidates, []reviewPerson{{reader.id, "inherited-reader"}}) ||
+			!slices.Equal(settings.DraftMemberCandidates, []reviewPerson{{ID: reader.id, Name: "inherited-reader"}}) ||
 			len(settings.Candidates) != 1 || settings.Candidates[0].ID != 1 {
 			t.Fatalf("unexpected review settings: %+v", settings)
 		}
 	}
 	checkSettings()
-	member := reviewPerson{reader.id, "inherited-reader"}
+	member := reviewPerson{ID: reader.id, Name: "inherited-reader"}
 	enable := func(ids []int64, code int) {
 		t.Helper()
 		in := map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": 1}

@@ -11,12 +11,13 @@ import (
 )
 
 type runtimeOptions struct {
-	Listen       string `json:"listen"`
-	Data         string `json:"data"`
-	BasePath     string `json:"base_path"`
-	SecureCookie bool   `json:"secure_cookie"`
-	Backup       string `json:"-"`
-	ShowVersion  bool   `json:"-"`
+	TrustedProxies string `json:"trusted_proxies"`
+	Listen         string `json:"listen"`
+	Data           string `json:"data"`
+	BasePath       string `json:"base_path"`
+	SecureCookie   bool   `json:"secure_cookie"`
+	Backup         string `json:"-"`
+	ShowVersion    bool   `json:"-"`
 }
 
 func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, error) {
@@ -24,6 +25,7 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	cli := defaults
 	var configPath string
 	flags.StringVar(&configPath, "config", "", "path to a JSON configuration file")
+	flags.StringVar(&cli.TrustedProxies, "trusted-proxies", "", "comma-separated proxy CIDRs that overwrite X-Real-IP")
 	flags.StringVar(&cli.Listen, "listen", defaults.Listen, "HTTP listen address")
 	flags.StringVar(&cli.Data, "data", defaults.Data, "data directory")
 	flags.StringVar(&cli.BasePath, "base-path", defaults.BasePath, "public URL prefix, for example /knovia")
@@ -50,6 +52,8 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	options.Backup = cli.Backup
 	flags.Visit(func(setting *flag.Flag) {
 		switch setting.Name {
+		case "trusted-proxies":
+			options.TrustedProxies = cli.TrustedProxies
 		case "listen":
 			options.Listen = cli.Listen
 		case "data":

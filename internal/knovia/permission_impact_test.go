@@ -2,7 +2,7 @@ package knovia
 
 import (
 	"fmt"
-	"strings"
+
 	"testing"
 )
 
@@ -54,37 +54,6 @@ func TestPermissionImpactPreviewDoesNotWriteAndDetectsStaleChanges(t *testing.T)
 	f.request(browser(t), "GET", publicChapterPath(parent.ShareID, child.ID), 200, nil, nil)
 }
 
-func TestPermissionMigrationPreviewAndConfirmation(t *testing.T) {
-	f := setupFixture(t)
-	member := f.addAccountTestMember()
-	f.allowDefaultPages(member, "none")
-	page := f.page(1, 0, "Migration")
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "group", "name": "Editors"}, nil)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "member", "group": 1, "user": member}, nil)
-	if _, err := f.app.db.Exec("INSERT INTO space_permission_legacy(space_id) VALUES(1)"); err != nil {
-		t.Fatal(err)
-	}
-	f.request(f.admin, "PUT", page.api()+"/permissions", 200, pagePermissions{Restricted: true, Grants: []pageGrant{{User: member, Role: "view"}, {Group: 1, Role: "edit"}}}, nil)
-	var shown Page
-	f.request(f.member, "GET", page.api(), 200, nil, &shown)
-	if !shown.Writable {
-		t.Fatal("legacy rules changed before approval")
-	}
-	const endpoint = "/api/spaces/1/permission-policy"
-	var impact testPermissionImpact
-	f.request(f.member, "POST", endpoint+"/preview", 404, map[string]any{}, nil)
-	f.request(f.admin, "POST", endpoint, 409, map[string]any{}, nil)
-	f.request(f.admin, "POST", endpoint+"/preview", 200, map[string]any{}, &impact)
-	if len(impact.Changes) != 1 || impact.Changes[0].Before != "edit" || impact.Changes[0].After != "view" {
-		t.Fatalf("incorrect migration preview: %#v", impact)
-	}
-	f.request(f.admin, "POST", endpoint, 200, map[string]string{"preview": impact.Preview}, nil)
-	f.request(f.member, "GET", page.api(), 200, nil, &shown)
-	if shown.Writable {
-		t.Fatal("personal setting should take precedence after migration")
-	}
-}
-
 func TestPagePermissionPreviewIgnoresUnrelatedSharesAndChapters(t *testing.T) {
 	f := setupFixture(t)
 	f.allowDefaultPages(f.addAccountTestMember(), "edit")
@@ -131,7 +100,7 @@ func TestPermissionImpactExplainsSurvivingDescendantAndPermissionSource(t *testi
 			SourceTitle string
 		}
 	}
-	f.request(f.member, "POST", child.api()+"/permissions/inspect", 404, map[string]int64{"user": member}, nil)
+	f.request(f.member, "POST", child.api()+"/permissions/inspect", 200, map[string]int64{"user": member}, nil)
 	f.request(f.admin, "POST", child.api()+"/permissions/inspect", 200, map[string]int64{"user": member}, &result)
 	if result.Role != "view" || result.Source.SourceID != child.ID || result.Source.SourceTitle != "Child" {
 		t.Fatalf("unexpected permission source: %#v", result)
@@ -158,13 +127,8 @@ func TestPermissionImpactSpaceDefaultAndCrossSpaceMove(t *testing.T) {
 	f.addTestMember("other@example.test", "Other Member", "other secret")
 	f.addSpaceMember(1, 3)
 	request := map[string]any{"space": target.ID}
-	impact = testPermissionImpact{}
-	response := f.request(f.member, "POST", page.api()+"/move/preview", 200, request, &impact)
-	if !impact.Changed || len(impact.Changes) != 0 || strings.Contains(string(response), "Other Member") {
-		t.Fatalf("ordinary editor received an incorrect move preview: %s", response)
-	}
-	request["preview"] = impact.Preview
-	f.request(f.member, "PATCH", page.api(), 200, request, nil)
+	f.request(f.member, "POST", page.api()+"/move/preview", 409, request, nil)
+	f.request(f.admin, "PATCH", page.api(), 409, request, nil)
 }
 
 func TestPermissionIndependentlySharedChildMetadataAndFavorites(t *testing.T) {
@@ -190,8 +154,11 @@ func TestPermissionIndependentlySharedChildMetadataAndFavorites(t *testing.T) {
 	if renamed.Title != "Renamed Child" || renamed.Parent != 0 {
 		t.Fatalf("rename response exposes hidden parent or did not update: %#v", renamed)
 	}
-	f.request(f.member, "PATCH", child.api(), 200, map[string]bool{"deleted": true}, nil)
-	f.request(f.member, "PATCH", child.api(), 200, map[string]bool{"deleted": false}, &renamed)
+	f.request(f.member, "PATCH", child.api(), 404, map[string]bool{"deleted": true}, nil)
+	f.request(f.admin, "PATCH", child.api(), 200, map[string]bool{"deleted": true}, nil)
+	f.request(f.member, "PATCH", child.api(), 404, map[string]bool{"deleted": false}, nil)
+	f.request(f.admin, "PATCH", child.api(), 200, map[string]bool{"deleted": false}, nil)
+	f.request(f.member, "GET", child.api(), 200, nil, &renamed)
 	if renamed.Deleted || renamed.Parent != 0 {
 		t.Fatalf("restored child changed logical projection: %#v", renamed)
 	}
@@ -216,7 +183,7 @@ func TestPermissionImpactSpaceKeepsOverridesAndNameOnlySave(t *testing.T) {
 	var result struct {
 		Spaces []struct{ Name, DefaultRole string }
 	}
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{
 		"action": "space", "space": 1, "name": "Name only", "nameOnly": true, "defaultRole": "view",
 	}, &result)
 	if len(result.Spaces) != 1 || result.Spaces[0].Name != "Name only" || result.Spaces[0].DefaultRole != "none" {
@@ -235,12 +202,12 @@ func TestPermissionImpactRestrictedDestinationPausesAuthorLink(t *testing.T) {
 	f.request(browser(t), "GET", publicPath, 200, nil, nil)
 	var impact testPermissionImpact
 	f.request(f.admin, "POST", publicPage.api()+"/move/preview", 200, map[string]int64{"parent": target.ID}, &impact)
-	if impact.PausedLinks != 1 || impact.RevokedLinks != 0 || !impact.Changed {
+	if impact.PausedLinks != 0 || impact.RevokedLinks != 1 || !impact.Changed {
 		t.Fatalf("incorrect public link impact: %#v", impact)
 	}
 	f.request(f.admin, "PATCH", publicPage.api(), 400, map[string]any{"parent": target.ID, "preview": impact.Preview, "deleted": true}, nil)
 	f.request(f.admin, "PATCH", publicPage.api(), 200, map[string]any{"parent": target.ID, "preview": impact.Preview}, nil)
 	f.request(browser(t), "GET", publicPath, 404, nil, nil)
 	f.request(f.admin, "PUT", target.api()+"/permissions", 200, map[string]any{"defaultRole": "inherit"}, nil)
-	f.request(browser(t), "GET", publicPath, 200, nil, nil)
+	f.request(browser(t), "GET", publicPath, 404, nil, nil)
 }

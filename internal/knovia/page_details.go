@@ -10,6 +10,7 @@ import (
 )
 
 type pagePerson struct {
+	Suspended bool `json:"suspended,omitempty"`
 	id        int64
 	Name      string `json:"name"`
 	HasAvatar bool   `json:"hasAvatar,omitempty"`
@@ -50,9 +51,9 @@ func pagePersonFor(q reader, p Page, role string) (pagePerson, error) {
 		args = append(args, p.Updated, p.Revision)
 	}
 	var person pagePerson
-	err := q.QueryRow(`SELECT u.id,u.name,a.avatar IS NOT NULL FROM users u
+	err := q.QueryRow(`SELECT u.id,u.name,a.avatar IS NOT NULL,u.id IN (SELECT user_id FROM suspended_users) FROM users u
 		LEFT JOIN account_details a ON a.user_id=u.id WHERE u.id=(`+identity+")", args...).
-		Scan(&person.id, &person.Name, &person.HasAvatar)
+		Scan(&person.id, &person.Name, &person.HasAvatar, &person.Suspended)
 	if err == sql.ErrNoRows {
 		err = nil
 	}
@@ -94,7 +95,7 @@ func (s *Server) pageDetails(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	write(w, 200, map[string]any{
 		"creator": creator, "lastUpdatedBy": editor, "created": p.Created, "updated": p.Updated,
-		"tags": pageTags(p.Tags), "writable": p.Writable, "incoming": incoming, "outgoing": outgoing,
+		"tags": pageTags(p.Tags), "writable": p.Abilities.Has("properties"), "incoming": incoming, "outgoing": outgoing,
 	})
 	return nil
 }
@@ -255,7 +256,10 @@ func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) e
 		return err
 	}
 	defer tx.Rollback()
-	p, err := s.live(tx, u, pageID(r), true)
+	p, err := s.live(tx, u, pageID(r), false)
+	if err == nil && !p.Abilities.Has("properties") {
+		return sql.ErrNoRows
+	}
 	if err != nil {
 		return err
 	}

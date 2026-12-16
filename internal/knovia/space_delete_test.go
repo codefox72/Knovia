@@ -23,7 +23,7 @@ func TestSpaceManagerDeletionWaitsForAdministratorDecision(t *testing.T) {
 	var space, other Space
 	f.request(f.member, "POST", "/api/spaces", 201, Space{Name: "待审核空间"}, &space)
 	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "保留空间"}, &other)
-	page := f.page(space.ID, 0, "待审核的页面")
+	page := shareTestPage(f, f.member, space.ID, 0, "待审核的页面")
 	kept := f.page(other.ID, 0, "另一个空间的页面")
 	f.request(f.member, "PUT", page.api(), 200, saveInput{Title: page.Title, HTML: "<p>原文</p>"}, &page)
 	var file map[string]string
@@ -63,7 +63,7 @@ func TestSpaceManagerDeletionWaitsForAdministratorDecision(t *testing.T) {
 	cancel := fmt.Sprintf("%s/deletion/%d", path, first.ID)
 	f.request(f.member, "DELETE", approval, 403, nil, nil)
 	f.request(f.member, "DELETE", cancel, 403, nil, nil)
-	f.request(f.admin, "DELETE", path, 409, nil, nil)
+	f.request(f.admin, "DELETE", path+"?deletionRequest=0", 400, nil, nil)
 	f.request(f.admin, "DELETE", cancel, 200, nil, nil)
 	f.request(f.admin, "DELETE", approval, 409, nil, nil)
 	f.request(f.member, "GET", page.api(), 200, nil, nil)
@@ -156,7 +156,7 @@ func TestDeleteSpaceRequiresWorkspaceAdmin(t *testing.T) {
 func TestDeleteSpaceRemovesPagesAndTheirData(t *testing.T) {
 	f := setupFixture(t)
 	var space Space
-	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "待删除空间"}, &space)
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "待删除空间", Sharing: true}, &space)
 	root := f.page(space.ID, 0, "共享页面")
 	child := f.page(space.ID, root.ID, "子页面")
 	trash := f.page(space.ID, child.ID, "回收站页面")
@@ -182,7 +182,7 @@ func TestDeleteSpaceRemovesPagesAndTheirData(t *testing.T) {
 	path := fmt.Sprintf("/api/spaces/%d", space.ID)
 	f.request(f.admin, "DELETE", path, 200, nil, nil)
 	f.request(f.admin, "DELETE", path, 404, nil, nil)
-	f.request(f.admin, "DELETE", fmt.Sprintf("/api/admin/space-trash/%d", space.ID), 200, nil, nil)
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/admin/space-trash/%d", space.ID), 200, map[string]string{"name": space.Name, "password": "admin secret"}, nil)
 	f.request(browser(t), "GET", "/api/public/"+root.ShareID, 404, nil, nil)
 	for _, page := range []Page{root, child, trash} {
 		f.request(f.admin, "GET", page.api(), 404, nil, nil)
@@ -212,7 +212,7 @@ func TestDeleteSpaceRemovesPagesAndTheirData(t *testing.T) {
 func TestDeleteSpaceDoesNotReuseIDsAfterRestart(t *testing.T) {
 	f := setupFixture(t)
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
-	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, map[string]string{"name": "知识库", "password": "admin secret"}, nil)
 	var spaces []Space
 	f.request(f.admin, "GET", "/api/spaces", 200, nil, &spaces)
 	if len(spaces) != 0 {
@@ -250,13 +250,14 @@ func TestDeleteSpaceRetainsAttachmentsReferencedBySurvivingDocuments(t *testing.
 	f.request(f.member, "GET", kept.api(), 200, nil, nil)
 
 	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/%d", space.ID), 200, nil, nil)
-	f.request(f.admin, "DELETE", fmt.Sprintf("/api/admin/space-trash/%d", space.ID), 200, nil, nil)
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/admin/space-trash/%d", space.ID), 200, map[string]string{"name": space.Name, "password": "admin secret"}, nil)
 	for _, file := range []struct{ url, contents string }{
 		{current["url"], "current bytes"},
 		{historical["url"], "historical bytes"},
 	} {
-		if body := f.request(f.admin, "GET", file.url, 200, nil, nil); string(body) != file.contents {
-			t.Errorf("retained attachment %s = %q, want %q", file.url, body, file.contents)
+		f.request(f.admin, "GET", file.url, 404, nil, nil)
+		if body, err := os.ReadFile(filepath.Join(f.dir, "uploads", filepath.Base(file.url))); err != nil || string(body) != file.contents {
+			t.Fatal("referenced file was discarded", err)
 		}
 		f.request(f.member, "GET", file.url, 404, nil, nil)
 	}
@@ -281,7 +282,7 @@ func TestDeleteSpaceRollsBackBeforeRemovingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
-	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 500, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 500, map[string]string{"name": "知识库", "password": "admin secret"}, nil)
 	f.request(f.admin, "POST", "/api/admin/space-trash/1/restore", 200, nil, nil)
 	f.request(f.admin, "GET", page.api(), 200, nil, nil)
 	f.request(f.admin, "GET", file["url"], 200, nil, nil)
@@ -289,7 +290,7 @@ func TestDeleteSpaceRollsBackBeforeRemovingFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
-	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, map[string]string{"name": "知识库", "password": "admin secret"}, nil)
 }
 
 func TestDeleteSpaceRetriesFileCleanupAfterRestart(t *testing.T) {
@@ -308,7 +309,7 @@ func TestDeleteSpaceRetriesFileCleanupAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
-	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, nil, nil)
+	f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 200, map[string]string{"name": "知识库", "password": "admin secret"}, nil)
 	f.request(f.admin, "GET", file["url"], 404, nil, nil)
 	if err := f.app.Close(); err != nil {
 		t.Fatal(err)

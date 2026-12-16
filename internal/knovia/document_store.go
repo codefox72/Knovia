@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 type documentContent struct {
@@ -75,6 +76,9 @@ func (s *Server) storeDocument(id int64, title, html, body, state string) (strin
 	if err != nil {
 		return "", err
 	}
+	if err = s.diskRoom(int64(len(markdown) + len(title) + len(record) + 5)); err != nil {
+		return "", err
+	}
 	pageDir := filepath.Join(s.documents, strconv.FormatInt(id, 10))
 	if err = os.MkdirAll(pageDir, 0700); err != nil {
 		return "", err
@@ -136,7 +140,11 @@ func (s *Server) storePage(tx *sql.Tx, id int64, title, html, body, state string
 	if err != nil {
 		return err
 	}
-	return pointIndexedDocument(tx, id, version, attachmentIDs(html))
+	err = s.publishDocument(tx, id, version, attachmentIDs(html))
+	if err != nil {
+		_ = os.RemoveAll(filepath.Join(s.documents, strconv.FormatInt(id, 10), version))
+	}
+	return err
 }
 
 func (s *Server) migrateDocuments() error {
@@ -256,6 +264,9 @@ func (s *Server) pruneDocuments() error {
 	if err := s.recoverBulkUploads(); err != nil {
 		return err
 	}
+	return s.pruneVersions(time.Time{})
+}
+func (s *Server) pruneVersions(cutoff time.Time) error {
 	rows, err := s.db.Query(`SELECT page_id,version FROM page_documents
 		UNION SELECT page_id,version FROM history_documents JOIN history ON history.id=history_id`)
 	if err != nil {
@@ -280,6 +291,7 @@ func (s *Server) pruneDocuments() error {
 	if err != nil {
 		return err
 	}
+	var removed []string
 	for _, page := range pages {
 		if !page.IsDir() || parseID(page.Name()) <= 0 {
 			continue
@@ -299,15 +311,36 @@ func (s *Server) pruneDocuments() error {
 				empty = false
 				continue
 			}
+			if !cutoff.IsZero() {
+				info, err := version.Info()
+				if err != nil {
+					return err
+				}
+				if !info.ModTime().Before(cutoff) {
+					empty = false
+					continue
+				}
+			}
 			if err = os.RemoveAll(filepath.Join(root, version.Name())); err != nil {
 				return err
 			}
+			if !cutoff.IsZero() && documentVersion.MatchString(version.Name()) {
+				removed = append(removed, version.Name())
+			}
 		}
-		if empty {
+		if empty && cutoff.IsZero() {
 			if err = os.Remove(root); err != nil {
 				return err
 			}
 		}
+	}
+	if len(removed) > 0 {
+		ids, err := json.Marshal(removed)
+		if err != nil {
+			return err
+		}
+		_, err = s.db.Exec("DELETE FROM storage_objects WHERE kind='retired' AND oid IN (SELECT value FROM json_each(?))", string(ids))
+		return err
 	}
 	return nil
 }
@@ -321,12 +354,14 @@ func attachmentReference(u *url.URL) string {
 
 var attachmentPath = regexp.MustCompile(`/files/([a-f0-9]{64})\b`)
 
-// A missing completion row requires checking the immutable file before deletion.
-func (s *Server) dropUnreferencedFiles(tx *sql.Tx) ([]string, error) {
-	rows, err := tx.Query(`WITH candidates AS (SELECT id FROM retained_files UNION SELECT id FROM detached_files),
-	live AS (` + liveDocuments + `)
+// Check all spaces, including trash and history. A missing completion row
+// requires checking the immutable file before declaring an upload unused.
+func (s *Server) unusedAttachments(tx *sql.Tx, candidates string, args ...any) (map[string]bool, error) {
+	rows, err := tx.Query(`WITH candidates AS (`+candidates+`),
+	live AS (`+liveDocuments+`)
 	SELECT id FROM candidates c WHERE NOT EXISTS (
-		SELECT 1 FROM document_attachment_refs r JOIN live USING(page_id,version) WHERE r.file_id=c.id)`)
+		SELECT 1 FROM document_attachment_refs r JOIN live USING(page_id,version) WHERE r.file_id=c.id)
+	AND NOT EXISTS (SELECT 1 FROM review_draft_files d WHERE d.id=c.id)`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -365,6 +400,35 @@ func (s *Server) dropUnreferencedFiles(tx *sql.Tx) ([]string, error) {
 	}
 	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	// Review content can reference retained uploads independently of live pages.
+	if len(unused) > 0 {
+		rows, err = tx.Query("SELECT html FROM page_review_drafts UNION ALL SELECT html FROM page_review_rounds")
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var source string
+			if err = rows.Scan(&source); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			for _, id := range attachmentIDs(source) {
+				delete(unused, id)
+			}
+		}
+		rows.Close()
+		if err = rows.Err(); err != nil {
+			return nil, err
+		}
+	}
+	return unused, nil
+}
+
+func (s *Server) dropUnreferencedFiles(tx *sql.Tx) ([]string, error) {
+	unused, err := s.unusedAttachments(tx, "SELECT id FROM retained_files UNION SELECT id FROM detached_files")
 	if err != nil {
 		return nil, err
 	}

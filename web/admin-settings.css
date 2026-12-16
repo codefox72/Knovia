@@ -147,14 +147,14 @@
 .space-form :is(input, .select-trigger, .primary) { min-height: 44px; border-radius: 8px; font-size: 15px; }
 .space-form .primary { grid-area: 1 / 3; }
 .space-policy { grid-column: 1 / -1; }
-.space-role, .space-migration, .space-removal, .space-requests li {
+.space-role, .space-removal, .space-requests li {
   display: flex;
   align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px 18px;
 }
-.space-role + .space-role, .space-migration, .space-requests li + li {
+.space-role + .space-role, .space-requests li + li {
   padding-top: 14px;
   margin-top: 14px;
   border-top: 1px solid var(--rule);
@@ -165,7 +165,7 @@
 .space-sections .actions { gap: 8px; }
 .space-sections button { font-size: 14px; min-height: 36px; }
 .space-sections button:not(.select-trigger) { font-weight: 550; }
-.space-sections .actions button, .space-migration button { border-color: var(--rule); border-radius: 8px; }
+.space-sections .actions button { border-color: var(--rule); border-radius: 8px; }
 .space-sections .workspace-settings-delete { color: light-dark(#a33434, #ffb2ad); }
 .space-sections .workspace-settings-delete:hover { background: color-mix(in srgb, currentColor 9%, var(--layer)); }
 .space-removal > div:first-child { flex: 1 1 300px; min-width: 0; overflow-wrap: anywhere; }
@@ -266,3 +266,24 @@
 }
 .invitation-list strong { overflow-wrap: anywhere; }
 .invitation-list small { display: block; color: var(--muted); }
+
+.storage-fields, .storage-breakdown {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 12px 24px;
+}
+.storage-breakdown div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; }
+.storage-breakdown dt, .storage-card small, .storage-usage small { color: var(--muted); font-size: 12px; }
+.storage-breakdown dd { margin: 0; font-size: 13px; }
+.storage-usage { display: grid; gap: 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.storage-usage progress { width: 100%; height: 8px; accent-color: var(--tone); }
+.storage-usage strong { color: var(--tone); }
+.storage-critical, .storage-usage .storage-critical { color: var(--danger, #c24338); }
+.storage-card :is(td, th) { overflow-wrap: anywhere; }
+.storage-card small:not([hidden]) { display: block; font-weight: 400; }
+.storage-card .workspace-settings-table-frame { overflow-x: auto; }
+.storage-card .workspace-settings-table { min-width: 340px; }
+
+.quota-input { position: relative; display: block; }
+.quota-input input { width: 100%; }
+.quota-input small { position: absolute; top: 50%; transform: translateY(-50%); right: 28px; pointer-events: none; color: var(--muted); }

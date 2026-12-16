@@ -12,9 +12,9 @@ func TestSpaceTrashRestore(t *testing.T) {
 	f := setupFixture(t)
 	f.addAccountTestMember()
 	var space Space
-	f.request(f.member, "POST", "/api/spaces", 201, Space{Name: "测试空间"}, &space)
-	page := f.page(space.ID, 0, "移入前")
-	removed := f.page(space.ID, page.ID, "已删除")
+	f.request(f.member, "POST", "/api/spaces", 201, Space{Name: "测试空间", Sharing: true}, &space)
+	page := shareTestPage(f, f.member, space.ID, 0, "移入前")
+	removed := shareTestPage(f, f.member, space.ID, page.ID, "已删除")
 	f.request(f.member, "PATCH", removed.api(), 200, map[string]bool{"deleted": true}, nil)
 	f.request(f.member, "PUT", page.api(), 200, saveInput{Title: page.Title, HTML: "<p>旧版本</p>"}, &page)
 	f.request(f.member, "PUT", page.api(), 200, saveInput{Title: page.Title, Revision: page.Revision, HTML: "<p>当前版本</p>"}, &page)
@@ -24,7 +24,7 @@ func TestSpaceTrashRestore(t *testing.T) {
 	share := "/api/public/" + page.ShareID
 	path := fmt.Sprintf("/api/spaces/%d", space.ID)
 	trash := fmt.Sprintf("/api/admin/space-trash/%d", space.ID)
-	f.request(f.admin, "DELETE", trash, 404, nil, nil)
+	f.request(f.admin, "DELETE", trash, 404, map[string]string{"name": space.Name, "password": "admin secret"}, nil)
 	before := time.Now().Unix()
 	f.request(f.admin, "DELETE", path, 200, nil, nil)
 	f.request(browser(t), "GET", share, 404, nil, nil)
@@ -46,7 +46,7 @@ func TestSpaceTrashRestore(t *testing.T) {
 		t.Fatalf("unexpected trash: %+v", settings.SpaceTrash)
 	}
 	f.request(f.admin, "POST", trash+"/restore", 200, nil, nil)
-	f.request(f.admin, "DELETE", trash, 404, nil, nil)
+	f.request(f.admin, "DELETE", trash, 404, map[string]string{"name": space.Name, "password": "admin secret"}, nil)
 	f.request(f.member, "GET", path+"/settings", 200, nil, nil)
 	f.request(f.member, "GET", file["url"], 200, nil, nil)
 	var history []Version

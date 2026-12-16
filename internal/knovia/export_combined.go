@@ -42,6 +42,9 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 	}
 	defer tx.Rollback()
 	root, err := s.live(tx, u, pageID(r), false)
+	if err == nil && !root.Abilities.Has("export") {
+		return sql.ErrNoRows
+	}
 	if err != nil {
 		return err
 	}
@@ -111,11 +114,11 @@ func (s *Server) combinedExportPages(q reader, root Page, lookup *pageTitleLooku
 	var pages []Page
 	var visit func(Page, int64) error
 	visit = func(p Page, parent int64) error {
-		view, _, err := checkedPageRights(q, lookup.user, p.ID, root.Space)
+		ops, _, err := memberAbilities(q, lookup.user, p.ID, root.Space)
 		if err != nil {
 			return err
 		}
-		if view {
+		if ops.Has("export") {
 			if err := s.loadPage(&p); err != nil {
 				return err
 			}

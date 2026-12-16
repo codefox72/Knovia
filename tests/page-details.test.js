@@ -21,9 +21,9 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     baseURL: `http://127.0.0.1:${server.httpServer.address().port}`, viewport: { width: 1440, height: 900 },
   })
   page.setDefaultTimeout(5000)
-  const space = { id: 1, name: '工程空间' }
+  const space = { id: 1, sharing: true, name: '工程空间' }
   const current = {
-    id: 1, title: '发布手册', creator: '作者甲', space: 1, writable: true, revision: 1,
+    id: 1, title: '发布手册', creator: '作者甲', space: 1, writable: true, abilities: ['read', 'properties', 'share', 'comment', 'edit'], revision: 1,
     html: '<h2>部署</h2><h3>准备</h3><h4>依赖</h4><h2>回滚</h2>',
   }
   const related = { id: 2, title: '发布记录', space: 1, spaceName: space.name, revision: 1 }
@@ -144,6 +144,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
 
   await page.setViewportSize({ width: 390, height: 740 })
   current.writable = false
+  current.abilities = ['read', 'share']
   await page.reload()
   const share = page.getByRole('button', { name: '分享', exact: true })
   const shareBadge = page.getByText('已对外分享', { exact: true })
@@ -333,12 +334,13 @@ test('page details, keyboard tag picker, heading indentation and sharing control
 
   current.creator = '创建者丙'
   current.writable = true
+  current.abilities = ['read', 'edit', 'share']
   current.restricted = false
   canShare = false
   shareSettings = null
   await page.reload()
   await share.click()
-  await settings.getByText('页面作者、工作区管理员和本空间管理员可以发起站外分享。').waitFor()
+  await settings.getByText('站外分享未开启或你没有分享权限。').waitFor()
   assert.equal(await settings.getByRole('button', { name: '创建分享链接' }).count(), 0)
   await settings.getByRole('button', { name: '关闭' }).click()
 

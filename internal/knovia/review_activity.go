@@ -167,8 +167,7 @@ func refreshBlockedReview(tx *sql.Tx, draft reviewDraft) error {
 		return err
 	}
 
-	rows, err := tx.Query(`SELECT id FROM users WHERE admin=1
-		UNION SELECT user_id FROM space_administrators WHERE space_id=(SELECT space_id FROM pages WHERE id=?)
+	rows, err := tx.Query(`SELECT user_id FROM active_managers WHERE space_id=(SELECT space_id FROM pages WHERE id=?)
 		UNION SELECT creator_id FROM page_creation WHERE page_id=? AND creator_id IS NOT NULL AND ?<>0
 		UNION SELECT ? WHERE ?<>0
 		EXCEPT SELECT user_id FROM activity_alerts WHERE page_id=? AND kind='reviewBlocked'`,

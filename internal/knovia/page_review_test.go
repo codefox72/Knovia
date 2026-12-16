@@ -202,6 +202,12 @@ func TestPageReviewDraftAttachmentsBecomePublicOnlyWhenReferenced(t *testing.T) 
 	if _, err := os.Stat(filepath.Join(f.dir, "uploads", unused["id"])); !os.IsNotExist(err) {
 		t.Fatalf("unused draft attachment remains on disk: %v", err)
 	}
+	// The published upload keeps its ID. Only it and the earlier round remain.
+	var usage storageEntry
+	f.request(f.admin, "GET", "/api/account/storage", 200, nil, &usage)
+	if usage.Used != 2*int64(len("private before approval")) {
+		t.Fatalf("review upload usage: %+v", usage)
+	}
 	if status.LastPublished == nil || len(status.LastPublished.Comments) != 4 ||
 		status.LastPublished.Comments[0].Reviewer == nil || status.LastPublished.Comments[0].Reviewer.ID != reviewer.id {
 		t.Fatalf("published review dropped its submission records: %+v", status.LastPublished)
@@ -461,14 +467,14 @@ func TestReviewPolicyOwnershipAndExistingAssignments(t *testing.T) {
 	next := addPermissionAccount(f, "review-next", space.ID)
 	page := f.page(space.ID, 0, "证书")
 	review := page.api() + "/review"
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": manager.id}, nil)
+	f.inviteManager(space.ID, manager)
 	setPermissionRows(f, page, "edit", pageGrant{User: next.id, Role: "view"})
 	set := func(client *http.Client, code int, id int64) {
 		f.request(client, "PUT", review, code, map[string]any{"expectedSettingsRevision": f.settingsRevision(review), "enabled": true, "reviewer": id}, nil)
 	}
 	other := permissionScenarioSpace(f, "edit")
 	f.addSpaceMember(other.ID, writer.id)
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": other.ID, "user": writer.id}, nil)
+	f.inviteManager(other.ID, writer)
 	set(writer.client, 403, first.id)
 	set(manager.client, 400, 0)
 	set(manager.client, 400, next.id)
@@ -528,7 +534,7 @@ func TestReviewSettingsConcurrentEdits(t *testing.T) {
 	reader := addPermissionAccount(f, "draft-reader", space.ID)
 	page := f.page(space.ID, 0, "并发设置")
 	setPermissionRows(f, page, "edit", pageGrant{User: reader.id, Role: "view"})
-	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "spaceAdmin", "space": space.ID, "user": second.id}, nil)
+	f.inviteManager(space.ID, second)
 	review := page.api() + "/review"
 	type settings struct {
 		SettingsRevision, SettingsGeneration int64

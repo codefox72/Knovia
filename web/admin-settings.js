@@ -1,10 +1,12 @@
 import { t, locale, languages } from './i18n.js'
-import { api, refreshLanguage, button, element as e, field, form, input, notice } from './dom.js'
+import { api, refreshLanguage, button, element as e, field, form, input, notice, personName, userName } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
 import { requestSpaceDeletion, retentionNotice, trashDeadline } from './trash.js'
 import { settingsLink, settingsPanel } from './settings.js'
 import { saveWithPermissionPreview } from './permission-ui.js'
+import { loadStorage } from './storage.js'
+import { localSettings, roleOptions, summary } from './space-access.js'
 import './admin-settings.css'
 
 const personColumns = [[t('姓名')], [t('邮箱'), 'email']]
@@ -23,7 +25,7 @@ function spaceCreationStatus(user) {
   return e('span', { class: 'space-creation-inherited', role: 'img', 'aria-label': label, title: label },
     icon('inherit'), user.membersCanCreateSpaces ? t('允许') : t('禁止'))
 }
-const roles = [['edit', t('可编辑')], ['view', t('可查看')], ['none', t('不可查看')]]
+
 const pageSize = 10
 const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })
 
@@ -36,7 +38,7 @@ const rowButton = (label, name, action, key) => button(label, action, {
 })
 
 function nameCell(item) {
-  return e('th', { scope: 'row' }, e('span', { class: 'workspace-settings-clip', title: item.name }, item.name))
+  return e('th', { scope: 'row' }, e('span', { class: 'workspace-settings-clip', title: item.name }, personName(item)))
 }
 
 const emailCell = user => e('td', { class: 'workspace-settings-email' },
@@ -53,12 +55,6 @@ function heading(label, action) {
 
 function spaceSection(label, ...children) {
   return e('section', { class: 'space-section', 'aria-label': label }, e('h2', {}, label), children)
-}
-
-function spaceRole(label, glyph, description, ...controls) {
-  return e('section', { class: 'space-role', 'aria-label': label },
-    e('div', { class: 'space-role-info' }, icon(glyph), e('div', {}, e('h3', {}, label), description)),
-    e('div', { class: 'actions' }, controls))
 }
 
 function spaceDeletionRow(description, ...controls) {
@@ -137,6 +133,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
 
   const systemViews = {
     system: [t('系统设置'), loadSystemSettings],
+    storage: [t('存储管理'), node => loadStorage(node, directory)],
     snapshots: [t('快照设置'), loadHistorySettings],
     mail: [t('邮件设置'), node => loadSMTP(node, adminEmail)],
   }
@@ -165,6 +162,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   let requests = deletionApplications(data)
   const userFilter = { query: '' }
   const groupFilter = { query: '' }
+  let memberFilter = { query: '', offset: 0 }
   if (section === 'members') renderMembers()
   else if (section === 'groups') renderGroups()
   else renderSpaces()
@@ -174,11 +172,19 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     saving = true
     showError(host)
     try {
-      const previous = body.action === 'space' ? data.spaces.find(item => item.id === body.space) : null
+      const previous = body.action === 'space' ? data.spaces.find(item => item.id === (body.space || selectedSpace)) : null
       const request = previous && previous.defaultRole === body.defaultRole
         ? { action: 'space', space: body.space, name: body.name, nameOnly: true }
         : body
-      const saved = previous && !request.nameOnly
+      const preview = scoped && (['deleteSet', 'profile'].includes(body.action) || body.action === 'set' && body.set)
+      const deleted = body.action === 'deleteSet' && data.sets.find(set => set.id === body.set)
+      const saved = preview
+        ? await saveWithPermissionPreview(endpoint + '/preview', body,
+          token => api(endpoint, { method: 'POST', body: { ...body, preview: token } }),
+          { title: deleted ? t`删除「${deleted.name}」及 ${deleted.refs} 处授权` : t('确认权限变更'),
+            target: deleted ? t('相关授权将一并删除。页面会重新继承，访问范围可能扩大。') : null,
+            force: true, confirm: deleted ? t('确认删除') : t('确认保存') })
+        : previous && !request.nameOnly
         ? await saveWithPermissionPreview(`/api/spaces/${body.space}/settings/preview`, { defaultRole: body.defaultRole },
           preview => api(endpoint, { method: 'POST', body: { ...body, preview } }),
           { title: t`保存空间设置 · ${previous.name}`, confirm: t('确认保存') })
@@ -186,16 +192,17 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       if (!saved) return false
       data = saved
       requests = deletionApplications(data)
-      if (body.action === 'space' && onUpdateSpace) {
+      if (scoped && onUpdateSpace) {
         const updated = data.spaces.find(space => space.id === body.space)
         if (updated) onUpdateSpace(updated)
       }
       refresh?.(body.action)
       if (data.mailWarning) showError(modal, data.mailWarning)
-      else notice(({ invite: t('邀请邮件已发送'), approveSignup: t('已通过注册申请'), declineSignup: t('已拒绝注册申请') })[body.action] || t('设置已保存'))
+      else notice(scoped ? t('设置已保存') : ({ invite: t('邀请邮件已发送'), approveSignup: t('已通过注册申请'), declineSignup: t('已拒绝注册申请') })[body.action] || t('设置已保存'))
       return true
     } catch (error) {
       showError(host, error.message)
+      if (scoped && host === modal && document.querySelector('dialog[open]')) notice(error.message)
       return false
     } finally {
       saving = false
@@ -246,6 +253,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     const path = endpoint
     const updated = await api(path)
     if (path !== endpoint) return
+    data = updated
     requests = deletionApplications(updated)
     refresh?.()
   }
@@ -363,7 +371,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     const creationPicker = select('spaceCreation', spaceCreationOptions(user))
     creationPicker.value = user.spaceCreation
     const editor = subpage(t('管理成员'), [
-      e('div', { class: 'workspace-settings-identity' }, e('strong', {}, user.name), e('span', {}, user.email)),
+      e('div', { class: 'workspace-settings-identity' }, e('strong', {}, personName(user)), e('span', {}, user.email)),
       form(async ({ role }) => {
         if (await change({ action: 'role', user: user.id, role }, editor)) closeManagement()
       }, [field(t('角色'), rolePicker)], t('保存角色')),
@@ -373,9 +381,15 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
         }, [field(t('空间创建权限'), creationPicker)], t('保存空间创建权限')),
       user.suspended ? null : settingsLink('reset-password', t('重置密码'), () => {
         const confirm = subpage(t('重置密码'), [
-          e('p', {}, t('系统将为 '), user.email, t(' 生成新密码。旧密码和现有登录会话会失效。')),
+          e('p', {}, t('重置链接仅发送到成员本人的邮箱。'), user.email),
           e('div', { class: 'actions end-actions' }, button(t('取消'), () => confirm.close(), { autofocus: true }),
-            button(t('确认重置'), () => generatePassword({ action: 'resetPassword', user: user.id }, confirm, user.email, closeManagement),
+            button(t('确认重置'), async () => {
+              try {
+                await api(endpoint, { method: 'POST', body: { action: 'resetPassword', user: user.id } })
+                await confirm.close()
+                notice(t('重置邮件已请求发送'))
+              } catch (error) { showError(confirm, error.message) }
+            },
               { class: 'primary' })),
         ])
       }),
@@ -448,158 +462,72 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   }
 
   function renderSpaces() {
-    const header = heading(t('空间'), scoped ? null : settingsLink('space-trash', [icon('trash'), t('空间回收站')], openSpaceTrash,
-      { class: 'has-icon space-trash-link' }))
-    if (!data.spaces.length) {
-      content.replaceChildren(header, e('p', { class: 'workspace-settings-muted' }, t('暂无空间')))
+    const header = heading(scoped ? t('空间设置') : t('空间统计'), scoped ? null :
+      settingsLink('space-trash', [icon('trash'), t('空间回收站')], openSpaceTrash, { class: 'has-icon space-trash-link' }))
+    const sections = e('div', { class: 'space-sections' })
+    refresh = renderSpaces
+    content.replaceChildren(header, sections)
+    if (scoped) {
+      const space = data.spaces[0]
+      const picker = select('space', managedSpaces.map(s => [s.id, s.id === space.id ? space.name : s.name]), { 'aria-label': t('要修改的空间') })
+      picker.value = space.id
+      picker.addEventListener('change', async () => {
+        if (saving) { picker.value = space.id; return }
+        const next = Number(picker.value)
+        picker.inert = sections.inert = true
+        try {
+          data = await api(spaceEndpoint(next))
+          requests = deletionApplications(data)
+          selectedSpace = next
+          endpoint = spaceEndpoint(next)
+          memberFilter = { query: '', offset: 0 }
+          renderSpaces()
+        } catch (error) {
+          showError(modal, error.message)
+          picker.value = space.id
+        } finally { picker.inert = sections.inert = false }
+      })
+      header.append(e('div', { class: 'space-context' }, t('当前空间'), managedSpaces.length > 1 ? picker : e('strong', {}, space.name)))
+      const permission = select('defaultRole', roleOptions(data.sets))
+      permission.value = space.defaultRole
+      const settings = form(values => change({ action: 'space', space: space.id, ...values }),
+        [field(t('名称'), input('name', { required: true, value: space.name })), field(t('页面默认权限'), permission)], t('更新空间'))
+      settings.classList.add('space-form')
+      const deletion = spaceDeletionApplication(() => space)
+      sections.append(spaceSection(t('基本设置'), settings,
+        e('p', { class: 'access-hint' }, t('此权限决定成员能否创建顶层页面。子页面继承父页权限，个人和用户组请在页面上授权。'))),
+        ...localSettings(data, change, memberFilter), deletion.node)
+      deletion.sync()
       return
     }
-    const picker = managedSpaces?.length === 1 ? null : select('space', [], { 'aria-label': t('要修改的空间') })
-    const current = picker || e('strong')
-    const context = e('div', { class: 'space-context' }, e('span', {}, t('当前空间')), current)
-    const name = input('name', { required: true })
-    const policy = e('p', { id: 'workspace-space-policy', class: 'space-policy' },
-      t('默认权限适用于空间成员，可按页调整。'))
-    const permission = select('defaultRole', roles, { 'aria-describedby': policy.id })
-    const selected = () => data.spaces.find(space => space.id === selectedSpace) || data.spaces[0]
-    const target = e('strong')
-    const trash = !scoped && onDeleteSpace ? settingsLink('delete-space', [icon('trash'), t('删除空间')], () => viewDeletion(selected()),
-      { class: 'has-icon workspace-settings-delete' }) : null
-    const removal = trash ? spaceDeletionRow(e('p', {}, t('「'), target, t('」移入空间回收站后保留 30 天，到期自动永久删除。')), trash) : null
-    const settings = form(values => change({ action: 'space', space: selectedSpace, name: values.name, defaultRole: values.defaultRole }),
-      [field(t('名称'), name), field(t('页面默认权限'), permission), policy], t('更新空间'))
-    settings.classList.add('space-form')
-    const migration = e('section', { class: 'space-migration', 'aria-label': t('页面权限规则'), hidden: true },
-      e('p', {}, t('此空间正在使用原有的页面授权规则。')), button(t('预览新规则'), previewNewRules))
-    let policyRequest = 0
-    const administrator = scoped ? null : spaceAdministrator(selected)
-    const membership = spaceMembership(selected)
-    const deletion = scoped ? spaceDeletionApplication(selected) : spaceDeletionQueue(viewDeletion)
-    function syncSpaceFields() {
-      const space = selected()
-      selectedSpace = space.id
-      if (picker) {
-        const choices = (managedSpaces ?? data.spaces).map(item => [item.id, item.id === space.id ? space.name : item.name])
-        picker.setChoices(choices, selectedSpace)
-      } else current.textContent = space.name
-      current.title = space.name
-      name.value = space.name
-      permission.value = space.defaultRole
-      if (trash) {
-        target.textContent = space.name
-        trash.setAttribute('aria-label', t`删除空间 ${space.name}`)
-        trash.title = t`删除空间 ${space.name}`
-        trash.dataset.settingsLink = `delete-space-${space.id}`
-        syncRemoval()
-      }
-      administrator?.sync()
-      membership.sync()
-      void refreshPermissionPolicy(space.id)
-    }
-
-    async function refreshPermissionPolicy(spaceID) {
-      const request = ++policyRequest
-      migration.hidden = true
-      try {
-        const { legacy } = await api(`/api/spaces/${spaceID}/permission-policy`)
-        if (request === policyRequest && selectedSpace === spaceID) migration.hidden = !legacy
-      } catch (error) {
-        if (request === policyRequest && modal.isConnected && selectedSpace === spaceID) showError(modal, error.message)
-      }
-    }
-
-    async function previewNewRules() {
-      if (saving) return
-      const space = selected()
-      const path = `/api/spaces/${space.id}/permission-policy`
-      saving = true
-      showError(modal)
-      try {
-        const saved = await saveWithPermissionPreview(`${path}/preview`, {},
-          preview => api(path, { method: 'POST', body: { preview } }),
-          { title: t`预览新规则 · ${space.name}`, confirm: t('确认切换'), force: true })
-        if (saved && selectedSpace === space.id) {
-          policyRequest++
-          migration.hidden = true
-          notice(t('已切换到新的页面权限规则'))
-        }
-      } catch (error) {
-        showError(modal, error.message)
-      } finally {
-        saving = false
-      }
-    }
-
+    const immediate = !!data.retention[0].immediate
     function viewDeletion(space, request = null) {
-      return onDeleteSpace?.(space, {
-        request, onRefresh: refreshDeletionRequests,
-        onDeleted: async () => {
-          if (space.id === spaceID) return
-          try {
-            data = await api(endpoint)
-            requests = deletionApplications(data)
-            if (modal.isConnected) renderSpaces()
-          } catch (error) {
-            showError(modal, error.message)
-          }
-        },
-        openPanel: (title, fields) => settingsPanel(host, title, fields, request ? { key: `deletion-${request.id}` } : {}),
-      })
+      return onDeleteSpace(space, { request, immediate, onRefresh: refreshDeletionRequests, onDeleted: refreshDeletionRequests,
+        openPanel: (title, fields) => settingsPanel(host, title, fields, request ? { key: `deletion-${request.id}` } : {}) })
     }
-
-    function syncRemoval() {
-      if (removal) removal.hidden = requests.some(request => request.space_id === selectedSpace)
+    const mode = select('retention', [['trash', t('移入回收站，保留 30 天')], ['immediate', t('立即永久删除')]])
+    mode.value = immediate ? 'immediate' : 'trash'
+    const retention = form(({ retention }) => change({ action: 'retention', immediate: retention === 'immediate' }),
+      [field(t('删除空间时'), mode), e('p', {}, t('更改设置不会清空回收站。'))], t('保存设置'))
+    const filter = select('state', [['all', t('全部空间')], ['one', t('仅一名管理员')], ['zero', t('冻结')], ['over', t('超出配额')]])
+    const list = e('div')
+    const renderList = () => {
+      const items = data.spaces.filter(s => ({ all: true, one: s.adminCount === 1, zero: !s.adminCount, over: s.quota && s.bytes > s.quota })[filter.value])
+      list.replaceChildren(...items.sort((a,b) => b.bytes - a.bytes).map(s => e('div', { class: 'access-row' },
+        e('div', {}, e('strong', {}, s.name), e('p', {}, summary(s))),
+        settingsLink(`delete-space-${s.id}`, t('删除整个空间'), () => viewDeletion(s),
+          { class: 'workspace-settings-delete', 'aria-label': t`删除空间 ${s.name}` }))))
+      if (!items.length) list.append(e('p', {}, t('暂无空间')))
     }
-
-    const sections = e('div', { class: 'space-sections' },
-      spaceSection(t('基本设置'), settings, migration),
-      spaceSection(t('成员与角色'), administrator?.node, membership.node),
-      removal, deletion.node)
-    const loading = e('p', { role: 'status' }, t('正在加载空间设置…'))
-    let selectionRequest = 0
-    picker?.addEventListener('change', async () => {
-      if (saving) {
-        picker.value = selectedSpace
-        return
-      }
-      const next = Number(picker.value)
-      showError(modal)
-      if (scoped) {
-        // The member endpoint returns settings for one authorized space at a time.
-        const request = ++selectionRequest
-        const path = spaceEndpoint(next)
-        sections.replaceWith(loading)
-        try {
-          const updated = await api(path)
-          if (request !== selectionRequest || !modal.isConnected) return
-          endpoint = path
-          data = updated
-          requests = deletionApplications(data)
-        } catch (error) {
-          if (request !== selectionRequest || !modal.isConnected) return
-          picker.value = selectedSpace
-          showError(modal, error.message)
-          return
-        } finally {
-          if (request === selectionRequest) loading.replaceWith(sections)
-        }
-      }
-      selectedSpace = next
-      syncSpaceFields()
-      deletion.sync()
-    })
-    syncSpaceFields()
-    header.append(context)
-    content.replaceChildren(header, sections)
+    filter.addEventListener('change', renderList)
+    renderList()
+    const deletion = spaceDeletionQueue(viewDeletion)
+    const actions = { trashSpace: t('移入空间回收站'), restoreSpace: t('恢复空间'), purgeSpace: t('永久删除空间') }
+    const log = e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')),
+      data.spaceLog.map(item => e('p', {}, dateTime.format(item.created * 1000), ' · ', userName(item.actor, item.suspended), ' · ', actions[item.action], ' · ', item.spaceName)))
+    sections.append(spaceSection(t('空间用量'), filter, list), deletion.node, spaceSection(t('空间删除方式'), retention), log)
     deletion.sync()
-    refresh = action => {
-      if (action === 'space') syncSpaceFields()
-      if (action === 'spaceAdmin') administrator?.sync()
-      if (action === 'spaceMember' || action === 'spaceAdmin') membership.sync()
-      syncRemoval()
-      deletion.sync()
-    }
-    if (!scoped && deletionRequest) {
+    if (deletionRequest) {
       const request = requests.find(entry => entry.id === deletionRequest)
       deletionRequest = 0
       if (request) viewDeletion(request.space, request)
@@ -616,29 +544,32 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
 
     function renderTrash() {
       const items = data.spaceTrash.map(space => e('li', {},
-        e('div', {}, e('strong', {}, space.name), e('small', {}, trashDeadline(space.expiresAt))),
+        e('div', {}, e('strong', {}, space.name), e('p', {}, summary(space)), e('small', {}, userName(space.deletedBy, space.deletedBySuspended), ' · ', trashDeadline(space.expiresAt))),
         e('div', { class: 'actions' },
           button(t('恢复'), () => updateTrash(space), { 'aria-label': t`恢复空间 ${space.name}` }),
           settingsLink(`purge-space-${space.id}`, t('永久删除'), () => confirmPurge(space),
             { class: 'workspace-settings-delete', 'aria-label': t`永久删除空间 ${space.name}` }))))
-      list.replaceChildren(items.length ? e('ul', {}, items) : e('p', {}, t('空间回收站为空。')))
+      list.replaceChildren(items.length ? e('div', {}, e('ul', {}, items), button(t('清空回收站'), () => confirmPurge(null), { class: 'danger' })) : e('p', {}, t('空间回收站为空。')))
     }
 
     function confirmPurge(space) {
-      const confirm = subpage(t('永久删除空间'), e('div', { class: 'destructive-dialog' },
-        e('p', {}, t('将立即永久删除「'), e('strong', {}, space.name), t('」及其所有页面、附件、历史版本和回收站内容。此操作无法撤销。')),
-        e('div', { class: 'actions end-actions' },
-          button(t('取消'), () => confirm.close(), { autofocus: true }),
-          button(t('永久删除'), () => updateTrash(space, confirm), { class: 'danger' }))))
+      const all = [...data.spaceTrash].sort((a, b) => a.id - b.id)
+      const expected = space ? space.name : t('清空回收站')
+      const confirm = subpage(t('永久删除空间'), form(async values => {
+        if (values.name !== expected) return showError(confirm, t('输入的名称不匹配'))
+        if (!space) values.name = all.map(item => `${item.id}@${item.expiresAt},`).join('')
+        await updateTrash(space, confirm, values)
+      }, [e('p', {}, space ? space.name : all.map(item => item.name).join('、')), e('p', {}, t('此操作无法撤销。')),
+        field(t`输入「${expected}」`, input('name', { required: true })), field(t('当前密码'), input('password', { type: 'password', required: true }))], t('永久删除')))
     }
 
-    async function updateTrash(space, confirm) {
+    async function updateTrash(space, confirm, body) {
       if (saving) return
       saving = true
       showError(confirm || panel)
-      const path = `/api/admin/space-trash/${space.id}`
+      const path = `/api/admin/space-trash/${space?.id ?? 'empty'}`
       try {
-        if (confirm) await api(path, { method: 'DELETE' })
+        if (confirm) await api(path, { method: space ? 'DELETE' : 'POST', body })
         else await api(`${path}/restore`, { method: 'POST' })
         await confirm?.close()
         notice(confirm ? t('空间已永久删除') : t('空间已恢复'))
@@ -661,66 +592,6 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     renderTrash()
   }
 
-  function spaceMembership(selected) {
-    const count = e('p', { role: 'status' })
-    const openMembers = settingsLink('space-members', [t('管理空间成员'), icon('chevronRight')], manage, { class: 'has-icon' })
-    const node = spaceRole(t('空间成员'), 'person', count, openMembers)
-    let updateList
-
-    function members(space) {
-      const assigned = new Set(data.spaceMembers.filter(row => row.space_id === space).map(row => row.user_id))
-      return data.users.filter(user => assigned.has(user.id))
-    }
-
-    function sync() {
-      openMembers.dataset.settingsLink = `space-members-${selected().id}`
-      count.textContent = t`${members(selected().id).length} 位成员`
-      updateList?.()
-    }
-
-    function manage() {
-      const space = selected()
-      const columns = scoped ? [[t('姓名')]] : personColumns
-      const roster = directory({
-        label: t('空间成员'), search: t('搜索空间成员'),
-        columns: [...columns, [t('空间角色')], [t('操作'), 'action']], entries: members(space.id),
-        empty: t('暂无空间成员'), noMatches: t('没有匹配的空间成员'),
-        row: user => {
-          const manager = data.spaces.find(item => item.id === space.id)?.admin_id === user.id
-          return e('tr', {}, nameCell(user), scoped ? null : emailCell(user),
-            e('td', {}, manager ? t('空间管理员') : t('成员', 'role'), user.suspended ? t('（已停用）') : ''),
-            e('td', {}, manager ? null : rowButton(t('移除'), t`移除 ${user.name}`,
-              () => change({ action: 'spaceMember', space: space.id, user: user.id, remove: true }, panel), `remove-${user.id}`)))
-        },
-      })
-      const panel = subpage(t('空间成员'), [
-        e('p', { class: 'workspace-settings-muted' }, space.name),
-        e('div', { class: 'workspace-settings-heading' }, settingsLink('add-space-member', [icon('plus'), t('添加空间成员')], add, { class: 'primary' })),
-        roster.node,
-      ])
-      updateList = () => roster.update(members(space.id))
-      panel.addEventListener('close', () => { updateList = undefined })
-
-      function add() {
-        const assigned = new Set(members(space.id).map(user => user.id))
-        const picker = directory({
-          label: t('可添加的工作区成员'), search: t('搜索工作区成员'),
-          columns: [...columns, [t('操作'), 'action']],
-          entries: data.users.filter(user => !user.suspended && !assigned.has(user.id)),
-          empty: t('暂无可添加的工作区成员'), noMatches: t('没有匹配的工作区成员'),
-          row: user => e('tr', {}, nameCell(user), scoped ? null : emailCell(user),
-            e('td', {}, rowButton(t('添加'), t`添加 ${user.name}`, async () => {
-              if (await change({ action: 'spaceMember', space: space.id, user: user.id }, pickerPanel)) pickerPanel.close()
-            }, `add-${user.id}`))),
-        })
-        const pickerPanel = subpage(t('添加空间成员'), picker.node)
-        picker.node.querySelector('input').focus()
-      }
-    }
-
-    return { node, sync }
-  }
-
   function spaceDeletionApplication(selected) {
     const status = e('p', { class: 'workspace-settings-muted', role: 'status' })
     const apply = settingsLink('apply-deletion', [icon('trash'), t('申请删除空间')], () => applyForDeletion(selected()),
@@ -732,7 +603,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       apply.dataset.settingsLink = `apply-deletion-${selected().id}`
       const pending = requests.some(request => request.space_id === selected().id)
       const active = document.activeElement
-      status.textContent = pending ? t('等待系统管理员确认。此空间和页面仍可使用。') : t('系统管理员确认后，空间将移入空间回收站，保留 30 天。')
+      status.textContent = pending ? t('等待系统管理员确认。此空间和页面仍可使用。') : t('同意申请后，工作区管理员将按工作区设置删除空间。')
       apply.hidden = pending
       reload.hidden = !pending
       if (pending && active === apply) reload.focus({ preventScroll: true })
@@ -774,7 +645,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
         }
       }, { 'aria-label': t`撤销删除申请 ${space.name}` })
       return e('li', {}, e('div', {}, e('strong', {}, space.name),
-        e('small', { class: 'workspace-settings-muted' }, `${request.requester} · ${dateTime.format(new Date(request.requested_at * 1000))}`)),
+        e('small', { class: 'workspace-settings-muted' }, userName(request.requester, request.suspended), ' · ', dateTime.format(new Date(request.requested_at * 1000)))),
       e('div', { class: 'actions' }, settingsLink(`deletion-${request.id}`, t('查看并确认'), () => viewDeletion(space, request), { 'aria-label': t`查看并确认删除 ${space.name}` }), revoke))
     }
 
@@ -786,42 +657,6 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     return { node, sync }
   }
 
-  function spaceAdministrator(selected) {
-    const title = t('空间管理员')
-    const identity = e('div', { class: 'workspace-settings-admin-identity', 'aria-live': 'polite' })
-    const choose = settingsLink('space-admin', '', () => showSpaceAdminPicker(selected(), choose.getAttribute('aria-label')))
-    const remove = button(t('移除'), async () => {
-      if (await change({ action: 'spaceAdmin', space: selected().id, user: 0 })) choose.focus({ preventScroll: true })
-    }, { 'aria-label': t('移除空间管理员'), class: 'workspace-settings-delete' })
-    const node = spaceRole(title, 'key', identity, choose, remove)
-
-    function sync() {
-      choose.dataset.settingsLink = `space-admin-${selected().id}`
-      const { admin_id: adminID } = selected()
-      const user = data.users.find(entry => entry.id === adminID)
-      identity.replaceChildren(e('span', {}, user?.name || t('未设置')))
-      if (user?.suspended) identity.append(e('small', { class: 'workspace-settings-state is-suspended' }, t('已停用')))
-      choose.textContent = adminID ? t('更换') : t('设置管理员')
-      choose.setAttribute('aria-label', adminID ? t('更换空间管理员') : t('设置空间管理员'))
-      remove.hidden = !adminID
-    }
-
-    return { node, sync }
-  }
-
-  function showSpaceAdminPicker(space, title) {
-    const picker = directory({
-      label: t('可选成员'), search: t('搜索成员'), columns: [...personColumns, [t('操作'), 'action']],
-      entries: data.users.filter(user => !user.suspended && user.id !== space.admin_id),
-      empty: t('暂无可选成员'), noMatches: t('没有匹配的成员'),
-      row: user => e('tr', {}, nameCell(user), emailCell(user), e('td', {},
-        rowButton(t('设为管理员'), t`设为管理员 ${user.name}`, async () => {
-          if (await change({ action: 'spaceAdmin', space: space.id, user: user.id }, editor)) editor.close()
-        }, `assign-${user.id}`))),
-    })
-    const editor = subpage(title, picker.node)
-    picker.node.querySelector('input').focus()
-  }
 
 }
 

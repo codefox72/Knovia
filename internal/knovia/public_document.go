@@ -415,7 +415,7 @@ func (r *shareRenderer) project(n *html.Node) (*html.Node, error) {
 	}
 	for _, a := range n.Attr {
 		switch a.Key {
-		case "id", "class", "alt", "title", "width", "height", "rowspan", "colspan", "start", "type", "checked", "disabled", "open", "data-type", "data-checked", "data-language", "data-footnote":
+		case "id", "class", "alt", "title", "width", "height", "rowspan", "colspan", "start", "type", "checked", "disabled", "open", "color", "data-type", "data-checked", "data-language", "data-footnote":
 			target = append(target, a)
 		}
 	}

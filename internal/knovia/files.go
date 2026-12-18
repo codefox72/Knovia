@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 
@@ -444,8 +445,54 @@ func markdownConverter() *converter.Converter {
 	return conv
 }
 
+var fontColor = regexp.MustCompile(`(?i)^(#[0-9a-f]{3}([0-9a-f]{3})?|[a-z]{1,24})$`)
+
 func exportSourceMarkdown(source string) (string, error) {
-	return editorMarkdownConverter().ConvertString(source)
+	conv := editorMarkdownConverter()
+	for _, name := range []string{"br", "font", "mark", "sup", "sub", "u"} {
+		conv.Register.RendererFor(name, converter.TagTypeInline, renderSourceHTML, converter.PriorityEarly)
+	}
+	for _, name := range []string{"details", "summary"} {
+		conv.Register.RendererFor(name, converter.TagTypeBlock, renderSourceHTML, converter.PriorityEarly)
+	}
+	return conv.ConvertString(source)
+}
+
+// Emit only the attributes the source editor understands. Children still go
+// through the Markdown converter, including nested lists and disclosures.
+func renderSourceHTML(ctx converter.Context, w converter.Writer, n *html.Node) converter.RenderStatus {
+	start, end := "<"+n.Data+">", "</"+n.Data+">"
+	switch n.Data {
+	case "br":
+		w.WriteString("<br>")
+		return converter.RenderSuccess
+	case "font":
+		color := shareAttr(n, "color")
+		if !fontColor.MatchString(color) {
+			return converter.RenderTryNext
+		}
+		start = `<font color="` + color + `">`
+	case "sup":
+		for _, a := range n.Attr {
+			if a.Key == "data-footnote" {
+				return converter.RenderTryNext
+			}
+		}
+	case "details":
+		for _, a := range n.Attr {
+			if a.Key == "open" {
+				start = "<details open>"
+			}
+		}
+		start = "\n\n" + start + "\n"
+		end = "\n\n" + end + "\n\n"
+	case "summary":
+		end += "\n\n"
+	}
+	w.WriteString(start)
+	ctx.RenderChildNodes(ctx, w, n)
+	w.WriteString(end)
+	return converter.RenderSuccess
 }
 
 func editorMarkdownConverter() *converter.Converter {

@@ -150,6 +150,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	}
 	p := bluemonday.UGCPolicy()
 	p.AllowElements("details", "summary", "input", "sup", "sub", "s", "u", "mark")
+	p.AllowAttrs("open").Matching(regexp.MustCompile(`(?i)^(open)?$`)).OnElements("details")
+	p.AllowAttrs("color").Matching(fontColor).OnElements("font")
 	p.AllowAttrs("data-type", "data-checked", "data-language", "data-local-url", "data-kind", "data-source").OnElements("div", "ul", "li", "pre", "code", "span", "figure")
 	p.AllowAttrs("type", "checked", "disabled").OnElements("input")
 	p.AllowAttrs("data-footnote", "title").OnElements("sup")

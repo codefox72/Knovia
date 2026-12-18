@@ -695,7 +695,9 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.match(markdown, /```python\nprint\(1\)\n\n```/)
     assert.match(markdown, /- \[x\] 已有任务/)
     assert.equal(await sourceInput.isEditable(), true)
-    await sourceInput.fill(markdown.replace('原始段落', '## 源码标题\n\n改写后的段落'))
+    const rich = '<details open>\n<summary>示例</summary>\n\n<font color="red">甲<br>乙</font> List<T>\n\n' +
+      '<details><summary>内层</summary><mark>重点</mark></details>\n\n</details>'
+    await sourceInput.fill(markdown.replace('原始段落', '## 源码标题\n\n改写后的段落') + '\n\n' + rich)
     await until(async () => {
       const saved = await (await owner.request.get(sourcePath)).json()
       return saved.body?.includes('改写后的段落') && saved.epoch === 1
@@ -706,6 +708,10 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.equal(await rendered.getAttribute('contenteditable'), 'false')
     assert.equal(await rendered.locator('pre code').textContent(), 'print(1)\n')
     assert.equal(await rendered.locator('input[type="checkbox"]').isChecked(), true)
+    assert.deepEqual(await rendered.locator('font[color="red"]').allTextContents(), ['甲', '乙'])
+    assert.equal(await rendered.locator('details[open]').count(), 1)
+    await rendered.locator('details details summary').click()
+    await rendered.locator('details mark').waitFor()
 
     await rendered.getByText('改写后的段落', { exact: true }).evaluate(node => {
       const range = document.createRange()
@@ -722,10 +728,14 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await sourceComments.getByRole('button', { name: '关闭', exact: true }).click()
     await toggleSource()
     await sourceInput.waitFor()
-    await sourceInput.fill((await sourceInput.innerText()).trimEnd() + '\n\n源码新增段落')
+    const reopened = await sourceInput.innerText()
+    assert.match(reopened, /<font color="red">甲<\/font><br><font color="red">乙<\/font>/)
+    assert.match(reopened, /<details>\s*<summary>内层<\/summary>/)
+    await sourceInput.fill(reopened.trimEnd().replace('重点', '修改重点') + '\n\n源码新增段落')
     await page.getByText('源码已保存', { exact: true }).waitFor()
     await toggleSource()
     assert.equal(await rendered.locator('.comment-marker').count(), 1)
+    assert.equal(await rendered.locator('details mark').textContent(), '修改重点')
     const [savedComment] = await (await owner.request.get(sourcePath + '/comments')).json()
     assert.equal(JSON.parse(savedComment.Anchor)[0], 2)
 

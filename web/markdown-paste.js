@@ -2,6 +2,8 @@ import { t } from './i18n.js'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { DOMParser, Fragment } from '@tiptap/pm/model'
+import { Transform } from '@tiptap/pm/transform'
+import { sourceTokens } from './source-html.js'
 
 const blocks = new Set(['heading', 'list', 'blockquote', 'code', 'table', 'hr'])
 const marks = new Set(['strong', 'em', 'del', 'codespan', 'image'])
@@ -21,14 +23,15 @@ export function markdownSlice(text, context, force = false) {
 }
 
 export function markdownDocument(text, schema) {
-  const tokens = marked.lexer(text)
-  marked.walkTokens(tokens, token => {
-    // The exporter uses this comment to keep adjacent lists separate.
-    if (token.type === 'html' && token.raw.trim() !== '<!--THE END-->') {
-      throw new Error(t('源码编辑支持 Markdown 语法，请移除 HTML 标签。'))
-    }
+  const tokens = sourceTokens(text)
+  const doc = DOMParser.fromSchema(schema).parse(markdownFragment(tokens, { renderer: sourceRenderer }))
+  // The collaboration format stores marks on text only. Keep a break inside
+  // a colored or emphasized run identical to the copy we get back on save.
+  const normalized = new Transform(doc)
+  doc.descendants((node, pos) => {
+    if (node.type === schema.nodes.hardBreak && node.marks.length) normalized.setNodeMarkup(pos, null, null, [])
   })
-  const parsed = DOMParser.fromSchema(schema).parse(markdownFragment(tokens, { renderer: sourceRenderer }))
+  const parsed = normalized.doc
   const paragraph = schema.nodes.paragraph
   // Tiptap inserts an empty paragraph after a final non-paragraph block for the caret.
   if (paragraph && parsed.lastChild?.type !== paragraph) {
@@ -128,6 +131,10 @@ function sourceRange(blocks, length, from, to) {
 }
 
 const sourceRenderer = new marked.Renderer()
+sourceRenderer.paragraph = function (token) {
+  if (token.summary) return `<summary>${this.parser.parseInline(token.tokens)}</summary>\n`
+  return marked.Renderer.prototype.paragraph.call(this, token)
+}
 sourceRenderer.code = ({ text, lang }) => {
   const pre = document.createElement('pre')
   const code = document.createElement('code')

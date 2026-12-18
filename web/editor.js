@@ -16,6 +16,7 @@ import { icon } from './icons.js'
 import { internalPageLink } from './page-link-routes.js'
 import { PageReference, configurePageLinks, insertPageLink, pageLinkBookmark, pageLinkShortcut, pageLinkView } from './page-links.js'
 import { markdownSlice } from './markdown-paste.js'
+import { sourceExtensions } from './source-extensions.js'
 import { installWebsitePreviews } from './website-previews.js'
 import { attachmentDownloadURL, handleAttachmentClick } from './attachments.js'
 import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
@@ -67,7 +68,7 @@ const schemaExtensions = [
   highlightedCode,
   LocalLink.configure({ openOnClick: false }),
   TableKit.configure({ table: { resizable: true } }),
-  LocalImage, TaskList, TaskItem.configure({ nested: true }),
+  LocalImage, TaskList, TaskItem.configure({ nested: true }), ...sourceExtensions,
 ]
 
 const Block = Node.create({

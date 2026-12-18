@@ -66,7 +66,12 @@ export function mountSource({ path, controller, onToggle, onReload }) {
     element('div', { class: 'source-actions' }, status, reload, retry), source)
 
   const hasChanges = () => active && Boolean(baseline) && sourceText(source) !== original
-  const confirmDiscard = () => !hasChanges() || window.confirm(t('尚未保存源码修改，确定放弃吗？'))
+  function confirmDiscard() {
+    if (!hasChanges()) return true
+    refresh()
+    const reason = message || source.getAttribute('aria-readonly') === 'true' ? status.textContent : ''
+    return window.confirm([reason, t('尚未保存源码修改，确定放弃吗？')].filter(Boolean).join('\n\n'))
+  }
   const canEdit = current => Boolean(current?.writable && projection && baseline && !current.localDraft && !loading)
 
   function refresh() {
@@ -112,8 +117,9 @@ export function mountSource({ path, controller, onToggle, onReload }) {
       if (!matches(current, expected)) throw new Error(t('读取期间页面已更新，请重新加载源码。'))
       try {
         projection = sourceProjection(current.document, markdownDocument(text, current.document.type.schema))
-      } catch {
+      } catch (error) {
         projection = undefined
+        message = t`源码为只读。${error.message}`
       }
       source.textContent = original = text.replace(/\r\n?/g, '\n')
       baseline = current

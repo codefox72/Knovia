@@ -485,6 +485,8 @@ export default {
   "正文中暂无附件。": "This document has no attachments.",
   "暂无可访问的附件。": "No accessible attachments.",
   "代码语言": "Code language",
+  "复制代码": "Copy code",
+  "无法自动复制，请手动复制选中的代码。": "Automatic copying failed. Copy the selected code manually.",
   "评论列表": "Comment list",
   "评论内容": "Comment text",
   "写一条评论": "Write a comment",

@@ -478,7 +478,7 @@ button.danger:disabled { opacity: .65; }
 
 .prose .code-block-view { margin: 12px 0; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); }
 .code-block-header {
-  display: flex; align-items: center; justify-content: flex-end;
+  display: flex; align-items: center; justify-content: flex-end; gap: 6px;
   padding: 4px 8px; min-height: 34px; border-bottom: 1px solid var(--rule);
   font-size: 12px; color: var(--muted);
 }
@@ -487,6 +487,25 @@ button.danger:disabled { opacity: .65; }
 .prose[contenteditable=false] .code-language-select { display: none; }
 .prose[contenteditable=false] .code-language-label { display: inline; }
 .prose .code-block-view > pre { margin: 0; border-radius: 0 0 8px 8px; }
+.code-copy { position: relative; flex: none; }
+.code-copy:is(:hover, :focus-visible, [data-copied]) { color: var(--tone); background: var(--accent); }
+.code-copy::after {
+  content: attr(aria-label); display: none;
+  position: absolute; z-index: 2; inset-inline-end: 0; bottom: calc(100% + 5px);
+  padding: 4px 8px; border-radius: 5px; white-space: nowrap;
+  background: var(--ink); color: var(--paper); font: 12px/1.5 system-ui, sans-serif;
+  pointer-events: none;
+}
+.code-copy:is(:focus-visible, [data-copied])::after { display: block; }
+@media (hover: hover) and (pointer: fine) {
+  .code-copy:hover::after { display: block; }
+  .prose :is(.code-block-view, pre):not(:hover, :focus-within) .code-copy:not([data-copied]) { opacity: 0; }
+}
+.code-copy-buffer { position: fixed; inset: 0 auto auto 0; opacity: 0; pointer-events: none; }
+.code-copy-text { width: 100%; font-family: monospace; }
+.prose pre:has(> .code-copy) { display: flex; align-items: flex-start; padding: 0; overflow: visible; }
+.prose pre:has(> .code-copy) > code { flex: 1; overflow: auto; padding: 14px 8px 14px 18px; }
+.prose pre > .code-copy { margin: 6px 8px 0 0; }
 
 @media (min-width: 980px) {
   .overview-grid { grid-template-columns: minmax(0, 1.6fr) minmax(260px, 1fr); }
@@ -495,7 +514,7 @@ button.danger:disabled { opacity: .65; }
 .overview-list li button { padding-block: 8px; }
 
 @media print {
-  .source-editor { display: none !important; }
+  .source-editor, .code-copy { display: none !important; }
   .editor-host[hidden] { display: block !important; }
 }
 

@@ -344,6 +344,87 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   assert.deepEqual(errors, [])
 })
 
+test('code blocks copy the current plain text in reading, editing and shared views', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-code-copy-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const binary = join(dir, 'knovia')
+  execFileSync('go', ['build', '-o', binary, '.'])
+  const listen = `127.0.0.1:${await port()}`
+  const baseURL = `http://${listen}`
+  const child = spawn(binary, ['-listen', listen, '-data', dir], { stdio: 'ignore' })
+  t.after(() => child.exitCode !== null ? undefined : new Promise(resolve => {
+    child.once('exit', resolve)
+    child.kill()
+  }))
+  await until(async () => (await fetch(baseURL + '/api/session')).ok, 'server not ready')
+  const browser = await launchBrowser()
+  t.after(() => browser.close())
+  const page = await browser.newPage({ baseURL })
+  page.setDefaultTimeout(5000)
+  const { request } = page
+  assert.equal((await request.post('/api/setup', { data: {
+    defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'test-password',
+  } })).status(), 201)
+  const doc = await (await request.post('/api/pages', { data: { space: 1, title: '代码示例' } })).json()
+  const path = '/api/pages/' + doc.id
+  const text = 'const tag = "<示例>"\n\tconsole.log(tag)  \n\n'
+  const plain = '  ' + 'abc'.repeat(60)
+  const html = '<p><code>行内代码</code></p><pre><code class="language-javascript">' +
+    text.replaceAll('<', '&lt;') + '</code></pre><pre><code>' + plain + '</code></pre>'
+  assert.equal((await request.put(path, { data: { title: doc.title, html, body: text + plain } })).status(), 200)
+  await page.goto('/?page=' + doc.id)
+  await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+    configurable: true, value: { writeText: value => { window.copied = value } },
+  }))
+  const blocks = page.locator('.code-block-view')
+  const copy = block => block.getByRole('button', { name: '复制代码', exact: true })
+  await blocks.nth(1).waitFor()
+  assert.equal(await page.locator('.code-copy').count(), 2)
+  await blocks.first().hover()
+  assert.equal(await copy(blocks.first()).evaluate(node => getComputedStyle(node).opacity), '1')
+  await copy(blocks.first()).click()
+  await blocks.first().getByRole('button', { name: '已复制' }).waitFor()
+  assert.equal(await page.evaluate(() => window.copied), text)
+  await page.getByRole('switch', { name: '编辑模式' }).click()
+  const code = blocks.last().locator('code')
+  await code.click()
+  await page.keyboard.insertText('修改')
+  const edited = await code.textContent()
+  assert.ok(edited.includes('修改'))
+  await copy(blocks.last()).click()
+  assert.equal(await page.evaluate(() => window.copied), edited)
+  await page.keyboard.insertText('后继续输入')
+  assert.ok((await code.textContent()).includes('修改后继续输入'))
+  await until(async () => (await (await request.get(path)).json()).html.includes('修改后继续输入'), 'code did not save')
+  assert.doesNotMatch((await (await request.get(path)).json()).html, /code-copy|<button/)
+
+  await enableSharing(request)
+  const { share } = await (await request.put(path + '/share', { data: { descendants: false } })).json()
+  const guest = await browser.newPage({ baseURL, viewport: { width: 375, height: 750 }, hasTouch: true })
+  guest.setDefaultTimeout(5000)
+  await guest.goto('/share/' + share.token)
+  await guest.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', { value: undefined })
+    document.execCommand = command => {
+      if (command !== 'copy') return false
+      const field = document.activeElement
+      window.copied = field.value.slice(field.selectionStart, field.selectionEnd)
+      return true
+    }
+  })
+  const shared = guest.locator('.readonly pre')
+  const long = shared.last().locator('code')
+  assert.equal(await copy(shared.last()).evaluate(node => getComputedStyle(node).opacity), '1')
+  await long.evaluate(node => { node.scrollLeft = node.scrollWidth })
+  assert.ok(await long.evaluate(node => node.scrollLeft > 0))
+  await copy(shared.last()).click()
+  assert.equal(await guest.evaluate(() => window.copied), await long.textContent())
+  await guest.evaluate(() => { document.execCommand = () => false })
+  await copy(shared.first()).click()
+  const manual = guest.getByRole('dialog', { name: '复制代码' }).locator('textarea')
+  assert.equal(await manual.evaluate(node => node.value.slice(node.selectionStart, node.selectionEnd)), text)
+})
+
 test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-prefix-'))
   const binary = join(dir, 'knovia')

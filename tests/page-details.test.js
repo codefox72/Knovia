@@ -159,7 +159,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await shareBadge.waitFor({ state: 'hidden' })
   await share.click()
   await settings.getByRole('button', { name: '创建分享链接' }).click()
-  await settings.getByRole('link', { name: '打开公开页' }).waitFor()
+  assert.equal(await settings.getByRole('link', { name: '打开公开页' }).getAttribute('target'), '_blank')
   assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false })
   await settings.getByRole('button', { name: '关闭' }).click()
   await checkShareAppearance()
@@ -383,7 +383,9 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     await inboxNode.dispose()
     for (const id of [2, 3]) {
       const label = `发布记录（#${id}）`
-      assert.equal(await invite.getByRole('link', { name: label, exact: true }).getAttribute('href'), `/?page=${id}`)
+      const published = invite.getByRole('link', { name: label, exact: true })
+      assert.equal(await published.getAttribute('href'), `/?page=${id}`)
+      assert.equal(await published.getAttribute('target'), '_blank')
       await invite.getByRole('radiogroup', { name: `《${label}》的授权决定` }).waitFor()
     }
     await invite.getByRole('radiogroup', { name: '《已无权查看的页面》的授权决定' }).waitFor()

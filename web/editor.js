@@ -44,7 +44,7 @@ const LocalLink = Link.extend({
       const attrs = { ...this.options.HTMLAttributes, ...HTMLAttributes }
       const href = contentURL(attrs.href)
       const target = internalPageLink(href)
-      if (target) return pageLinkView(editor, target.id, target.href, false, attrs.target)
+      if (target) return pageLinkView(editor, target.id, target.href, false)
       const dom = element('a', {
         ...attrs, href: isAllowedUri(href, this.options.protocols) ? href : null,
         rel: 'noopener noreferrer',

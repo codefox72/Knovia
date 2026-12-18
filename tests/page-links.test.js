@@ -73,6 +73,9 @@ test('page link picker preserves the caret, stores only automatic IDs and honors
   await body.getByRole('link', { name: '作者说明' }).waitFor()
   assert.equal((await body.innerText()).trim(), '前作者说明后计划')
   assert.equal(await body.getByRole('link', { name: '作者说明' }).getAttribute('href'), '/?page=3')
+  for (const name of ['作者说明', '计划']) {
+    assert.equal(await body.getByRole('link', { name, exact: true }).getAttribute('target'), null)
+  }
   await saveCustomLink
   assert.ok(saved > 0)
   assert.match(source.html, /<span data-page-ref="2"><\/span>/)

@@ -27,7 +27,7 @@ test('attachment drawers follow the displayed version and dropped files survive 
   await context.route('**/files/' + files[1].id + '?preview=1', route => route.fulfill({
     body: Buffer.concat([Buffer.from([0xd6, 0xd0, 0xce, 0xc4]), Buffer.from('\n  <b>TXT</b>')]), contentType: 'text/plain',
   }))
-  const markdown = Buffer.from('# 历史说明\n\n- **待办**\n\n[参考资料](https://example.org/docs)\n\n<script>throw Error("不应执行")</script>\n\n')
+  const markdown = Buffer.from('# 历史说明\n\n- **待办**\n\n[参考资料](https://example.org/docs) [站内文档](/?page=2)\n\n<script>throw Error("不应执行")</script>\n\n')
   await context.route('**/files/' + files[3].id + '?preview=1', async route => {
     assert.equal(route.request().headers().range, `bytes=0-${limit - 1}`)
     await route.fulfill({ status: 206, contentType: 'text/plain', body: Buffer.concat([
@@ -229,6 +229,7 @@ test('attachment drawers follow the displayed version and dropped files survive 
   await preview.getByRole('heading', { name: '历史说明' }).waitFor()
   assert.equal(await preview.locator('li strong').textContent(), '待办')
   assert.equal(await preview.getByRole('link', { name: '参考资料' }).getAttribute('href'), 'https://example.org/docs')
+  assert.equal(await preview.getByRole('link', { name: '站内文档' }).getAttribute('target'), '_blank')
   await preview.getByText(/仅预览前 256 KiB/).waitFor()
   assert.equal(await preview.locator('script').count(), 0)
   assert.deepEqual(errors, [])

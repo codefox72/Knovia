@@ -61,8 +61,8 @@ function observeTitle(editor, id, render) {
   }
 }
 
-export function pageLinkView(editor, id, href, automatic, target) {
-  const dom = element('a', { class: 'page-reference', target, rel: target ? 'noopener noreferrer' : null, contenteditable: automatic ? 'false' : null }, automatic ? t('页面不可访问') : null)
+export function pageLinkView(editor, id, href, automatic) {
+  const dom = element('a', { class: 'page-reference', contenteditable: automatic ? 'false' : null }, automatic ? t('页面不可访问') : null)
   const destroy = observeTitle(editor, String(id), title => {
     if (title) dom.setAttribute('href', href)
     else dom.removeAttribute('href')

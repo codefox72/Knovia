@@ -231,7 +231,7 @@ function setTitleValue(title, value) {
 }
 
 export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
-  onPresence, onComment, onSourceComments, onAccessLost, draft = null }) {
+  onPresence, onComment, onSourceComments, onAccessLost, draft = null, scrollInsets }) {
   let activeComment = 0
   const canWrite = () => page.writable && (draft !== null || !page.reviewEnabled)
   const editable = () => !readOnly && canWrite()
@@ -292,6 +292,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     ],
     editable: editable(),
     editorProps: {
+      ...(scrollInsets && { scrollThreshold: scrollInsets, scrollMargin: scrollInsets }),
       attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': t('文档正文'), 'data-placeholder': t('开始写作，或输入 / 插入内容…') },
       handleDOMEvents: {
         click(_view, event) {
@@ -1082,11 +1083,12 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
     const block = target?.closest('td, th')
     if (!block) return
     const rect = block.getBoundingClientRect()
-    if (rect.bottom < 42 || rect.top >= innerHeight - 42) return
+    const top = editor.view.props.scrollThreshold?.top ?? 0
+    if (rect.bottom < top + 42 || rect.top >= innerHeight - 42) return
     const table = block.closest('table').getBoundingClientRect()
     const side = table.right + 43 <= innerWidth ? table.right + 5 : table.left - 35
     const fitsBesideTable = side >= 8
-    tableActions.style.top = fitsBesideTable ? `${Math.max(8, rect.top + 4)}px` : ''
+    tableActions.style.top = fitsBesideTable ? `${Math.max(top + 8, rect.top + 4)}px` : ''
     tableActions.style.left = fitsBesideTable ? `${side}px` : ''
     tableActions.classList.toggle('editor-context-docked', !fitsBesideTable)
     tableActions.hidden = false

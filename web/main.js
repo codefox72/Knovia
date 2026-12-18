@@ -100,6 +100,9 @@ async function boot() {
   await loadWorkspaceURL(new URL(location.href))
   if (!new URL(location.href).searchParams.has('settings')) notifyStorageWarning(state.space).catch(() => {})
   window.addEventListener('focus', refreshSession)
+  window.addEventListener('scroll', () => {
+    $('.page-tools')?.classList.toggle('scrolled', window.scrollY > 0)
+  }, { passive: true })
   window.setInterval(refreshSpaceAccess, 30000)
   document.addEventListener('visibilitychange', refreshSession)
   watchNotifications()
@@ -1187,6 +1190,20 @@ function setTheme() {
   document.documentElement.dataset.theme = preferences.theme
 }
 
+function trackPageTools(host, pageTools) {
+  pageTools.classList.toggle('scrolled', window.scrollY > 0)
+  // Share the measured height with the drawer, chapter links and editor caret.
+  const scrollInsets = { top: 0, right: 5, bottom: 5, left: 5 }
+  const observer = new ResizeObserver(() => {
+    if (!pageTools.isConnected) return observer.disconnect()
+    const height = pageTools.offsetHeight
+    host.style.setProperty('--page-tools-height', `${height}px`)
+    scrollInsets.top = height + 8
+  })
+  observer.observe(pageTools)
+  return scrollInsets
+}
+
 function renderPage(host, page, space) {
   document.title = `${page.title} · Knovia`
   const writable = page.writable && !page.reviewEnabled && !page.deleted && !state.readOnly
@@ -1197,8 +1214,10 @@ function renderPage(host, page, space) {
   const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
     const navigation = ++state.navigation
     if (!(await leaveSource()) || navigation !== state.navigation) return
+    const scrollTop = window.scrollY
     state.readOnly = !state.readOnly
     await loadWorkspace(page.id)
+    if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
   }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
   const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null
   const permissions = button([icon('key'), t('权限')], () => showPagePermissions(state.page, () => visit(page.id, page.space)), {
@@ -1256,11 +1275,13 @@ function renderPage(host, page, space) {
       more))
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, heading, byline)
-  host.append(e('div', { class: 'workspace-page' }, header, doc))
+  const pageTools = e('div', { class: 'page-tools' }, header)
+  host.append(e('div', { class: 'workspace-page' }, pageTools, doc))
+  const scrollInsets = trackPageTools(host, pageTools)
   if (!page.deleted) {
     const editorHost = e('div', { class: 'editor-host' })
     const controller = mountEditor({
-      host: editorHost, title, page, user: state.user, readOnly: state.readOnly, comments: state.comments,
+      host: editorHost, title, page, user: state.user, readOnly: state.readOnly, comments: state.comments, scrollInsets,
       onComment: id => showComments(page, id),
       onSourceComments: comments => {
         if (state.page?.id === page.id) state.comments = comments
@@ -1321,8 +1342,8 @@ function renderPage(host, page, space) {
     })
     state.controller = controller
     const tools = writable ? editorToolbar(controller, page.id, { pinned: preferences.toolbar }) : null
-    if (tools?.bar) header.after(tools.bar)
-    const selection = selectionToolbar(controller, page, tools?.bar)
+    if (tools?.bar) pageTools.append(tools.bar)
+    const selection = selectionToolbar(controller, page, tools?.bar, scrollInsets)
     const source = mountSource({
       path: pageAPI(page), controller, onReload: () => loadWorkspace(page.id),
       onToggle: (active, options) => {
@@ -1350,7 +1371,7 @@ function renderPage(host, page, space) {
   }
 }
 
-function selectionToolbar(controller, page, fixedBar) {
+function selectionToolbar(controller, page, fixedBar, scrollInsets) {
   const { editor } = controller
   const bold = button(t('加粗'), () => editor.chain().focus().toggleBold().run())
   const italic = button(t('斜体'), () => editor.chain().focus().toggleItalic().run())
@@ -1368,7 +1389,7 @@ function selectionToolbar(controller, page, fixedBar) {
     const center = Math.max(edge.left, Math.min(end.right, host.right))
     toolbar.style.left = `${Math.max(0, Math.min((edge.left + center) / 2 - host.left - toolbar.offsetWidth / 2, host.width - toolbar.offsetWidth))}px`
     const above = edge.top - toolbar.offsetHeight - 8
-    const top = above >= 0 ? above : edge.bottom + 8
+    const top = above >= scrollInsets.top ? above : edge.bottom + 8
     toolbar.style.top = `${top - host.top}px`
   }
   editor.on('selectionUpdate', update)
@@ -1650,7 +1671,7 @@ function showOutline(automatic = false) {
     body.replaceChildren(headings.length ? e('ul', { class: 'page-outline' }, headings.map(({ heading, level, label }) =>
       e('li', { style: `--outline-depth: ${level - firstLevel}` }, button(label, () => {
         if (getComputedStyle(panel.closest('.side-panel')).position === 'fixed') closeDrawerPane(panel)
-        heading.scrollIntoView({ block: 'center' })
+        heading.scrollIntoView({ block: 'start' })
       })))) : e('p', {}, t('此页暂无标题')))
   }
   refresh()

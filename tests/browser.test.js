@@ -744,7 +744,10 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
       assert.deepEqual(await choices.boundingBox(), bounds)
       await choices.getByRole('button', { name: action, exact: true }).click()
     }
+    await page.evaluate(() => window.scrollTo(0, 650))
+    await page.waitForFunction(() => scrollY > 500 && document.querySelector('.topbar').getBoundingClientRect().top === 0)
     await documentTool('目录、详情与附件', '目录')
+    assert.ok(await page.evaluate(() => scrollY > 500))
     const outline = page.getByRole('dialog', { name: '页面目录' })
     const outlineList = outline.locator('.dialog-content')
     await outlineList.hover()
@@ -756,7 +759,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     const lastHeading = page.getByRole('heading', { name: '章节 45', exact: true })
     assert.ok(await lastHeading.evaluate(node => {
       const rect = node.getBoundingClientRect()
-      return rect.top >= 0 && rect.bottom <= innerHeight
+      return rect.top >= document.querySelector('.page-tools').getBoundingClientRect().bottom && rect.bottom <= innerHeight
     }))
     const sourcePage = await (await owner.request.post(scoped('/api/pages'), {
       data: { space: 1, title: '源码试验' },
@@ -1167,9 +1170,21 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   await outline.getByRole('button', { name: '文档说明', exact: true }).waitFor()
   const formatBar = reader.getByRole('toolbar', { name: '常用格式' })
   assert.equal(await formatBar.count(), 0)
+  await outline.getByRole('button', { name: '进阶操作', exact: true }).click()
+  await reader.waitForFunction(() => {
+    const tools = document.querySelector('.page-tools')
+    const chapter = document.querySelector('.tiptap h3').getBoundingClientRect()
+    return scrollY > 500 && getComputedStyle(tools).boxShadow !== 'none' &&
+      chapter.top >= tools.getBoundingClientRect().bottom && chapter.bottom <= innerHeight
+  })
+  await reader.locator('.desktop-document-more').click()
+  await reader.getByRole('menu', { name: '页面操作' }).waitFor()
+  assert.ok(await reader.evaluate(() => scrollY > 500))
+  await reader.keyboard.press('Escape')
   await reader.getByRole('switch', { name: '编辑模式' }).click()
   await outline.getByRole('button', { name: '文档说明', exact: true }).waitFor()
   await formatBar.waitFor()
+  assert.ok(await reader.evaluate(() => scrollY > 500))
   assert.equal(await reader.getByRole('button', { name: '插入与排版', exact: true }).count(), 0)
   const viewport = reader.viewportSize()
   await formatBar.getByRole('button', { name: '排版', exact: true }).click()
@@ -1177,6 +1192,11 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   await reader.keyboard.press('Escape')
   for (const width of [900, 390]) {
     await reader.setViewportSize({ width, height: 740 })
+    await reader.waitForFunction(() => {
+      const tools = document.querySelector('.page-tools').getBoundingClientRect()
+      const drawer = document.querySelector('.side-panel[open]').getBoundingClientRect()
+      return tools.top === 0 && Math.abs(drawer.top - tools.bottom) <= 1
+    })
     assert.deepEqual(await formatBar.getByRole('button').allTextContents(), ['加粗', '斜体', '更多工具'])
     await formatBar.getByRole('button', { name: '更多工具' }).click()
     const more = reader.getByRole('menu', { name: '更多工具' })
@@ -1188,6 +1208,7 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   await outline.getByRole('button', { name: '关闭', exact: true }).click()
   await formatBar.getByRole('button', { name: '链接与引用' }).waitFor()
   await reader.setViewportSize(viewport)
+  await reader.evaluate(() => window.scrollTo(0, 0))
   const paragraph = reader.locator('.tiptap p').filter({ hasText: /^操作说明$/ }).first()
   await paragraph.evaluate(node => {
     node.closest('.tiptap').focus()
@@ -1202,10 +1223,15 @@ test('reader preferences, live chapter navigation and withdrawal of a personal s
   await formatBar.getByRole('button', { name: '斜体' }).click()
   await reader.locator('.tiptap p em').filter({ hasText: /^操作说明$/ }).first().waitFor()
   await reader.evaluate(() => window.scrollTo(0, 650))
-  await reader.waitForFunction(() => scrollY > 500 && Math.abs(document.querySelector('.pinned-format-bar').getBoundingClientRect().top) <= 1)
+  await reader.waitForFunction(() => {
+    const header = document.querySelector('.topbar').getBoundingClientRect()
+    const format = document.querySelector('.pinned-format-bar').getBoundingClientRect()
+    return scrollY > 500 && header.top === 0 && format.top >= header.bottom && format.top <= header.bottom + 10
+  })
   await formatBar.getByRole('button', { name: '加粗' }).click()
   assert.equal(await formatBar.getByRole('button', { name: '加粗' }).getAttribute('aria-pressed'), 'true')
   await reader.evaluate(() => window.scrollTo(0, 0))
+  await reader.waitForFunction(() => getComputedStyle(document.querySelector('.page-tools')).boxShadow === 'none')
   const stored = await (await account.get('/api/pages/' + page.id)).json()
   assert.ok(!stored.html.includes('示例站点指南'))
   await reader.getByRole('button', { name: '分享', exact: true }).click()

@@ -187,7 +187,7 @@ dialog h2 { font-size: 19px; margin: 0; }
 @media print {
   :root { color-scheme: light; --paper: white; --ink: black; --panel: #eee; }
   .workspace { display: block; }
-  .sidebar, .topbar, .editor-actions, .workspace-nav-controls, .selection-tools, .mobile-nav-backdrop, .toast, dialog { display: none !important; }
+  .sidebar, .page-tools, .topbar, .editor-actions, .workspace-nav-controls, .selection-tools, .mobile-nav-backdrop, .toast, dialog { display: none !important; }
   .document, .public-document { width: 100%; margin: 0; padding: 0; }
   .page-title { color: black; }
 }
@@ -208,7 +208,7 @@ dialog h2 { font-size: 19px; margin: 0; }
 }
 .side-panel {
   position: fixed;
-  inset: var(--drawer-top, 62px) 0 0 auto;
+  inset: var(--page-tools-height, 62px) 0 0 auto;
   margin: 0;
   width: var(--drawer-width);
   height: auto;
@@ -256,16 +256,6 @@ body:has(.side-panel[open]) > .toast { z-index: 11; }
     height: 100dvh;
     max-height: 100dvh;
     box-shadow: none;
-  }
-}
-
-@media (max-width: 500px) {
-  .workspace-main { --drawer-top: 106px; }
-}
-@supports (top: anchor(bottom)) {
-  @media (max-width: 1099px) {
-    .workspace-page > .topbar { anchor-name: --page-tools; }
-    .workspace-main > .side-panel { position-anchor: --page-tools; top: clamp(0px, anchor(bottom), 50dvh); }
   }
 }
 

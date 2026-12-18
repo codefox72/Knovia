@@ -10,6 +10,25 @@ dialog.short-dialog { width: min(calc(100vw - 28px), 400px); }
 .short-dialog .end-actions { margin-top: 6px; }
 .short-dialog .field input[type=file] { width: 100%; }
 .destructive-dialog { overflow-wrap: anywhere; }
+.space-deletion-policy {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  align-items: baseline;
+  margin-block: 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 14px;
+}
+.space-deletion-policy strong { font-size: 16px; color: var(--ink); }
+.space-deletion-policy span:last-child { flex-basis: 100%; }
+.space-deletion-policy[data-immediate=true] {
+  color: light-dark(#92252b, #ffb5af);
+  background: color-mix(in srgb, currentColor 9%, var(--layer));
+}
+.space-deletion-policy[data-immediate=true] strong { color: inherit; }
 .trash-list .trash-retention { margin: 0 0 10px; font-size: 13px; }
 .trash-preview {
   display: flex;

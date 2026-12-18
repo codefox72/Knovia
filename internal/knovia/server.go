@@ -489,6 +489,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/admin/space-trash/empty", true, s.emptySpaceTrash)
 	s.route("POST /api/admin/space-trash/{id}/restore", true, s.restoreSpace)
 	s.route("DELETE /api/admin/space-trash/{id}", true, s.purgeSpace)
+	s.route("GET /api/spaces/{id}/deletion", true, s.spaceDeletionPolicy)
 	s.route("POST /api/spaces/{id}/deletion", true, s.requestSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/deletion/{request}", true, s.cancelSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/trash", true, s.emptyTrash)

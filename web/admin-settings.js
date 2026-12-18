@@ -467,6 +467,14 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     const sections = e('div', { class: 'space-sections' })
     refresh = renderSpaces
     content.replaceChildren(header, sections)
+    // A space manager receives the deletion policy only if they are also
+    // a workspace administrator. Both settings views share the confirmation.
+    const retentionPolicy = data.retention?.[0]
+    function viewDeletion(space, request = null) {
+      return onDeleteSpace(space, { request, onRefresh: refreshDeletionRequests,
+        onDeleted: scoped ? undefined : refreshDeletionRequests,
+        openPanel: (title, fields) => settingsPanel(host, title, fields, request ? { key: `deletion-${request.id}` } : {}) })
+    }
     if (scoped) {
       const space = data.spaces[0]
       const picker = select('space', managedSpaces.map(s => [s.id, s.id === space.id ? space.name : s.name]), { 'aria-label': t('要修改的空间') })
@@ -493,20 +501,25 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       const settings = form(values => change({ action: 'space', space: space.id, ...values }),
         [field(t('名称'), input('name', { required: true, value: space.name })), field(t('页面默认权限'), permission)], t('更新空间'))
       settings.classList.add('space-form')
-      const deletion = spaceDeletionApplication(() => space)
       sections.append(spaceSection(t('基本设置'), settings,
         e('p', { class: 'access-hint' }, t('此权限决定成员能否创建顶层页面。子页面继承父页权限，个人和用户组请在页面上授权。'))),
-        ...localSettings(data, change, memberFilter), deletion.node)
-      deletion.sync()
+        ...localSettings(data, change, memberFilter))
+      if (retentionPolicy) {
+        const request = requests.find(entry => entry.space_id === space.id)
+        const key = request ? `deletion-${request.id}` : `delete-space-${space.id}`
+        const remove = settingsLink(key, [icon('trash'), t('删除整个空间')],
+          () => viewDeletion(space, request), { class: 'has-icon workspace-settings-delete' })
+        const mode = retentionPolicy.immediate ? t('立即永久删除') : t('移入回收站，保留 30 天')
+        sections.append(spaceDeletionRow(e('p', {}, t('空间删除方式'), ' · ', mode), remove))
+      } else {
+        const deletion = spaceDeletionApplication(() => space)
+        sections.append(deletion.node)
+        deletion.sync()
+      }
       return
     }
-    const immediate = !!data.retention[0].immediate
-    function viewDeletion(space, request = null) {
-      return onDeleteSpace(space, { request, immediate, onRefresh: refreshDeletionRequests, onDeleted: refreshDeletionRequests,
-        openPanel: (title, fields) => settingsPanel(host, title, fields, request ? { key: `deletion-${request.id}` } : {}) })
-    }
     const mode = select('retention', [['trash', t('移入回收站，保留 30 天')], ['immediate', t('立即永久删除')]])
-    mode.value = immediate ? 'immediate' : 'trash'
+    mode.value = retentionPolicy.immediate ? 'immediate' : 'trash'
     const retention = form(({ retention }) => change({ action: 'retention', immediate: retention === 'immediate' }),
       [field(t('删除空间时'), mode), e('p', {}, t('更改设置不会清空回收站。'))], t('保存设置'))
     const filter = select('state', [['all', t('全部空间')], ['one', t('仅一名管理员')], ['zero', t('冻结')], ['over', t('超出配额')]])

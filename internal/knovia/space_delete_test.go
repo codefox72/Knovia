@@ -17,6 +17,34 @@ type pendingSpaceDeletion struct {
 	Requester   string `json:"requester"`
 }
 
+func TestSpaceDeletionRequiresCurrentPolicy(t *testing.T) {
+	f := setupFixture(t)
+	const path = "/api/spaces/1?expectedImmediate="
+	const preview = "/api/spaces/1/deletion"
+	user := f.addAccountTestMember()
+	f.request(f.member, "GET", preview, 404, nil, nil)
+	f.allowDefaultPages(user, "view")
+	var policy map[string]bool
+	f.request(f.member, "GET", preview, 200, nil, &policy)
+	if len(policy) != 1 || policy["immediate"] {
+		t.Fatalf("unexpected trash policy: %v", policy)
+	}
+	credentials := map[string]string{"name": "知识库", "password": "admin secret"}
+	f.request(f.admin, "DELETE", path+"true", 412, credentials, nil)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "retention", "immediate": true}, nil)
+	f.request(f.member, "GET", preview, 200, nil, &policy)
+	if !policy["immediate"] {
+		t.Fatal("changed policy not reflected in preview")
+	}
+	f.request(f.member, "DELETE", path+"true", 403, credentials, nil)
+	f.request(f.admin, "DELETE", path+"false", 412, nil, nil)
+	f.request(f.admin, "DELETE", path+"true", 403, map[string]string{"name": "知识库", "password": "wrong"}, nil)
+	f.request(f.admin, "GET", "/api/spaces/1/settings", 200, nil, nil)
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "retention", "immediate": false}, nil)
+	f.request(f.admin, "DELETE", path+"false", 200, nil, nil)
+	f.request(f.admin, "POST", "/api/admin/space-trash/1/restore", 200, nil, nil)
+}
+
 func TestSpaceManagerDeletionWaitsForAdministratorDecision(t *testing.T) {
 	f := setupFixture(t)
 	memberID := f.addAccountTestMember()

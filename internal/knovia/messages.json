@@ -23,6 +23,7 @@
   "不支持跨空间移动": {"en":"Moving between spaces is unavailable","zh-TW":"不支持跨空間移動"},
   "管理员席位不可用": {"en":"Manager seat unavailable","zh-TW":"管理員席位不可用"},
   "请核对空间名和删除方式": {"en":"Check the space name and deletion policy","zh-TW":"請核對空間名和刪除方式"},
+  "空间删除方式已更改，请刷新后重新确认。": {"en":"The space deletion policy has changed. Refresh and confirm again.","zh-TW":"空間刪除方式已變更，請重新整理後再次確認。"},
   "空间名称不匹配": {"en":"Space name does not match","zh-TW":"空間名稱不匹配"},
   "请确认操作": {"en":"Confirm this action","zh-TW":"請確認操作"},
   "密码不正确": {"en":"Incorrect password","zh-TW":"密碼不正確"},

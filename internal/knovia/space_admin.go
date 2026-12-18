@@ -67,7 +67,7 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 		}
 	}
 	args := []any{space}
-	data, err := readSettings(tx, map[string]settingsQuery{
+	queries := map[string]settingsQuery{
 		"spaces": {spaceDetails + " WHERE s.id=?", args},
 		"users": {statement: `SELECT u.id,u.name,su.user_id IS NOT NULL AS suspended
 			FROM users u LEFT JOIN suspended_users su ON su.user_id=u.id ORDER BY u.id`},
@@ -78,7 +78,11 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 		"events":         {`SELECT e.id,e.created,e.actor,u.name,e.action,e.subject,e.detail FROM space_events e LEFT JOIN users u ON u.id=e.actor WHERE e.space_id=? ORDER BY e.id DESC LIMIT 50`, args},
 		"spaceMembers":   {"SELECT space_id,user_id FROM space_memberships WHERE space_id=?", args},
 		"spaceDeletions": {spaceDeletionDetails + " WHERE d.space_id=?", args},
-	})
+	}
+	if u.Admin {
+		queries["retention"] = settingsQuery{statement: "SELECT immediate FROM space_retention"}
+	}
+	data, err := readSettings(tx, queries)
 	if err != nil {
 		return err
 	}

@@ -19,7 +19,7 @@ import { icon } from './icons.js'
 import { mountSource } from './source.js'
 import { showLicenses } from './licenses.js'
 import { showAdminSettings } from './admin-settings.js'
-import { requestSpaceDeletion, retentionNotice, trashDeadline } from './trash.js'
+import { requestSpaceDeletion, retentionNotice, spaceDeletionPolicy, trashDeadline } from './trash.js'
 import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
 import { reviewOverview } from './review-overview.js'
@@ -27,7 +27,7 @@ import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
 import { showReviewRecords } from './review-records.js'
-import { isLocalDraftKey, migrateBrowserStorage, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
+import { forgetSpace, isLocalDraftKey, migrateBrowserStorage, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
 import './document-actions.css'
@@ -123,7 +123,7 @@ async function boot() {
       return
     }
     state.readOnly = !preferences.editMode
-    return loadWorkspaceURL(url)
+    return loadWorkspaceURL(url, true)
   }))
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !$('dialog[open], .insert-menu, .action-popover')) {
@@ -283,12 +283,12 @@ async function flushEditor() {
   return true
 }
 
-async function loadWorkspaceURL(url) {
+async function loadWorkspaceURL(url, fromHistory = false) {
   const page = Number(url.searchParams.get('page'))
   const space = Number(url.searchParams.get('space'))
   state.trash = url.searchParams.get('trash') === '1'
   const remembered = !page && !space && !state.trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
-  await loadWorkspace(page, space || remembered)
+  await loadWorkspace(page, space || remembered, fromHistory)
   if (location.href !== url.href || url.searchParams.has('settings')) return
   const comment = Number(url.searchParams.get('comment'))
   if (comment && state.page?.id === page) showComments(state.page, comment)
@@ -317,28 +317,47 @@ async function loadSpaceContents(space, trash) {
   ]) : [[], []]
 }
 
-async function loadWorkspace(id = 0, requestedSpace = 0) {
+function recentAvailableSpace(spaces) {
+  const recent = recentSpaceIDs(localStorage, basePath, state.user.id)
+  const last = recent.find(id => spaces.some(space => space.id === id))
+  if (last) return last
+  return spaces.reduce((latest, space) => !latest || space.lastVisit > latest.lastVisit ? space : latest, null)?.id || 0
+}
+
+async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
   const route = ++state.route
   let trash = state.trash
   if (!(await leaveSource()) || route !== state.route) return
   await state.controller?.sync()
   if (route !== state.route) return
   let spaces = await api('/api/spaces')
-  const page = id ? await api(`/api/pages/${id}`) : null
-  const comments = page && !page.deleted ? await api(pageAPI(page, '/comments')) : []
-  const chooseSpace = () => page?.space || spaces.find(item => item.id === requestedSpace)?.id ||
-    spaces.find(item => item.id === state.space)?.id || spaces[0]?.id || 0
-  let space = chooseSpace()
-  if (trash && !spaces.find(s => s.id === space)?.manageable) trash = false
-  let contents
+  if (route !== state.route) return
+  // Settings copy the document's history state. Check its space before
+  // reopening the document, including entries behind the settings screen.
+  const pageSpace = id && (history.state?.pageSpace || (state.page?.id === id ? state.space : 0))
+  const available = spaceID => spaces.some(item => item.id === spaceID)
+  let page = null, comments = [], space, contents
+  const chooseSpace = () => page?.space || (available(requestedSpace) && requestedSpace) ||
+    (available(state.space) && state.space) || recentAvailableSpace(spaces)
   try {
+    if (id && (!pageSpace || available(pageSpace))) {
+      page = await api(`/api/pages/${id}`)
+      if (!page.deleted) comments = await api(pageAPI(page, '/comments'))
+    }
+    space = chooseSpace()
+    if (!page && (id || (requestedSpace && space !== requestedSpace))) trash = false
+    if (trash && !spaces.find(s => s.id === space)?.manageable) trash = false
     contents = await loadSpaceContents(space, trash)
   } catch (error) {
     if (route !== state.route) return
-    if (page || error.status !== 404) throw error
+    // A space can disappear between requests. Keep errors for new document
+    // links and for failures unrelated to an unavailable history target.
+    if (error.status !== 404 || (id && !fromHistory && !pageSpace)) throw error
     spaces = await api('/api/spaces')
     if (route !== state.route) return
-    if (spaces.some(item => item.id === space)) throw error
+    if (available(page?.space || space)) throw error
+    page = null
+    comments = []
     space = chooseSpace()
     trash = false
     contents = await loadSpaceContents(space, trash)
@@ -356,13 +375,22 @@ async function loadWorkspace(id = 0, requestedSpace = 0) {
       void put(`/api/spaces/${space}/visit`).catch(() => {})
     }
   }
+  for (const previous of new Set([state.space, requestedSpace, pageSpace])) {
+    if (previous && !available(previous)) forgetSpace(localStorage, basePath, state.user.id, previous)
+  }
   Object.assign(state, { spaces, space, pages, favorites, page, comments, trash })
   const currentURL = new URL(location.href)
-  if (!page && !currentURL.searchParams.has('settings') && ((requestedSpace && space !== requestedSpace) || (!trash && currentURL.searchParams.has('trash')))) {
+  if (page && history.state?.pageSpace !== page.space) {
+    history.replaceState({ ...history.state, pageSpace: page.space }, '', currentURL)
+  } else if (!page && (id || (requestedSpace && space !== requestedSpace) || (!trash && currentURL.searchParams.has('trash')))) {
+    currentURL.searchParams.delete('page')
+    currentURL.searchParams.delete('comment')
     currentURL.searchParams.delete('trash')
     if (space) currentURL.searchParams.set('space', space)
     else currentURL.searchParams.delete('space')
-    history.replaceState(history.state, '', currentURL)
+    const entry = { ...history.state }
+    delete entry.pageSpace
+    history.replaceState(entry, '', currentURL)
   }
   if (space) saveLastSpace(localStorage, basePath, state.user.id, space)
   for (const ancestor of ancestors(page, pages)) expandedPages.add(ancestor.id)
@@ -636,8 +664,11 @@ function spaceCommands(space) {
     }))
     if (space.manageable) add(quick, 'trash', t('回收站'), () => visit(0, space.id, true))
     add(more, 'back', space.manageable ? t('退出空间管理') : t('退出空间'), () => leaveSpace(space, visit))
-    if (!space.manageable) add(more, 'file', space.deletionPending ? t('删除申请待确认') : t('申请删除空间'),
-      () => requestSpaceDeletion(space, shortDialog, () => { space.deletionPending = true }), space.deletionPending)
+    if (!space.manageable) {
+      if (state.user.admin) add(more, 'trash', t('删除整个空间'), () => confirmSpaceDeletion(space))
+      else add(more, 'file', space.deletionPending ? t('删除申请待确认') : t('申请删除空间'),
+        () => requestSpaceDeletion(space, shortDialog, () => { space.deletionPending = true }), space.deletionPending)
+    }
   }
   return { quick, more }
 }
@@ -833,27 +864,37 @@ function confirmTrashDeletion(space, page) {
   return modal
 }
 
-function confirmSpaceDeletion(space, { immediate, request, onDeleted, onRefresh, openPanel = shortDialog } = {}) {
+function confirmSpaceDeletion(space, { request, onDeleted, onRefresh, openPanel = shortDialog } = {}) {
   const path = `/api/spaces/${space.id}`
+  let immediate
   const details = e('div')
   const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
-  const refresh = button(t('刷新申请状态'), loadRequest, { hidden: true })
+  const refresh = button(t('刷新申请状态'), () => loadRequest(true), { hidden: true })
   const name = input('name', { required: true })
   const password = input('password', { type: 'password', required: true })
-  const confirm = button(t('移入空间回收站'), async () => {
+  const confirm = button(t('确认删除'), async () => {
     if (confirm.disabled) return
+    if (immediate && name.value !== space.name) {
+      error.textContent = t('输入的名称不匹配')
+      name.focus()
+      return
+    }
+    if (immediate && !password.reportValidity()) return
     const currentSpace = state.space === space.id
     if (currentSpace && state.source && !(await state.source.prepareLeave())) return
     confirm.disabled = true
     error.textContent = ''
     try {
-      const url = request ? `${path}?deletionRequest=${request.id}` : path
-      await put(url, immediate ? { name: name.value, password: password.value } : undefined, 'DELETE')
+      const query = new URLSearchParams({ expectedImmediate: String(immediate) })
+      if (request) query.set('deletionRequest', request.id)
+      await put(`${path}?${query}`, immediate ? { name: name.value, password: password.value } : undefined, 'DELETE')
     } catch (failure) {
       const stale = failure.status === 409 || failure.status === 404
       error.textContent = stale ? t('删除申请或空间状态已变更，请刷新后再操作。') : failure.message
-      refresh.hidden = !stale
-      confirm.disabled = stale
+      confirm.disabled = stale || failure.status === 412
+      refresh.textContent = failure.status === 412 ? t('刷新删除方式') : t('刷新申请状态')
+      refresh.hidden = !confirm.disabled
+      password.value = ''
       return
     }
 
@@ -863,19 +904,13 @@ function confirmSpaceDeletion(space, { immediate, request, onDeleted, onRefresh,
       state.source?.destroy()
       state.source = null
       state.trash = false
-      const url = new URL(location.href)
-      if (url.searchParams.has('settings')) {
-        url.searchParams.delete('page')
-        url.searchParams.delete('space')
-        url.searchParams.delete('trash')
-        history.replaceState(history.state, '', url)
-        await loadWorkspace()
-      } else {
-        await visit(0)
-      }
+      if (new URLSearchParams(location.search).has('settings')) await loadWorkspace(0, space.id)
+      else await visit(0)
     } else {
+      forgetSpace(localStorage, basePath, state.user.id, space.id)
       state.spaces = await api('/api/spaces')
-      syncSidebarSpaces()
+      if (new URLSearchParams(location.search).get('settings') === 'managed') await renderSettings('managed')
+      else syncSidebarSpaces()
     }
     notice(immediate ? t('空间已永久删除') : t('空间已移入空间回收站'))
   }, { class: 'danger', disabled: true })
@@ -893,30 +928,35 @@ function confirmSpaceDeletion(space, { immediate, request, onDeleted, onRefresh,
 
   function render() {
     confirm.textContent = immediate ? t('立即永久删除') : t('移入空间回收站')
-    details.replaceChildren(e('strong', {}, space.name), e('p', {}, summary(space)),
+    details.replaceChildren(e('strong', {}, space.name), spaceDeletionPolicy(immediate), e('p', {}, summary(space)),
       e('p', {}, t('站外分享链接将失效。')),
-      ...(immediate ? [e('p', {}, t('此操作无法撤销。')), field(t('空间名称'), name), field(t('当前密码'), password)]
-        : [e('p', {}, retentionNotice, t('空间在回收站期间，页面保留时间暂停计算。'))]))
+      ...(immediate ? [field(t('空间名称'), name), field(t('当前密码'), password)]
+        : [e('p', {}, t('空间在回收站期间，页面保留时间暂停计算。'))]))
     if (request) details.prepend(e('p', {}, t`${userName(request.requester, request.suspended)} 于 ${time(request.requested_at)} 提交了删除申请。`))
     confirm.disabled = false
   }
 
-  async function loadRequest() {
+  async function loadRequest(refreshing = false) {
     refresh.hidden = true
     confirm.disabled = true
     error.textContent = ''
     try {
-      if (onRefresh) {
+      if (refreshing && onRefresh) {
         await onRefresh()
         modal.close()
         return
       }
-      details.replaceChildren(e('p', { role: 'status' }, t('正在检查删除申请…')))
-      const settings = await api('/api/admin')
-      immediate = !!settings.retention[0].immediate
-      space = settings.spaces.find(item => item.id === space.id)
-      if (!space) throw new Error(t('空间已删除'))
-      request = null
+      details.replaceChildren(e('p', { role: 'status' }, t('正在读取删除方式…')))
+      if (request === undefined || refreshing) {
+        const settings = await api('/api/admin')
+        immediate = !!settings.retention[0].immediate
+        const selected = settings.spaces.find(item => item.id === space.id)
+        if (!selected) throw new Error(t('空间已删除'))
+        space = selected
+        request = settings.spaceDeletions.find(item => item.space_id === space.id) ?? null
+      } else {
+        immediate = (await api(`${path}/deletion`)).immediate
+      }
       render()
     } catch (failure) {
       details.replaceChildren()
@@ -925,8 +965,7 @@ function confirmSpaceDeletion(space, { immediate, request, onDeleted, onRefresh,
     }
   }
 
-  if (request === undefined) void loadRequest()
-  else render()
+  void loadRequest()
   return modal
 }
 
@@ -1795,8 +1834,7 @@ function returnToWorkspace() {
   ++state.navigation
   const returning = leaveSettingsHistory()
   if (returning) return returning
-  const url = new URL(location.href)
-  return loadWorkspace(Number(url.searchParams.get('page')), Number(url.searchParams.get('space')))
+  return loadWorkspaceURL(new URL(location.href), true)
 }
 
 async function renderSettings(key, focus = false) {

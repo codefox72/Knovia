@@ -21,6 +21,31 @@ type spaceDeletionRequest struct {
 	Suspended   bool   `json:"suspended,omitempty"`
 }
 
+// Applicants can see the current deletion policy without gaining access
+// to administrator settings or to another member's pending application.
+func (s *Server) spaceDeletionPolicy(w http.ResponseWriter, r *http.Request, u User) error {
+	space := pageID(r)
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	if !u.Admin {
+		if _, _, err = spaceAccess(tx, u, space); err != nil {
+			return err
+		}
+	}
+	var immediate bool
+	if err = tx.QueryRow("SELECT immediate FROM space_retention WHERE EXISTS(SELECT 1 FROM active_spaces WHERE id=?)", space).Scan(&immediate); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, map[string]bool{"immediate": immediate})
+	return nil
+}
+
 func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u User) error {
 	space := pageID(r)
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -120,6 +145,12 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err := s.db.QueryRow("SELECT immediate FROM space_retention").Scan(&immediate); err != nil {
 		return err
 	}
+	// The client describes the confirmation it showed. Only the workspace
+	// policy determines the action, and it is checked again in the transaction.
+	query := r.URL.Query()
+	if query.Has("expectedImmediate") && query.Get("expectedImmediate") != strconv.FormatBool(immediate) {
+		return problem{http.StatusPreconditionFailed, "空间删除方式已更改，请刷新后重新确认。"}
+	}
 	var confirm string
 	if immediate {
 		var err error
@@ -129,7 +160,7 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 		}
 	}
 	var approval int64
-	if query := r.URL.Query(); query.Has("deletionRequest") {
+	if query.Has("deletionRequest") {
 		var err error
 		approval, err = strconv.ParseInt(query.Get("deletionRequest"), 10, 64)
 		if err != nil || approval <= 0 {

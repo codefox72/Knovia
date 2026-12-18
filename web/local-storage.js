@@ -74,6 +74,22 @@ export function saveLastSpace(storage, path, userID, spaceID) {
   }
 }
 
+export function forgetSpace(storage, path, userID, spaceID) {
+  const key = lastSpaceKey(path, userID)
+  try {
+    storage.removeItem(lastPageKey(path, userID, spaceID))
+    if (readLastSpace(storage, path, userID) === spaceID) storage.removeItem(key)
+    const recent = recentSpaceIDs(storage, path, userID)
+    if (recent.includes(spaceID)) {
+      const remaining = recent.filter(id => id !== spaceID)
+      if (remaining.length) storage.setItem(key + ':recent', JSON.stringify(remaining))
+      else storage.removeItem(key + ':recent')
+    }
+  } catch {
+    // Navigation still checks the server's list when browser storage is unavailable.
+  }
+}
+
 export function readLastPage(storage, path, userID, spaceID) {
   return readID(storage, lastPageKey(path, userID, spaceID))
 }

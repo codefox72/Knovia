@@ -4,7 +4,7 @@ import { homePage } from './space-home.js'
 import { showSpaceAttachments } from './space-attachments.js'
 import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
 import 'katex/dist/katex.min.css'
-import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, run, userName } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { enableSidebarResize } from './sidebar-resize.js'
@@ -40,6 +40,7 @@ const app = $('#app')
 migrateBrowserStorage(localStorage)
 const state = { user: null, version: '', canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
+const pageTreeOffsets = new Map()
 const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
@@ -559,7 +560,8 @@ function pageTree() {
       return children ? [row, children] : [row]
     })
   }
-  const tree = e('nav', { class: 'page-tree', tabindex: 0, 'aria-label': state.trash ? t('回收站') : t('页面树') }, branch(0))
+  const tree = e('nav', { class: 'page-tree', tabindex: 0, 'data-scope': `${state.space}:${state.trash}`,
+    'aria-label': state.trash ? t('回收站') : t('页面树') }, branch(0))
   tree.addEventListener('dragover', event => {
     if (!event.target.closest('.tree-row')) clearIndicator()
   })
@@ -571,6 +573,8 @@ function pageTree() {
 
 function renderWorkspace() {
   closeFloatingPanel()
+  const previousTree = $('.page-tree', app)
+  if (previousTree?.clientHeight) pageTreeOffsets.set(previousTree.dataset.scope, previousTree.scrollTop)
   const settings = new URLSearchParams(location.search).get('settings')
   if (settings) return renderSettings(settings)
   const returningFromSettings = !!$('.settings-layout')
@@ -587,13 +591,22 @@ function renderWorkspace() {
   const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, space ? search : null, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
+  const tree = space ? pageTree() : null
+  // A hidden sidebar has no scroll range. Restore once, on its first visible layout.
+  let pendingTree = tree
+  function restoreTreePosition() {
+    if (!pendingTree?.clientHeight) return
+    pendingTree.scrollTop = pageTreeOffsets.get(pendingTree.dataset.scope) ?? 0
+    revealCurrent(pendingTree)
+    pendingTree = null
+  }
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },
     e('div', { class: 'sidebar-top' }, sidebarBrand, mainNav),
     space ? e('div', { class: 'space-picker' }, e('span', { class: 'space-picker-icon' }, icon('folder')),
       e('strong', { title: space.name }, space.name), spaceMenu) : null,
     space ? e('div', { class: 'sidebar-label' }, state.trash ? t('回收站') : t('文档', 'sidebar'),
       space?.writable && !state.trash ? iconButton('plus', t('新建页面'), () => createPage()) : null) : null,
-    space ? pageTree() : null,
+    tree,
     e('footer', { class: 'sidebar-footer' },
       notificationButton(openNotification),
       button([avatar('sidebar-avatar'),
@@ -611,6 +624,7 @@ function renderWorkspace() {
     desktopToggle.title = label
     desktopToggle.setAttribute('aria-expanded', String(!state.sidebarCollapsed))
     placeDesktopToggle()
+    restoreTreePosition()
     desktopToggle.focus({ preventScroll: true })
   }, { class: 'desktop-nav-toggle icon-button', 'aria-expanded': String(!state.sidebarCollapsed), 'aria-controls': side.id })
   const navigationControls = e('div', { class: 'workspace-nav-controls' }, toggle)
@@ -624,6 +638,7 @@ function renderWorkspace() {
   function toggleSidebar(open) {
     workspace.classList.toggle('mobile-nav-open', open)
     toggle.setAttribute('aria-expanded', String(open))
+    restoreTreePosition()
     if (open) overview.focus()
     else toggle.focus()
   }
@@ -631,6 +646,7 @@ function renderWorkspace() {
   body.append(navigationControls)
   app.replaceChildren(workspace)
   enableSidebarResize(workspace, side)
+  restoreTreePosition()
   void refreshNotifications()
   if (state.page) {
     if (!state.page.deleted && !state.trash) saveLastPage(localStorage, basePath, state.user.id, state.space, state.page.id)

@@ -21,6 +21,17 @@ export function element(tag, attrs = {}, ...children) {
   return node
 }
 
+// Keep the current item visible without scrolling the surrounding document.
+export function revealCurrent(list) {
+  if (!list.clientHeight || list.scrollHeight <= list.clientHeight) return
+  const current = list.querySelector('[aria-current]')
+  if (!current) return
+  const item = current.getBoundingClientRect()
+  const bounds = list.getBoundingClientRect()
+  if (item.top < bounds.top) list.scrollTop += item.top - bounds.top
+  else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom
+}
+
 // Apply the account status only to the displayed name, never to adjacent
 // roles, emails or actions. Keep the original name for searches and editing.
 export function userName(name, suspended) {

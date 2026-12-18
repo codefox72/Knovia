@@ -1015,8 +1015,8 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
   }
 })
 
-test('page tree previews sibling and child drops and clears cancelled targets', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'knovia-tree-drop-'))
+async function pageTreeWorkspace(t) {
+  const dir = await mkdtemp(join(tmpdir(), 'knovia-tree-'))
   const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const listen = `127.0.0.1:${await port()}`
@@ -1042,6 +1042,51 @@ test('page tree previews sibling and child drops and clears cancelled targets', 
     assert.equal(response.status(), 201)
     return (await response.json()).id
   }
+  return { page, add }
+}
+
+test('page tree keeps its scroll position when opening chapters on desktop and mobile', { timeout: 60000 }, async t => {
+  const { page, add } = await pageTreeWorkspace(t)
+  const folder = await add('操作手册')
+  const chapters = []
+  for (let i = 1; i <= 32; i++) chapters.push(await add(`章节 ${i}`, folder))
+  const tree = page.locator('.page-tree')
+  const chapter = n => tree.getByRole('button', { name: `章节 ${n}`, exact: true })
+  const position = () => tree.evaluate(node => node.scrollTop)
+  const openNavigation = () => page.getByRole('button', { name: '导航', exact: true }).click()
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 720 })
+    await page.goto('/?page=' + chapters[0])
+    if (width === 390) await openNavigation()
+    await chapter(24).evaluate(node => node.scrollIntoView({ block: 'center' }))
+    const before = await position()
+    assert.ok(before > 0)
+    for (const n of [24, 25]) {
+      await chapter(n).click()
+      await page.locator(`.document[data-page="${chapters[n - 1]}"]`).waitFor()
+      if (width === 390) await openNavigation()
+      await tree.waitFor()
+      assert.equal(await position(), before)
+      assert.equal(await chapter(n).getAttribute('aria-current'), 'page')
+    }
+    await page.goBack()
+    await page.locator(`.document[data-page="${chapters[23]}"]`).waitFor()
+    if (width === 390) await openNavigation()
+    assert.equal(await position(), before)
+
+    await page.goto('/?page=' + chapters.at(-1))
+    if (width === 390) await openNavigation()
+    assert.ok(await chapter(32).evaluate(node => {
+      const tree = node.closest('.page-tree').getBoundingClientRect()
+      const item = node.getBoundingClientRect()
+      // Scroll offsets can round to whole pixels while the row has fractional bounds.
+      return item.top >= tree.top - 1 && item.bottom <= tree.bottom + 1 && window.scrollY === 0
+    }))
+  }
+})
+
+test('page tree previews sibling and child drops and clears cancelled targets', { timeout: 60000 }, async t => {
+  const { page, add } = await pageTreeWorkspace(t)
   const source = await add('移动页面')
   const folder = await add('目标页面')
   await add('目标的子页面', folder)

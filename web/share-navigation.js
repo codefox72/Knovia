@@ -1,18 +1,8 @@
 import { t } from './i18n.js'
-import { button, dialog, element as e } from './dom.js'
+import { button, dialog, element as e, revealCurrent } from './dom.js'
 import { documentHeadings } from './document-headings.js'
 import { icon } from './icons.js'
 import { enableSidebarResize } from './sidebar-resize.js'
-
-function revealCurrent(list) {
-  if (!list.clientHeight || list.scrollHeight <= list.clientHeight) return
-  const current = list.querySelector('[aria-current]')
-  if (!current) return
-  const item = current.getBoundingClientRect()
-  const bounds = list.getBoundingClientRect()
-  if (item.top < bounds.top) list.scrollTop += item.top - bounds.top
-  else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom
-}
 
 function section(title, list, collapsible = false) {
   const heading = collapsible ? button([title, icon('chevron')], () => {

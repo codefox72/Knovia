@@ -37,3 +37,38 @@ test('maintenance groups a page once, follows a filtered branch and clears on lo
   await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
   await modal.waitFor({ state: 'detached' })
 })
+
+test('a directory number selects beyond the first 50 choices and failed batches can be retried', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  await create('/api/pages', { space: 1, title: '目录' })
+  const [example] = await (await request.get('/api/pages?space=1&trash=0')).json()
+  const page = await context.newPage()
+  page.setDefaultTimeout(4000)
+  const rows = []
+  for (let i = 1; i <= 51; i++) {
+    rows.push({ ...example, id: i, space: 1, title: '同名目录', parent: 0, tags: '' })
+    rows.push({ ...example, id: i + 100, space: 1, title: '子项', parent: i, tags: '' })
+  }
+  await page.route('**/api/pages?space=1&trash=0', route => route.fulfill({ json: rows }))
+  let attempts = 0
+  await page.route('**/api/spaces/1/maintenance?*', route => {
+    const params = new URL(route.request().url()).searchParams
+    if (route.request().method() === 'HEAD') return route.fulfill({ status: 200 })
+    if (params.get('directory') !== '51') return route.fulfill({ json: { items: [] } })
+    if (params.get('cursor') && ++attempts === 1) return route.fulfill({ status: 503, json: { error: '稍后重试' } })
+    return route.fulfill({ json: { items: [{ id: 151 - attempts, title: '已检查' + attempts,
+      updated: 123, reasons: ['handover'] }], next: attempts ? 0 : 151 } })
+  })
+  await page.goto('/?space=1')
+  await page.getByRole('button', { name: '维护中心', exact: true }).first().click()
+  const modal = page.getByRole('dialog', { name: '维护中心' })
+  await modal.getByLabel('搜索目录', { exact: true }).fill('#51')
+  await chooseOption(modal.getByRole('combobox', { name: '所在目录' }), 51)
+  await modal.getByRole('button', { name: '查询' }).click()
+  const more = modal.getByRole('button', { name: '继续检查' })
+  await more.click()
+  await modal.getByText('稍后重试').waitFor()
+  await more.click()
+  await modal.getByText('已检查2').waitFor()
+  assert.equal(await modal.getByRole('listitem').count(), 2)
+})

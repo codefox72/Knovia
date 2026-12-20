@@ -22,6 +22,7 @@ CREATE TRIGGER IF NOT EXISTS track_space_number AFTER INSERT ON spaces BEGIN
  UPDATE space_number SET latest=max(latest,new.id) WHERE singleton=1;
 END;
 CREATE TABLE IF NOT EXISTS pages(id INTEGER PRIMARY KEY, space_id INTEGER NOT NULL REFERENCES spaces(id), parent_id INTEGER REFERENCES pages(id), title TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 0, descendants INTEGER NOT NULL DEFAULT 0, indexable INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', html TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT (unixepoch()));
+CREATE INDEX IF NOT EXISTS live_pages_by_space ON pages(space_id,id) WHERE deleted=0;
 CREATE INDEX IF NOT EXISTS pages_space_parent ON pages(space_id,parent_id,sort);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, author_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, html TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE INDEX IF NOT EXISTS history_page ON history(page_id,id DESC);

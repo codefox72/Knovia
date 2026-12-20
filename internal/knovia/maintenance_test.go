@@ -116,3 +116,33 @@ func TestMaintenanceExpiredAndMedia(t *testing.T) {
 		t.Fatal(list)
 	}
 }
+
+func TestMaintenanceBoundsSparseResultsAndSurvivesUnreadableFile(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	p := f.page(space.ID, 0, "不可读取的文件")
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: "<p><br></p>"}, nil)
+	if _, err := f.app.db.Exec("UPDATE page_documents SET version=lower(hex(randomblob(32))) WHERE page_id=?", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/spaces/%d/maintenance?userId=1&reason=empty", space.ID)
+	var list maintenancePage
+	f.request(f.admin, "GET", path, 200, nil, &list)
+	if len(list.Items) != 1 || !slices.Contains(list.Items[0].Reasons, "unavailable") || slices.Contains(list.Items[0].Reasons, "empty") {
+		t.Fatal(list)
+	}
+	for i := range 50 {
+		f.page(space.ID, 0, fmt.Sprint(i))
+	}
+	if _, err := f.app.db.Exec("UPDATE pages SET body='正文' WHERE space_id=? AND id<>?", space.ID, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "GET", path, 200, nil, &list)
+	if len(list.Items) != 0 || list.Next == 0 {
+		t.Fatal(list)
+	}
+	f.request(f.admin, "GET", path+"&cursor="+fmt.Sprint(list.Next), 200, nil, &list)
+	if len(list.Items) != 1 || list.Next != 0 || list.Items[0].ID != p.ID {
+		t.Fatal(list)
+	}
+}

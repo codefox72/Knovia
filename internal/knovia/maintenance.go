@@ -95,34 +95,27 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 		}
 		return s.recheckManagementScope(r, u, space)
 	}
-	// Only live pages in the selected space can enter the recursive set.
-	// UNION terminates even if an old import contained a cycle.
-	query := `SELECT p.id,p.title,p.updated,p.tags,o.page_id IS NOT NULL,trim(p.body,char(9,10,11,12,13,32,160,12288))='',coalesce(d.version,'')
+	// Restrict the candidate set by space and ID first. Only inspect the
+	// body for blank-page checks. For a branch filter walk up from each
+	// candidate, stopping on a missing or deleted parent, even on old data.
+	query := `SELECT p.id,p.title,p.updated,p.tags,o.page_id IS NOT NULL,
+        CASE WHEN ?2 THEN trim(p.body,char(9,10,11,12,13,32,160,12288))='' ELSE 0 END,
+        coalesce(d.version,''),
+        CASE WHEN ?3=0 THEN 1 ELSE EXISTS(
+          WITH RECURSIVE ancestors(id,parent_id) AS (
+            SELECT p.id,p.parent_id
+            UNION SELECT a.id,a.parent_id FROM pages a JOIN ancestors b ON a.id=b.parent_id
+              WHERE a.space_id=?1 AND a.deleted=0
+          ) SELECT 1 FROM ancestors WHERE id=?3) END
         FROM pages p LEFT JOIN page_owners o ON o.page_id=p.id AND o.enabled=1
-        LEFT JOIN page_documents d ON d.page_id=p.id
-        WHERE p.deleted=0 AND p.space_id=?1 AND (?2=0 OR p.id<?2) AND (?3=0 OR p.updated<?3)`
-	args := []any{space, cursor, before}
-	if dir > 0 {
-		query += ` AND p.id IN (WITH RECURSIVE branch(id) AS (
-            SELECT id FROM pages WHERE id=?4 AND space_id=?1 AND deleted=0
-            UNION SELECT c.id FROM pages c JOIN branch b ON c.parent_id=b.id WHERE c.space_id=?1 AND c.deleted=0
-            ) SELECT id FROM branch)`
-		args = append(args, dir)
+        LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.deleted=0 AND p.space_id=?1`
+	args := []any{space, reason == "all" || reason == "empty", dir}
+	if cursor != 0 {
+		query += " AND p.id<?4"
+		args = append(args, cursor)
 	}
 	now := time.Now().Unix()
 	cutoff := now - 180*86400
-	switch reason {
-	case "missing":
-		query += " AND o.page_id IS NULL"
-	case "stale":
-		query += " AND p.updated<=?"
-		args = append(args, cutoff)
-	case "empty":
-		query += " AND trim(p.body,char(9,10,11,12,13,32,160,12288))=''"
-	case "all":
-	default:
-		query += " AND o.page_id IS NOT NULL"
-	}
 	// Put a bound on per-request permissions work and file reads, including
 	// when most pages are filtered out. A sparse batch may have no matches.
 	rows, err := tx.QueryContext(ctx, query+" ORDER BY p.id DESC LIMIT 51", args...)
@@ -140,11 +133,14 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 		var item maintenanceItem
 		var tags, version string
 		var hasOwnerPlan bool
-		var blank bool
-		if err = rows.Scan(&item.ID, &item.Title, &item.Updated, &tags, &hasOwnerPlan, &blank, &version); err != nil {
+		var blank, inBranch bool
+		if err = rows.Scan(&item.ID, &item.Title, &item.Updated, &tags, &hasOwnerPlan, &blank, &version, &inBranch); err != nil {
 			return err
 		}
 		last = item.ID
+		if !inBranch || (before > 0 && item.Updated >= before) {
+			continue
+		}
 		if tag != "" && !hasPageTag(pageTags(tags), tag) {
 			continue
 		}
@@ -170,9 +166,11 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 			if version != "" {
 				content, err := s.loadDocument(item.ID, version)
 				if err != nil {
-					return err
+					item.Reasons = append(item.Reasons, "unavailable")
+					blank = false
+				} else {
+					blank = maintenanceBlank(content.HTML) && strings.TrimSpace(content.Body) == ""
 				}
-				blank = maintenanceBlank(content.HTML) && strings.TrimSpace(content.Body) == ""
 			}
 			if blank {
 				item.Reasons = append(item.Reasons, "empty")
@@ -182,7 +180,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 			if !slices.Contains(item.Reasons, "handover") && !slices.Contains(item.Reasons, "expired") {
 				continue
 			}
-		} else if reason != "all" && !slices.Contains(item.Reasons, reason) {
+		} else if reason != "all" && !slices.Contains(item.Reasons, reason) && !slices.Contains(item.Reasons, "unavailable") {
 			continue
 		}
 		if len(item.Reasons) > 0 {

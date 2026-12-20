@@ -16,10 +16,11 @@ export function showMaintenance(space, userId, pages, openPage) {
   const directory = select('directory', [], { 'aria-label': t('所在目录') })
   const parents = new Set(pages.map(page => page.parent))
   const branches = pages.filter(page => parents.has(page.id))
-  const hint = input('hint', { type: 'search', placeholder: t('搜索目录'), 'aria-label': t('搜索目录') })
+  const hint = input('hint', { type: 'search', placeholder: t('目录名称或 #编号'), 'aria-label': t('搜索目录') })
   const updateChoices = () => {
     const query = hint.value.trim().toLowerCase()
-    const matches = branches.filter(branch => branch.title.toLowerCase().includes(query)).slice(0, 50)
+    const number = /^#([1-9]\d*)$/.exec(query)
+    const matches = branches.filter(branch => number ? String(branch.id) === number[1] : branch.title.toLowerCase().includes(query)).slice(0, 50)
     directory.setChoices([['', t('全部')], ...matches.map(branch => [branch.id, branch.title + ' #' + branch.id])])
   }
   hint.addEventListener('input', updateChoices)
@@ -60,7 +61,7 @@ export function showMaintenance(space, userId, pages, openPage) {
     return e('li', {}, button(item.title, () => {
       modal.close()
       return openPage(item.id)
-    }), e('span', {}, item.reasons.map(key => reasons[key]).join(' · ')), e('small', {}, details.join(' · ')))
+    }), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : reasons[key]).join(' · ')), e('small', {}, details.join(' · ')))
   }
   async function load(append = false) {
     const current = ++generation
@@ -89,7 +90,10 @@ export function showMaintenance(space, userId, pages, openPage) {
     } catch (error) {
       if (!alive() || generation !== current) return
       if ([401, 403, 404].includes(error.status)) modal.close()
-      else status.textContent = error.message
+      else {
+        status.textContent = error.message
+        more.hidden = !next
+      }
     } finally {
       if (generation === current) submit.disabled = false
     }

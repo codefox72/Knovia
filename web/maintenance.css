@@ -1,8 +1,8 @@
-.maintenance { width: min(44rem, 94vw); }
+.maintenance { width: min(44rem, 94vw); overflow-wrap: anywhere; }
 .maintenance form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px; }
 .maintenance form > *, .maintenance input { min-width: 0; max-width: 100%; }
 .maintenance ul { padding: 0; margin: 0; list-style: none; }
-.maintenance li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 10px 0; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+.maintenance li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; padding: 10px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
 .maintenance li button { white-space: normal; text-align: start; border: none; padding: 4px 0; font-weight: 600; }
 .maintenance li small { grid-column: 1 / -1; color: var(--muted); }
 .maintenance li span { font-size: 0.85em; }

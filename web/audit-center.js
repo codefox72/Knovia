@@ -16,7 +16,7 @@ const spaceActions = {
   'history.label.update': t('修改版本信息'),
 }
 const results = { success: t('成功'), rejected: t('已拒绝'), failed: t('失败') }
-const objects = { workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面') }
+const objects = { workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面'), template: t('页面模板') }
 const backupStates = {
   verified: t('校验通过'), failed: t('备份失败，请检查存储空间和数据完整性'),
   rotation: t('校验通过，清理旧备份失败'), destination: t('备份目录不可用，请检查路径、权限和剩余空间'),
@@ -55,7 +55,7 @@ export function showAuditCenter(host, userId, spaces, current) {
   const action = select('action', options(actions))
   const result = select('result', options(results))
   const object = select('objectType', options(scope
-    ? { space: objects.space, page: objects.page, history: objects.history }
+    ? { space: objects.space, page: objects.page, history: objects.history, template: objects.template }
     : { workspace: objects.workspace, backup: objects.backup }))
   const actor = input('actorId', { type: 'number', min: 0 })
   const target = input('objectId', { type: 'number', min: 0 })

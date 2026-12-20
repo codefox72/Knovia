@@ -133,3 +133,27 @@ test('paging keeps one export for the original filters and supports restore and 
     await panel.getByText('没有符合条件的记录').waitFor()
   }
 })
+
+test('space audit filters and identifies the template modified by the administrator', async t => {
+  const { context, request } = await testWorkspace(t)
+  const draft = { name: '工作周报', title: '周报', body: '本周进展', fields: [] }
+  const saved = await request.put('/api/spaces/1/templates', { data: { userId: 1, action: 'draft', draft } })
+  assert.ok(saved.ok(), await saved.text())
+  const { id } = await saved.json()
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.goto('/?settings=space-audit')
+  const panel = tab.getByRole('region', { name: '空间审计', exact: true })
+  await button(panel, '更多筛选条件').click()
+  await chooseOption(panel.getByRole('combobox', { name: '对象类型', exact: true }), 'template')
+  const filtered = tab.waitForResponse(res => res.url().includes('/api/spaces/1/audit?') && res.url().includes('objectType=template'))
+  await button(panel, '查询').click()
+  assert.equal((await filtered).status(), 200)
+  await panel.getByText('页面模板 #' + id, { exact: true }).waitFor()
+  assert.match(await panel.locator('details').innerText(), /保存模板草稿/)
+  const savedCSV = tab.waitForEvent('download')
+  await button(panel, '导出 CSV').click()
+  const csv = await readFile(await (await savedCSV).path(), 'utf8')
+  assert.ok(csv.includes('template,' + id + ',space.templates.draft,success'), csv)
+  assert.doesNotMatch(csv, /本周进展/)
+})

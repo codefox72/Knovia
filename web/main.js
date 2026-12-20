@@ -1757,7 +1757,7 @@ async function openNotification(alert) {
     return
   }
   if (['commentReply', 'commentResolved', 'commentReopened'].includes(alert.Kind)) return showComments(page, alert.Request)
-  if (alert.Kind === 'shareResult') return managePageShare(page)
+  if (alert.Kind === 'shareResult' || alert.Kind === 'shareExpiry') return managePageShare(page)
   if (alert.Kind === 'pageShared') {
     await refreshShareBadge()
     const badge = $('.page-share-badge')

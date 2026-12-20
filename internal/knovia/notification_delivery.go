@@ -212,6 +212,7 @@ func (lang language) notificationMessage(base string, items []notification) (str
 	title := map[string]string{
 		"commentReply": "有人回复了你的评论", "reviewRequest": "有草稿需要你审阅", "reviewInvite": "有草稿已转交给你",
 		"reviewResult": "你的草稿已发布", "reviewBlocked": "审阅需要处理", "pageShared": "你的页面已被他人对外分享",
+		"shareExpiry": "你的站外分享将在一天内到期",
 		"shareInvite": "站外分享邀请待确认", "shareRevoked": "站外分享链接或授权已撤销",
 		"spacePurged":  "你申请删除的空间已永久删除",
 		"spaceTrashed": "你申请删除的空间已移入回收站", "spaceDeletionCancelled": "你的空间删除申请已撤销",
@@ -240,6 +241,8 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		}
 		label := fmt.Sprintf(lang.text("「%s」"), strings.Join(strings.Fields(name), " "))
 		switch item.Kind {
+		case "shareExpiry":
+			label = lang.text("登录查看分享页面和截止时间")
 		case "pageVerification":
 			if item.Detail == "batch" {
 				label = lang.text("登录查看交接的页面和复核日期")

@@ -202,7 +202,14 @@ func (s *Server) runVerificationReminders(ctx context.Context) {
 	defer close(s.verificationDone)
 	for ctx.Err() == nil {
 		wait := time.Minute
-		more, err := s.processVerificationReminders(ctx, time.Now().Unix())
+		now := time.Now().Unix()
+		shares, lookupErr := s.processShareReminders(ctx, now)
+		if lookupErr != nil && ctx.Err() == nil {
+			log.Printf("share reminders: %v", lookupErr)
+		} else if shares {
+			wait = 100 * time.Millisecond
+		}
+		more, err := s.processVerificationReminders(ctx, now)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("verification reminders: %v", err)
 		} else if more {

@@ -162,7 +162,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)

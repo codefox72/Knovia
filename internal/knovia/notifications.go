@@ -73,7 +73,7 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		LEFT JOIN users a ON a.id=n.actor_id
 		LEFT JOIN active_spaces s ON s.id=n.space_id AND n.kind='spaceMember'
 		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0) AND (n.page_id IS NULL OR p.deleted=0)
-        AND (n.kind<>'pageShared' OR EXISTS (SELECT 1 FROM external_shares x WHERE x.id=n.request_id
+        AND (n.kind NOT IN ('pageShared','shareExpiry') OR EXISTS (SELECT 1 FROM external_shares x WHERE x.id=n.request_id
             AND (x.expires_at=0 OR x.expires_at>unixepoch())))
 	) SELECT * FROM inbox`
 
@@ -90,7 +90,15 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 			&alert.Actor, &alert.ActorSuspended, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round, &alert.Detail); err != nil {
 			return nil, err
 		}
-		if alert.Kind == "shareInvite" {
+		if alert.Kind == "shareExpiry" {
+			ok, err := visibleShareReminder(tx, user, &alert)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		} else if alert.Kind == "shareInvite" {
 			item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", alert.Request))
 			if err != nil {
 				return nil, err
@@ -221,7 +229,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
-	case "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
+	case "shareExpiry", "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
 		if (kind == "signupApproval" || kind == "backupFailure") && !user.Admin {
 			return sql.ErrNoRows
 		}
@@ -284,6 +292,7 @@ var emailEvents = map[string][]string{
 	"emailReviewResults":        {"reviewResult"},
 	"emailShareInvites":         {"shareInvite"},
 	"emailPageShared":           {"pageShared"},
+	"emailShareExpiry":          {"shareExpiry"},
 	"emailShareRevoked":         {"shareRevoked"},
 	"emailPageVerification":     {"pageVerification"},
 	"emailPageWatch":            {"pageWatch"},

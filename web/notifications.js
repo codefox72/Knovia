@@ -2,6 +2,7 @@ import { t, locale } from './i18n.js'
 import { $, api, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
+import { expiryTime } from './share-expiry.js'
 import { verificationNotice } from './page-verification.js'
 import './notifications.css'
 
@@ -73,6 +74,7 @@ function notificationLabel(alert) {
     case 'pageVerification': return detail === 'batch'
       ? t`你已接手 ${alert.Updates} 页` : [title, verificationNotice(detail)].join(' · ')
     case 'reviewBlocked': return alert.Request ? t`「${title}」的审阅人资格已变化，需要重新送审` : t`「${title}」的负责人已无法参与，需要转交草稿`
+    case 'shareExpiry': return t`「${title}」的站外分享将在 ${expiryTime(alert.To)} 到期`
     case 'pageShared': return t`${actor} 对外分享了你创建的「${title}」${detail ? t('等页面，') + detail : ''}`
     case 'shareResult': return t`${actor} 处理了「${title}」的分享邀请 · ${detail}`
     case 'shareRevoked': return t`「${title}」的站外分享已变更 · ${actor} · ${detail}`
@@ -95,12 +97,14 @@ function notificationLabel(alert) {
   }
 }
 
+const requiresRefresh = alert => alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry'
+
 const notificationActions = {
   backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
   pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
-  shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
+  shareExpiry: t('查看分享'), shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
   spaceDeletion: t('查看删除申请'), pageWatch: t('查看版本对比'), reviewInvite: t('打开草稿'),
   reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
 }
@@ -113,7 +117,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   modal.classList.add('inbox-dialog')
   const title = modal.querySelector('header h2')
   let request = 0
-  let stopVerification
+  let stopLiveRefresh
   for (const [key, label] of [['all', t('全部')], ['invitations', t('分享邀请')]]) {
     filters.append(button(label, () => showList(key), { 'data-filter': key }))
   }
@@ -138,20 +142,20 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     return submit()
   }
 
-  function watchVerification(refresh) {
+  function watchLiveNotice(refresh) {
     window.addEventListener('focus', refresh)
     document.addEventListener('visibilitychange', refresh)
     const timer = setInterval(() => { if (!document.hidden) refresh() }, 30000)
-    stopVerification = () => {
+    stopLiveRefresh = () => {
       clearInterval(timer)
       window.removeEventListener('focus', refresh)
       document.removeEventListener('visibilitychange', refresh)
-      stopVerification = null
+      stopLiveRefresh = null
     }
   }
-  modal.addEventListener('close', () => stopVerification?.(), { once: true })
+  modal.addEventListener('close', () => stopLiveRefresh?.(), { once: true })
 
-  function showVerification(alert, current) {
+  function showLiveNotice(alert, current) {
     const heading = body.querySelector('h3')
     const links = e('div', { class: 'menu notification-list' })
     body.append(links)
@@ -165,7 +169,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       footer.replaceChildren()
       if (document.hidden) return
       try {
-        const item = await api('/api/notifications/pageVerification/' + alert.ID)
+        const item = await api('/api/notifications/' + alert.Kind + '/' + alert.ID)
         if (!active()) return
         heading.textContent = notificationLabel(item)
         function open(page) {
@@ -176,18 +180,18 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
         if (item.Detail === 'batch') {
           for (const page of item.Handover) links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
         } else {
-          footer.append(button(notificationActions.pageVerification, () => open(item.Page), { class: 'primary' }))
+          footer.append(button(notificationActions[item.Kind], () => open(item.Page), { class: 'primary' }))
         }
       } catch (error) {
         if (active()) heading.textContent = error.status === 404 ? t('这条通知已失效或你已无权查看。') : error.message
       }
     }
-    watchVerification(refresh)
+    watchLiveNotice(refresh)
     void refresh()
   }
 
   function detail(key, alert, invitation) {
-    stopVerification?.()
+    stopLiveRefresh?.()
     const current = ++request
     const isShare = invitation || alert.Kind === 'shareInvite'
     title.textContent = isShare ? t('站外分享邀请') : t('通知详情')
@@ -198,13 +202,13 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     if (isShare) {
       body.replaceChildren(back, status, shareInvitationDetails(invitation?.shareId || alert.Request))
     } else {
-      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, alert.Kind === 'pageVerification' ? '' : notificationLabel(alert)),
+      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, requiresRefresh(alert) ? '' : notificationLabel(alert)),
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
         alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
       let action = notificationActions[alert.Kind]
-      if (alert.Kind === 'pageVerification') {
+      if (requiresRefresh(alert)) {
         action = null
-        showVerification(alert, current)
+        showLiveNotice(alert, current)
       }
       if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) {
         action = alert.Detail === 'import' ? t('打开空间') : t('打开页面')
@@ -243,7 +247,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   }
 
   async function showList(key, restore) {
-    stopVerification?.()
+    stopLiveRefresh?.()
     filter = key
     const current = ++request
     title.textContent = t('通知')
@@ -256,7 +260,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       const invitationsOnly = key === 'invitations'
       if (!invitationsOnly) {
         // Invalidate pending list responses on a visibility change too.
-        watchVerification(() => {
+        watchLiveNotice(() => {
           if (modal.open && current === request) void showList(key, document.activeElement?.dataset.key)
         })
         if (document.hidden) return
@@ -265,7 +269,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       const [notifications, received] = await Promise.allSettled([api('/api/notifications'), api(invitationPath)])
       if (!modal.open || current !== request) return
       const alerts = notifications.status === 'fulfilled' ? notifications.value : []
-      if (!alerts.some(alert => alert.Kind === 'pageVerification')) stopVerification?.()
+      if (!alerts.some(requiresRefresh)) stopLiveRefresh?.()
       const invitations = received.status === 'fulfilled' ? received.value.invitations || [] : []
       const inviteAlerts = new Map()
       for (const alert of alerts) {
@@ -309,6 +313,7 @@ const emailGroups = [
   [t('分享'), [
     ['emailShareInvites', t('收到站外分享邀请')],
     ['emailPageShared', t('我创建的页面被他人对外分享')],
+    ['emailShareExpiry', t('我的站外分享即将到期')],
     ['emailShareRevoked', t('我的分享链接或授权被撤销')],
   ]],
   [t('关注'), [['emailPageWatch', t('我关注的页面有更新'), t('每日汇总为一封邮件，无更新时不发送。')]]],

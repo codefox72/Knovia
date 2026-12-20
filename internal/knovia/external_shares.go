@@ -350,6 +350,9 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 			published = append([]int64{id}, published...)
 		}
 		if r.Method == http.MethodPut && (created != 0 || deadline != nil && *deadline != previous) {
+			if err := planShareReminder(tx, item.ID, item.ExpiresAt); err != nil {
+				return err
+			}
 			action := "share.expiry"
 			if options.ReplaceExpired {
 				action = "share.replace"

@@ -319,6 +319,8 @@
   "空间已过保留期，无法恢复": {"en":"This space is past its retention period and cannot be restored","zh-TW":"空間已過保留期，無法恢復"},
   "站外分享": {"en":"External sharing","zh-TW":"站外分享"},
   "站外分享邀请待确认": {"en":"External share invitation awaiting confirmation","zh-TW":"站外分享邀請待確認"},
+  "你的站外分享将在一天内到期": {"en":"Your external link expires within a day","zh-TW":"你的站外分享將在一天內到期"},
+  "登录查看分享页面和截止时间": {"en":"Sign in to see the shared page and deadline","zh-TW":"登入查看分享頁面及截止時間"},
   "站外分享链接或授权已撤销": {"en":"An external link or sharing permission was revoked","zh-TW":"站外分享連結或授權已撤銷"},
   "第 %d 项无效。请输入有效的邮箱域名，例如 gmail.com。请勿填写完整邮箱、网址或通配符。": {"en":"Item %d is invalid. Enter an email domain such as gmail.com. Omit full addresses, URLs and wildcards.","zh-TW":"第 %d 項無效。請輸入有效的電子郵件網域，例如 gmail.com。請勿填寫完整電子郵件、網址或通配符。"},
   "管理员已撤销链接": {"en":"An administrator revoked the link","zh-TW":"管理員已撤銷連結"},

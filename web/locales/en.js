@@ -1,4 +1,6 @@
 export default {
+  "「{0}」的站外分享将在 {1} 到期": "The external link for “{0}” expires on {1}",
+  "我的站外分享即将到期": "My external links are about to expire",
   "修改链接有效期": "Change link expiry",
   "换发分享链接": "Replace share link",
   "链接已到期（{0}）。新链接仅分享当前页面，旧地址和子页面授权不会恢复。": "Link expired ({0}). The new link shares only this page. The old address and author approvals stay invalid.",

@@ -24,6 +24,8 @@ SQLite determines the current version and who can see it. Editing individual ver
 
 Restoring an earlier version increments the editing epoch. Unsubmitted changes in old tabs cannot overwrite the restored document. Users can export their local drafts from the original browser. Search and read-only views use the text and HTML submitted by the editing client. Markdown export simplifies some complex formatting.
 
+When a legacy client replaces a document using only HTML, the server records the base revision as `htmlBase` in that version's `state.json`. Later collaborative saves preserve it. An editor that missed both the replacement and subsequent Yjs edits keeps drafts from the previous base separate for export. The marker cannot reconstruct missing history from before the upgrade or identify a valid nonempty Yjs state submitted directly from an unrelated document.
+
 See [page saves](../internal/knovia/pages.go), [version files](../internal/knovia/document_store.go), [collaboration broadcasts](../internal/knovia/collaboration.go) and the [editor](../web/editor.js).
 
 ## SQLite and concurrency

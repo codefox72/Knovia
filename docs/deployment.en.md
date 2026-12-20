@@ -219,6 +219,8 @@ The default retention period is 180 days. Workspace administrators can preview a
 
 ## Upgrades
 
+Older versions may ignore link deadlines, guest verification or the workspace identity set during recovery. Never run an older binary on upgraded data. Roll back using the matching binary and full backup from before the upgrade. Check each external link before reopening access. Permissions and links revoked since that backup may become active again.
+
 Stop the service and keep the previous executable, configuration and a full copy of the data directory. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. To roll back, restore both the previous executable and the pre-upgrade data.
 
 Older installations may use `wiki.db`. Knovia recognizes the existing database and its journal files in place. New instances and backups use `knovia.db`. If the old version did not record who created share links, review those links after upgrading and recreate them as needed.

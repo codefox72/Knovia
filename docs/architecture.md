@@ -24,6 +24,8 @@ SQLite 确定当前版本和可见范围。手工修改单个版本文件会使�
 
 恢复历史版本会增加编辑代次。旧标签页的未提交修改不能覆盖恢复后的正文，用户可以从原浏览器导出本地草稿。搜索和只读视图使用编辑客户端提交的文本与 HTML。Markdown 导出会简化部分复杂排版。
 
+旧客户端只上传 HTML 替换正文时，服务端在版本的 `state.json` 中记录来源修订号 `htmlBase`。后续协作保存沿用该值。即使离线期间已发生替换和新的 Yjs 保存，编辑器也会隔离不同来源的草稿，保留旧副本供导出。升级前已丢失的替换记录无法推断。此标记也无法识别客户端直接提交的、来自另一份文档的完整非空 Yjs 状态。
+
 实现见 [页面保存](../internal/knovia/pages.go)、[版本文件](../internal/knovia/document_store.go)、[协作广播](../internal/knovia/collaboration.go)和[编辑器](../web/editor.js)。
 
 ## SQLite 与并发

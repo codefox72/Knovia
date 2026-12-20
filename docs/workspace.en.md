@@ -165,6 +165,12 @@ When review is enabled, collaborators edit a draft. Readers and external visitor
 
 ## External sharing
 
+The link duration defaults to seven days in the sharing panel. You can also choose one day, 30 days, a specific local date and time or no expiry. Each day is 24 hours. Check the time zone offset before confirming. Existing permanent links keep their settings. Older clients that omit the deadline create a permanent link or preserve the existing deadline when editing.
+
+Each creator can have one link per root page. Filter links by active, awaiting consent, expiring within 24 hours, expired or paused. To extend a limited link or make it permanent when other authors' approvals are pending or granted, save the root page alone first, then invite the authors again.
+
+At the deadline, the server denies new guest requests for pages and files, including copied attachment URLs. Visitors keep any content already received. Replacing an expired link starts with only the root page. The old address and all chapter approvals expire with the previous link. See [Notifications](notifications.en.md) for reminders.
+
 Anyone with a share link can read without signing in. Check the text, images, attachments and selected chapters first. By default the link exposes only the current published page. Readers see each new published version.
 
 | Sharer | Available scope |

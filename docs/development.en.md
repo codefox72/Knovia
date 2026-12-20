@@ -95,6 +95,20 @@ On 2026-12-20, Chromium 159 completed all 30 rounds per profile against the appl
 
 Long-document navigation and entry into edit mode exceeded the short-document goal of 400 ms. First paragraph, edit readiness and local draft persistence have separate timings. Sustained typing, concurrent editing and full diagram rendering remain unmeasured here.
 
+### Rerun after large page compression
+
+The run on `58c4ecc` used the same device profiles, fixtures and network limits. All 30 rounds of each profile succeeded. Values are median / P95 in milliseconds. Workspace scripts and styles transferred 422,403 bytes on first open and zero on revisit.
+
+| Profile | First open | Revisit | Navigation | Edit | Offline input |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 40 paragraphs | 988 / 995 | 491 / 506 | 223 / 239 | 224 / 239 | Unmeasured |
+| Mobile emulation, 40 paragraphs | 1,147.5 / 1,200 | 527.5 / 541 | 234.5 / 244 | 241 / 256 | 18 / 23 |
+| Desktop, 1,200 paragraphs | 1,006.5 / 1,030 | 493 / 505 | 224 / 238 | 239.5 / 242 | 27 / 32 |
+
+[Page responses](../internal/knovia/page_response.go) can use gzip on authenticated, workspace-checked GET requests for live pages. The combined HTML, searchable text and collaborative state must reach 8 KiB and the client must accept gzip. Responses with a share token, a range request or an existing encoding skip this step. When both encoders are busy, the server sends the original data immediately. Private responses retain `no-store`.
+
+The long fixture contains many repeated paragraphs and compresses well. Navigation medians were close in this run. Results depend on the content, network and server load. Profiles ran sequentially on a single machine alongside other regression tests.
+
 ### Concurrent reads, saves and online backup
 
 Build the frontend first. By default the opt-in test creates 10,000 pages and 20,000 small files in temporary storage and can take over ten minutes. Prefix the first command with `KNOVIA_LOAD_PAGES=100` for a smoke test.

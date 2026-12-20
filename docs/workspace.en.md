@@ -219,15 +219,17 @@ Check titles, sections, tags and public access in the preview. Existing public l
 
 ### Managing a space’s page templates
 
-Space administrators can start a draft under **Create from template → Manage page templates**. On an unrestricted official page you can copy, choose **Save as page template** from the page menu. Templates support plain text, headings and simple lists. Prepare a plain-text version of pages with links, live mentions, embeds or attachments. Remove customer details, credentials and personal information before publishing.
+Space administrators can start a draft under **Create from template → Manage page templates**. Choose **Use rich text** for tables, headings and task lists. On an unrestricted page you can copy, choose **Save as page template** from the page menu. Knovia uses the published content and leaves out review drafts, comments and history. Remove customer details, credentials and personal information before publishing.
 
-For example, add a required variable named `System`. Use `{{date}} · {{System}} shift log` as the title and `Recorded by {{user}}` in the body. You can set a default and length limit. When creating a page, the author enters the system name and Knovia supplies the date and current user. Each space can have up to 100 custom templates, with 12 variables and 16,000 body characters per template.
+For example, add a required variable named `System`. Use `{{date}} · {{System}} shift log` as the title and `Recorded by {{user}}` in the body. You can set a default and length limit. When creating a page, the author enters the system name and Knovia supplies the date and current user. Each space supports up to 100 custom page templates. Each template can use 12 variables and up to 16,000 body characters, including formatting markup.
 
 Save and preview the draft before publishing. Members continue to use the published revision while you edit. Disabling a template stops new uses. Changes require a fresh preview and leave existing pages intact.
 
 ### Design a folder template for an existing space
 
 A team that manages several systems can create a release folder for each system in the same space. The new folder inherits access from its destination.
+
+To start from existing pages, open the root page and choose **Save as folder template**. You need permission to copy the whole branch. Choose **Edit rich text** to revise individual pages. Links must resolve within the selected pages. Unchecking a branch updates the file count and size. If you see a [warning about a link to an excluded branch](images/template-rich-dependency.png), include that branch again or remove the reference in the template. To start with a blank folder, follow the steps below.
 
 1. A space administrator opens **Create from template → Manage folder templates → New folder template**. Name it “Launch checklist”, set the root title to `{{System}} release` and add a required variable named “System”.
 2. Use **Add child page** for “Preparation”, “Optional checks” and “Review”. Add “Rehearsal” under “Optional checks”. Mark “Optional checks” as an **Optional branch**. Drag siblings to reorder them or use **Move up** and **Move down**.
@@ -243,7 +245,15 @@ For a new operations group, choose **New space → Choose a space template → O
 - **Create a space.** Members with permission to create spaces review the name, visibility, default role and external sharing policy. Use the [custom space preview](images/template-space.png) to check the pages, tags and templates to copy. The form sets the access rules. Defaults are private, read-only and external sharing off. The creator becomes the first space administrator. Memberships, grants and reminders are never copied from other spaces.
 - **Update or disable.** Only the corresponding administrators can view drafts. Changes leave existing documents and copies in other spaces intact. Publishing a new version or disabling a template invalidates outstanding previews. Audit records cover publication, disabling and creation. Drafts and previews send no notifications. Created pages follow normal watch rules.
 
-The limit of 100 items includes starter page templates and nodes inside starter folders. Nodes can nest up to ten levels below the root. Content supports text, headings and simple lists. Source attachments are not copied in this version.
+The limit of 100 items includes starter page templates and nodes inside starter folders. Nodes can nest up to ten levels below the root. Templates for new spaces cannot refer directly to private pages or files in another space.
+
+### Copying a handover with attachments
+
+1. Add a checklist table, a task and a manual to a published handover page. Choose **Save as page template**. In the [template editor](images/template-rich-editor.png), add `{{System}}` to the title and table. Define a variable with that name. Review the defaults, text and attachments before publishing. Remove unsupported embeds, live mentions and links outside the template.
+2. Choose **Create from template** at the destination. If you manage both spaces, you can select the other space under **Template source space**. This creates documents without granting access to the source library. Enter “Orders”. Check the destination, permissions, public sharing scope, file count and size in the [mobile preview](images/template-rich-preview.png).
+3. Confirm and open the [new handover](images/template-rich-result.png). Tasks start unchecked, with no inherited assignments or reminders. Create another handover for “Monitoring”. Each has independent files and tables. Editing one or publishing a template revision leaves the other intact.
+
+You need permission to copy the source, download the referenced files, create pages and upload at the destination. If a file disappears from the source, permissions change or capacity runs out, creation stops. Check the source, permissions and quota before previewing again.
 
 ## Editing and review
 

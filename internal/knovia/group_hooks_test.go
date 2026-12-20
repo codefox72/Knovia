@@ -113,6 +113,9 @@ func TestGroupHooksBoundedPicker(t *testing.T) {
 	f.subscribe("alpha", "en", 1150)
 	f.subscribe("sync", "en", 1180)
 	f.post(groupAdmin, "alpha", 200, map[string]any{"action": "save", "enabled": true, "spaces": []int{1, 1170}, "kinds": []string{"published", "comment", "review", "version"}})
+	// Revisions can contain the digits of an ID outside the first page.
+	f.exec("UPDATE group_hooks SET revision=211903 WHERE key='alpha'")
+	f.exec("UPDATE group_subscriptions SET revision=311904 WHERE key='alpha'")
 	type row struct {
 		ID          int64
 		Name, Title string
@@ -125,10 +128,12 @@ func TestGroupHooksBoundedPicker(t *testing.T) {
 			Roots, Spaces []int64
 		}
 	}
+	outside := func(r row) bool { return r.ID == 1190 }
 	for _, path := range []string{groupAdmin, groupSpace} {
 		var data listing
 		body := string(f.request(f.admin, "GET", path, 200, nil, &data))
-		if len(data.Pages)+len(data.Spaces) != 50 || data.Next != 50 || strings.Contains(body, "1190") {
+		if len(data.Pages)+len(data.Spaces) != 50 || data.Next != 50 ||
+			slices.ContainsFunc(data.Pages, outside) || slices.ContainsFunc(data.Spaces, outside) {
 			t.Fatalf("directory not bounded (%d pages %d spaces)", len(data.Pages), len(data.Spaces))
 		}
 		if path == groupSpace && (!strings.Contains(body, "Manual 1150") || !strings.Contains(body, "Manual 1180")) {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,10 @@ import { chromium, webkit } from 'playwright'
 
 export async function testWorkspace(t, { backupTarget = false, identityProviders = [] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-nav-'))
+  let server
+  t.after(async () => {
+    try { await stop() } finally { await rm(dir, { recursive: true, force: true }) }
+  })
   const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
   const listener = createServer()
@@ -29,24 +34,31 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
     }))
     args.push('-config', config)
   }
-  let server
   async function stop() {
-    if (server.exitCode === null && server.signalCode === null) {
+    if (server?.pid && server.exitCode === null && server.signalCode === null) {
       await new Promise(resolve => { server.once('exit', resolve); server.kill() })
     }
   }
   async function start() {
     server = spawn(binary, [...args, '-data', dataDir], { cwd: dir })
-    for (let attempt = 0; ; attempt++) {
-      if (server.exitCode !== null || attempt >= 100) throw new Error('Knovia startup failed')
-      if (await fetch(baseURL + '/api/session').then(res => res.ok).catch(() => false)) break
-      await delay(100)
+    let log = ''
+    server.stderr.on('data', bytes => { log = (log + bytes).slice(-2048) })
+    await once(server, 'spawn')
+    const deadline = performance.now() + 30_000
+    while (server.exitCode === null && server.signalCode === null) {
+      const remaining = Math.ceil(deadline - performance.now())
+      if (remaining <= 0) throw new Error(`Knovia startup timed out after 30s at ${baseURL}\n${log}`)
+      const signal = AbortSignal.timeout(Math.min(1000, remaining))
+      const ready = await fetch(baseURL + '/api/session', { signal }).then(async res => {
+        await res.text()
+        return res.ok
+      }).catch(() => false)
+      if (ready) return
+      const pause = Math.min(100, deadline - performance.now())
+      if (pause > 0) await delay(pause)
     }
+    throw new Error(`Knovia exited during startup at ${baseURL} (${server.signalCode ?? server.exitCode})\n${log}`)
   }
-  t.after(async () => {
-    await stop()
-    await rm(dir, { recursive: true, force: true })
-  })
   await start()
   async function backup() {
     const zip = join(destination, 'snapshot.zip')

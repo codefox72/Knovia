@@ -72,6 +72,7 @@ Pass a [JSON configuration file](../deploy/knovia.json) with `-config`. Explicit
 | `base_path` | `-base-path` | Site subpath such as `/knovia`. Leave blank for the site root. |
 | `trusted_proxies` | `-trusted-proxies` | Comma-separated CIDRs for immediate proxies that overwrite `X-Real-IP`. Empty by default. |
 | `secure_cookie` | `-secure-cookie` | Enable for HTTPS access, including TLS termination at a proxy. |
+| `backup_directories` | JSON only | Authorized aliases and absolute paths for online backups. Empty by default. |
 
 Configure SMTP and registration in the workspace. See [Registration and notifications](notifications.en.md).
 
@@ -134,12 +135,35 @@ Review and confirm quota changes before saving. Reload stale previews. Changing 
 
 ## Backup and restore
 
+### Online backups
+
+Online backups start disabled. Create a private destination for the service account. On Linux you can run `sudo install -d -o knovia -g knovia -m 0700 /srv/knovia-backups`. Merge this field into your existing JSON configuration, keeping the original data path and other settings, then restart the service.
+
+```json
+{
+  "backup_directories": {
+    "vault": "/srv/knovia-backups"
+  }
+}
+```
+
+Use 1 to 48 letters, digits, underscores or hyphens per alias and absolute paths with symlinks resolved. The destination and data directory must be separate, with neither inside the other. Allow temporary and destination space for the database, uploads, documents, offline reading copy and verification. Limit host access to trusted operators. Keep another verified copy on a separate host.
+
+1. As a workspace administrator, open **Settings → Automatic backups**, select the alias and save. **Back up now** also works with scheduling disabled. The UI displays status and aliases. Host operators handle archive transfers.
+2. Enable scheduled backups and choose a daily or weekly time in Beijing time (UTC+8). Save and check the next run. The defaults are 02:00 daily and seven copies. Keep between 1 and 365. Missed runs during downtime are combined into one catch-up run.
+3. Manual and scheduled runs share retention rules. The running service snapshots the database, defers file reclamation while staging independent copies, then verifies the ZIP before publishing. Only then will it rotate older copies registered by this deployment in that destination. A file metadata mismatch stops cleanup. Workspace administrators receive in-app warnings on initial and repeated failures and can retry manually.
+
+Schedules depend on the local activation file `.backup-host` in the data directory, the alias and the path. The archive excludes this file. After restoring into a new directory or changing the destination configuration, select a destination again, check retention and save the schedule. Keep activation files local to their original deployments. If online backups fail, keep the last good copy and arrange a stopped-service backup.
+
+### Stopped-service backup and independent verification
+
 Stop the instance using the data directory first. Choose a new path for the `-backup` file. This example uses a local directory.
 
 ```sh
 ./knovia -data ./data -backup ./knovia-backup.zip
 ./knovia -verify-backup ./knovia-backup.zip
 ./knovia -verify-backup ./knovia-backup.zip -json
+./knovia -verify-backup ./knovia-backup.zip -drill -json
 ```
 
 New backups are checked before publication. Standalone verification reads the ZIP and checks the database read-only in a private temporary directory. It never opens the workspace, starts a service or sends mail. Allow temporary space for one database. The report counts uncompressed bytes. Limits are 1 TiB, one million entries and 128 MiB per manifest or document state JSON file.
@@ -152,6 +176,8 @@ New backups are checked before publication. Standalone verification reads the ZI
 
 Use backups from trusted sources only. Embedded SHA-256 hashes detect damage but cannot authenticate the source. Rehearse login, permissions, history and attachments in isolation before restoring.
 
+After verification, `-drill` extracts recovery files to a private temporary directory, rebuilds indexes, reconciles storage and uses a temporary member to exercise login, edits, comments, historical attachments and access revocation. It opens no listener and starts no delivery or scheduled workers. Look for `passed` in `drill.status`. Older archives without a manifest skip the drill. A version recorded in the manifest must match the running build. Rehearse monthly and before major upgrades, and keep the report. Allow temporary space for extracted data and trial writes. Normal exits and handled interrupts clean up the copy. Inspect temporary storage after a forced shutdown.
+
 For the systemd configuration above, run the backup as the service account. Move the finished archive to separate storage and restrict access. It contains accounts, private documents and mail configuration.
 
 ```sh
@@ -163,7 +189,9 @@ sudo systemctl start knovia.service
 
 The archive’s `data/` directory contains the database snapshot, document versions and attachments. Open `reading/目录.md` for the offline reading copy. Keep the relative paths to `reading/pages/` and `reading/files/` intact during extraction.
 
-Restore into a new directory and verify sign-in, permissions, documents and attachments on a separate port. Use an isolated environment for drills because a restored workspace can contain queued email.
+### Before a production restore
+
+The next command starts a writable service. Preserve the original data, isolate the old instance, block public access and outgoing mail, then extract the trusted archive into a new directory. **Starting from an extracted backup brings back accounts, sessions, shares and queued email from the backup date.** Reconcile subsequent suspensions, access removals and revoked shares. Review credentials and queued messages. Verify sign-in, permissions, documents and attachments before switching traffic.
 
 ```sh
 unzip knovia-backup.zip -d restored

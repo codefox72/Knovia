@@ -100,6 +100,22 @@ Under **Version history**, members who can view history and edit properties can 
 
 **Naming a snapshot does not extend retention.** A space administrator can select **Keep indefinitely**. Other references may still protect a snapshot after the administrator releases it. Permanently deleting a page removes its history too.
 
+### Watching pages, branches and spaces
+
+Choose **Watch page** in the page menu. Select **This page only**, **This page and subpages** or **Entire space**. Watching a project branch includes new chapters and published changes. Overlapping watches count each update once. Check inherited sources in the dialog if you still receive updates after removing a direct watch.
+
+**Mute this page** preserves watches and leaves subpages alone. Digests follow Beijing calendar days and group imported pages. Pages you can no longer read are excluded. Comparing versions requires history access. Enable email separately in notification settings.
+
+### Starting with a built-in template
+
+| Goal | Steps |
+| --- | --- |
+| Record an incident | Choose **Create from template** on the space overview or in the parent page menu. Select **Incident review** and enter the system name. |
+| Add a project to an existing space | Choose **Software project** and enter a name. The full tree has 21 pages. Excluding **04 Testing** leaves 18. |
+| Start a separate team space | On Home, choose **New space**. Set its name, permissions and sharing options, then select **Choose a space template** and **Operations team**. |
+
+Check titles, sections, tags and public access in the preview. Existing public links that include subpages may expose the new pages. The preview fixes the date in Beijing time for 30 minutes. Preview again if the destination or access rules change. Each project links to its own pages, which you can edit independently. The six page, two folder and two space templates currently include no files.
+
 ## Editing and review
 
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.

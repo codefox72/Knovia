@@ -38,7 +38,8 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Sharing | Page made public `pageShared` | The creator, if still able to read the page, when someone else first makes it public. Includes selected subpages and automatically added pages, grouped by author. | Someone shares a page I created externally |
 | Sharing | Decision `shareResult` | The sharer receives a summary of approvals, declines and withdrawals that leave the public scope unchanged. | In-app only |
 | Sharing | Revocation `shareRevoked` | The link creator when an administrator revokes their link or an author withdraws permission and removes an active page from the share. | A share link or permission is revoked |
-| Watching | Page update `pageWatch` | Published snapshots grouped by watcher, page and Beijing calendar day. Compare versions the next day. | Updates to pages I watch |
+| Watching | Page update `pageWatch` | Page, branch and space watches share a daily digest in Beijing time. Bulk imports are grouped. Muted and inaccessible pages are excluded. Comparisons require history access. | Updates to pages I watch |
+| Operations | Backup issue `backupFailure` | Current workspace administrators see first and repeat warnings for backup, verification or cleanup failures and paused destinations. Open the alert to check automatic backups. | In-app only |
 | Storage | Personal quota across spaces `personalQuota` | The user when their combined usage across all spaces reaches a warning threshold. | In-app only |
 | Storage | Member quota in a space `memberQuota` | The member when their usage in one space reaches a warning threshold. | In-app only |
 | Storage | Space quota `spaceQuota` | The current space managers when total usage in their space reaches a warning threshold. | In-app only |

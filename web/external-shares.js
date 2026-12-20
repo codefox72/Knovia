@@ -252,10 +252,25 @@ export async function managePageShare(page) {
     clearTimers()
     const { now } = settings
     const replacing = expired(current, now)
-    function onExpiry() {
-      if (!modal.open) return
-      show(settings, configuring)
+    async function onExpiry() {
+      if (!modal.open || !body.isConnected) return
+      clearTimers()
+      modal.querySelector('header .share-link-section')?.remove()
+      const pending = e('p', { role: 'status' }, t('正在读取分享设置…'))
+      box.replaceChildren(pending)
       void refreshShareBadge()
+      try {
+        const fresh = await shareSnapshot(path)
+        if (!modal.open || !pending.isConnected) return
+        // A different tab may have extended or replaced the link. Never
+        // re-enable the address for the same deadline or start a retry loop.
+        if (fresh.share?.id === current.id && fresh.share.expiresAt === current.expiresAt) {
+          fresh.share = { ...fresh.share, expired: true, token: undefined }
+        }
+        show(fresh, configuring)
+      } catch (error) {
+        if (modal.open && pending.isConnected) loadError(box, error, load)
+      }
     }
     if (current?.expiresAt && !replacing) timers.push(atExpiry(current.expiresAt, now, onExpiry))
     const record = replacing ? null : current

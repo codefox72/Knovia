@@ -71,6 +71,18 @@ test('share expiry handles delayed snapshots, skew and suspended timers', async 
   })
   await page.evaluate(() => window.restoreClock?.())
   await close()
+  await t.test('the expiry timer notices an extension made in a different tab', async () => {
+    deadline = now + 2
+    const start = requests
+    await show()
+    await copy.waitFor()
+    deadline = now + 7200
+    await page.waitForResponse(res => res.url().endsWith('/api/pages/1/share'))
+    await copy.waitFor()
+    assert.equal(requests, start + 2)
+    assert.equal(await page.getByRole('button', { name: '生成新链接' }).count(), 0)
+  })
+  await close()
   await t.test('a paused row enters the expired filter while the list stays open', async () => {
     now += 7200
     await page.evaluate(() => { window.domUI.dialog('站外分享', window.shareUI.spaceShares({ id: 1 })) })

@@ -47,6 +47,8 @@ type permissionGroupSource struct {
 	PrincipalName string `json:"principalName"`
 }
 
+const permissionRoleStrength = "CASE role WHEN 'edit' THEN 3 WHEN 'view' THEN 2 WHEN 'none' THEN 1 ELSE 0 END"
+
 // A user grant precedes groups and the default at the same location.
 var choosePagePermission = choosePagePermissionFor("?")
 
@@ -60,7 +62,7 @@ func choosePagePermissionFor(pageExpr string) string {
  UNION ALL SELECT sid,9223372036854775807,3,0,base FROM ctx
  ), ranked AS (
  SELECT *,
- CASE role WHEN 'edit' THEN 3 WHEN 'view' THEN 2 WHEN 'none' THEN 1 ELSE 0 END AS strength FROM entries
+ ` + permissionRoleStrength + ` AS strength FROM entries
  ), winner AS (
  SELECT * FROM ranked ORDER BY depth,kind,strength DESC,principal LIMIT 1
  ), chosen AS (

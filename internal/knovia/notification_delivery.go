@@ -142,7 +142,7 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, User, 
             SELECT batch FROM page_watch_digests WHERE user_id=?1 AND batch<>0
             AND id IN (SELECT value FROM json_each(?5)))))`
 	}
-	items, err := queryNotifications(ctx, tx, user, false, 0, " WHERE kind=?4 AND "+matches+" ORDER BY id", d.kind, string(filter))
+	items, err := queryNotifications(ctx, tx, user, false, false, 0, " WHERE kind=?4 AND "+matches+" ORDER BY id", d.kind, string(filter))
 	if err != nil {
 		return nil, User{}, nil, err
 	}

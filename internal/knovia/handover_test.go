@@ -304,3 +304,191 @@ func TestHandoverOneInboxAndEmailSummaryRechecksEveryPage(t *testing.T) {
 		t.Fatal(alerts, err)
 	}
 }
+
+func TestHandoverBindsReferencedSetsEvenWhenOwnerCanStillEdit(t *testing.T) {
+	for _, binding := range []string{"space", "page", "user", "group"} {
+		t.Run(binding, func(t *testing.T) {
+			f := setupFixture(t)
+			space := permissionScenarioSpace(f, "none")
+			old := addPermissionAccount(f, "prior", space.ID)
+			next := addPermissionAccount(f, "next", space.ID)
+			f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "set", "name": "维护", "abilities": []string{"edit", "comment"}}, nil)
+			root := f.page(space.ID, 0, "目录")
+			p := f.page(space.ID, root.ID, "子页")
+			switch binding {
+			case "space":
+				f.updateAccess(space.ID, map[string]any{"action": "space", "name": space.Name, "defaultRole": "set:1"})
+			case "page":
+				setPermissionRows(f, root, "set:1")
+			case "user":
+				setPermissionRows(f, root, "inherit", pageGrant{User: old.id, Role: "set:1"})
+			case "group":
+				group := permissionScenarioGroup(f, "维护组", old)
+				setPermissionRows(f, root, "inherit", pageGrant{Group: group, Role: "set:1"})
+			}
+			setPermissionRows(f, p, "inherit", pageGrant{User: next.id, Role: "edit"})
+			f.handoverPlan(p, old.id)
+			in, _ := f.handoverPreview(space.ID, next.id, p.ID)
+			f.updateAccess(space.ID, map[string]any{"action": "set", "name": "维护", "set": 1, "abilities": []string{"edit"}})
+			expectPagePermission(f, old, p, "edit")
+			expectPagePermission(f, next, p, "edit")
+			f.request(f.admin, "POST", handoverPath(space.ID), 409, in, nil)
+			if got := f.verificationAs(old.client, p, "pending"); !got.CanConfirm || got.Revision != 1 {
+				t.Fatal(got)
+			}
+			var n int
+			if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='verification.handover'").Scan(&n); err != nil || n != 0 {
+				t.Fatal(n, err)
+			}
+			f.verificationNotices(old.client, p, "assigned")
+		})
+	}
+}
+
+func TestHandoverSummaryQueryFailureKeepsMailQueued(t *testing.T) {
+	for _, failure := range []string{"query", "rights", "missing set"} {
+		t.Run(failure, func(t *testing.T) {
+			f := setupFixture(t)
+			f.app.stopHistory()
+			<-f.app.mailDone
+			space := permissionScenarioSpace(f, "none")
+			next := addPermissionAccount(f, "next", space.ID)
+			p := f.page(space.ID, 0, "交接事项")
+			f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "set", "name": "维护", "abilities": []string{"edit"}}, nil)
+			setPermissionRows(f, p, "set:1")
+			f.handoverPlan(p, 1)
+			f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
+			in, _ := f.handoverPreview(space.ID, next.id, p.ID)
+			f.request(f.admin, "POST", handoverPath(space.ID), 200, in, nil)
+			var d delivery
+			if err := f.app.db.QueryRow("UPDATE notification_outbox SET due=unixepoch()-1 WHERE kind='pageVerification' RETURNING id,user_id,kind,alert_id").Scan(&d.id, &d.user, &d.kind, &d.alert); err != nil {
+				t.Fatal(err)
+			}
+			breakSQL, restoreSQL := "ALTER TABLE verification_transfers RENAME TO unavailable_transfers", "ALTER TABLE unavailable_transfers RENAME TO verification_transfers"
+			if failure == "rights" {
+				breakSQL, restoreSQL = `UPDATE permission_sets SET abilities='bad' WHERE id=1`, `UPDATE permission_sets SET abilities='["read","edit"]' WHERE id=1`
+			}
+			if failure == "missing set" {
+				breakSQL, restoreSQL = "UPDATE permission_sets SET id=2 WHERE id=1", "UPDATE permission_sets SET id=1 WHERE id=2"
+			}
+			if _, err := f.app.db.Exec(breakSQL); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.app.deliverNextNotification(t.Context()); err == nil {
+				t.Error("delivery swallowed a summary lookup failure")
+			}
+			var n int
+			if err := f.app.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE id=? AND attempts=0", d.id).Scan(&n); err != nil || n != 1 {
+				t.Fatalf("pending mail lost, count=%d err=%v", n, err)
+			}
+			f.request(next.client, "GET", "/api/notifications", 500, nil, nil)
+			f.request(next.client, "GET", fmt.Sprintf("/api/notifications/pageVerification/%d", d.alert), 500, nil, nil)
+			if _, err := f.app.db.Exec(restoreSQL); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, items, err := f.app.deliveryBatch(t.Context(), d); err != nil || len(items) != 1 {
+				t.Fatal(items, err)
+			}
+		})
+	}
+}
+
+func TestHandoverCandidatesBoundQueriesFor1000Members100Pages(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "none")
+	tx, err := f.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, sql := range []string{
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+ INSERT INTO users(email,name,password) SELECT 'user'||i||'@example.test','User '||i,'unused' FROM n`,
+		fmt.Sprintf("INSERT INTO space_memberships SELECT %d,id FROM users WHERE id>1", space.ID),
+		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<100)
+ INSERT INTO pages(id,space_id,title) SELECT i,%d,'Page '||i FROM n`, space.ID),
+		"INSERT INTO page_restrictions SELECT id FROM pages",
+		"INSERT INTO page_default_permissions SELECT id,'edit' FROM pages",
+		"INSERT INTO page_owners SELECT id,1,1,1,30,'',0,0,0,0,0 FROM pages",
+	} {
+		if _, err := tx.Exec(sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := make([]int64, 100)
+	for i := range ids {
+		ids[i] = int64(i + 1)
+	}
+	r := &countingTreeReader{reader: tx}
+	start := time.Now()
+	people, err := eligibleHandoverOwners(r, space.ID, ids)
+	t.Logf("%d candidates in %d SQL reads, %v", len(people), r.queries, time.Since(start))
+	if err != nil || len(people) != 1000 || r.queries > 10 {
+		t.Fatalf("unexpected results or unbounded queries: %d candidates, %d queries, err=%v", len(people), r.queries, err)
+	}
+}
+
+func TestHandoverCandidateIntersectionWithInheritedGroupsAndCustomSets(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "none")
+	next := addPermissionAccount(f, "a", space.ID)
+	custom := addPermissionAccount(f, "b", space.ID)
+	blocked := addPermissionAccount(f, "c", space.ID)
+	denied := addPermissionAccount(f, "d", space.ID)
+	banned := addPermissionAccount(f, "x", space.ID)
+	suspended := addPermissionAccount(f, "y", space.ID)
+	root := f.page(space.ID, 0, "root")
+	child := f.page(space.ID, root.ID, "child")
+	other := f.page(space.ID, 0, "other")
+	for _, p := range []Page{child, other} {
+		f.handoverPlan(p, 1)
+	}
+	for i, op := range []string{"comment", "edit"} {
+		f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "set", "name": fmt.Sprint(i), "abilities": []string{op}}, nil)
+	}
+	g1 := permissionScenarioGroup(f, "A", custom, blocked)
+	g2 := permissionScenarioGroup(f, "B", custom, blocked, denied)
+	g3 := permissionScenarioGroup(f, "C", blocked, next)
+	setPermissionRows(f, root, "edit", pageGrant{Group: g1, Role: "set:1"}, pageGrant{Group: g2, Role: "set:2"}, pageGrant{Group: g3, Role: "view"}, pageGrant{User: next.id, Role: "edit"})
+	setPermissionRows(f, child, "inherit", pageGrant{User: denied.id, Role: "none"})
+	setPermissionRows(f, other, "edit")
+	if _, err := f.app.db.Exec("INSERT INTO space_bans VALUES(?,?)", space.ID, banned.id); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "status", "user": suspended.id, "suspended": true}, nil)
+	var people []reviewPerson
+	body := map[string]any{"userId": 1, "pageIds": []int64{child.ID, other.ID}}
+	f.request(f.admin, "POST", handoverPath(space.ID)+"/candidates", 200, body, &people)
+	if len(people) != 2 || people[0].ID != next.id || people[1].ID != custom.id {
+		t.Fatal(people)
+	}
+	setPermissionRows(f, other, "none", pageGrant{Group: g1, Role: "edit"})
+	f.request(f.admin, "POST", handoverPath(space.ID)+"/candidates", 200, body, &people)
+	if len(people) != 1 || people[0].ID != custom.id {
+		t.Fatal(people)
+	}
+}
+
+func TestHandoverRefreshSelectedIDsPreservesMaintenanceScopeAndFilters(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	outside := f.page(1, 0, "另一个空间")
+	removed := f.page(space.ID, 0, "回收")
+	current := f.page(space.ID, 0, "保留")
+	other := f.page(space.ID, 0, "未勾选")
+	missing := f.page(space.ID, 0, "停用")
+	for _, p := range []Page{outside, removed, current, other} {
+		f.handoverPlan(p, 1)
+	}
+	f.request(f.admin, "PATCH", removed.api(), 200, map[string]any{"deleted": true}, nil)
+	path := fmt.Sprintf("/api/spaces/%d/maintenance?userId=1&reason=pending&selected=", space.ID)
+	ids := fmt.Sprintf("%d,%d,%d,%d", current.ID, removed.ID, outside.ID, missing.ID)
+	var list maintenancePage
+	f.request(f.admin, "GET", path+ids, 200, nil, &list)
+	if len(list.Items) != 1 || list.Items[0].ID != current.ID || list.Next != 0 {
+		t.Fatal(list)
+	}
+	for _, bad := range []string{"", "1,&cursor=1", "-1", "2,0", "1&cursor=4", strings.Repeat("1,", 50) + "1"} {
+		f.request(f.admin, "GET", path+bad, 400, nil, nil)
+	}
+}

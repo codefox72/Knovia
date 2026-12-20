@@ -75,6 +75,7 @@ export function showMaintenance(space, userId, pages, openPage) {
     if (item.reasons.includes('missing')) return null
     toolbar.hidden = false
     const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${item.title}」` + ' #' + item.id })
+    box.checked = selected.has(item.id)
     box.addEventListener('change', () => {
       if (box.checked && selected.size >= 100) {
         box.checked = false
@@ -93,6 +94,10 @@ export function showMaintenance(space, userId, pages, openPage) {
     listing.hidden = false
     if (message) status.textContent = message
     handover.focus()
+  }
+  function refreshSelection(message, eligible = item => !item.reasons.includes('missing')) {
+    showList()
+    return load(false, message, eligible)
   }
   function chooseOwner() {
     const pageIds = [...selected]
@@ -118,7 +123,7 @@ export function showMaintenance(space, userId, pages, openPage) {
         if (!alive()) return
         panel.inert = false
         if ([401, 403, 404].includes(error.status)) modal.close()
-        else if (error.status === 409) showList(error.message)
+        else if (error.status === 409) await refreshSelection(error.message)
         else message.textContent = error.message
       }
     }
@@ -172,11 +177,15 @@ export function showMaintenance(space, userId, pages, openPage) {
       return openPage(item.id)
     })), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : states[key]).join(' · ')), e('small', {}, details.join(' · ')))
   }
-  async function load(append = false, receipt = '') {
+  async function load(append = false, receipt = '', retain = null) {
     const current = ++generation
     const params = parameters()
     const dataReason = reason.value
+    const keep = new Set()
     if (!append || params !== filtersAtSearch) {
+      if (retain || (!receipt && params === filtersAtSearch)) {
+        for (const id of selected) keep.add(id)
+      }
       next = 0
       filtersAtSearch = params
       results.clear()
@@ -193,9 +202,21 @@ export function showMaintenance(space, userId, pages, openPage) {
     try {
       const data = await api(path + '&' + params + (next ? '&cursor=' + next : ''), { signal: events.signal })
       if (!alive() || generation !== current) return
+      // Keep checked rows from later scans without walking the space again.
+      // Each supplemental request checks up to 50 IDs against the live filters.
+      if (data.next && keep.size) {
+        const later = [...keep].filter(id => id < data.next)
+        while (later.length) {
+          const ids = later.splice(0, 50)
+          const extra = await api(path + '&' + params + '&selected=' + ids.join(','), { signal: events.signal })
+          if (!alive() || generation !== current) return
+          data.items.push(...extra.items)
+        }
+      }
       for (const item of data.items) {
         if (results.has(item.id)) continue
         results.add(item.id)
+        if (keep.has(item.id) && (retain ? retain(item) : !item.reasons.includes('missing'))) selected.add(item.id)
         const unknown = item.reasons.includes('unavailable')
         if (unknown) unavailable++
         if (!unknown || (dataReason === 'all' && item.reasons.length > 1)) matches++
@@ -218,6 +239,7 @@ export function showMaintenance(space, userId, pages, openPage) {
         submit.disabled = false
         updateSelection()
         if (receipt) status.textContent = receipt + ' · ' + status.textContent
+        if (retain && alive()) (selected.size ? handover : submit).focus()
       }
     }
   }

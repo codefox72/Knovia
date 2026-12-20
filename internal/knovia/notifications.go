@@ -35,7 +35,7 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 		AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=users.id)`, user.ID).Scan(&user.Admin); err != nil {
 		return nil, err
 	}
-	return queryNotifications(ctx, tx, user, unreadOnly, limit, " ORDER BY seen,created DESC,id DESC")
+	return queryNotifications(ctx, tx, user, unreadOnly, false, limit, " ORDER BY seen,created DESC,id DESC")
 }
 
 // The inbox and mail delivery share the same permission checks. Delivery looks
@@ -75,7 +75,7 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0) AND (n.page_id IS NULL OR p.deleted=0)
 	) SELECT * FROM inbox`
 
-func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly bool, limit int, suffix string, args ...any) ([]notification, error) {
+func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, detail bool, limit int, suffix string, args ...any) ([]notification, error) {
 	rows, err := tx.QueryContext(ctx, inboxSQL+suffix, append([]any{user.ID, unreadOnly, user.Admin}, args...)...)
 	if err != nil {
 		return nil, err
@@ -101,6 +101,13 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 				return nil, err
 			}
 			alert.Title = invitation.Title
+		} else if alert.Kind == "pageVerification" && alert.Detail == "batch" {
+			if err = handoverSummary(tx, user, &alert, detail); err != nil {
+				return nil, err
+			}
+			if alert.Updates == 0 {
+				continue
+			}
 		} else if !notificationVisible(tx, user, &alert) {
 			continue
 		}
@@ -121,9 +128,6 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 func notificationVisible(q reader, user User, alert *notification) bool {
 	switch alert.Kind {
 	case "pageVerification":
-		if alert.Detail == "batch" {
-			return handoverSummary(q, user, alert, false)
-		}
 		return verificationNoticeVisible(q, user, *alert)
 	case "pageWatch":
 		return watchNotification(q, user, alert)
@@ -254,14 +258,11 @@ func (s *Server) notificationByID(w http.ResponseWriter, r *http.Request, user U
 	if err = verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
 		return err
 	}
-	items, err := queryNotifications(r.Context(), tx, user, false, 1, " WHERE kind=?4 AND id=?5", r.PathValue("kind"), pageID(r))
+	items, err := queryNotifications(r.Context(), tx, user, false, true, 1, " WHERE kind=?4 AND id=?5", r.PathValue("kind"), pageID(r))
 	if err != nil {
 		return err
 	}
 	if len(items) == 0 {
-		return sql.ErrNoRows
-	}
-	if items[0].Kind == "pageVerification" && items[0].Detail == "batch" && !handoverSummary(tx, user, &items[0], true) {
 		return sql.ErrNoRows
 	}
 	write(w, 200, items[0])

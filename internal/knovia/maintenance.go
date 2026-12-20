@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"database/sql"
+	"encoding/json"
 	"io"
 	"net/http"
 	"slices"
@@ -110,7 +111,27 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
         FROM pages p LEFT JOIN page_owners o ON o.page_id=p.id AND o.enabled=1
         LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.deleted=0 AND p.space_id=?1`
 	args := []any{space, reason == "all" || reason == "empty", dir}
-	if cursor != 0 {
+	if q.Has("selected") {
+		// A conflict can leave checked pages beyond the first scan. Recheck
+		// only these IDs under the same filters, with the same 50-page cap.
+		raw := strings.Split(q.Get("selected"), ",")
+		if cursor != 0 || len(raw) > 50 {
+			return invalidSearchFilters
+		}
+		ids := make([]int64, len(raw))
+		for i, value := range raw {
+			ids[i] = parseID(value)
+			if ids[i] <= 0 {
+				return invalidSearchFilters
+			}
+		}
+		selected, err := json.Marshal(ids)
+		if err != nil {
+			return err
+		}
+		query += " AND p.id IN (SELECT value FROM json_each(?4))"
+		args = append(args, string(selected))
+	} else if cursor != 0 {
 		query += " AND p.id<?4"
 		args = append(args, cursor)
 	}

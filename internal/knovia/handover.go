@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -54,8 +55,6 @@ func readHandover(w http.ResponseWriter, r *http.Request, u User) (handoverReque
 	return in, nil
 }
 
-// Resolve unrestricted pages once per member. Only distinct permission
-// boundaries need the inherited role resolver, even for a deep selection.
 func (s *Server) handoverCandidates(w http.ResponseWriter, r *http.Request, u User) error {
 	in, err := readHandover(w, r, u)
 	if err != nil {
@@ -70,51 +69,8 @@ func (s *Server) handoverCandidates(w http.ResponseWriter, r *http.Request, u Us
 	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
 	}
-	owners := map[int64]bool{}
-	boundaries := map[int64]bool{}
-	for _, id := range in.PageIDs {
-		var owner, boundary int64
-		err = tx.QueryRow(pageAncestors+`SELECT coalesce(o.owner_id,0),coalesce((
- SELECT id FROM ancestors JOIN page_restrictions ON page_id=id ORDER BY depth LIMIT 1),0)
- FROM pages p JOIN page_owners o ON o.page_id=p.id WHERE p.id=? AND p.space_id=? AND p.deleted=0 AND o.enabled=1`, id, id, space).Scan(&owner, &boundary)
-		if err == sql.ErrNoRows {
-			return handoverConflict
-		}
-		if err != nil {
-			return err
-		}
-		owners[owner], boundaries[boundary] = true, true
-	}
-	rows, err := tx.Query(`SELECT u.id,u.name FROM space_memberships m JOIN users u ON u.id=m.user_id WHERE m.space_id=? ORDER BY u.name,u.id`, space)
+	people, err := eligibleHandoverOwners(tx, space, in.PageIDs)
 	if err != nil {
-		return err
-	}
-	defer rows.Close()
-	people := []reviewPerson{}
-	for rows.Next() {
-		var person reviewPerson
-		if err = rows.Scan(&person.ID, &person.Name); err != nil {
-			return err
-		}
-		if owners[person.ID] {
-			continue
-		}
-		eligible := true
-		for id := range boundaries {
-			read, edit, err := checkedPageRights(tx, User{ID: person.ID}, id, space)
-			if err != nil {
-				return err
-			}
-			if !read || !edit {
-				eligible = false
-				break
-			}
-		}
-		if eligible {
-			people = append(people, person)
-		}
-	}
-	if err = rows.Err(); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -150,8 +106,7 @@ type handoverImpact struct {
 // selected paths and their inherited rules without expanding any subtree.
 func inspectHandover(tx *sql.Tx, space int64, in handoverRequest, now int64) (handoverImpact, error) {
 	out := handoverImpact{Expires: in.Expires}
-	var base string
-	err := tx.QueryRow("SELECT users.name,spaces.default_role FROM users,spaces WHERE users.id=? AND spaces.id=?", in.OwnerID, space).Scan(&out.Target, &base)
+	err := tx.QueryRow("SELECT name FROM users WHERE id=?", in.OwnerID).Scan(&out.Target)
 	if err == sql.ErrNoRows {
 		return out, handoverConflict
 	}
@@ -160,26 +115,11 @@ func inspectHandover(tx *sql.Tx, space int64, in handoverRequest, now int64) (ha
 	}
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
 	enc := json.NewEncoder(mac)
-	if err = enc.Encode([]any{"verification.handover", space, in.UserID, in.OwnerID, out.Target, in.Expires, base}); err != nil {
+	if err = enc.Encode([]any{"verification.handover", space, in.UserID, in.OwnerID, out.Target, in.Expires}); err != nil {
 		return out, err
 	}
 	for _, id := range in.PageIDs {
-		item := handoverItem{ID: id}
-		p := Page{ID: id, Space: space}
-		var rules, version string
-		var draft int64
-		err = tx.QueryRow(pageAncestors+`SELECT p.title,p.revision,p.epoch,coalesce(d.version,''),
- coalesce((SELECT id FROM page_review_drafts WHERE page_id=p.id AND state<>'published' AND abandoned_at IS NULL),0),
- (SELECT json_group_array(json_array(a.id,(SELECT sort FROM pages WHERE id=a.id),
-  (SELECT role FROM page_default_permissions WHERE page_id=a.id),
-  (SELECT json_group_array(json_array(user_id,role) ORDER BY user_id) FROM page_user_grants WHERE page_id=a.id),
-  (SELECT json_group_array(json_array(g.group_id,g.role,
-   (SELECT json_group_array(user_id ORDER BY user_id) FROM group_users WHERE group_id=g.group_id
-    AND user_id IN (?,(SELECT owner_id FROM page_owners WHERE page_id=p.id))))
-   ORDER BY g.group_id) FROM page_group_grants g WHERE page_id=a.id)
- ) ORDER BY depth) FROM ancestors a)
- FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
- WHERE p.id=? AND p.space_id=? AND p.deleted=0`, id, in.OwnerID, id, space).Scan(&item.Title, &p.Revision, &p.Epoch, &version, &draft, &rules)
+		state, err := readBatchPage(tx, space, id, in.OwnerID)
 		if err == sql.ErrNoRows {
 			return out, handoverConflict
 		}
@@ -196,7 +136,8 @@ func inspectHandover(tx *sql.Tx, space int64, in handoverRequest, now int64) (ha
 		if !ops.Has("read") || !ops.Has("edit") {
 			return out, handoverConflict
 		}
-		v, err := readVerification(tx, p, in.UserID, now)
+		item := handoverItem{ID: id, Title: state.Title, Draft: state.Draft != 0}
+		v, err := readVerification(tx, Page{ID: id, Space: space, Revision: state.Revision}, in.UserID, now)
 		if err != nil {
 			return out, err
 		}
@@ -204,8 +145,8 @@ func inspectHandover(tx *sql.Tx, space int64, in handoverRequest, now int64) (ha
 			return out, handoverConflict
 		}
 		item.OwnerID, item.Owner, item.DueAt, item.Date = v.OwnerID, v.OwnerName, v.DueAt, v.Date
-		item.Status, item.Draft, item.plan = v.contentStatus(now), draft != 0, v
-		if err = enc.Encode([]any{item, v, v.confirmed, v.matches, v.renewalRequired, p.Epoch, version, draft, rules, ops, manager}); err != nil {
+		item.Status, item.plan = v.contentStatus(now), v
+		if err = enc.Encode([]any{item, v, v.confirmed, v.matches, v.renewalRequired, state, ops, manager}); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, item)
@@ -333,7 +274,7 @@ type handoverLink struct {
 
 // Only the detail view needs titles. Ownership, access and the live page
 // are checked in the same snapshot for inbox, unread, direct link and mail.
-func handoverSummary(q reader, user User, a *notification, detail bool) bool {
+func handoverSummary(q reader, user User, a *notification, detail bool) error {
 	rows, err := q.Query(`SELECT p.id,CASE WHEN ? THEN p.title ELSE '' END,
  (WITH RECURSIVE ancestors(id,parent_id,depth) AS (
  SELECT p.id,p.parent_id,0`+followPageAncestors+`SELECT coalesce((
@@ -342,7 +283,7 @@ func handoverSummary(q reader, user User, a *notification, detail bool) bool {
  JOIN pages p ON p.id=t.page_id WHERE t.alert_id=? AND o.owner_id=? AND o.enabled=1
  AND p.deleted=0 AND p.space_id=? ORDER BY p.id`, detail, a.ID, user.ID, a.Space)
 	if err != nil {
-		return false
+		return err
 	}
 	defer rows.Close()
 	a.Updates = 0
@@ -350,16 +291,27 @@ func handoverSummary(q reader, user User, a *notification, detail bool) bool {
 	for rows.Next() {
 		var link handoverLink
 		var boundary int64
-		if rows.Scan(&link.ID, &link.Title, &boundary) != nil {
-			return false
+		if err = rows.Scan(&link.ID, &link.Title, &boundary); err != nil {
+			return err
 		}
 		ok, seen := allowed[boundary]
 		if !seen {
-			read, edit, err := checkedPageRights(q, user, boundary, a.Space)
-			if err != nil {
-				return false
+			ops, _, err := memberAbilities(q, user, boundary, a.Space)
+			if err == sql.ErrNoRows {
+				// Loss of membership is final. A missing role for a current
+				// member is a failed lookup and must not consume pending mail.
+				_, _, err = spaceAccess(q, user, a.Space)
+				if err == sql.ErrNoRows {
+					return nil
+				}
+				if err == nil {
+					return errors.New("handover summary: missing permission definition")
+				}
 			}
-			ok = read && edit
+			if err != nil {
+				return err
+			}
+			ok = ops.Has("read") && ops.Has("edit")
 			allowed[boundary] = ok
 		}
 		if ok {
@@ -369,5 +321,5 @@ func handoverSummary(q reader, user User, a *notification, detail bool) bool {
 			}
 		}
 	}
-	return rows.Err() == nil && a.Updates > 0
+	return rows.Err()
 }

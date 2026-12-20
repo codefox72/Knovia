@@ -15,9 +15,13 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
   assert.ok((await guest.request.post('/api/login', { data: { email, password } })).ok())
   await inviteSpace(request, guest.request, 1, user)
   const a = await create('/api/pages', { space: 1, title: '手册甲' })
+  // Force the first selection onto a different scan page.
+  for (let i = 0; i < 48; i++) await create('/api/pages', { space: 1, title: '无计划' + i })
   const b = await create('/api/pages', { space: 1, title: '手册乙' })
+  const disabled = await create('/api/pages', { space: 1, title: '已停用计划' })
+  const deleted = await create('/api/pages', { space: 1, title: '即将删除' })
   const c = await create('/api/pages', { space: 1, title: '未选中的子页', parent: a.id })
-  for (const p of [a, b, c]) {
+  for (const p of [a, b, c, disabled, deleted]) {
     const path = '/api/pages/' + p.id
     const grant = await request.put(path + '/permissions', { data: { restricted: true, grants: [{ user, role: 'edit' }] } })
     assert.ok(grant.ok(), await grant.text())
@@ -33,10 +37,11 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
   await chooseOption(modal.getByRole('combobox', { name: '维护原因' }), 'pending')
   await click('查询')
   await page.setViewportSize({ width: 320, height: 568 })
+  await click('继续检查')
   await modal.getByText(a.title, { exact: true }).waitFor()
   const check = p => modal.getByRole('checkbox', { name: new RegExp(p.title) })
-  assert.equal(await modal.getByRole('checkbox').count(), 3)
-  for (const p of [a, b]) await check(p).check()
+  assert.equal(await modal.getByRole('checkbox').count(), 5)
+  for (const p of [a, b, disabled, deleted]) await check(p).check()
   await page.route('**/api/spaces/1/handover/candidates',
     route => route.fulfill({ status: 503, json: { error: '稍后重试' } }), { times: 1 })
   await click('批量交接')
@@ -54,12 +59,24 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
   }
   await preview()
   assert.ok((await request.patch('/api/pages/' + b.id, { data: { title: '新版手册乙' } })).ok())
+  assert.ok((await request.patch('/api/pages/' + deleted.id, { data: { deleted: true } })).ok())
+  assert.ok((await request.put('/api/pages/' + disabled.id + '/verification', {
+    data: { userId: 1, action: 'disable', revision: 1 },
+  })).ok())
   await click('确认交接')
   await modal.getByText(/请重新预览/).waitFor()
+  assert.equal(await modal.getByRole('button', { name: '新版手册乙', exact: true }).count(), 1)
+  assert.equal(await modal.getByRole('button', { name: b.title, exact: true }).count(), 0)
+  assert.doesNotMatch(await modal.innerText(), /已停用计划|即将删除/)
+  assert.equal(await modal.getByRole('checkbox', { checked: true }).count(), 2)
+  assert.ok(await check(a).isChecked())
+  assert.ok(await check(b).isChecked())
+  await click('查询')
+  await modal.getByText(a.title, { exact: true }).waitFor()
   assert.ok(await check(a).isChecked())
   assert.ok(await check(b).isChecked())
   await preview()
-  await modal.getByText(/新版手册乙/).waitFor()
+  await modal.getByRole('region', { name: '批量交接' }).getByText(/新版手册乙/).waitFor()
   await click('确认交接')
   await modal.getByText(/已交接 2 页/).waitFor()
   assert.equal((await (await request.get('/api/pages/' + c.id + '/verification')).json()).ownerId, 1)

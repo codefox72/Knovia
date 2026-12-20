@@ -68,9 +68,23 @@ test('loss of space access removes a preview without erasing entered values', as
   await click('预览创建内容')
   const confirm = modal.getByRole('button', { name: '确认创建' })
   await confirm.waitFor()
+  let fail
+  const stalled = new Promise(resolve => { fail = resolve })
+  await tab.route('**/api/templates', async route => {
+    await stalled
+    await route.abort()
+  })
+  const submitted = tab.waitForRequest('**/api/templates')
+  await confirm.click()
+  await submitted
   await tab.route('**/api/spaces', route => route.fulfill({ json: [] }))
   await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await confirm.waitFor({ state: 'detached' })
+  try {
+    await confirm.waitFor({ state: 'detached' })
+  } finally {
+    fail()
+  }
+  await modal.getByRole('alert').waitFor()
   assert.equal(await modal.getByLabel('项目名称').inputValue(), '新项目')
   assert.ok(!await modal.getByLabel('04 测试管理').isChecked())
   assert.equal(await modal.locator('.template-tree').count(), 0)

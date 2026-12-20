@@ -50,9 +50,9 @@ func TestHistoryLabelPermissionsAndIdentity(t *testing.T) {
 	}
 	rename := map[string]any{"userId": id, "id": created.ID, "labelRevision": 1, "name": "交付", "retain": true}
 	f.request(f.member, "PUT", path, 404, rename, nil)
+	delete(rename, "retain")
 	f.request(f.member, "PUT", other.api()+"/history/label", 404, rename, nil)
 	f.request(f.member, "PUT", other.api()+"/history/label", 200, change, nil)
-	delete(rename, "retain")
 	var result namedSnapshot
 	f.request(f.member, "PUT", path, 200, rename, &result)
 	if result.ID != created.ID || result.Label.Name != "交付" {

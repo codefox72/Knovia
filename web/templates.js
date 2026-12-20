@@ -73,7 +73,10 @@ export function templates(target, done) {
     body.replaceChildren(controls, preview, error)
     if (!newSpace) name.focus()
     modal.invalidateTemplate = () => {
-      if (!pending) invalidate()
+      // A response may still report a successful creation. Keep its handler
+      // alive, but remove the old destination and contents immediately.
+      if (pending) preview.replaceChildren()
+      else invalidate()
     }
     fields.addEventListener('input', invalidate)
     fields.addEventListener('change', invalidate)

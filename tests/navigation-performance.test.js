@@ -56,7 +56,9 @@ test('workspace navigation', { timeout: 90000 }, async t => {
         else if (args[0].endsWith('/share-status')) calls.sharing++
         else return original(...args)
         await gate
-        return Response.json({ unread: true, shared: true })
+        // Keep this mock independent of when a browser streams a Response
+        // body. Both JSON reads finish before the next animation frame.
+        return { ok: true, status: 200, json: async () => ({ unread: true, shared: true }) }
       }
       window.dispatchEvent(new Event('focus'))
       document.dispatchEvent(new Event('visibilitychange'))
@@ -384,4 +386,35 @@ test('discarding unsaved source does not disable the source button after a faile
   await source.click()
   await editor.waitFor()
   assert.doesNotMatch(await editor.innerText(), /明确放弃本次修改/)
+})
+
+test('a remote replacement freezes the obsolete editor after discard and a failed mode switch', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const current = await create('/api/pages', { title: '远端替换', space: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(8000)
+  await page.goto('/?page=' + current.id)
+  const mode = page.locator('.mode-switch')
+  await mode.click()
+  await page.locator('.mode-switch[aria-checked=true]').waitFor()
+  await page.locator('.source-toggle').click()
+  const editor = page.locator('.source-text')
+  await editor.waitFor()
+  await page.route('**/api/pages/' + current.id, route => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 503, json: { error: '稍后重试' } }) : route.continue())
+  await editor.fill('放弃源码')
+  const saved = await request.put('/api/pages/' + current.id, { data: {
+    revision: current.revision, epoch: current.epoch, title: current.title,
+    html: '<p>已恢复的内容</p>', body: '已恢复的内容', source: true,
+  } })
+  assert.ok(saved.ok(), await saved.text())
+  await page.locator('.source-text[aria-readonly="true"]').waitFor()
+  await page.route('**/api/spaces', route => route.fulfill({ status: 503, json: { error: '稍后重试' } }), { times: 1 })
+  page.once('dialog', prompt => prompt.accept())
+  await mode.click()
+  await page.locator('.mode-switch:enabled').waitFor()
+  assert.equal(await page.locator('.tiptap').evaluate(node => node.isContentEditable), false)
+  assert.equal(await page.getByLabel('页面标题', { exact: true }).isEditable(), false)
+  await page.getByRole('button', { name: '重新加载', exact: true }).click()
+  await page.locator('.tiptap[contenteditable=true]').getByText('已恢复的内容').waitFor()
 })

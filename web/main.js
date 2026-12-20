@@ -1457,6 +1457,13 @@ function renderPage(host, page, space) {
       onRestore: remote => {
         if (state.page?.id !== remote.id) return
         if (state.source?.hasChanges()) {
+          // The collaboration controller has closed. A failed navigation
+          // must not let the user type into a document that can no longer save.
+          controller.editor.setEditable(false)
+          controller.editor.view.dom.setAttribute('aria-readonly', 'true')
+          title.readOnly = true
+          status.textContent = t('只读')
+          mode.before(button(t('重新加载'), () => loadWorkspace(page.id)))
           state.source.refresh()
           notice(t('页面已恢复，源码草稿仍可复制。'))
           return
@@ -1482,8 +1489,9 @@ function renderPage(host, page, space) {
       onToggle: (active, options) => {
         editorHost.hidden = active
         status.hidden = active
-        if (tools) tools.actions.hidden = active
-        if (tools?.bar) tools.bar.hidden = active
+        const hideEditing = active || !controller.sourceState()
+        if (tools) tools.actions.hidden = hideEditing
+        if (tools?.bar) tools.bar.hidden = hideEditing
         selection.hidden = true
         if (outline) outline.disabled = active
         title.disabled = active

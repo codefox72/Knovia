@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -342,5 +343,47 @@ func TestRestoreDrillOnVerifiedCopy(t *testing.T) {
 	report, err = DrillBackup(broken, "abc")
 	if err == nil || report.Status != "failed" || report.Drill.Status != "skipped" {
 		t.Fatalf("corrupt %+v %v", report, err)
+	}
+}
+
+func TestRestoreDrillRejectsIncompatibleStorage(t *testing.T) {
+	f := setupFixture(t)
+	f.app.version = "26.12.20"
+	archive := filepath.Join(t.TempDir(), "mismatch.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := DrillBackup(archive, "26.12.21"); err == nil || report.Stage != "drill" || report.Drill.Status != "failed" {
+		t.Errorf("mismatched version accepted %+v", report)
+	}
+	p := f.page(1, 0, "sample")
+	f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, "test.txt", []byte("hello")), nil)
+	if _, err := f.app.db.Exec("INSERT INTO detached_files SELECT id,name,mime FROM files"); err != nil {
+		t.Fatal(err)
+	}
+	archive = filepath.Join(t.TempDir(), "duplicate.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	if report, err := DrillBackup(archive, "26.12.20"); err == nil || report.Stage != "drill" || report.Drill.Status != "failed" {
+		t.Fatalf("duplicate registration accepted %+v", report)
+	}
+}
+
+func TestRestoreDrillDoesNotLogArchiveDiagnostics(t *testing.T) {
+	f := setupFixture(t)
+	if _, err := f.app.db.Exec("CREATE TRIGGER reject_trial BEFORE INSERT ON comments BEGIN SELECT RAISE(ABORT,'redaction-sentinel'); END"); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "feedback.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	var text bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&text)
+	report, err := DrillBackup(archive, "dev")
+	if err == nil || report.Stage != "drill" || strings.Contains(text.String(), "redaction-sentinel") || strings.Contains(err.Error(), "redaction-sentinel") {
+		t.Fatal("archive diagnostics not isolated")
 	}
 }

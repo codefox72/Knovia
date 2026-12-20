@@ -35,6 +35,7 @@ var schema embed.FS
 var shareUnavailablePage []byte
 
 type Server struct {
+	offlineDrill        bool
 	database            string
 	transfers           chan struct{}
 	storageWork         sync.RWMutex
@@ -184,7 +185,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, err
 	}
 	s := &Server{
-		auth: auth, localSetupOnly: options.LocalSetupOnly,
+		auth: auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
 		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
 		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
 		closed: make(chan struct{}), mux: http.NewServeMux(), clean: p,
@@ -399,6 +400,14 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 			lang := user.lang
 			if lang == "" && r.Context().Err() == nil {
 				lang = s.defaultLanguage()
+			}
+			// Never print database or trigger diagnostics from an archive.
+			if s.offlineDrill {
+				var known problem
+				if !errors.Is(err, sql.ErrNoRows) && !errors.As(err, &known) {
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
 			}
 			status := writeRouteError(w, r, pattern, err, lang)
 			s.observe(pattern, status, time.Since(start))

@@ -34,13 +34,15 @@ func main() {
 		return
 	}
 	if options.VerifyBackup != "" {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		var report knovia.BackupReport
 		var failure error
 		if options.Drill {
-			report, failure = knovia.DrillBackup(options.VerifyBackup, buildVersion)
+			report, failure = knovia.DrillBackupContext(ctx, options.VerifyBackup, buildVersion)
 		} else {
-			report, failure = knovia.VerifyBackup(options.VerifyBackup)
+			report, failure = knovia.VerifyBackupContext(ctx, options.VerifyBackup)
 		}
+		stop()
 		if failure != nil {
 			report.Error = failure.Error()
 		}

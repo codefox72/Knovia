@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,31 @@ func TestVerifyBackupCLI(t *testing.T) {
 	}
 	if err = exec.Command(binary, "-drill", "-v").Run(); err == nil {
 		t.Fatal("standalone -drill accepted")
+	}
+	if runtime.GOOS != "windows" {
+		root := t.TempDir()
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, binary, "-verify-backup", archive, "-drill", "-json")
+		cmd.Env = append(os.Environ(), "TMPDIR="+root)
+		if err = cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		observed := false
+		for ctx.Err() == nil {
+			copies, _ := filepath.Glob(filepath.Join(root, "knovia-check-*", "uploads"))
+			if len(copies) > 0 {
+				observed = true
+				_ = cmd.Process.Signal(os.Interrupt)
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		err = cmd.Wait()
+		left, _ := filepath.Glob(filepath.Join(root, "knovia-check-*"))
+		if !observed || err == nil || len(left) != 0 {
+			t.Fatalf("interrupted drill observed=%v, err=%v, leftovers=%v", observed, err, left)
+		}
 	}
 	if _, err := os.Stat(unused); !os.IsNotExist(err) {
 		t.Fatal("verification opened the workspace")

@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"archive/zip"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -45,11 +46,24 @@ const (
 // VerifyBackup opens neither the live workspace nor an HTTP listener. Only
 // the database goes to disk, under an application-chosen name in a private dir.
 func VerifyBackup(filename string) (BackupReport, error) {
-	return verifyBackup(filename, nil)
+	return VerifyBackupContext(context.Background(), filename)
 }
 
-func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupReport, err error) {
+func VerifyBackupContext(ctx context.Context, filename string) (BackupReport, error) {
+	return verifyBackupContext(ctx, filename, nil)
+}
+
+func verifyBackupContext(ctx context.Context, filename string, drill *RestoreDrillReport) (report BackupReport, err error) {
 	report.Drill = drill
+	defer func() {
+		if ctx.Err() != nil && report.Stage != "cleanup" {
+			report.Status = "failed"
+			err = ctx.Err()
+			if drill != nil && report.Stage != "archive" {
+				drill.Status = "failed"
+			}
+		}
+	}()
 	report.Status = "failed"
 	report.Stage = "archive"
 	z, err := zip.OpenReader(filename)
@@ -62,6 +76,9 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 	}
 	files := make(map[string]*zip.File, len(z.File))
 	for i, f := range z.File {
+		if ctx.Err() != nil {
+			return report, ctx.Err()
+		}
 		name := f.Name
 		if !f.Mode().IsRegular() || !fs.ValidPath(name) || strings.ContainsAny(name, "\\\x00") || files[name] != nil ||
 			(name != "manifest.json" && !strings.HasPrefix(name, "data/") && !strings.HasPrefix(name, "reading/")) {
@@ -81,7 +98,7 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 	var manifest backupManifest
 	indexed := files["manifest.json"] != nil
 	if indexed {
-		if err = readBackupJSON(files["manifest.json"], &manifest); err != nil || manifest.Format != 1 ||
+		if err = readBackupJSON(ctx, files["manifest.json"], &manifest); err != nil || manifest.Format != 1 ||
 			manifest.Created < 1 || manifest.Created > time.Now().Add(24*time.Hour).Unix() ||
 			len(manifest.Site) != 32 || len(manifest.Files) != len(files)-1 {
 			return report, errors.New("invalid or unsupported manifest")
@@ -103,6 +120,9 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 	}()
 	database := filepath.Join(dir, databaseName)
 	for i, f := range z.File {
+		if ctx.Err() != nil {
+			return report, ctx.Err()
+		}
 		if f.Name == "manifest.json" {
 			continue
 		}
@@ -110,7 +130,7 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 		if f.Name == "data/"+databaseName {
 			target = database
 		}
-		if err = verifyBackupEntry(f, target, manifest.Files, indexed); err != nil {
+		if err = verifyBackupEntry(ctx, f, target, manifest.Files, indexed); err != nil {
 			if errors.Is(err, errBackupStaging) {
 				report.Stage = "staging"
 			}
@@ -129,7 +149,7 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 		return report, err
 	}
 	report.Stage = "content"
-	if err = checkBackupContent(db, files, &report); err != nil {
+	if err = checkBackupContent(ctx, db, files, &report); err != nil {
 		return report, err
 	}
 	if drill != nil && indexed {
@@ -137,7 +157,7 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 		if err = db.Close(); err != nil {
 			return report, errors.New("cannot close verified snapshot")
 		}
-		if err = runRestoreDrill(database, files, manifest, drill); err != nil {
+		if err = runRestoreDrill(ctx, database, files, manifest, drill); err != nil {
 			return report, err
 		}
 	}
@@ -149,7 +169,7 @@ func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupRepo
 	return report, nil
 }
 
-func readBackupJSON(f *zip.File, value any) error {
+func readBackupJSON(ctx context.Context, f *zip.File, value any) error {
 	if f == nil || f.UncompressedSize64 > maxBackupJSON {
 		return errors.New("missing or oversized record")
 	}
@@ -158,14 +178,14 @@ func readBackupJSON(f *zip.File, value any) error {
 		return err
 	}
 	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(r, maxBackupJSON+1))
+	data, err := io.ReadAll(io.LimitReader(verificationReader{ctx, r}, maxBackupJSON+1))
 	if err != nil || uint64(len(data)) != f.UncompressedSize64 {
 		return errors.New("record read failed")
 	}
 	return json.Unmarshal(data, value)
 }
 
-func verifyBackupEntry(f *zip.File, target string, index map[string]backupEntry, indexed bool) error {
+func verifyBackupEntry(ctx context.Context, f *zip.File, target string, index map[string]backupEntry, indexed bool) error {
 	expected, ok := index[f.Name]
 	if indexed && (!ok || expected.Size < 0 || uint64(expected.Size) != f.UncompressedSize64) {
 		return errors.New("missing manifest entry or incorrect size")
@@ -185,7 +205,7 @@ func verifyBackupEntry(f *zip.File, target string, index map[string]backupEntry,
 		}
 		dst = io.MultiWriter(sum, out)
 	}
-	err = copyBackupEntry(dst, input, f.UncompressedSize64)
+	err = copyBackupEntry(dst, verificationReader{ctx, input}, f.UncompressedSize64)
 	if out != nil && out.Close() != nil {
 		return errBackupStaging
 	}
@@ -196,6 +216,18 @@ func verifyBackupEntry(f *zip.File, target string, index map[string]backupEntry,
 		return errors.New("SHA-256 mismatch")
 	}
 	return nil
+}
+
+type verificationReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (v verificationReader) Read(p []byte) (int, error) {
+	if err := v.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return v.r.Read(p)
 }
 
 var errBackupStaging = errors.New("cannot stage database, check temporary disk space and permissions")
@@ -263,7 +295,7 @@ func checkBackupDatabase(db *sql.DB, report *BackupReport) error {
 	return nil
 }
 
-func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupReport) error {
+func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.File, report *BackupReport) error {
 	uploads := make(map[string]bool)
 	// Older backups predate reviews. The draft tables were introduced
 	// together, and retained rounds arrived in a subsequent release.
@@ -277,7 +309,7 @@ func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupRe
 	if drafts {
 		query += " UNION SELECT id FROM review_draft_files"
 	}
-	rows, err := db.Query(query)
+	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return errors.New("unsupported upload schema")
 	}
@@ -304,7 +336,7 @@ func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupRe
 		}
 		return checkBackupLinks(source, uploads, report)
 	}
-	versions, err := db.Query(liveDocuments)
+	versions, err := db.QueryContext(ctx, liveDocuments)
 	if err != nil {
 		return errors.New("unsupported version schema")
 	}
@@ -317,7 +349,7 @@ func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupRe
 		}
 		dir := fmt.Sprintf("data/documents/%d/%s/", id, version)
 		var content documentContent
-		if err = readBackupJSON(files[dir+"state.json"], &content); err != nil || content.Format != 1 {
+		if err = readBackupJSON(ctx, files[dir+"state.json"], &content); err != nil || content.Format != 1 {
 			return fmt.Errorf("missing or invalid state for page %d", id)
 		}
 		if md := files[dir+"page.md"]; md == nil || md.UncompressedSize64 == 0 {
@@ -338,7 +370,7 @@ func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupRe
 	if rounds {
 		query += " UNION ALL SELECT html FROM page_review_rounds"
 	}
-	reviews, err := db.Query(query)
+	reviews, err := db.QueryContext(ctx, query)
 	if err != nil {
 		return errors.New("unsupported review schema")
 	}

@@ -28,6 +28,7 @@ type Page struct {
 	Tags               string    `json:"tags"`
 	HTML               string    `json:"html,omitempty"`
 	BlockSeed          string    `json:"blockSeed,omitempty"`
+	HTMLBase           int64     `json:"htmlBase,omitempty"`
 	Body               string    `json:"body,omitempty"`
 	State              string    `json:"state,omitempty"`
 	Revision           int64     `json:"revision"`
@@ -84,7 +85,7 @@ func (s *Server) loadPage(p *Page) error {
 	if err != nil {
 		return err
 	}
-	p.HTML, p.Body, p.State = content.HTML, content.Body, content.State
+	p.HTML, p.Body, p.State, p.HTMLBase = content.HTML, content.Body, content.State, content.HTMLBase
 	return nil
 }
 
@@ -468,7 +469,7 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = recordPageCreation(tx, in.ID, u.ID, in.Created); err != nil {
 		return err
 	}
-	if err = s.storePage(tx, in.ID, in.Title, "", "", ""); err != nil {
+	if err = s.storePage(tx, Page{ID: in.ID, Title: in.Title}); err != nil {
 		return err
 	}
 	if err = recordNewPageWatches(tx, in, in.Created, 0); err != nil {
@@ -677,7 +678,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = publishVerification(tx, next, nil); err != nil {
 			return err
 		}
-		if err = s.storePage(tx, p.ID, *change.Title, p.HTML, p.Body, p.State); err != nil {
+		if err = s.storePage(tx, next); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("UPDATE pages SET revision=revision+1 WHERE id=?", p.ID); err != nil {
@@ -863,10 +864,21 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	contentChanged := p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
+		p.BlockSeed = legacyBlockSeed(p)
 		write(w, 200, p)
 		return nil
 	}
-	version, err := s.storeDocument(p.ID, in.Title, in.HTML, in.Body, in.State)
+	// Clearing Yjs starts a new epoch. For consecutive HTML-only saves,
+	// older clients expect the epoch to stay unchanged. Persist the revision
+	// of that HTML base in each subsequent version, even after Yjs returns.
+	clearYjs := in.State == "" && p.State != ""
+	next := Page{ID: p.ID, Title: in.Title, HTML: in.HTML, Body: in.Body, State: in.State, HTMLBase: p.HTMLBase}
+	if in.Source || clearYjs {
+		next.HTMLBase = 0
+	} else if in.State == "" && (p.HTML != in.HTML || p.Body != in.Body) {
+		next.HTMLBase = p.Revision + 1
+	}
+	version, err := s.storeDocumentVersion(next)
 	if err != nil {
 		return err
 	}
@@ -884,7 +896,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	// created concurrently is detected by the transaction and hashed there.
 	var prepared []byte
 	if p.Verification != nil && p.Verification.ConfirmedAt != 0 {
-		prepared = verificationIdentity(Page{Title: in.Title, HTML: in.HTML, Body: in.Body, State: in.State})
+		prepared = verificationIdentity(next)
 	}
 	tx, finish, err := s.timedWrite(r)
 	if err != nil {
@@ -911,6 +923,8 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
 			return err
 		}
+	}
+	if in.Source || clearYjs {
 		if err = s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 			return err
 		}
@@ -939,7 +953,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	p.State, p.HTML, p.Body, p.Title = in.State, in.HTML, in.Body, in.Title
+	p.State, p.HTML, p.Body, p.Title, p.HTMLBase = in.State, in.HTML, in.Body, in.Title, next.HTMLBase
 	p.BlockSeed = legacyBlockSeed(p)
 	p.Revision++
 	if verifying {

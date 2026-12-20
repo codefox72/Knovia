@@ -255,7 +255,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let closed = false
   let bumpTimer
   let cursors = []
-  const draftKey = () => `knovia-draft${draftStoragePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}`
+  // A legacy writer may replace HTML without changing the epoch. Its base
+  // revision survives future Yjs saves, including ones missed while offline.
+  let htmlBase = page.htmlBase
+  const draftKey = () => `knovia-draft${draftStoragePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}${htmlBase ? `:html:${htmlBase}` : ''}`
   const doc = initialDocument(page)
   const path = draft?.path ?? `/api/pages/${page.id}`
   const collaborationPath = draft?.room ?? path
@@ -436,7 +439,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     // epoch. Remount that content instead of advancing only the revision.
     const htmlReplaced = remote.revision > revision && !remote.state &&
       (page.state || (remote.html || '') !== (page.html || ''))
-    const replaced = remote.epoch !== epoch || htmlReplaced
+    const replaced = remote.epoch !== epoch || remote.htmlBase !== htmlBase || htmlReplaced
     const policyChanged = !draft && Boolean(remote.reviewEnabled) !== Boolean(page.reviewEnabled)
     if (dirty && (replaced || policyChanged)) {
       // Both onRestore and onPage can remount the editor. Keep this tab's
@@ -828,6 +831,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           { ...comment, Anchor: JSON.stringify([saved.epoch, ...JSON.parse(comment.Anchor).slice(1)]) } : comment)
         onSourceComments?.(comments)
         epoch = saved.epoch
+        htmlBase = saved.htmlBase
         merge(saved)
         status(editable() ? t('已保存') : t('只读'))
       }

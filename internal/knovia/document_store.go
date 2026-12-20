@@ -15,10 +15,11 @@ import (
 )
 
 type documentContent struct {
-	Format int    `json:"format"`
-	HTML   string `json:"html"`
-	Body   string `json:"text"`
-	State  string `json:"yjs"`
+	Format   int    `json:"format"`
+	HTMLBase int64  `json:"htmlBase,omitempty"`
+	HTML     string `json:"html"`
+	Body     string `json:"text"`
+	State    string `json:"yjs"`
 }
 
 var documentVersion = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -49,7 +50,12 @@ func writeDocumentFile(filename string, contents []byte) error {
 }
 
 func (s *Server) storeDocument(id int64, title, html, body, state string) (string, error) {
-	rendered, err := rewriteReferences(html, func(ref string) (string, error) {
+	return s.storeDocumentVersion(Page{ID: id, Title: title, HTML: html, Body: body, State: state})
+}
+
+func (s *Server) storeDocumentVersion(p Page) (string, error) {
+	id, title := p.ID, p.Title
+	rendered, err := rewriteReferences(p.HTML, func(ref string) (string, error) {
 		u, err := url.Parse(ref)
 		if err != nil || u.Host != "" || u.Scheme != "" || !strings.HasPrefix(u.Path, "/") {
 			return ref, nil
@@ -68,7 +74,7 @@ func (s *Server) storeDocument(id int64, title, html, body, state string) (strin
 	if err != nil {
 		return "", err
 	}
-	record, err := json.Marshal(documentContent{Format: 1, HTML: html, Body: body, State: state})
+	record, err := json.Marshal(documentContent{Format: 1, HTMLBase: p.HTMLBase, HTML: p.HTML, Body: p.Body, State: p.State})
 	if err != nil {
 		return "", err
 	}
@@ -135,12 +141,13 @@ func pointDocument(tx *sql.Tx, id int64, version string) error {
 	return err
 }
 
-func (s *Server) storePage(tx *sql.Tx, id int64, title, html, body, state string) error {
-	version, err := s.storeDocument(id, title, html, body, state)
+func (s *Server) storePage(tx *sql.Tx, p Page) error {
+	id := p.ID
+	version, err := s.storeDocumentVersion(p)
 	if err != nil {
 		return err
 	}
-	err = s.publishDocument(tx, id, version, attachmentIDs(html))
+	err = s.publishDocument(tx, id, version, attachmentIDs(p.HTML))
 	if err != nil {
 		_ = os.RemoveAll(filepath.Join(s.documents, strconv.FormatInt(id, 10), version))
 	}

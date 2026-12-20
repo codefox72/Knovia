@@ -373,7 +373,7 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	if err = s.storeInline(tx, "draft", draft.ID, page.ID, page.Space, 0, int64(len(page.Title))); err != nil {
 		return page, nil, err
 	}
-	if err = s.storePage(tx, page.ID, page.Title, page.HTML, page.Body, page.State); err != nil {
+	if err = s.storePage(tx, page); err != nil {
 		return page, nil, err
 	}
 	err = tx.QueryRow(`UPDATE pages SET title=?,body=?,revision=revision+1,epoch=epoch+1,updated=unixepoch()

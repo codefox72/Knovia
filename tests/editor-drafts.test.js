@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
 import { testWorkspace } from './test-workspace.js'
 
 test('editor drafts and autosave', { timeout: 60000 }, async t => {
@@ -327,4 +328,95 @@ test('an HTML-only replacement cannot merge or publish an offline edit from the 
   assert.equal(latest.body, '正式替换')
   assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('knovia-draft') &&
     JSON.parse(localStorage.getItem(key)).text === '仅保存在本地')))
+})
+
+test('offline editors that miss an HTML replacement and a new Yjs save keep their old draft for export', { timeout: 90000 }, async t => {
+  const { create, context, browser, baseURL, request } = await testWorkspace(t)
+  const author = await browser.newContext({ baseURL, storageState: await context.storageState() })
+  const expected = []
+  for (const review of [false, true]) {
+    for (const collaborative of [true, false]) {
+      await t.test((review ? 'review' : 'official') + (collaborative ? ' Yjs' : ' HTML'), async t => {
+        const doc = await create('/api/pages', { space: 1, title: '替换保护' })
+        const path = '/api/pages/' + doc.id + (review ? '/review/draft' : '')
+        const current = async () => (await request.get(path)).json()
+        if (review) {
+          const policy = await request.put('/api/pages/' + doc.id + '/review', {
+            data: { enabled: true, reviewers: [1], expectedSettingsRevision: 0 },
+          })
+          assert.ok(policy.ok(), await policy.text())
+          await create(path)
+        }
+        async function open(session) {
+          const page = await session.newPage()
+          t.after(() => page.close())
+          page.setDefaultTimeout(6500)
+          await page.goto('/?page=' + doc.id)
+          if (review) await page.getByRole('button', { name: '打开草稿', exact: true }).click()
+          else await page.locator('.mode-switch').click()
+          const editor = page.locator('.tiptap[contenteditable=true]')
+          await editor.waitFor()
+          return { page, editor }
+        }
+        async function edit(text) {
+          const { page, editor } = await open(author)
+          const saved = page.waitForResponse(res => res.request().method() === 'PUT' && new URL(res.url()).pathname === path)
+          await editor.fill(text)
+          assert.ok((await saved).ok())
+          await page.close()
+        }
+        async function replace(text) {
+          const prior = await current()
+          const updated = await request.put(path, { data: {
+            title: prior.title, epoch: prior.epoch, revision: prior.revision, draftId: prior.draftId,
+            html: '<p>' + text + '</p>', body: text,
+          } })
+          assert.ok(updated.ok(), await updated.text())
+        }
+        if (collaborative) await edit('旧内容')
+        else await replace('旧内容')
+        const { page, editor } = await open(context)
+        await editor.getByText('旧内容').waitFor()
+        expected.push('未同步' + doc.id)
+        const release = Promise.withResolvers()
+        const sent = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === path)
+        let writes = 0
+        await page.route(url => url.pathname === path, async route => {
+          if (route.request().method() === 'PUT') writes++
+          await release.promise
+          await route.continue()
+        })
+        let reloaded
+        try {
+          await editor.fill('未同步' + doc.id)
+          await sent
+          reloaded = await browser.newContext({ baseURL, storageState: await context.storageState() })
+          await replace('替换之后')
+          await edit('全新正文')
+          assert.ok((await current()).state)
+        } finally {
+          release.resolve()
+        }
+        const restored = await open(reloaded)
+        await editor.getByText('全新正文').waitFor()
+        await restored.editor.getByText('全新正文').waitFor()
+        await page.waitForTimeout(900)
+        assert.equal(await editor.textContent(), '全新正文')
+        assert.equal(await restored.editor.textContent(), '全新正文')
+        assert.equal(writes, 1)
+        assert.equal((await current()).body, '全新正文')
+        for (const tab of [page, restored.page]) {
+          assert.ok(await tab.evaluate(id => Object.keys(localStorage).some(key => key.startsWith('knovia-draft') &&
+            JSON.parse(localStorage.getItem(key)).text === '未同步' + id), doc.id))
+        }
+      })
+    }
+  }
+  const profile = await context.newPage()
+  profile.setDefaultTimeout(6000)
+  await profile.goto('/?settings=profile')
+  const exporting = profile.waitForEvent('download')
+  await profile.getByRole('button', { name: '导出本地草稿' }).click()
+  const downloaded = JSON.parse(await readFile(await (await exporting).path(), 'utf8'))
+  assert.deepEqual(downloaded.map(item => item.text).sort(), expected.sort())
 })

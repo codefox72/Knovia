@@ -741,7 +741,7 @@ func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Pag
 func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPage, error) {
 	// A new draft starts with the published content, including its legacy
 	// block identities. Never infer positions from a different revision.
-	initial := draft.Revision == 0 && p.Revision == draft.BaseRevision
+	initial := draft.Revision <= 1 && p.Revision == draft.BaseRevision
 	publishedEpoch := p.Epoch
 	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
@@ -753,6 +753,8 @@ func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPag
 		Scan(&p.Title, &p.HTML, &p.Body, &p.State)
 	if initial {
 		p.BlockSeed = legacyBlockSeed(Page{ID: p.ID, Epoch: publishedEpoch, HTML: p.HTML})
+	} else {
+		p.BlockSeed = legacyBlockSeed(p)
 	}
 	return reviewDraftPage{Page: p, DraftID: draft.ID}, err
 }
@@ -829,7 +831,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		write(w, 200, data)
 		return nil
 	}
-	if in.Source {
+	if in.Source || in.State == "" && (data.State != "" || data.HTML != in.HTML || data.Body != in.Body) {
 		draft.Epoch++
 	}
 	err = tx.QueryRow(`UPDATE page_review_drafts SET title=?,html=?,body=?,yjs=?,epoch=?,revision=revision+1,
@@ -851,6 +853,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 	}
 	data.Title, data.HTML, data.Body, data.State = in.Title, in.HTML, in.Body, in.State
 	data.Epoch, data.Revision, data.Updated = draft.Epoch, draft.Revision, draft.Updated
+	data.BlockSeed = legacyBlockSeed(data.Page)
 	s.draftCollab.publish(draft.ID, savedRevisionNotice(data.Page, in.saveInput))
 	write(w, 200, data)
 	return nil

@@ -317,7 +317,7 @@ func (m *docmostImporter) run(t map[string][]docmostRow) error {
 	for _, r := range rows {
 		id := m.pages[r.str("id")]
 		rendered := m.html(r["content"], id)
-		if err := m.s.storePage(m.tx, id, r.str("title"), rendered, plain(rendered), ""); err != nil {
+		if err := m.s.storePage(m.tx, Page{ID: id, Title: r.str("title"), HTML: rendered, Body: plain(rendered)}); err != nil {
 			return err
 		}
 		m.exec("UPDATE pages SET body=? WHERE id=?", plain(rendered), id)

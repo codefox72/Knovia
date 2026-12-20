@@ -81,6 +81,7 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
+	BackupOnly     bool
 	TrustedProxies string
 	LocalSetupOnly bool
 	BasePath       string
@@ -185,6 +186,12 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
 	}
+	if options.BackupOnly {
+		// The stopped backup needs the migrated content but must not send
+		// queued mail, expire trash or race background version cleanup.
+		opened = true
+		return s, nil
+	}
 	if err = s.upgradePageLinkIndex(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade page link index: %w", err)
@@ -235,6 +242,10 @@ func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.closed)
+		if s.stopHistory == nil {
+			err = errors.Join(s.db.Close(), s.dataLock.Close())
+			return
+		}
 		s.stopHistory()
 		<-s.historyDone
 		<-s.mailDone

@@ -11,6 +11,9 @@ import (
 // Backup archives a stopped instance. The caller must ensure no other process
 // is modifying the data directory until the archive has been published.
 func (s *Server) Backup(destination string) error {
+	if err := checkBackupTree(s.db); err != nil {
+		return err
+	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(destination))
 	if err != nil {
 		return err

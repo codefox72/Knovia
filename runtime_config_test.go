@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"context"
 	"encoding/json"
 	"flag"
@@ -121,10 +122,34 @@ func TestVerifyBackupCLI(t *testing.T) {
 		t.Fatalf("backup: %v, %s", err, out)
 	}
 	unused := filepath.Join(dir, "never-open")
+	legacy := filepath.Join(dir, "legacy.zip")
+	original, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
+	copyFile, err := os.Create(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := zip.NewWriter(copyFile)
+	for _, entry := range original.File {
+		if entry.Name != "manifest.json" {
+			if err := w.Copy(entry); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyFile.Close(); err != nil {
+		t.Fatal(err)
+	}
 	for _, scenario := range []struct {
 		file, status string
 		code         int
-	}{{archive, "verified", 0}, {filepath.Join(dir, "missing"), "failed", 1}} {
+	}{{archive, "verified", 0}, {legacy, "partial", 2}, {filepath.Join(dir, "missing"), "failed", 1}} {
 		cmd := exec.Command(binary, "-data", unused, "-verify-backup", scenario.file, "-json")
 		out, _ := cmd.CombinedOutput()
 		var report struct{ Status string }

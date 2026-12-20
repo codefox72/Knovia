@@ -3,10 +3,13 @@ package knovia
 import (
 	"archive/zip"
 	"bytes"
+	"database/sql"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -156,5 +159,104 @@ func TestVerifyBackupFlagsMissingLocalLinks(t *testing.T) {
 	report, err := VerifyBackup(archive)
 	if err != nil || report.MissingLinks != 1 {
 		t.Fatalf("got %+v %v", report, err)
+	}
+}
+
+func TestLegacyBackupSchema(t *testing.T) {
+	f := setupFixture(t)
+	f.page(1, 0, "one")
+	archive := filepath.Join(t.TempDir(), "legacy.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, sql, expected string }{
+		{"before page reviews", "DROP TABLE page_review_rounds;DROP TABLE page_review_drafts;DROP TABLE review_draft_files", "partial"},
+		{"before review rounds", "DROP TABLE page_review_rounds", "partial"},
+		{"incomplete review schema", "DROP TABLE review_draft_files", "schema"},
+		{"missing current pointer", "DELETE FROM page_documents", "page 1"},
+		{"bad tree", "UPDATE pages SET parent_id=id", "page 1"},
+		{"unsupported schema", "DROP TABLE page_documents", "schema"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			candidate := backupVariant(t, archive, func(name string, data []byte) (string, []byte) {
+				if name == "manifest.json" {
+					return "", nil
+				}
+				if name != "data/knovia.db" {
+					return name, data
+				}
+				filename := filepath.Join(t.TempDir(), "old.db")
+				if err := os.WriteFile(filename, data, 0600); err != nil {
+					t.Fatal(err)
+				}
+				db, err := sql.Open("sqlite", filename)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err = db.Exec("DROP TABLE backup_identity;" + tc.sql); err != nil {
+					t.Fatal(err)
+				}
+				if err = db.Close(); err != nil {
+					t.Fatal(err)
+				}
+				data, err = os.ReadFile(filename)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return name, data
+			})
+			report, err := VerifyBackup(candidate)
+			if tc.expected == "partial" {
+				if err != nil || report.Status != "partial" {
+					t.Fatalf("%+v %v", report, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.expected) {
+				t.Fatalf("want %s, got %+v %v", tc.expected, report, err)
+			}
+		})
+	}
+}
+
+func TestBackupStageFailureIsNotReportedAsCorruption(t *testing.T) {
+	input := strings.NewReader("snapshot")
+	writer := stageFailure{err: &os.PathError{Op: "write", Path: "/private/path", Err: syscall.ENOSPC}}
+	if err := copyBackupEntry(writer, input, 8); !errors.Is(err, errBackupStaging) {
+		t.Fatalf("wrong staging error: %v", err)
+	}
+}
+
+type stageFailure struct{ err error }
+
+func (w stageFailure) Write([]byte) (int, error) { return 0, w.err }
+
+func TestBackupDiagramAndTree(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "example")
+	source := `<div data-kind="drawio" data-source="{&quot;file&quot;:&quot;/files/` + strings.Repeat("c", 64) + `&quot;}"></div>`
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: source}, &p)
+	archive := filepath.Join(t.TempDir(), "diagram.zip")
+	if err := f.app.Backup(archive); err == nil || !strings.Contains(err.Error(), "diagram") {
+		t.Fatalf("missing drawing accepted: %v", err)
+	}
+	if _, err := f.app.db.Exec("UPDATE pages SET parent_id=id"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Backup(archive); err == nil || !strings.Contains(err.Error(), "tree") {
+		t.Fatalf("bad page tree accepted: %v", err)
+	}
+}
+
+func TestStoppedBackupDoesNotLaunchWorkers(t *testing.T) {
+	dir := t.TempDir()
+	app, err := OpenDataDirectory(dir, nil, Options{BackupOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	if app.mailDone != nil || app.historyDone != nil || app.trashDone != nil || app.attachmentIndexDone != nil {
+		t.Fatal("background worker running during stopped backup")
+	}
+	if err = app.Backup(filepath.Join(t.TempDir(), "stopped.zip")); err != nil {
+		t.Fatal(err)
 	}
 }

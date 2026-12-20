@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"golang.org/x/net/html"
 )
 
 // Reports use stable status and stage codes. Never include page titles,
@@ -94,6 +96,9 @@ func VerifyBackup(filename string) (report BackupReport, err error) {
 			continue
 		}
 		if err = verifyBackupEntry(f, database, manifest.Files, indexed); err != nil {
+			if errors.Is(err, errBackupStaging) {
+				report.Stage = "staging"
+			}
 			return report, fmt.Errorf("entry %d: %w", i+1, err)
 		}
 	}
@@ -152,21 +157,52 @@ func verifyBackupEntry(f *zip.File, database string, index map[string]backupEntr
 	if f.Name == "data/"+databaseName {
 		out, err = os.OpenFile(database, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
-			return errors.New("cannot stage database")
+			return errBackupStaging
 		}
 		dst = io.MultiWriter(sum, out)
 	}
-	n, err := io.Copy(dst, io.LimitReader(input, int64(f.UncompressedSize64)+1))
+	err = copyBackupEntry(dst, input, f.UncompressedSize64)
 	if out != nil && out.Close() != nil {
-		return errors.New("database staging failed")
+		return errBackupStaging
 	}
-	if err != nil || uint64(n) != f.UncompressedSize64 {
-		return errors.New("read or CRC check failed")
+	if err != nil {
+		return err
 	}
 	if indexed && hex.EncodeToString(sum.Sum(nil)) != expected.SHA256 {
 		return errors.New("SHA-256 mismatch")
 	}
 	return nil
+}
+
+var errBackupStaging = errors.New("cannot stage database, check temporary disk space and permissions")
+
+func copyBackupEntry(dst io.Writer, input io.Reader, size uint64) error {
+	n, err := io.Copy(dst, io.LimitReader(input, int64(size)+1))
+	var pathErr *os.PathError
+	if errors.As(err, &pathErr) && pathErr.Op == "write" || errors.Is(err, io.ErrShortWrite) {
+		return errBackupStaging
+	}
+	if err != nil || uint64(n) != size {
+		return errors.New("read or CRC check failed")
+	}
+	return nil
+}
+
+// Every page, including trash, belongs to a rooted tree in its own space.
+// Check before constructing the offline reading paths as well as on restore.
+func checkBackupTree(db *sql.DB) error {
+	var id int64
+	err := db.QueryRow(`WITH RECURSIVE tree(id,space_id) AS (
+  SELECT id,space_id FROM pages WHERE parent_id IS NULL
+  UNION SELECT p.id,p.space_id FROM pages p JOIN tree t ON p.parent_id=t.id AND p.space_id=t.space_id
+ ) SELECT id FROM pages WHERE id NOT IN (SELECT id FROM tree) LIMIT 1`).Scan(&id)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return errors.New("unsupported page schema")
+	}
+	return fmt.Errorf("invalid page tree at page %d", id)
 }
 
 func checkBackupDatabase(db *sql.DB, report *BackupReport) error {
@@ -184,21 +220,40 @@ func checkBackupDatabase(db *sql.DB, report *BackupReport) error {
 			return errors.New("snapshot site mismatch")
 		}
 	}
-	// Every page, including trash, must belong to a rooted tree in its own space.
-	if err := db.QueryRow(`WITH RECURSIVE tree(id,space_id) AS (
-  SELECT id,space_id FROM pages WHERE parent_id IS NULL
-  UNION ALL SELECT p.id,p.space_id FROM pages p JOIN tree t ON p.parent_id=t.id AND p.space_id=t.space_id
- ) SELECT (SELECT count(*) FROM pages), (SELECT count(*) FROM tree)<>(SELECT count(*) FROM pages)
- OR EXISTS(SELECT 1 FROM pages WHERE id NOT IN (SELECT page_id FROM page_documents))
- OR EXISTS(SELECT 1 FROM history WHERE id NOT IN (SELECT history_id FROM history_documents))`).Scan(&report.Pages, &invalid); err != nil || invalid {
-		return errors.New("incompatible schema, invalid page tree or missing version pointer")
+	if err := checkBackupTree(db); err != nil {
+		return err
+	}
+	if err := db.QueryRow("SELECT count(*) FROM pages").Scan(&report.Pages); err != nil {
+		return errors.New("unsupported page schema")
+	}
+	var id int64
+	var kind string
+	err := db.QueryRow(`SELECT 'page',id FROM pages WHERE id NOT IN (SELECT page_id FROM page_documents)
+	UNION ALL SELECT 'history',id FROM history WHERE id NOT IN (SELECT history_id FROM history_documents) LIMIT 1`).Scan(&kind, &id)
+	if err == nil {
+		return fmt.Errorf("missing version pointer for %s %d", kind, id)
+	}
+	if err != sql.ErrNoRows {
+		return errors.New("unsupported document schema")
 	}
 	return nil
 }
 
 func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupReport) error {
 	uploads := make(map[string]bool)
-	rows, err := db.Query(`SELECT id FROM files UNION SELECT id FROM retained_files UNION SELECT id FROM detached_files UNION SELECT id FROM review_draft_files`)
+	// Older backups predate reviews. The draft tables were introduced
+	// together, and retained rounds arrived in a subsequent release.
+	var drafts, draftFiles, rounds bool
+	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='page_review_drafts'),
+	 EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_draft_files'),
+	 EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='page_review_rounds')`).Scan(&drafts, &draftFiles, &rounds); err != nil || drafts != draftFiles || rounds && !drafts || report.Site != "" && !rounds {
+		return errors.New("unsupported review schema")
+	}
+	query := "SELECT id FROM files UNION SELECT id FROM retained_files UNION SELECT id FROM detached_files"
+	if drafts {
+		query += " UNION SELECT id FROM review_draft_files"
+	}
+	rows, err := db.Query(query)
 	if err != nil {
 		return errors.New("unsupported upload schema")
 	}
@@ -223,16 +278,7 @@ func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupRe
 		if !strings.Contains(source, "files") && !strings.ContainsAny(source, "%&") {
 			return nil
 		}
-		_, err := rewriteReferences(source, func(raw string) (string, error) {
-			u, err := url.Parse(strings.TrimSpace(raw))
-			if err == nil && u.Scheme == "" && u.Host == "" && strings.HasPrefix(u.Path, "/") {
-				if id := attachmentReference(u); id != "" && !uploads[id] {
-					report.MissingLinks++
-				}
-			}
-			return raw, nil
-		})
-		return err
+		return checkBackupLinks(source, uploads, report)
 	}
 	versions, err := db.Query(liveDocuments)
 	if err != nil {
@@ -254,26 +300,83 @@ func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupRe
 			return fmt.Errorf("missing Markdown for page %d", id)
 		}
 		if err := checkLinks(content.HTML); err != nil {
-			return fmt.Errorf("invalid content for page %d", id)
+			return fmt.Errorf("page %d: %w", id, err)
 		}
 		report.Versions++
 	}
 	if versions.Err() != nil {
 		return errors.New("version inventory failed")
 	}
-	reviews, err := db.Query("SELECT html FROM page_review_drafts UNION ALL SELECT html FROM page_review_rounds")
+	if !drafts {
+		return nil
+	}
+	query = "SELECT html FROM page_review_drafts"
+	if rounds {
+		query += " UNION ALL SELECT html FROM page_review_rounds"
+	}
+	reviews, err := db.Query(query)
 	if err != nil {
 		return errors.New("unsupported review schema")
 	}
 	defer reviews.Close()
 	for reviews.Next() {
 		var html string
-		if err := reviews.Scan(&html); err != nil || checkLinks(html) != nil {
+		if err := reviews.Scan(&html); err != nil {
 			return errors.New("invalid review content")
+		}
+		if err := checkLinks(html); err != nil {
+			return fmt.Errorf("review: %w", err)
 		}
 	}
 	if reviews.Err() != nil {
 		return errors.New("review inventory failed")
 	}
 	return nil
+}
+
+func checkBackupLinks(source string, uploads map[string]bool, report *BackupReport) error {
+	missing := func(raw string) bool {
+		u, err := url.Parse(strings.TrimSpace(raw))
+		if err != nil || u.Scheme != "" || u.Host != "" || !strings.HasPrefix(u.Path, "/") {
+			return false
+		}
+		id := attachmentReference(u)
+		return id != "" && !uploads[id]
+	}
+	tokens := html.NewTokenizer(strings.NewReader(source))
+	for {
+		switch tokens.Next() {
+		case html.ErrorToken:
+			if tokens.Err() != io.EOF {
+				return errors.New("invalid HTML")
+			}
+			return nil
+		case html.StartTagToken, html.SelfClosingTagToken:
+			var kind, source string
+			for _, attr := range tokens.Token().Attr {
+				switch attr.Key {
+				case "href", "src":
+					if missing(attr.Val) {
+						report.MissingLinks++
+					}
+				case "data-kind":
+					kind = attr.Val
+				case "data-source":
+					source = attr.Val
+				}
+			}
+			if kind == "drawio" || kind == "excalidraw" {
+				var drawing struct{ File, Preview string }
+				if json.Unmarshal([]byte(source), &drawing) != nil {
+					continue
+				}
+				if missing(drawing.File) {
+					return errors.New("missing diagram original")
+				}
+				if missing(drawing.Preview) {
+					report.MissingLinks++
+				}
+			}
+		}
+	}
 }

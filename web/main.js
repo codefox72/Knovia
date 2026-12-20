@@ -7,6 +7,7 @@ import { notifyStorageWarning, showPersonalStorage, storageCard } from './storag
 import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
+import { directoryWindow } from './directory-window.js'
 import { enableSidebarResize } from './sidebar-resize.js'
 import { mountBlockLinks } from './block-links.js'
 import { documentHeadings } from './document-headings.js'
@@ -426,77 +427,83 @@ function pageTree() {
     return { placement, parent }
   }
 
+  const windowed = state.pages.length > 300
+  let viewport
   function branch(parent, level = 0) {
-    return (rows.get(parent) || []).flatMap(page => {
-      const current = page.id === state.page?.id
-      const link = button(page.title, () => visit(page.id, 0, state.trash), {
-        class: current ? 'active tree-link' : 'tree-link', title: page.title, 'data-page': page.id,
-      })
-      if (current) link.setAttribute('aria-current', 'page')
-      const folder = rows.has(page.id)
-      const toggle = folder ? button(icon('chevron'), () => {
-        if (expandedPages.has(page.id)) expandedPages.delete(page.id)
-        else expandedPages.add(page.id)
-        const expanded = expandedPages.has(page.id)
-        toggle.setAttribute('aria-expanded', String(expanded))
-        if (expanded && !children.hasChildNodes()) children.append(...branch(page.id, level + 1))
-        children.hidden = !expanded
-      }, { class: 'tree-toggle', 'aria-label': t`${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
-        : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
-      const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
-      const actions = !state.trash ? iconButton('more', t`${page.title}的页面操作`, () => {
-        popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
-      }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
-      const indent = Math.min(level, 10) * 14
-      const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
-      const children = folder ? e('div', { hidden: !expandedPages.has(page.id) },
-        expandedPages.has(page.id) ? branch(page.id, level + 1) : null) : null
-      row.addEventListener('dragstart', event => {
-        if (!row.draggable) {
-          event.preventDefault()
-          return
-        }
-        moving = page
-        event.dataTransfer.effectAllowed = 'move'
-        event.dataTransfer.setData(dragType, String(page.id))
-      })
-      row.addEventListener('dragend', resetDrag)
-      row.addEventListener('dragover', event => {
-        const target = dropTarget(event, row, page)
-        if (!target) {
-          clearIndicator()
-          return
-        }
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-        const lastChild = target.placement === 'after' && children && !children.hidden
-          ? [...children.querySelectorAll('.tree-row')].findLast(child => !child.closest('[hidden]')) : null
-        showIndicator(lastChild || row, target.placement, indent)
-      })
-      row.addEventListener('drop', event => {
-        const target = dropTarget(event, row, page)
-        const source = moving
-        resetDrag()
-        if (!target) return
-        event.preventDefault()
-        if (event.dataTransfer.getData(dragType) !== String(source.id)) return
-        const { placement, parent } = target
-        const values = placement === 'inside' ? { sort: Date.now() } : { [placement]: page.id }
-        run(async () => {
-          if (source.parent === parent) await patch(source, values)
-          else {
-            const destination = parent ? pagesByID.get(parent)?.title : state.spaces.find(space => space.id === state.space)?.name
-            if (!await moveWithPermissionPreview(source, { ...values, parent }, destination)) return
-          }
-          if (parent) expandedPages.add(parent)
-          await loadWorkspace(state.page?.id)
-        })
-      })
-      return children ? [row, children] : [row]
+    return (rows.get(parent) || []).flatMap(page => makeRow(page, level))
+  }
+  function makeRow(page, level) {
+    const current = page.id === state.page?.id
+    const link = button(page.title, () => visit(page.id, 0, state.trash), {
+      class: current ? 'active tree-link' : 'tree-link', title: page.title, 'data-page': page.id,
     })
+    if (current) link.setAttribute('aria-current', 'page')
+    const folder = rows.has(page.id)
+    const toggle = folder ? button(icon('chevron'), () => {
+      if (expandedPages.has(page.id)) expandedPages.delete(page.id)
+      else expandedPages.add(page.id)
+      const expanded = expandedPages.has(page.id)
+      toggle.setAttribute('aria-expanded', String(expanded))
+      if (windowed) return viewport.rebuild()
+      if (expanded && !children.hasChildNodes()) children.append(...branch(page.id, level + 1))
+      children.hidden = !expanded
+    }, { class: 'tree-toggle', 'aria-label': t`${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
+      : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
+    const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
+    const actions = !state.trash ? iconButton('more', t`${page.title}的页面操作`, () => {
+      popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
+    }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
+    const indent = Math.min(level, 10) * 14
+    const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
+    const children = folder && !windowed ? e('div', { hidden: !expandedPages.has(page.id) },
+      expandedPages.has(page.id) ? branch(page.id, level + 1) : null) : null
+    row.addEventListener('dragstart', event => {
+      if (!row.draggable) {
+        event.preventDefault()
+        return
+      }
+      moving = page
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData(dragType, String(page.id))
+    })
+    row.addEventListener('dragend', resetDrag)
+    row.addEventListener('dragover', event => {
+      const target = dropTarget(event, row, page)
+      if (!target) {
+        clearIndicator()
+        return
+      }
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      const lastChild = target.placement !== 'after' ? null : windowed ? viewport.lastChild(page.id) : children && !children.hidden
+        ? [...children.querySelectorAll('.tree-row')].findLast(child => !child.closest('[hidden]')) : null
+      showIndicator(lastChild || row, target.placement, indent)
+    })
+    row.addEventListener('drop', event => {
+      const target = dropTarget(event, row, page)
+      const source = moving
+      resetDrag()
+      if (!target) return
+      event.preventDefault()
+      if (event.dataTransfer.getData(dragType) !== String(source.id)) return
+      const { placement, parent } = target
+      const values = placement === 'inside' ? { sort: Date.now() } : { [placement]: page.id }
+      run(async () => {
+        if (source.parent === parent) await patch(source, values)
+        else {
+          const destination = parent ? pagesByID.get(parent)?.title : state.spaces.find(space => space.id === state.space)?.name
+          if (!await moveWithPermissionPreview(source, { ...values, parent }, destination)) return
+        }
+        if (parent) expandedPages.add(parent)
+        await loadWorkspace(state.page?.id)
+      })
+    })
+    return children ? [row, children] : [row]
   }
   const tree = e('nav', { class: 'page-tree', tabindex: 0, 'data-scope': `${state.space}:${state.trash}`,
-    'aria-label': state.trash ? t('回收站') : t('页面树') }, branch(0))
+    'aria-label': state.trash ? t('回收站') : t('页面树') })
+  if (windowed) viewport = directoryWindow(tree, rows, expandedPages, state.page?.id, (page, level) => makeRow(page, level)[0])
+  else tree.append(...branch(0))
   tree.addEventListener('dragover', event => {
     if (!event.target.closest('.tree-row')) clearIndicator()
   })
@@ -556,6 +563,7 @@ function renderWorkspace() {
   if (reuse) {
     $('.tree-link.active', tree)?.classList.remove('active')
     $('.tree-link[aria-current]', tree)?.removeAttribute('aria-current')
+    tree.selectPage?.(state.page.id)
     const current = $(`.tree-link[data-page="${state.page.id}"]`, tree)
     current?.classList.add('active')
     current?.setAttribute('aria-current', 'page')
@@ -566,6 +574,7 @@ function renderWorkspace() {
     if (!pendingTree?.clientHeight) return
     pendingTree.scrollTop = pageTreeOffsets.get(pendingTree.dataset.scope) ?? 0
     revealCurrent(pendingTree)
+    pendingTree.paintRows?.()
     pendingTree = null
   }
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },

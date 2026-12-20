@@ -85,6 +85,16 @@ KNOVIA_PERF_PROFILE=long npm run test:performance
 
 Both profiles retain the 80 ms, 10/5 Mbps simulation and the asset size and cache checks. Mobile uses a 390 × 844 touch viewport, Chromium's 4× CPU slowdown and 40 paragraphs per article. Navigation timing starts after the drawer opens. Long uses a desktop viewport with 1,200 paragraphs in each of the first two articles. The extra `input` measurement starts at the synthetic insertion's `beforeinput` and checks the editor and local draft over two animation frames. The client goes offline before typing to preserve the server fixtures. This excludes upload, server save and input method composition. Both profiles report medians and P95 independently. Timing limits apply to the short desktop scenario.
 
+On 2026-12-20, Chromium 159 completed all 30 rounds per profile against the application at `8dd427a`. The table shows median / P95 in milliseconds. The first workspace JS and CSS transfers totaled 420,617 bytes. Revisits reused all these assets. The profiles ran in sequence alongside some regression tests. Device emulation and different document lengths limit comparisons to real devices.
+
+| Profile | Cold | Warm | Navigate | Edit | Offline input |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop, 40 paragraphs | 991 / 1,026 | 494.5 / 517 | 224.5 / 241 | 224 / 241 | Unmeasured |
+| Mobile simulation, 40 paragraphs | 1,146 / 1,165 | 527.5 / 532 | 230.5 / 238 | 241 / 257 | 18 / 21 |
+| Desktop, 1,200 paragraphs | 1,229.5 / 1,245 | 711 / 740 | 525 / 557 | 492.5 / 525 | 29.5 / 32 |
+
+Long-document navigation and entry into edit mode exceeded the short-document goal of 400 ms. First paragraph, edit readiness and local draft persistence have separate timings. Sustained typing, concurrent editing and full diagram rendering remain unmeasured here.
+
 ### Concurrent reads, saves and online backup
 
 Build the frontend first. By default the opt-in test creates 10,000 pages and 20,000 small files in temporary storage and can take over ten minutes. Prefix the first command with `KNOVIA_LOAD_PAGES=100` for a smoke test.

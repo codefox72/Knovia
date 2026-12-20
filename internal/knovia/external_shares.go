@@ -904,10 +904,12 @@ func (item shareRecord) liveChapters(q reader, pageIDs string, downloads map[int
 		grants = "(SELECT share_id,page_id FROM share_selected_chapters WHERE share_id=?4 UNION SELECT ?4,value FROM json_each(?8))"
 		args = append(args, proposed)
 	}
+	// Visit each parent first so SQLite can seek its (space_id,parent_id)
+	// children without repeatedly scanning every page in the space.
 	rows, err := q.Query(`WITH RECURSIVE branches(id,depth,direct) AS (
 		SELECT ?1,0,0
 		UNION ALL SELECT p.id,b.depth+1,?6 AND g.page_id IS NOT NULL
-		FROM branches b JOIN pages p ON p.parent_id=b.id AND p.space_id=?2 AND p.deleted=0
+		FROM branches b CROSS JOIN pages p ON p.parent_id=b.id AND p.space_id=?2 AND p.deleted=0
 		LEFT JOIN page_creation pc ON pc.page_id=p.id
 		LEFT JOIN `+grants+` g ON g.share_id=?4 AND g.page_id=p.id
 		WHERE p.id NOT IN (SELECT page_id FROM page_archives) AND (?5='' OR p.id IN (SELECT value FROM json_each(nullif(?5,''))))

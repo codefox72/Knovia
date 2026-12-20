@@ -1,5 +1,33 @@
 package knovia
 
+import "database/sql"
+
+// Archive branches and overlapping links can refer to the same live page.
+// Keep the original state only during the read phase of this transaction.
+// The subject affects group rules even when the effective role is unchanged.
+type batchPageKey struct{ space, page, subject int64 }
+
+type batchPageSnapshot struct {
+	tx    *sql.Tx
+	pages map[batchPageKey]batchPageState
+}
+
+func newArchivePageSnapshot(tx *sql.Tx) batchPageSnapshot {
+	return batchPageSnapshot{tx: tx, pages: make(map[batchPageKey]batchPageState)}
+}
+
+func (s batchPageSnapshot) read(space, id, subject int64) (batchPageState, error) {
+	key := batchPageKey{space, id, subject}
+	if state, ok := s.pages[key]; ok {
+		return state, nil
+	}
+	state, err := readBatchPage(s.tx, space, id, subject)
+	if err == nil && s.pages != nil {
+		s.pages[key] = state
+	}
+	return state, err
+}
+
 // This state is signed by the caller, never returned as the preview payload.
 // Rules contain private ACL entries. A custom role can change in place, so
 // include every referenced set along this path, even if another grant wins.

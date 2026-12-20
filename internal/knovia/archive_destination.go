@@ -182,7 +182,7 @@ func previewRestoreAt(tx *sql.Tx, actor User, p Page, parent, expires int64) (re
 	}
 	// All pages in this exact trash batch can regain a path under a
 	// personal link, including active children restored on their own.
-	if err = out.planExclusions(tx, p.Space, ids, enc); err != nil {
+	if err = out.planExclusions(newArchivePageSnapshot(tx), p.Space, ids, enc); err != nil {
 		return out, err
 	}
 	if err = enc.Encode(out); err != nil {

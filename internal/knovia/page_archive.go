@@ -162,8 +162,10 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 	if err = enc.Encode([]any{"page.archive", space, in.UserID, in.PageID, in.Restore, in.Branch, in.Expires, members}); err != nil {
 		return out, err
 	}
+	// Keep the parent outermost so SQLite can seek children by
+	// (space_id,parent_id) instead of scanning the space at every step.
 	rows, err := tx.Query(`WITH RECURSIVE branch(id) AS (
- SELECT ?1 UNION SELECT p.id FROM pages p JOIN branch b ON p.parent_id=b.id WHERE ?2 AND p.space_id=?3 AND p.deleted=0)
+ SELECT ?1 UNION SELECT p.id FROM branch b CROSS JOIN pages p ON p.parent_id=b.id WHERE ?2 AND p.space_id=?3 AND p.deleted=0)
  SELECT b.id,coalesce(a.batch_id,''),coalesce(v.revision,0),coalesce(o.revision,0)
  FROM branch b LEFT JOIN page_archives a ON a.page_id=b.id
  LEFT JOIN page_review_settings_versions v ON v.page_id=b.id LEFT JOIN page_owners o ON o.page_id=b.id ORDER BY b.id`, in.PageID, in.Branch, space)
@@ -171,6 +173,7 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 		return out, err
 	}
 	defer rows.Close()
+	pages := newArchivePageSnapshot(tx)
 	var ids []int64
 	for rows.Next() {
 		var id, policy, owner int64
@@ -178,7 +181,7 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 		if err = rows.Scan(&id, &batch, &policy, &owner); err != nil {
 			return out, err
 		}
-		p, err := readBatchPage(tx, space, id, in.UserID)
+		p, err := pages.read(space, id, in.UserID)
 		if err != nil {
 			return out, err
 		}
@@ -199,9 +202,9 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 	}
 	out.Count = len(out.Items)
 	if in.Restore {
-		err = out.planExclusions(tx, space, ids, enc)
+		err = out.planExclusions(pages, space, ids, enc)
 	} else {
-		err = out.planShares(tx, space, in.PageID, ids, enc)
+		err = out.planShares(pages, space, in.PageID, ids, enc)
 	}
 	if err != nil {
 		return out, err

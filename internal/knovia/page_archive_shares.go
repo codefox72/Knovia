@@ -18,7 +18,8 @@ type archiveShare struct {
 // A link rooted in a changed page is revoked. On ancestor links only the
 // affected branch is removed, including pending grants and implicit grants
 // on personal links. A separately shared active child remains independent.
-func (out *archivePlan) planShares(tx *sql.Tx, space, root int64, ids []int64, enc *json.Encoder) error {
+func (out *archivePlan) planShares(pages batchPageSnapshot, space, root int64, ids []int64, enc *json.Encoder) error {
+	tx := pages.tx
 	data, err := json.Marshal(ids)
 	if err != nil {
 		return err
@@ -53,7 +54,7 @@ func (out *archivePlan) planShares(tx *sql.Tx, space, root int64, ids []int64, e
 		if err = enc.Encode([]any{impact, link, link.AccessGeneration}); err != nil {
 			return err
 		}
-		if err = link.signPolicyScope(tx, enc, link.creatorAbilities(tx).Has("download")); err != nil {
+		if err = link.signPolicyScope(pages, enc, link.creatorAbilities(tx).Has("download")); err != nil {
 			return err
 		}
 		out.Shares = append(out.Shares, impact)
@@ -65,7 +66,9 @@ func (a *archiveShare) readChapters(tx *sql.Tx, root int64) error {
 	// A link can now be rooted below its own formerly selected chapter.
 	// Stop at that root so its independent chapters remain shared.
 	const affected = `WITH RECURSIVE tree(id) AS (SELECT ?1 UNION ALL SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id WHERE p.id<>?2) `
-	query := affected + `SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree JOIN pages p USING(id)
+	// Probe pages by tree ID. Otherwise SQLite can rescan the recursive
+	// result for every live page in the space just to satisfy ORDER BY.
+	query := affected + `SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree CROSS JOIN pages p USING(id)
  LEFT JOIN page_creation pc ON pc.page_id=p.id
  WHERE p.id<>?2 AND p.deleted=0 AND p.space_id=?3 AND
  ((pc.creator_id=?4 AND NOT ?5 AND NOT EXISTS(SELECT 1 FROM archive_share_exclusions WHERE share_id=?6 AND page_id=p.id))
@@ -142,7 +145,8 @@ type implicitSharePlan struct {
 // Old personal links have no stored chapter list or move history. Protect
 // the restored pages themselves on every existing implicit same-author link,
 // even if they are currently outside its tree. New links remain independent.
-func (out *implicitSharePlan) planExclusions(tx *sql.Tx, space int64, ids []int64, enc *json.Encoder) error {
+func (out *implicitSharePlan) planExclusions(pages batchPageSnapshot, space int64, ids []int64, enc *json.Encoder) error {
+	tx := pages.tx
 	data, err := json.Marshal(ids)
 	if err != nil {
 		return err
@@ -186,7 +190,7 @@ func (out *implicitSharePlan) planExclusions(tx *sql.Tx, space int64, ids []int6
 		if err = enc.Encode([]any{link, link.manager, link.eligible, ops, link.active(tx)}); err != nil {
 			return err
 		}
-		if err = link.signPolicyScope(tx, enc, ops.Has("download")); err != nil {
+		if err = link.signPolicyScope(pages, enc, ops.Has("download")); err != nil {
 			return err
 		}
 	}

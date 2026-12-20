@@ -130,7 +130,7 @@ func (s *Server) inspectSharePolicy(tx *sql.Tx, space int64, in sharePolicyReque
 			out.Unchanged++
 			continue
 		}
-		if err = link.signPolicyScope(tx, enc, ops.Has("download")); err != nil {
+		if err = link.signPolicyScope(batchPageSnapshot{tx: tx}, enc, ops.Has("download")); err != nil {
 			return out, err
 		}
 	}
@@ -141,7 +141,8 @@ func (s *Server) inspectSharePolicy(tx *sql.Tx, space int64, in sharePolicyReque
 
 // Consent can change while the public chapter count stays the same. Include
 // both pending decisions and the effective published scope for affected links.
-func (link shareRecord) signPolicyScope(tx *sql.Tx, enc *json.Encoder, download bool) error {
+func (link shareRecord) signPolicyScope(pages batchPageSnapshot, enc *json.Encoder, download bool) error {
+	tx := pages.tx
 	downloads := map[int64]bool{link.PageID: download}
 	var chapters []publicChapter
 	var err error
@@ -169,7 +170,7 @@ func (link shareRecord) signPolicyScope(tx *sql.Tx, enc *json.Encoder, download 
 		return err
 	}
 	for _, chapter := range chapters {
-		state, err := readBatchPage(tx, link.space, chapter.ID, link.CreatorID)
+		state, err := pages.read(link.space, chapter.ID, link.CreatorID)
 		if err != nil {
 			return err
 		}

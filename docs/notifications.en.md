@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **28 in-app notification types**. Under **Settings → Account → Email notifications**, members have **11 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **32 in-app notification types**. Under **Settings → Account → Email notifications**, members have **11 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 
@@ -51,7 +51,13 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Space | Request canceled `spaceDeletionCancelled` | The requester when an administrator cancels a deletion request. | Decisions on my space deletion requests |
 | Space | Space trashed `spaceTrashed` | The requester receives the decision, 30-day retention period and restoration instructions. | Decisions on my space deletion requests |
 | Administration | Space deletion `spaceDeletion` | Active workspace administrators other than the requester. The task clears after a decision. | Space deletion requests awaiting approval |
+| Account | Identity linked `identityLinked` | The member after explicitly confirming a link. Open Sign-in methods to review it. | Security email |
+| Account | Identity unlinked `identityUnlinked` | The member after unlinking. The notice includes the provider name and the time. | Security email |
+| Account | Provider disabled `providerDisabled` | Active members linked to that provider. Use local sign-in or password recovery. | Security email |
+| Administration | Provider failure `providerFailure` | Active workspace administrators after two consecutive failures within ten minutes. Alerts for one provider are combined and clear on recovery or deactivation. | In-app only |
 | Administration | Registration `signupApproval` | Active workspace administrators after form submission and email verification. The task clears after a decision. | Registration requests awaiting approval |
+
+Security emails for sign-in changes are independent of collaboration preferences. A successful test or ordinary sign-in sends no notice. Members can still check their inbox when SMTP is unavailable. Failed security deliveries retry with increasing delays up to one hour between attempts. Suspending an account cancels pending deliveries. Review restored mail before resuming it. See [Third-party sign-in](deployment.en.md#third-party-sign-in).
 
 Knovia checks quotas when a write increases actual usage. Temporary upload reservations are excluded. It sends the alert for the highest threshold reached, starting at the configured warning level (80% by default), then 90% and 100%. Each recipient receives at most one alert per quota and level in any 24-hour period.
 

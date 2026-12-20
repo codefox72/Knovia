@@ -165,7 +165,7 @@ Merge these options into the JSON file read by `-config`. Keep either provider o
 | Instance | Example callback | Supported configuration |
 | --- | --- | --- |
 | GitHub OAuth 2.0 | `https://kb.example.org/wiki/auth/callback/github-com` | Use a [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps). The built-in GitHub.com adapter uses the numeric ID from the authenticated user endpoint. |
-| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | Enter the issuer, authorization, token and key set URLs from your provider's metadata. Use `openid`, RS256 and `client_secret_basic`. The issuer and subject identify the account. See [OIDC validation](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation). |
+| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | Enter the issuer, authorization, token and key set URLs from your provider's metadata. Use `openid`, RS256 and `client_secret_basic`. Configure a single audience matching this client ID. The issuer and subject identify the account. See [OIDC validation](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation). |
 
 - Set `identity_site` to the public HTTPS site with a path matching `base_path`. Forward the original Host and exclude callback parameters from access logs. For a root deployment, omit `base_path` and remove `/wiki` from the example URLs.
 - Both integrations use authorization codes and PKCE S256. Complete authorization within five minutes. Server requests stay on configured endpoints and reject redirects. OIDC also checks the ID token signature, audience, expiry and nonce. Register a new key to change issuers. An existing key cannot switch identity sources.

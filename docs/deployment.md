@@ -165,7 +165,7 @@ location /knovia/ {
 | 实例 | 示例回调地址 | 接入条件 |
 | --- | --- | --- |
 | GitHub OAuth 2.0 | `https://kb.example.org/wiki/auth/callback/github-com` | 使用 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，固定连接 GitHub.com。通过当前用户接口的数字 ID 判断身份 |
-| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | 按提供方公布的元数据手动填写发行者、授权、换码与公钥地址。使用 `openid`、RS256 和 `client_secret_basic`，以发行者和主体标识确认身份。参阅 [OIDC 校验要求](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) |
+| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | 按提供方公布的元数据手动填写发行者、授权、换码与公钥地址。使用 `openid`、RS256 和 `client_secret_basic`，仅接受受众为当前客户端 ID 的单一受众令牌。以发行者和主体标识确认身份。参阅 [OIDC 校验要求](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) |
 
 - `identity_site` 必须是浏览器访问的 HTTPS 站点，路径与 `base_path` 一致。代理需保留外部 Host，避免记录回调参数。部署在域名根目录时省略 `base_path`，回调也去掉 `/wiki`。
 - 两种流程都使用授权码和 PKCE S256。请在 5 分钟内完成授权。服务端只请求已配置的目标，拒绝网络重定向。OIDC 另检查 ID Token 签名、受众、有效期和本次请求的 nonce。已有实例键不能改指其他身份源，更换发行者请建立新实例。

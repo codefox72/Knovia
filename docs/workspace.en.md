@@ -190,11 +190,17 @@ When review is enabled, collaborators edit a draft. Readers and external visitor
 
 The link duration defaults to seven days in the sharing panel. You can also choose one day, 30 days, a specific local date and time or no expiry. Each day is 24 hours. Check the time zone offset before confirming. If the space allows fewer than seven days, the default is one day. Use a custom date and time for other durations within the limit.
 
-Each creator can have one link per root page. Filter links by active, awaiting consent, expiring within 24 hours, expired or paused. To extend a limited link or make it permanent when other authors' approvals are pending or granted, save the root page alone first, then invite the authors again.
+Each creator can have one link per root page. Filter links by active, awaiting consent, expiring within 24 hours, expired or paused. For a live link with pending or granted approvals, save the root page alone before extending the deadline, making the link permanent or removing its password. Then invite the authors again. See below for fixed versions.
 
 At the deadline, the server denies new guest requests for pages and files, including copied attachment URLs. Visitors keep any content already received. Replacing an expired live link starts with only the root page. The old address and all chapter approvals expire with the previous link. For an expired fixed version, revoke the link and prepare a new manifest. See [Notifications](notifications.en.md) for reminders.
 
 Guests can read without a member account. Check the text, images, attachments and selected chapters first. By default the link exposes only the current published page. Readers see each new published version.
+
+### Check what visitors will see
+
+For a live share, choose the scope and review the chapter and attachment counts. For a fixed share, prepare the manifest and collect approvals first. Open [**Visitor preview**](images/share-preview.png) and switch between chapters to check the titles and text. Verify that the intended chapters appear and internal notes stay private. Preview again after a change in content, selection or permissions.
+
+Only the sharer can use this preview. Images display as placeholders. Links and attachments cannot open from the preview. Previewing creates no public link, sends no invitations and grants no guest access.
 
 ### Set link duration and password requirements for a space
 
@@ -224,7 +230,7 @@ A help center can follow the latest published version. A signed acceptance manua
 4. Refresh the manifest to check progress. If published content changed, choose **Use latest versions and invite affected authors again**. Unchanged chapters keep their approvals. If the space rules now prevent publication, revoke the share and prepare a new manifest with the required duration and password.
 5. Click **Confirm publication** and copy the link. The [guest view](images/fixed-guest.png) shows the signed version with its original deployment checklist. The screenshots use the Chinese interface.
 
-For a file from another page, include that page and choose a version that references the file. You can adjust the expiry and password after publication. To deliver different content, revoke the share and make a new selection.
+For a file from another page, include that page and choose a version that references the file. After publication, you can shorten the duration or change the password. If another author’s consent is involved, extending the deadline or removing the password requires revocation, a new manifest and fresh approval. To deliver different content, revoke the share and make a new selection.
 
 When an author withdraws approval, loses required access or moves a chapter to another parent, the affected branch and files become unavailable. Loss of the root disables the entire link. A pending manifest also retains its versions and files. Revoke any unused manifest without an expiry date. Other active shares and manual retention still protect a version after expiry, revocation or removal of the branch.
 

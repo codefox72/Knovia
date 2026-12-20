@@ -421,7 +421,7 @@ Preserve the `X-Knovia-Workspace` request header and the WebSocket `Sec-WebSocke
 
 Workspace administrators can open **Settings → Audit log** to inspect system events including backups, restores, held mail decisions and retention changes. Space administrators use **Space audit** to select a managed space and inspect shortcut, tag, template and version actions. System access alone does not expose other spaces’ page information. Recording begins when each feature starts producing audit events. The UI shows the earliest retained event.
 
-The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
+The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. For a space sharing rule change, this includes the shortening and revocation of individual links under that rule. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
 
 The default retention period is 180 days. Workspace administrators can preview and confirm a period from 1 to 3,650 days. Confirming permanently removes expired records across the workspace and all spaces. **Existing backup archives keep their copies of audit events.** Manage archive retention separately.
 

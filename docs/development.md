@@ -103,6 +103,10 @@ go test ./internal/knovia -run '^$' -bench '^BenchmarkArchiveSmallFile$' -benchm
 
 小文件复制的 `BenchmarkArchiveSmallFile` 在 512 字节输入下，每次分配从 32,816 字节降至 64 字节。该指标只衡量复制步骤。
 
+### 批量交接候选人
+
+运行 `go test ./internal/knovia -run '^TestHandoverCandidatesBoundQueriesFor1000Members100Pages$' -count=1 -v`。用 1,000 名均有资格的成员和 100 个独立的页面授权范围，核对返回人数和读取次数。相同构造数据下，原算法单次读取 300,101 次 SQL，耗时 24.28 秒。合并查询后读取 3 次，耗时约 3.26 毫秒。仅计候选人计算函数，不含建库、网络、列表渲染或提交交接。耗时来自单次测量，回归测试以查询次数和结果为准。
+
 ## 编辑器资源
 
 [资源脚本](../scripts/bundle-assets.mjs) 把 Excalidraw 字体和 Draw.io 静态编辑器复制到构建目录。Draw.io 发布包按版本缓存在 `$XDG_CACHE_HOME/knovia/`，默认目录为 `~/.cache/knovia/`。无法直接访问 GitHub Releases 时，可用 `KNOVIA_DRAWIO_WAR` 指定预先下载的 `draw.war`。本地文件和网络下载使用同一 SHA-256 校验值。

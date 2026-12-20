@@ -114,6 +114,16 @@ Space managers can open Maintenance center from the space overview. It starts wi
 
 Each batch checks up to 50 candidates. Select Check more pages to continue. The count covers distinct matches found so far. Open a page by its title and manage verification under Page details. Checks never archive or delete content automatically.
 
+### Checking broken links
+
+In Maintenance center, select **Check broken links**. The check covers published links to pages, paragraphs and attachments in the space. It processes up to 16 source pages and 64 references at a time. An empty batch may have more batches after it. The report shows issues and skipped checks. Readers receive no notifications. External URLs only receive a local format check.
+
+Open a source title in a new tab to locate the paragraph, or the page when the link has no paragraph anchor. Save or publish a correction using the normal workflow, then select **Recheck batch**. Check unavailable targets manually. This status also covers targets in other spaces. The checker skips HTML larger than 2 MiB.
+
+### Adding or removing a tag on several pages
+
+Select up to 100 pages, including pages without an owner, and choose **Bulk tagging**. Enter one tag and select **Preview addition** or **Preview removal**. For example, when adding `dev-ops`, pages already tagged `Dev Ops` show **No change**. Confirm within five minutes. A change to a page or its permissions can cancel the entire batch. Unselected children retain their tags. Audit events for changed pages share a batch ID. Tag edits generate no content update alerts.
+
 ### Transferring ownership
 
 When a maintainer leaves, filter **All pages with verification enabled** by owner and branch. Select their manuals and choose **Transfer ownership**. The new owner must already be able to read and edit every selected page and must not own any of them. Assign a first owner under Page details.

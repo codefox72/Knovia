@@ -103,6 +103,10 @@ Peak resident memory including setup was 217.3 MiB. Search P95 stayed below 500 
 
 For a 512-byte input, `BenchmarkArchiveSmallFile` measured a reduction from 32,816 to 64 allocated bytes per copy. This measures only the copying step.
 
+### Finding candidates for an ownership transfer
+
+Run `go test ./internal/knovia -run '^TestHandoverCandidatesBoundQueriesFor1000Members100Pages$' -count=1 -v` to check the candidate count and SQL read count with 1,000 eligible members and 100 independent page permission boundaries. With the same synthetic data, one run of the original function performed 300,101 SQL reads in 24.28 seconds. The batched implementation performed three reads in about 3.26 milliseconds. Both timings exclude fixture setup, network, rendering and committing a transfer. The test checks results and query counts. Single-run timings are indicative only.
+
 ## Editor assets
 
 The [asset script](../scripts/bundle-assets.mjs) copies Excalidraw fonts and the static Draw.io editor into the build directory. Draw.io releases are cached by version in `$XDG_CACHE_HOME/knovia/`, which defaults to `~/.cache/knovia/`. If GitHub Releases is unavailable, point `KNOVIA_DRAWIO_WAR` to a previously downloaded `draw.war`. Both sources use the same SHA-256 check.

@@ -427,9 +427,11 @@ The default retention period is 180 days. Workspace administrators can preview a
 
 ## Upgrades
 
-Older versions may ignore link deadlines, guest verification or the workspace identity set during recovery. Never run an older binary on upgraded data. Roll back using the matching binary and full backup from before the upgrade. Check each external link before reopening access. Permissions and links revoked since that backup may become active again.
+**Never run an older binary on an upgraded data directory.** Older versions may ignore link deadlines, guest verification, fixed versions or the workspace identity set during recovery. For example, an older binary may treat a fixed delivery as a live link and expose later changes to the text and attachments. Older binaries cannot detect every incompatibility automatically.
 
-Stop the service and keep the previous executable, configuration and a full copy of the data directory. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. To roll back, restore both the previous executable and the pre-upgrade data.
+Stop the service and save the previous executable, configuration and a full copy of the data directory together. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. For fixed deliveries, compare the titles, chapter order and file contents with the original delivery.
+
+To roll back, stop writes, preserve the current state and restore the executable, configuration and full data directory from the same pre-upgrade backup. Later edits may be missing. Permissions and links revoked since the backup may become active again. In isolation, reconcile changes, repeat revocations and check the scope of every external link before reopening access.
 
 Before restoring a workspace that used external sign-in, confirm a local administrator can log in. Disable identity providers and end their active sessions before switching versions. Keep ingress and outbound mail closed on the recovered copy while you review account suspensions, unlinked identities, provider approvals and sessions against the changes since the snapshot. Reapply revocations before admitting users. If the target version supports external sign-in, test each provider again before enabling it.
 

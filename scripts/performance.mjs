@@ -35,7 +35,7 @@ async function ready(page, id, action = '') {
 // A synthetic text insertion on an isolated offline client. Check both
 // visible text and the local draft before counting the next two frames.
 // The edits must not change the server fixture for subsequent rounds.
-async function firstInput(context, page, id, epoch) {
+async function firstInput(context, page, id, epoch, htmlBase) {
   await context.setOffline(true)
   const editor = page.locator('article .tiptap[contenteditable=true]')
   assert.equal(await editor.locator(':scope > p').count(), paragraphsPerPage)
@@ -58,12 +58,12 @@ async function firstInput(context, page, id, epoch) {
         requestAnimationFrame(check)
       }, { once: true })
     })
-  }, `knovia-draft:1:${id}:${epoch}`)
+  }, `knovia-draft:1:${id}:${epoch}${htmlBase ? `:html:${htmlBase}` : ''}`)
   await page.keyboard.insertText('输入样本')
   return page.evaluate(() => window.probeReady)
 }
 
-async function measure(browser, baseURL, storageState, first, { id: second, epoch }) {
+async function measure(browser, baseURL, storageState, first, { id: second, epoch, htmlBase }) {
   const context = await browser.newContext({ baseURL, storageState, viewport, isMobile: mobile, hasTouch: mobile })
   try {
     const page = await context.newPage()
@@ -84,6 +84,15 @@ async function measure(browser, baseURL, storageState, first, { id: second, epoc
       .filter(entry => /\/assets\/[^?]+\.(?:css|js)$/.test(entry.name))
       .map(entry => ({ name: entry.name, size: entry.encodedBodySize, transferred: entry.transferSize })))
     const files = await assets()
+    if (profile === 'long') {
+      const bytes = await page.evaluate(id => {
+        const entry = performance.getEntriesByType('resource').find(item =>
+          new URL(item.name).pathname === '/api/pages/' + id)
+        return entry && { encoded: entry.encodedBodySize, decoded: entry.decodedBodySize }
+      }, first)
+      assert.ok(bytes && bytes.encoded > 0 && bytes.encoded < bytes.decoded, 'expected compression of the long fixture')
+      console.log('document JSON', bytes)
+    }
     const bytes = files.reduce((sum, file) => sum + file.size, 0)
     assert.ok(files.length >= 4 && bytes > 0 && bytes <= 500000, 'workspace JS and CSS bytes ' + bytes)
     await page.goto('about:blank')
@@ -99,7 +108,7 @@ async function measure(browser, baseURL, storageState, first, { id: second, epoc
     await delay(240)
     const edit = await ready(page, second, '.mode-switch')
     const result = { cold, warm, navigate, edit, bytes }
-    if (profile !== 'desktop') result.input = await firstInput(context, page, second, epoch)
+    if (profile !== 'desktop') result.input = await firstInput(context, page, second, epoch, htmlBase)
     return result
   } finally {
     await context.close()
@@ -119,8 +128,8 @@ test(`authenticated ${profile} ${viewport.width}×${viewport.height}, ${paragrap
       data: { title: doc.title, html: paragraphs.map(p => '<p>' + p + '</p>').join(''), body: paragraphs.join('\n') },
     })
     assert.ok(saved.ok(), await saved.text())
-    const { id, epoch } = await saved.json()
-    pages.push({ id, epoch })
+    const { id, epoch, htmlBase } = await saved.json()
+    pages.push({ id, epoch, htmlBase })
   }
   const session = await context.storageState()
   const samples = []

@@ -480,6 +480,9 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 				return
 			}
 			s.observe(pattern, result.status, time.Since(start))
+			if result.status == http.StatusOK && pattern == "GET /api/pages/{id}" && sendCompressedPage(w, r, result.value) {
+				return
+			}
 			if result.status != 0 {
 				write(w, result.status, result.value)
 			}

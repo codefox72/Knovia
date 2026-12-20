@@ -65,10 +65,13 @@ CREATE TABLE IF NOT EXISTS restored_mail_hold(
     id INTEGER PRIMARY KEY REFERENCES notification_outbox(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS notification_due ON notification_outbox(due);
-CREATE TRIGGER IF NOT EXISTS queue_activity AFTER INSERT ON activity_alerts BEGIN
+DROP TRIGGER IF EXISTS queue_activity;
+CREATE TRIGGER IF NOT EXISTS queue_activity_v2 AFTER INSERT ON activity_alerts BEGIN
     INSERT INTO notification_outbox(user_id,kind,alert_id,due)
         SELECT user_id,kind,NEW.id,unixepoch()+2*(kind='commentReply') FROM notification_email_events
-        WHERE user_id=NEW.user_id AND kind=NEW.kind;
+        WHERE user_id=NEW.user_id AND kind=NEW.kind
+        AND (kind NOT IN ('identityLinked','identityUnlinked','providerDisabled')
+             OR EXISTS(SELECT 1 FROM smtp_settings WHERE host<>'' AND sender<>'' AND base_url<>''));
 END;
 CREATE TRIGGER IF NOT EXISTS queue_review AFTER INSERT ON page_review_alerts BEGIN
     INSERT INTO notification_outbox(user_id,kind,alert_id)

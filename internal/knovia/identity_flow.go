@@ -304,6 +304,11 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if conflict {
+			// A local conflict still proves that the provider is healthy.
+			if tx.Commit() != nil {
+				status = "internal"
+				return
+			}
 			status = "conflict"
 			return
 		}

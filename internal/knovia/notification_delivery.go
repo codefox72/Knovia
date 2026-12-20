@@ -83,9 +83,14 @@ func (s *Server) deliverNextNotification(ctx context.Context) error {
 		}
 		if err != nil {
 			log.Printf("notification: %s email delivery failed (attempt %d)", d.kind, d.attempts+1)
-			if d.attempts < 2 {
+			if d.attempts < 2 || identitySecurityNotice(d.kind) {
+				delay := 60 * (d.attempts + 1)
+				if identitySecurityNotice(d.kind) {
+					// Keep failed security notices for retry, at most hourly after backoff.
+					delay = min(3600, 60<<min(d.attempts, 6))
+				}
 				_, err = s.db.ExecContext(ctx, `UPDATE notification_outbox SET attempts=attempts+1,due=unixepoch()+?
-                    WHERE id IN (SELECT value FROM json_each(?))`, 60*(d.attempts+1), string(keys))
+                    WHERE id IN (SELECT value FROM json_each(?))`, delay, string(keys))
 				return err
 			}
 		}
@@ -209,6 +214,9 @@ func mailStillRelevant(q reader, user User, a notification) bool {
 
 func (lang language) notificationMessage(base string, items []notification) (string, string) {
 	a := items[0]
+	if identitySecurityNotice(a.Kind) {
+		return lang.identityMail(base, a)
+	}
 	title := map[string]string{
 		"commentReply": "有人回复了你的评论", "reviewRequest": "有草稿需要你审阅", "reviewInvite": "有草稿已转交给你",
 		"reviewResult": "你的草稿已发布", "reviewBlocked": "审阅需要处理", "pageShared": "你的页面已被他人对外分享",

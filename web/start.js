@@ -30,14 +30,15 @@ async function boot() {
   }
   // The cookie hint only schedules a local download. The session endpoint
   // decides which screen to display, even after logout in another tab.
-  const warm = document.body.hasAttribute('data-workspace') && !hasMailLink()
+  const accountLink = hasMailLink() || new URLSearchParams(location.search).get('forgot') === '1'
+  const warm = document.body.hasAttribute('data-workspace') && !accountLink
     ? import('./main.js').catch(() => null) : null
   const session = await api('/api/session')
   if (location.hash.startsWith('#identity=')) {
     session.identityError = await identityFeedback(new URLSearchParams(location.hash.slice(1)))
     history.replaceState(history.state, '', location.pathname + location.search)
   }
-  if (!session.user.id || (session.ready && hasMailLink())) {
+  if (!session.user.id || (session.ready && accountLink)) {
     auth(app, session, new URLSearchParams(location.hash.slice(1)))
     return
   }

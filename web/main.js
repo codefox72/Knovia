@@ -1729,6 +1729,8 @@ function pageReviewOptions(page) {
 async function openNotification(alert) {
   if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
+  if (['identityLinked', 'identityUnlinked', 'providerDisabled'].includes(alert.Kind)) return showSettings('identities')
+  if (alert.Kind === 'providerFailure') return showSettings('providers')
   if (alert.Kind === 'backupFailure') return showSettings('backups')
   if (alert.Kind === 'personalQuota') return showSettings('profile')
   if (alert.Kind === 'memberQuota') {

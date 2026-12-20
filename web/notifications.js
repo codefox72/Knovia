@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { $, api, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
+import { $, api, appPath, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
 import { expiryTime } from './share-expiry.js'
@@ -56,6 +56,10 @@ function notificationLabel(alert) {
   const { Title: title, Detail: detail } = alert
   const actor = userName(alert.Actor, alert.actorSuspended)
   switch (alert.Kind) {
+    case 'identityLinked': return t`已绑定 ${title} 账号`
+    case 'identityUnlinked': return t`已解除 ${title} 绑定`
+    case 'providerDisabled': return t`${title} 登录已停用`
+    case 'providerFailure': return t`${title} 身份验证连续失败，请检查提供方连接`
     case 'signupApproval': return t`${title}（${detail}）申请加入工作区`
     case 'backupFailure': return detail === 'repeated' ? t('备份连续出现异常，请检查最近一次执行结果') : t('备份出现异常，请检查执行结果')
     case 'personalQuota': return [t('跨空间个人总额'), t(detail)].join(' · ')
@@ -97,9 +101,23 @@ function notificationLabel(alert) {
   }
 }
 
-const requiresRefresh = alert => alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry'
+const identityNotices = new Set(['identityLinked', 'identityUnlinked', 'providerDisabled', 'providerFailure'])
+const requiresRefresh = alert => alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
+
+function identityDetail(item) {
+  const when = new Date(item.Created * 1000)
+  const detail = e('div', {}, e('time', { datetime: when.toISOString() },
+    when.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'long' })))
+  if (item.Kind === 'providerDisabled') {
+    detail.append(e('p', {}, t('请使用本地邮箱和密码登录。'), ' ', e('a', { href: appPath('/?forgot=1') }, t('忘记密码'))))
+  } else if (item.Kind !== 'providerFailure') {
+    detail.append(e('p', {}, t('如非本人操作，请立即修改密码并联系工作区管理员。')))
+  }
+  return detail
+}
 
 const notificationActions = {
+  identityLinked: t('登录方式'), identityUnlinked: t('登录方式'), providerDisabled: t('登录方式'), providerFailure: t('身份与登录'),
   backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
@@ -157,6 +175,8 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
 
   function showLiveNotice(alert, current) {
     const heading = body.querySelector('h3')
+    const details = e('div')
+    heading.after(details)
     const links = e('div', { class: 'menu notification-list' })
     body.append(links)
     let version = 0
@@ -165,6 +185,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       const generation = ++version
       const active = () => modal.open && current === request && version === generation
       heading.textContent = t('正在加载…')
+      details.replaceChildren()
       links.replaceChildren()
       footer.replaceChildren()
       if (document.hidden) return
@@ -172,6 +193,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
         const item = await api('/api/notifications/' + alert.Kind + '/' + alert.ID)
         if (!active()) return
         heading.textContent = notificationLabel(item)
+        if (identityNotices.has(item.Kind)) details.append(identityDetail(item))
         function open(page) {
           if (!active()) return
           modal.close()
@@ -204,7 +226,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     } else {
       body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, requiresRefresh(alert) ? '' : notificationLabel(alert)),
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
-        alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
+        alert.Created && !identityNotices.has(alert.Kind) ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
       let action = notificationActions[alert.Kind]
       if (requiresRefresh(alert)) {
         action = null

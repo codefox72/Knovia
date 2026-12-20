@@ -1,4 +1,10 @@
 export default {
+  "已绑定 {0} 账号": "{0} account linked",
+  "已解除 {0} 绑定": "{0} account unlinked",
+  "{0} 登录已停用": "{0} sign-in disabled",
+  "{0} 身份验证连续失败，请检查提供方连接": "{0} authentication has failed repeatedly. Check the provider connection.",
+  "请使用本地邮箱和密码登录。": "Sign in with your local email and password.",
+  "如非本人操作，请立即修改密码并联系工作区管理员。": "If you did not make this change, change your password immediately and contact your workspace administrator.",
   "测试连接": "Test connection",
   "启用登录": "Enable sign-in",
   "停用登录": "Disable sign-in",

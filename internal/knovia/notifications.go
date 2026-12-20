@@ -90,6 +90,9 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 			&alert.Actor, &alert.ActorSuspended, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round, &alert.Detail); err != nil {
 			return nil, err
 		}
+		if identitySecurityNotice(alert.Kind) || alert.Kind == "providerFailure" {
+			alert.Request, alert.Detail = 0, ""
+		}
 		if alert.Kind == "shareExpiry" {
 			ok, err := visibleShareReminder(tx, user, &alert)
 			if err != nil {
@@ -159,7 +162,7 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return pageReviewNotificationVisible(q, user, alert)
 	case "reviewBlocked", "draftMember", "reviewComment":
 		return reviewActivityVisible(q, user, *alert)
-	case "personalQuota":
+	case "personalQuota", "identityLinked", "identityUnlinked", "providerDisabled":
 		return true
 	case "spaceQuota":
 		return canManagePagePermissions(q, user, alert.Space)
@@ -173,7 +176,7 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return true
 	case "spaceTrashed", "spacePurged", "spaceDeletionCancelled":
 		return true
-	case "spaceDeletion", "signupApproval", "backupFailure":
+	case "spaceDeletion", "signupApproval", "backupFailure", "providerFailure":
 		return user.Admin
 	default:
 		return false
@@ -192,7 +195,8 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request, user User
 		}
 		for _, query := range []string{
 			"UPDATE notifications SET seen=1 WHERE user_id=? AND seen=0",
-			"UPDATE activity_alerts SET seen=1 WHERE user_id=? AND seen=0",
+			`UPDATE activity_alerts SET seen=1 WHERE user_id=? AND seen=0
+            AND (kind<>'providerFailure' OR EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1))`,
 			"UPDATE space_deletion_notifications SET seen=1 WHERE user_id=? AND seen=0",
 			"UPDATE page_watch_digests SET seen=1 WHERE user_id=? AND seen=0 AND available_at<=unixepoch()",
 			"UPDATE page_review_alerts SET seen=1 WHERE user_id=? AND seen=0",
@@ -229,6 +233,26 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
+	case "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure":
+		if kind == "providerFailure" && !user.Admin {
+			return sql.ErrNoRows
+		}
+		tx, err := s.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err = verifyAccountSession(tx, r, user.ID, kind == "providerFailure"); err != nil {
+			return err
+		}
+		if err = tx.QueryRow("UPDATE activity_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=? RETURNING id", id, user.ID, kind).Scan(&id); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		write(w, http.StatusOK, nil)
+		return nil
 	case "shareExpiry", "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
 		if (kind == "signupApproval" || kind == "backupFailure") && !user.Admin {
 			return sql.ErrNoRows

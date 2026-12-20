@@ -194,6 +194,13 @@ func (f identityFlow) signIn(tx *sql.Tx, w http.ResponseWriter, basePath string,
  JOIN identity_providers p ON p.id=l.provider JOIN users u ON u.id=l.user_id
  WHERE p.instance=? AND l.realm=? AND l.subject=? AND l.revision<=?
  AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)`, f.provider.Key, f.provider.realm, subject, f.links).Scan(&user, &binding)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The exchange succeeded. Commit only the health reset, before
+		// any session or login audit is written.
+		if commitErr := tx.Commit(); commitErr != nil {
+			return commitErr
+		}
+	}
 	if err != nil {
 		return err
 	}

@@ -1,4 +1,10 @@
 {
+  "已绑定 %s 账号": {"en":"%s account linked","zh-TW":"已綁定 %s 帳號"},
+  "已解除 %s 绑定": {"en":"%s account unlinked","zh-TW":"已解除 %s 綁定"},
+  "%s 登录已停用": {"en":"%s sign-in disabled","zh-TW":"%s 登入已停用"},
+  "请使用本地邮箱和密码登录。如需重置密码，请打开以下链接。": {"en":"Sign in with your local email and password. To reset your password, open the link below.","zh-TW":"請使用本機電子郵件和密碼登入。如需重設密碼，請開啟以下連結。"},
+  "如非本人操作，请立即修改密码并联系工作区管理员。": {"en":"If you did not make this change, change your password immediately and contact your workspace administrator.","zh-TW":"如非本人操作，請立即變更密碼並聯絡工作區管理員。"},
+  "查看登录方式": {"en":"Review sign-in methods","zh-TW":"查看登入方式"},
   "请先添加其他登录方式": {"en":"Add another sign-in method first.","zh-TW":"請先新增其他登入方式"},
   "登录方式已变化，请重新检查": {"en":"Sign-in methods have changed. Review them and try again.","zh-TW":"登入方式已變更，請重新檢查"},
   "无法验证访问密码，请重试": {"en":"Could not verify the access password. Try again.","zh-TW":"無法驗證存取密碼，請重試"},

@@ -139,8 +139,9 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, User, 
         (SELECT language FROM account_languages WHERE user_id=users.id),
         (SELECT language FROM workspace_language WHERE singleton=1))
         FROM users WHERE id=? AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=users.id)
-        AND EXISTS (SELECT 1 FROM notification_email_events WHERE user_id=users.id AND kind=?)`,
-		d.user, d.kind).Scan(&user.Email, &user.Admin, &user.lang)
+        AND EXISTS (SELECT 1 FROM notification_email_events WHERE user_id=users.id AND kind=?)
+        AND (NOT ? OR EXISTS (SELECT 1 FROM verified_mailboxes WHERE user_id=users.id AND email=users.email))`,
+		d.user, d.kind, identitySecurityNotice(d.kind)).Scan(&user.Email, &user.Admin, &user.lang)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ids, User{}, nil, nil
 	}

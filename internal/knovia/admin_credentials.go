@@ -66,7 +66,7 @@ func (s *Server) approveInvitation(w http.ResponseWriter, r *http.Request, actor
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	if err = createInvitedAccount(tx, invitation, name, hash); err != nil {
+	if _, err = createInvitedAccount(tx, invitation, name, hash); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

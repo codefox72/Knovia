@@ -56,14 +56,19 @@ func (s *Server) reviewSignup(r *http.Request, actor, requestID int64, approve b
 		} else if err != nil {
 			return err
 		}
+		var user int64
 		err = tx.QueryRow(`INSERT INTO users(email,name,password)
 			SELECT email,name,password FROM pending_signups p WHERE p.id=?
 			AND NOT EXISTS(SELECT 1 FROM member_invitations i WHERE i.email=p.email AND i.expires>unixepoch())
-			ON CONFLICT(email) DO NOTHING RETURNING email`, requestID).Scan(&email)
+			ON CONFLICT(email) DO NOTHING RETURNING id`, requestID).Scan(&user)
 		if errors.Is(err, sql.ErrNoRows) {
 			return stale
 		}
 		if err != nil {
+			return err
+		}
+		// Only a redeemed local verification code or link creates a pending signup.
+		if err = recordVerifiedMailbox(tx, user); err != nil {
 			return err
 		}
 	}

@@ -67,7 +67,7 @@ func (p *identityTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if p.fail == "timeout" {
 			return nil, context.DeadlineExceeded
 		}
-		if p.fail == "invalid_grant" || p.fail == "bad_verification_code" || p.fail == "access_denied" {
+		if p.fail == "invalid_client" || p.fail == "invalid_grant" || p.fail == "bad_verification_code" || p.fail == "access_denied" {
 			if p.fail != "bad_verification_code" {
 				out.StatusCode = http.StatusBadRequest
 			}
@@ -167,7 +167,10 @@ func (f *identityFixture) start(p *identityTransport, client *http.Client, key, 
 
 func (f *identityFixture) callback(client *http.Client, path string) string {
 	f.Helper()
-	w := f.call(client, "GET", path+"&code=ephemeral-code", 303, nil, nil)
+	if !strings.Contains(path, "&error=") {
+		path += "&code=ephemeral-code"
+	}
+	w := f.call(client, "GET", path, 303, nil, nil)
 	location := w.Header().Get("Location")
 	if !strings.HasPrefix(location, "/wiki/") || strings.Contains(location, "ephemeral") || strings.Contains(location, "state=") || w.Header().Get("Referrer-Policy") != "no-referrer" || w.Header().Get("Cache-Control") != "no-store" {
 		f.Fatal("unsafe callback response")
@@ -322,5 +325,143 @@ func TestIdentityFailedHealthCommit(t *testing.T) {
 	result := test.callback(test.admin, test.start(p, test.admin, "github-com", "test"))
 	if result != "/wiki/?settings=providers#identity=internal&lang=en" {
 		t.Fatalf("commit failure returned %s", result)
+	}
+}
+
+func TestIdentityFailedRetestBlocksEnable(t *testing.T) {
+	for _, fault := range []string{"invalid_client", "timeout"} {
+		t.Run(fault, func(t *testing.T) {
+			cfg := githubFixture()
+			f := newIdentityFixture(t, cfg)
+			p := f.issuer()
+			test := func() string { return f.start(p, f.admin, cfg.Key, "test") }
+			f.callback(f.admin, test())
+			f.call(f.admin, "GET", test()+"&error=access_denied", 303, nil, nil)
+			if !f.providers()[0].Tested {
+				t.Fatal("cancellation revoked successful test")
+			}
+			p.fail = fault
+			for range 2 {
+				if got := f.callback(f.admin, test()); got != "/wiki/?settings=providers#identity=unavailable&lang=en" {
+					t.Fatal(got)
+				}
+				if f.providers()[0].Tested {
+					t.Error("provider still passed after failed retest")
+				}
+			}
+			f.adminAction(f.admin, cfg.Key, "enable", "admin secret", 409)
+			f.inbox(f.admin, "providerFailure")
+			p.fail = ""
+			f.callback(f.admin, test())
+			f.inbox(f.admin)
+			f.adminAction(f.admin, cfg.Key, "enable", "admin secret", 200)
+			p.fail = fault
+			f.callback(f.admin, test())
+			if !f.providers()[0].Enabled {
+				t.Fatal("failed test took a live provider offline")
+			}
+		})
+	}
+}
+
+func TestIdentityFailedRetestRollsBackWithHealth(t *testing.T) {
+	cfg := githubFixture()
+	f := newIdentityFixture(t, cfg)
+	p := f.issuer()
+	f.callback(f.admin, f.start(p, f.admin, cfg.Key, "test"))
+	f.exec(`CREATE TRIGGER reject_retest BEFORE UPDATE OF tested ON identity_providers WHEN NEW.tested=0
+ BEGIN SELECT RAISE(ABORT,'private database error'); END`)
+	p.fail = "timeout"
+	if got := f.callback(f.admin, f.start(p, f.admin, cfg.Key, "test")); got != "/wiki/?settings=providers#identity=internal&lang=en" {
+		t.Error(got)
+	}
+	var failures int
+	if err := f.server.db.QueryRow("SELECT count(*) FROM identity_provider_failures").Scan(&failures); err != nil || failures != 0 || !f.providers()[0].Tested {
+		t.Fatal("partial retest recorded", failures, err)
+	}
+}
+
+func TestIdentityProxyDefaultHTTPSPort(t *testing.T) {
+	cfg := githubFixture()
+	f := newIdentityFixture(t, cfg)
+	if err := f.server.configureIdentity(identityOptions(t, "https://kb.example.test:443/wiki", cfg)); err != nil {
+		t.Fatal(err)
+	}
+	p := f.issuer()
+	var out struct{ URL string }
+	f.call(f.admin, "POST", "/api/admin/providers/"+cfg.Key, 200, map[string]string{"action": "test", "password": "admin secret"}, &out)
+	auth, err := url.Parse(out.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := auth.Query()
+	p.requests[q.Get("code_challenge")] = q
+	if got := f.callback(f.admin, "/auth/callback/"+cfg.Key+"?state="+q.Get("state")); got != "/wiki/?settings=providers" || !f.providers()[0].Tested {
+		t.Fatal(got)
+	}
+}
+
+func TestIdentityProxyOriginAndPort(t *testing.T) {
+	t.Setenv("KNOVIA_TEST_IDENTITY", "temporary-test-value")
+	for _, tc := range []struct {
+		site, host, origin string
+		want               bool
+	}{
+		{"kb.example.test:443", "kb.example.test", "https://kb.example.test", true},
+		{"[2001:db8::1]:443", "[2001:db8::1]", "https://[2001:db8::1]", true},
+		{"[2001:db8::1]:8443", "[2001:db8::1]:8443", "https://[2001:db8::1]:8443", true},
+		{"[2001:db8::1]:8443", "[2001:db8::1]", "https://[2001:db8::1]", false},
+		{"kb.example.test:443", "other.example.test", "https://kb.example.test", false},
+		{"kb.example.test:443", "kb.example.test", "https://other.example.test", false},
+		{"kb.example.test:443", "kb.example.test", "http://kb.example.test", false},
+		{"kb.example.test:443", "kb.example.test:8443", "https://kb.example.test:8443", false},
+	} {
+		p, err := newIdentityProvider("https://"+tc.site+"/wiki", githubFixture())
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := http.NewRequest("POST", "https://"+tc.host+"/wiki/api/login/github-com", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", tc.origin)
+		if identityOrigin(r, p) != tc.want {
+			t.Errorf("origin check failed for %+v", tc)
+		}
+	}
+}
+
+func TestIdentityLoginFallbackPreservesDestination(t *testing.T) {
+	cfg := githubFixture()
+	f := newIdentityFixture(t, cfg)
+	p := f.issuer()
+	f.activate(p, cfg.Key)
+	for _, tc := range []struct{ fault, status string }{{"", "unlinked"}, {"timeout", "unavailable"}} {
+		p.fail = tc.fault
+		path := f.start(p, f.guest, cfg.Key, "login")
+		if got := f.callback(f.guest, path); got != "/wiki/?page=93&comment=4#identity="+tc.status+"&lang=en" {
+			t.Errorf("lost destination on %s: %q", tc.status, got)
+		}
+		if got := f.callback(f.guest, path); got != "/wiki/#identity=expired&lang=" {
+			t.Errorf("replayed callback retained destination: %q", got)
+		}
+	}
+	var out struct{ URL string }
+	f.call(f.guest, "POST", "/api/login/"+cfg.Key, 200, map[string]string{"returnTo": "/?notice=reviewRequest-17#section"}, &out)
+	auth, err := url.Parse(out.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := "/auth/callback/" + cfg.Key + "?state=" + auth.Query().Get("state") + "&error=access_denied&error_description=private"
+	w := f.call(f.guest, "GET", path, 303, nil, nil)
+	if got := w.Header().Get("Location"); got != "/wiki/?notice=reviewRequest-17#identity=cancelled&lang=en" {
+		t.Errorf("lost notification or leaked callback: %q", got)
+	}
+	for _, invalid := range []string{"&code=a&code=b", "&error=access_denied&code=private", "&error="} {
+		got := f.call(f.guest, "GET", f.start(p, f.guest, cfg.Key, "login")+invalid, 303, nil, nil).Header().Get("Location")
+		if got != "/wiki/#identity=expired&lang=en" {
+			t.Errorf("invalid callback retained destination: %q", got)
+		}
 	}
 }

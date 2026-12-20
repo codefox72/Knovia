@@ -93,15 +93,22 @@ func (s *Server) startFlow(w http.ResponseWriter, r *http.Request, user User, f 
 	return nil
 }
 
+// Browsers omit the default HTTPS port. Keep the registered redirect URI
+// verbatim for the provider, including its path and any explicit port.
+func (p *identityProvider) matchesHost(host string) bool {
+	callback, _ := url.Parse(p.client.RedirectURL)
+	return strings.EqualFold(host, callback.Host) ||
+		(callback.Port() == "443" && strings.EqualFold(host, strings.TrimSuffix(callback.Host, ":443")))
+}
+
 // Require an exact origin for JSON actions. The deployment's proxy forwards
 // the original Host header. Redirects always use the configured site.
 func identityOrigin(r *http.Request, p *identityProvider) bool {
 	if p == nil || p.version == "" || !strings.EqualFold(strings.TrimSpace(strings.SplitN(r.Header.Get("Content-Type"), ";", 2)[0]), "application/json") {
 		return false
 	}
-	u, _ := url.Parse(p.client.RedirectURL)
 	origin := r.Header.Get("Origin")
-	return strings.EqualFold(r.Host, u.Host) && (origin == "" || strings.EqualFold(origin, "https://"+u.Host))
+	return p.matchesHost(r.Host) && (origin == "" || strings.EqualFold(origin, "https://"+r.Host))
 }
 
 func (s *Server) identityPassword(w http.ResponseWriter, r *http.Request, user User, password string, admin bool) (*sql.Tx, error) {
@@ -237,8 +244,7 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	p := f.provider
 	lang = f.lang
-	callback, _ := url.Parse(p.client.RedirectURL)
-	if !strings.EqualFold(r.Host, callback.Host) {
+	if !p.matchesHost(r.Host) {
 		return
 	}
 	switch f.purpose {
@@ -246,14 +252,11 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 		target = "/?settings=providers"
 	case "link":
 		target = "/?settings=identities"
-	case "login":
-		target = "/"
 	}
 	var subject string
 	var outcome identityOutcome
 	if q.Has("error") {
-		if len(q["error"]) != 1 {
-			status = "unavailable"
+		if len(q["error"]) != 1 || q.Get("error") == "" || q.Has("code") {
 			return
 		}
 		switch q.Get("error") {
@@ -261,12 +264,8 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 			// Count only recognized availability failures from a current
 			// flow. These callbacks do not require a token exchange.
 			outcome = identityProviderFault
-		case "access_denied":
-			status = "cancelled"
-			return
 		default:
-			status = "unavailable"
-			return
+			outcome = identityGrantRejected
 		}
 	} else {
 		if len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 4096 {
@@ -292,8 +291,16 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 	if f.check(tx, r) != nil {
 		return
 	}
+	if f.purpose == "login" {
+		// Fallback to password sign-in at the validated page or notice.
+		// The fragment is reserved for feedback until a successful login.
+		target, _, _ = strings.Cut(f.target, "#")
+	}
 	if outcome == identityGrantRejected {
 		status = "unavailable"
+		if q.Get("error") == "access_denied" {
+			status = "cancelled"
+		}
 		return
 	}
 	if identityProviderHealth(tx, p.Key, p.Name, outcome == identityVerified) != nil {
@@ -301,6 +308,12 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if outcome == identityProviderFault {
+		if f.purpose == "test" {
+			if _, err = tx.Exec("UPDATE identity_providers SET tested=0 WHERE instance=? AND enabled=0", p.Key); err != nil {
+				status = "internal"
+				return
+			}
+		}
 		status = "unavailable"
 		if err = tx.Commit(); err != nil {
 			status = "internal"

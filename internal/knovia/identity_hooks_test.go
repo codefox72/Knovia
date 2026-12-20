@@ -210,7 +210,7 @@ func TestIdentityAvailabilityCallbackIncident(t *testing.T) {
 		t.Helper()
 		path := f.start(p, f.guest, cfg.Key, "login") + "&error=" + code + "&error_description=private-provider-detail"
 		w := f.call(f.guest, "GET", path, 303, nil, nil)
-		if got := w.Header().Get("Location"); got != "/wiki/#identity="+want+"&lang=en" {
+		if got := w.Header().Get("Location"); got != "/wiki/?page=93&comment=4#identity="+want+"&lang=en" {
 			t.Fatalf("unexpected redirect %q", got)
 		}
 	}
@@ -256,7 +256,7 @@ func TestIdentityRejectedGrantsDoNotReportProviderFailures(t *testing.T) {
 			}
 			for _, code := range []string{rejected, rejected, "access_denied", "timeout"} {
 				p.fail = code
-				if got := f.callback(f.guest, f.start(p, f.guest, cfg.Key, "login")); got != "/wiki/#identity=unavailable&lang=en" {
+				if got := f.callback(f.guest, f.start(p, f.guest, cfg.Key, "login")); got != "/wiki/?page=93&comment=4#identity=unavailable&lang=en" {
 					t.Fatalf("unsafe or unexpected grant response %q", got)
 				}
 				f.inbox(f.admin)

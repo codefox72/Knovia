@@ -533,8 +533,14 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 	if approval {
 		insert = "INSERT INTO pending_signups(email,name,password) VALUES(?,?,?)"
 	}
-	if _, err = tx.ExecContext(ctx, insert, email, strings.TrimSpace(in.Name), hash); err != nil {
+	var id int64
+	if err = tx.QueryRowContext(ctx, insert+" RETURNING id", email, strings.TrimSpace(in.Name), hash).Scan(&id); err != nil {
 		return err
+	}
+	if !approval {
+		if err = recordVerifiedMailbox(tx, id); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.ExecContext(ctx, "UPDATE signup_requests SET token=NULL WHERE email=?", email); err != nil {
 		return err

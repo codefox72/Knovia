@@ -13,8 +13,25 @@ import (
 const identityNoticeSchema = `
 CREATE UNIQUE INDEX IF NOT EXISTS identity_notice_event ON activity_alerts(user_id,kind,detail,request_id)
  WHERE kind IN ('identityLinked','identityUnlinked','providerDisabled','providerFailure');
+-- No backfill. An active account does not establish who received its mail.
+CREATE TABLE IF NOT EXISTS verified_mailboxes(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ email TEXT NOT NULL
+);
+-- The first proof must never release legacy deliveries, including held mail.
+-- Re-verifying the same address leaves legitimate pending retries intact.
+CREATE TRIGGER IF NOT EXISTS identity_mailbox_verified AFTER INSERT ON verified_mailboxes BEGIN
+ DELETE FROM notification_email_events WHERE user_id=NEW.user_id
+ AND kind IN ('identityLinked','identityUnlinked','providerDisabled');
+END;
+CREATE TRIGGER IF NOT EXISTS identity_mailbox_changed AFTER UPDATE OF email ON users
+ WHEN NEW.email COLLATE BINARY <> OLD.email BEGIN
+ DELETE FROM verified_mailboxes WHERE user_id=NEW.id;
+ DELETE FROM notification_email_events WHERE user_id=NEW.id
+ AND kind IN ('identityLinked','identityUnlinked','providerDisabled');
+END;
 -- Security events are mandatory outbox kinds. They are never exposed or
--- updated by the preference API. queue_activity supplies the event reference.
+-- updated by the preference API. queue_activity checks mailbox eligibility.
 CREATE TRIGGER IF NOT EXISTS identity_security_mail BEFORE INSERT ON activity_alerts
  WHEN NEW.kind IN ('identityLinked','identityUnlinked','providerDisabled') BEGIN
  INSERT INTO notification_email_events(user_id,kind) VALUES(NEW.user_id,NEW.kind)

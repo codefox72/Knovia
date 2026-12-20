@@ -255,6 +255,8 @@ The limit of 100 items includes starter page templates and nodes inside starter 
 
 You need permission to copy the source, download the referenced files, create pages and upload at the destination. If a file disappears from the source, permissions change or capacity runs out, creation stops. Check the source, permissions and quota before previewing again.
 
+If Knovia detects that you have lost access while editing or filling out a template, it clears the source and preview. Copy any of your own text still shown in the dialog before closing it. Recovery is limited to plain text you added and kept. It may omit text restored by undo or redo. Formatting and deleted text are excluded.
+
 ## Editing and review
 
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.

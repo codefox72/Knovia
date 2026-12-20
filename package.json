@@ -3,6 +3,7 @@
   "license": "Apache-2.0",
   "scripts": {
     "test": "node --test tests/*.test.js",
+    "test:performance": "node --test scripts/performance.mjs",
     "build": "vite build && node scripts/bundle-assets.mjs"
   },
   "type": "module",

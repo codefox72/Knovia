@@ -39,7 +39,7 @@ export function templateFields(data, changed) {
   return { controls: [fields, add], read: () => Array.from(fields.children, row => row.readField()) }
 }
 
-export function templateLibrary({ title, createLabel, path, userId, source }, renderEditor) {
+export function templateLibrary({ title, createLabel, path, userId, source, refreshChoices }, renderEditor) {
   const listPath = `${path}?userId=${userId}&manage=1`
   const content = e('div', { class: 'template-picker' })
   const error = e('p', { role: 'alert', hidden: true })
@@ -48,21 +48,50 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
   modal.templateAccessPath = listPath
   modal.invalidateTemplate = () => recheckTemplateAccess(modal)
   let pending = false
+  let revoked = false
+  let refreshAfterRequest = false
+  const changes = new Map()
+  content.addEventListener('input', event => {
+    const control = event.target
+    if (control.matches('textarea, input:not([type=checkbox])')) changes.set(control, control.value)
+    else if (control.isContentEditable && event.data) changes.set(control, (changes.get(control) || '') + event.data)
+  })
   const release = () => content.querySelectorAll('.template-body').forEach(node => node.destroy?.())
   modal.addEventListener('close', release)
+  modal.revokeTemplate = () => {
+    if (revoked || !modal.open) return
+    revoked = true
+    const kept = []
+    for (const [control, value] of changes) {
+      if (!value || !content.contains(control)) continue
+      const copy = input('value', { readonly: true, 'aria-label': t`填写内容 ${kept.length + 1}` })
+      copy.value = value
+      kept.push(copy)
+    }
+    if (!kept.length) return modal.close()
+    release()
+    changes.clear()
+    modal.templateAccessPath = null
+    modal.classList.remove('template-manager')
+    content.replaceChildren(...kept)
+    content.inert = false
+    error.textContent = t('目标位置的访问权限已变化。你可以复制保留的输入。')
+    error.hidden = false
+  }
   async function request(url, render, body) {
-    if (pending || !modal.open) return
+    if (pending || revoked || !modal.open) return
     pending = true
     error.hidden = true
     content.inert = true
     try {
+      if (url === listPath || url === sourcePath) await refreshChoices?.()
       const result = await api(url, body ? { method: 'PUT', body } : {})
       content.inert = false
-      if (modal.open) render(result)
+      if (modal.open && !revoked) render(result)
     } catch (reason) {
-      if (!modal.open) return
+      if (!modal.open || revoked) return
       if ([401, 403, 404].includes(reason.status)) {
-        modal.close()
+        modal.revokeTemplate()
         notice(reason.message)
         return
       }
@@ -71,11 +100,23 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
       error.scrollIntoView({ block: 'nearest' })
     } finally {
       content.inert = pending = false
+      if (refreshAfterRequest && !revoked) {
+        refreshAfterRequest = false
+        void recheckTemplateAccess(modal)
+      }
+    }
+  }
+  function onRefresh(refresh) {
+    modal.refreshTemplate = () => {
+      if (pending) refreshAfterRequest = true
+      else return refresh?.()
     }
   }
   function library() {
     return request(listPath, rows => {
       release()
+      changes.clear()
+      onRefresh(library)
       modal.templateAccessPath = listPath
       const create = button(createLabel, () => edit({ draft: {} }), { class: 'primary' })
       content.replaceChildren(create, ...rows.map(row => e('div', { class: 'template-row' },
@@ -85,10 +126,13 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
   }
   function edit(record) {
     release()
-    modal.templateAccessPath = record.id ? listPath + '&edit=' + record.id : sourcePath
-    renderEditor(record, { content, error, library, request, submit: body => request(path, edit, body) })
+    changes.clear()
+    onRefresh(null)
+    modal.templateAccessPath = record.id ? listPath + '&edit=' + record.id + '&revision=' + record.revision : sourcePath
+    renderEditor(record, { content, error, library, request, onRefresh, submit: body => request(path, edit, body) })
   }
   const sourcePath = source ? listPath + '&source=' + source + '&rich=auto' : listPath
+  onRefresh(library)
   if (source) request(sourcePath, edit)
   else library()
   return modal

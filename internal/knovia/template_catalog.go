@@ -10,13 +10,14 @@ import (
 // A template contains only titles and sanitized page content. Parent indexes
 // refer to this plan, never an existing page or an identifier from the client.
 type templateNode struct {
-	Title  string `json:"title"`
-	HTML   string `json:"html"`
-	Tags   string `json:"tags,omitempty"`
-	Depth  int    `json:"depth"`
-	parent int
-	source int64
-	rich   bool
+	Title          string `json:"title"`
+	HTML           string `json:"html"`
+	Tags           string `json:"tags,omitempty"`
+	Depth          int    `json:"depth"`
+	parent         int
+	source         int64
+	metadataSource int64
+	rich           bool
 }
 
 type templateBranch struct {

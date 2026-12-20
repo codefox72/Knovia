@@ -134,3 +134,216 @@ test('a folder template starts from a formal branch and keeps a rich child', asy
   await click(modal, '确认创建')
   await tab.locator('.tiptap td strong').waitFor()
 })
+
+const pageLibrary = '/api/spaces/1/templates'
+const treeLibrary = '/api/spaces/1/directory-templates'
+
+async function publishTemplate(request, path, draft, current = {}) {
+  const change = async (action, { id, revision }, draft) => {
+    const res = await request.put(path, { data: { action, id, revision, userId: 1, draft } })
+    assert.ok(res.ok(), await res.text())
+    return res.json()
+  }
+  return change('publish', await change('draft', current, draft))
+}
+
+async function privateTemplate(t) {
+  const { context, create, request } = await testWorkspace(t)
+  const source = await create('/api/pages', { title: 'Restricted source', space: 1 })
+  const draft = { name: 'Private template', source: source.id, title: 'Private title', body: 'Private body {{Work}}',
+    fields: [{ label: 'Work', limit: 30, default: 'Private default' }] }
+  const published = await publishTemplate(request, pageLibrary, draft)
+  await publishTemplate(request, treeLibrary, { name: 'Private folder', nodes: [{ source: source.id, title: source.title, body: 'Step' }] })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(4400)
+  await tab.goto('/?space=1')
+  await click(tab, '从模板创建')
+  const picker = tab.getByRole('dialog', { name: '从模板创建' })
+  await button(picker, draft.name).waitFor()
+  const focus = () => tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  async function restrict() {
+    const res = await request.put('/api/pages/' + source.id + '/permissions', { data: { restricted: true, defaultRole: 'none', grants: [] } })
+    assert.ok(res.ok(), await res.text())
+    await focus()
+  }
+  async function select() {
+    await click(picker, draft.name)
+    await picker.getByLabel('Work', { exact: true }).fill('Typed')
+    await click(picker, '预览创建内容')
+    await button(picker, '确认创建').waitFor()
+  }
+  return { request, picker, tab, restrict, draft, published, focus, select }
+}
+
+test('focus reconciles the open picker and management list after a source is restricted', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t)
+  await button(picker, 'Private folder').waitFor()
+  await click(picker, '管理页面模板')
+  const manager = tab.getByRole('dialog', { name: '管理页面模板' })
+  await button(manager, 'Private template').waitFor()
+  await restrict()
+  await manager.getByText('Private template').waitFor({ state: 'detached' })
+  await tab.locator('dialog.template-catalog').getByText(/Private template|Private folder/).first().waitFor({ state: 'detached' })
+  assert.ok(await button(manager, '新建页面模板').isVisible())
+})
+
+test('a binding that lost access disappears while a manager keeps typed edits', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t)
+  await click(picker, '管理目录模板')
+  const manager = tab.getByRole('dialog', { name: '管理目录模板' })
+  await click(manager, '新建目录模板')
+  await manager.getByLabel('模板名称').fill('Typed folder')
+  const binding = manager.getByRole('combobox', { name: '绑定页面模板' })
+  await binding.selectOption({ label: 'Private template · v2' })
+  await restrict()
+  await manager.locator('option').filter({ hasText: 'Private template' }).waitFor({ state: 'detached' })
+  assert.doesNotMatch(await manager.innerHTML(), /Private template/)
+  assert.equal(await manager.getByLabel('模板名称').inputValue(), 'Typed folder')
+})
+
+test('a republished version invalidates visible private defaults but keeps typed input', async t => {
+  const { request, picker, select, published, draft, focus } = await privateTemplate(t)
+  await select()
+  await publishTemplate(request, pageLibrary, { ...draft, name: 'Changed' }, published)
+  await focus()
+  await picker.getByRole('alert').waitFor()
+  assert.doesNotMatch(await picker.innerHTML(), /Private/)
+  assert.equal(await picker.locator('input').inputValue(), 'Typed')
+})
+
+for (const denialFirst of [true, false]) test('a committed receipt survives a permission refresh, denial first = ' + denialFirst, async t => {
+  const { tab, picker, select, focus } = await privateTemplate(t)
+  await select()
+  const committed = Promise.withResolvers()
+  const check = Promise.withResolvers()
+  const releaseCheck = Promise.withResolvers()
+  const releaseReceipt = Promise.withResolvers()
+  await tab.route('**/api/templates', async route => {
+    const response = await route.fetch()
+    committed.resolve(response.status())
+    await releaseReceipt.promise
+    await route.fulfill({ response })
+  })
+  await tab.route('**/api/spaces/1/templates?*', async route => {
+    if (route.request().method() !== 'HEAD') return route.continue()
+    check.resolve()
+    await releaseCheck.promise
+    await route.fulfill({ status: 404 })
+  })
+  try {
+    await click(picker, '确认创建')
+    assert.equal(await committed.promise, 201)
+    await focus()
+    await check.promise
+    if (denialFirst) {
+      releaseCheck.resolve()
+      await picker.getByRole('alert').waitFor()
+      releaseReceipt.resolve()
+    } else {
+      const received = tab.waitForResponse('**/api/templates')
+      releaseReceipt.resolve()
+      await received
+      await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      releaseCheck.resolve()
+    }
+    await tab.getByText('内容已创建，当前权限已变化。').waitFor()
+    assert.equal(new URL(tab.url()).searchParams.get('page'), null)
+    assert.doesNotMatch(await picker.innerHTML(), /Private/)
+    assert.equal(await picker.locator('input').inputValue(), 'Typed')
+  } finally {
+    releaseCheck.resolve()
+    releaseReceipt.resolve()
+  }
+})
+
+test('captured directory metadata retains source protection after a body rebind', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const source = await create('/api/pages', { space: 1, title: 'Captured title' })
+  await publishTemplate(request, pageLibrary, { name: 'Reusable neutral body', title: 'Other', body: 'Blank' })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(4500)
+  await tab.goto('/?page=' + source.id)
+  await tab.locator('.desktop-document-more').click()
+  await tab.getByRole('menuitem', { name: '另存为目录模板', exact: true }).click()
+  const manager = tab.getByRole('dialog', { name: '管理目录模板' })
+  await click(manager, '保存模板草稿')
+  await manager.getByText('草稿预览').waitFor()
+  await click(manager, '关闭')
+  await tab.goto('/?space=1')
+  await click(tab, '从模板创建')
+  const picker = tab.getByRole('dialog', { name: '从模板创建' })
+  await click(picker, '管理目录模板')
+  await click(manager, 'Captured title')
+  await manager.getByRole('combobox', { name: '绑定页面模板' }).selectOption({ label: 'Reusable neutral body · v2' })
+  await click(manager, '保存模板草稿')
+  await click(manager, '发布目录模板')
+  await manager.getByText('已发布', { exact: true }).waitFor()
+  const result = await request.put('/api/pages/' + source.id + '/permissions', { data: { restricted: true, defaultRole: 'none', grants: [] } })
+  assert.ok(result.ok(), await result.text())
+  const catalog = await request.get(treeLibrary + '?userId=1')
+  assert.deepEqual(await catalog.json(), [])
+})
+
+test('an open manager loses source metadata while retaining the explicitly entered replacement title', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t)
+  await click(picker, '管理页面模板')
+  const manager = tab.getByRole('dialog', { name: '管理页面模板' })
+  await click(manager, 'Private template')
+  await manager.getByLabel('页面标题', { exact: true }).fill('Typed title')
+  await restrict()
+  await manager.getByRole('alert').waitFor()
+  assert.doesNotMatch(await manager.innerHTML(), /Private/)
+  assert.equal(await manager.locator('input').inputValue(), 'Typed title')
+})
+
+test('a slow permission check cannot block a successful receipt or trigger late navigation', async t => {
+  const { tab, picker, select, focus } = await privateTemplate(t)
+  await select()
+  const committed = Promise.withResolvers()
+  const check = Promise.withResolvers()
+  const releaseCheck = Promise.withResolvers()
+  const releaseReceipt = Promise.withResolvers()
+  await tab.route('**/api/templates', async route => {
+    const response = await route.fetch()
+    committed.resolve(response.status())
+    await releaseReceipt.promise
+    await route.fulfill({ response })
+  })
+  await tab.route('**/api/spaces/1/templates?*', async route => {
+    if (route.request().method() !== 'HEAD') return route.continue()
+    check.resolve()
+    await releaseCheck.promise
+    await route.fulfill({ status: 200 })
+  })
+  try {
+    await click(picker, '确认创建')
+    assert.equal(await committed.promise, 201)
+    await focus()
+    await check.promise
+    releaseReceipt.resolve()
+    await picker.getByText('内容已创建。', { exact: true }).waitFor({ timeout: 2500 })
+    assert.ok(await button(picker, '关闭').isEnabled())
+    assert.doesNotMatch(await picker.innerHTML(), /Private/)
+    assert.equal(await picker.locator('input').inputValue(), 'Typed')
+    const late = tab.waitForResponse(response => response.url().includes(pageLibrary) && response.request().method() === 'HEAD')
+    releaseCheck.resolve()
+    await late
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(new URL(tab.url()).searchParams.get('page'), null)
+    assert.ok(await picker.isVisible())
+  } finally {
+    releaseCheck.resolve()
+    releaseReceipt.resolve()
+  }
+})
+
+test('a manager that stayed in the directory list opens a draft with fresh binding choices', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t)
+  await click(picker, '管理目录模板')
+  const manager = tab.getByRole('dialog', { name: '管理目录模板' })
+  await button(manager, 'Private folder').waitFor()
+  await restrict()
+  await manager.getByText('Private folder').waitFor({ state: 'detached' })
+  await click(manager, '新建目录模板')
+  assert.doesNotMatch(await manager.innerHTML(), /Private template/)
+})

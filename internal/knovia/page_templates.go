@@ -39,6 +39,7 @@ type pageTemplateRecord struct {
 }
 
 type pageTemplateSummary struct {
+	hasFiles bool
 	Disabled bool                `json:"disabled,omitempty"`
 	ID       int64               `json:"id"`
 	Name     string              `json:"name"`
@@ -76,6 +77,7 @@ func (s *Server) listPageTemplates(tx *sql.Tx, u User, space int64, manage bool)
 		if err = json.Unmarshal([]byte(fields), &row.Fields); err != nil {
 			return nil, err
 		}
+		row.hasFiles = page.Rich && strings.Contains(page.Body, "/files/")
 		list = append(list, row)
 	}
 	return list, rows.Err()
@@ -91,7 +93,7 @@ func readPageTemplate(tx *sql.Tx, space, id int64) (pageTemplateRecord, error) {
 	return r, err
 }
 
-func (s *Server) samplePage(record *pageTemplateRecord, tx *sql.Tx, u User, space int64, required bool) error {
+func (s *Server) samplePage(record *pageTemplateRecord, tx *sql.Tx, r *http.Request, u User, space int64, required bool) error {
 	var name string
 	if err := tx.QueryRow("SELECT name FROM active_spaces WHERE id=?", space).Scan(&name); err != nil {
 		return err
@@ -106,7 +108,12 @@ func (s *Server) samplePage(record *pageTemplateRecord, tx *sql.Tx, u User, spac
 		return err
 	}
 	plan := templatePlan{Pages: []templateNode{page}}
-	if err = s.prepareTemplate(tx, u, space, &plan); err != nil {
+	if err = s.prepareTemplate(tx, r, u, space, &plan); err != nil {
+		// The edit handler has already authorized every source. A manager
+		// must be able to remove a broken reference from a saved draft.
+		if !required && (err == missingTemplateFile || err == sql.ErrNoRows) {
+			return nil
+		}
 		return err
 	}
 	if err = plan.previewContent(); err != nil {
@@ -193,10 +200,13 @@ func (s *Server) getPageTemplates(w http.ResponseWriter, r *http.Request, u User
 		if err != nil {
 			return err
 		}
+		if q.Has("revision") && q.Get("revision") != strconv.FormatInt(record.Revision, 10) {
+			return sql.ErrNoRows
+		}
 		if err = s.checkTreeSources(tx, u, space, []treeNode{{Source: record.Draft.Source, Body: record.Draft.Body}}); err != nil {
 			return err
 		}
-		if err = s.samplePage(&record, tx, u, space, false); err != nil {
+		if err = s.samplePage(&record, tx, r, u, space, false); err != nil {
 			return err
 		}
 		write(w, 200, record)
@@ -208,7 +218,7 @@ func (s *Server) getPageTemplates(w http.ResponseWriter, r *http.Request, u User
 	}
 	if q.Has("selection") {
 		for _, item := range list {
-			if checkTemplateSelection(r, item.ID) {
+			if checkTemplateSelection(tx, r, u, space, item.ID, item.Version, item.hasFiles) {
 				write(w, 200, nil)
 				return nil
 			}
@@ -256,7 +266,7 @@ func (s *Server) updatePageTemplate(w http.ResponseWriter, r *http.Request, u Us
 		return err
 	}
 	action := "space.templates." + c.Action
-	record, err := s.changePageTemplate(tx, u, space, c)
+	record, err := s.changePageTemplate(tx, r, u, space, c)
 	if err != nil {
 		if _, ok := err.(problem); ok {
 			finish()
@@ -275,7 +285,7 @@ func (s *Server) updatePageTemplate(w http.ResponseWriter, r *http.Request, u Us
 	return nil
 }
 
-func (s *Server) changePageTemplate(tx *sql.Tx, u User, space int64, c templateChange) (pageTemplateRecord, error) {
+func (s *Server) changePageTemplate(tx *sql.Tx, r *http.Request, u User, space int64, c templateChange) (pageTemplateRecord, error) {
 	var record pageTemplateRecord
 	var err error
 	if c.ID != 0 {
@@ -306,12 +316,11 @@ func (s *Server) changePageTemplate(tx *sql.Tx, u User, space int64, c templateC
 		record.Draft.Name = strings.TrimSpace(record.Draft.Name)
 		record.Draft.Title = strings.TrimSpace(record.Draft.Title)
 	}
-	if record.Draft.Source != 0 && c.Action != "disable" {
-		if _, err = s.templateSource(tx, u, space, record.Draft.Source); err != nil {
+	if c.Action == "disable" {
+		if err = s.checkTreeSources(tx, u, space, []treeNode{{Source: record.Draft.Source, Body: record.Draft.Body}}); err != nil {
 			return record, err
 		}
-	}
-	if err = s.samplePage(&record, tx, u, space, c.Action != "disable"); err != nil {
+	} else if err = s.samplePage(&record, tx, r, u, space, true); err != nil {
 		return record, err
 	}
 	record.Revision++

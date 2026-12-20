@@ -12,16 +12,17 @@ import (
 // an arbitrary parent can enter the package. A binding replaces the body and
 // supplies the default title. Only the draft retains the live reference.
 type treeNode struct {
-	Source   int64  `json:"source,omitempty"`
-	Rich     bool   `json:"rich,omitempty"`
-	Depth    int    `json:"depth"`
-	Optional bool   `json:"optional,omitempty"`
-	Title    string `json:"title"`
-	Body     string `json:"body,omitempty"`
-	Tags     string `json:"tags,omitempty"`
-	PageID   int64  `json:"pageId,omitempty"`
-	Version  int64  `json:"version,omitempty"`
-	Starter  string `json:"starter,omitempty"`
+	Source         int64  `json:"source,omitempty"`
+	MetadataSource int64  `json:"metadataSource,omitempty"`
+	Rich           bool   `json:"rich,omitempty"`
+	Depth          int    `json:"depth"`
+	Optional       bool   `json:"optional,omitempty"`
+	Title          string `json:"title"`
+	Body           string `json:"body,omitempty"`
+	Tags           string `json:"tags,omitempty"`
+	PageID         int64  `json:"pageId,omitempty"`
+	Version        int64  `json:"version,omitempty"`
+	Starter        string `json:"starter,omitempty"`
 }
 
 type templateTree struct {
@@ -45,7 +46,7 @@ var staleBinding = problem{409, "绑定的页面模板已变化。请刷新页�
 
 func (node treeNode) binding(tx *sql.Tx, space int64, starters map[string]pageTemplateText) (pageTemplateText, error) {
 	var page pageTemplateText
-	if node.Body != "" || node.Rich || node.Source != 0 {
+	if node.Body != "" || node.Rich {
 		return page, invalidTree
 	}
 	if node.Starter != "" {
@@ -84,7 +85,7 @@ func (tree templateTree) resolve(tx *sql.Tx, space int64, starters map[string]pa
 			return tree, invalidTree
 		}
 		previous = n.Depth
-		if space == 0 && n.Source != 0 {
+		if n.MetadataSource != 0 || space == 0 && n.Source != 0 {
 			return tree, invalidTree
 		}
 		n.Title = strings.TrimSpace(n.Title)
@@ -101,6 +102,9 @@ func (tree templateTree) resolve(tx *sql.Tx, space int64, starters map[string]pa
 			if n.Title == "" {
 				n.Title = page.Title
 			}
+			// The captured title and tags still depend on the original page
+			// even when a different template supplies the body.
+			n.MetadataSource = n.Source
 			n.Body, n.Rich, n.Source = page.Body, page.Rich, page.Source
 			n.PageID, n.Version, n.Starter = 0, 0, ""
 		}
@@ -151,6 +155,7 @@ func (tree templateTree) render(user, space, date string, c templateCommand, sam
 		if i == 0 && c.directory() && c.Name != "" {
 			page.Title = c.Name
 		}
+		page.metadataSource = n.MetadataSource
 		page.Depth, page.parent, page.Tags = n.Depth, parents[n.Depth], n.Tags
 		parents = append(parents[:n.Depth+1], len(pages))
 		pages = append(pages, page)
@@ -233,11 +238,11 @@ func (plan *templatePlan) addStarters(starters starterTemplates) {
 func (s *Server) installStarters(tx *sql.Tx, u User, space int64, starters starterTemplates) error {
 	pages := map[string]pageTemplateRecord{}
 	for _, p := range starters.Pages {
-		draft, err := s.changePageTemplate(tx, u, space, templateChange{Action: "draft", Draft: &p})
+		draft, err := s.changePageTemplate(tx, nil, u, space, templateChange{Action: "draft", Draft: &p})
 		if err != nil {
 			return err
 		}
-		published, err := s.changePageTemplate(tx, u, space, templateChange{Action: "publish", ID: draft.ID, Revision: draft.Revision})
+		published, err := s.changePageTemplate(tx, nil, u, space, templateChange{Action: "publish", ID: draft.ID, Revision: draft.Revision})
 		if err != nil {
 			return err
 		}
@@ -255,11 +260,11 @@ func (s *Server) installStarters(tx *sql.Tx, u User, space int64, starters start
 			node.PageID, node.Version, node.Starter = p.ID, p.Version, ""
 			tree.Nodes[i] = node
 		}
-		draft, err := s.changeTreeTemplate(tx, u, space, treeChange{Action: "draft", Draft: &treeDraft{templateTree: tree}})
+		draft, err := s.changeTreeTemplate(tx, nil, u, space, treeChange{Action: "draft", Draft: &treeDraft{templateTree: tree}})
 		if err != nil {
 			return err
 		}
-		if _, err = s.changeTreeTemplate(tx, u, space, treeChange{Action: "publish", ID: draft.ID, Revision: draft.Revision}); err != nil {
+		if _, err = s.changeTreeTemplate(tx, nil, u, space, treeChange{Action: "publish", ID: draft.ID, Revision: draft.Revision}); err != nil {
 			return err
 		}
 	}

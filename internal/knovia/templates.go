@@ -131,7 +131,7 @@ type templateResult struct {
 
 // The token covers the exact rendered content, inherited permission rules,
 // destination and automatic shares. The response never includes those grants.
-func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce string, issued time.Time) (templatePlan, error) {
+func (s *Server) planTemplate(tx *sql.Tx, r *http.Request, u User, c templateCommand, nonce string, issued time.Time) (templatePlan, error) {
 	var plan templatePlan
 	var scope string
 	var shares []shareRecord
@@ -233,7 +233,7 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 		}
 	}
 	plan.Pages = pages
-	if err = s.prepareTemplate(tx, u, c.library(), &plan); err != nil {
+	if err = s.prepareTemplate(tx, r, u, c.library(), &plan); err != nil {
 		return plan, err
 	}
 	if plan.FileCount > 0 && !allowed(tx, u, c.Parent, c.Space, "upload") {
@@ -262,7 +262,7 @@ func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request, u User)
 		return err
 	}
 	now := time.Now()
-	plan, err := s.planTemplate(tx, u, c, strconv.FormatInt(now.Unix(), 10)+"-"+rand.Text(), now)
+	plan, err := s.planTemplate(tx, r, u, c, strconv.FormatInt(now.Unix(), 10)+"-"+rand.Text(), now)
 	if err != nil {
 		return err
 	}
@@ -295,7 +295,7 @@ func (c templateCommand) library() int64 {
 
 // The same check runs before reservation and in the final transaction. Two
 // racing submissions can stage separate files, but only one publishes them.
-func (s *Server) confirmTemplate(tx *sql.Tx, u User, c templateCommand, out *templateResult) (templatePlan, error) {
+func (s *Server) confirmTemplate(tx *sql.Tx, r *http.Request, u User, c templateCommand, out *templateResult) (templatePlan, error) {
 	var empty templatePlan
 	var hash string
 	err := tx.QueryRow("SELECT command_hash,space_id,root_id FROM template_instances WHERE token_hash=? AND actor_id=?", digest(c.Token), u.ID).Scan(&hash, &out.Space, &out.Root)
@@ -327,7 +327,7 @@ func (s *Server) confirmTemplate(tx *sql.Tx, u User, c templateCommand, out *tem
 	if !ok || err != nil || time.Since(issued) > 30*time.Minute || issued.After(time.Now()) {
 		return empty, staleTemplate
 	}
-	plan, err := s.planTemplate(tx, u, c, nonce, issued)
+	plan, err := s.planTemplate(tx, r, u, c, nonce, issued)
 	if err != nil {
 		return empty, err
 	}
@@ -364,7 +364,7 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	plan, err := s.confirmTemplate(tx, u, c, out)
+	plan, err := s.confirmTemplate(tx, r, u, c, out)
 	if err != nil {
 		return err
 	}
@@ -407,7 +407,7 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 	}
 	d := bulkDestination{Space: c.Space, Parent: c.Parent}
 	return b.publishTo(r, u, &d, true, func(tx *sql.Tx, u User) error {
-		if _, err := s.confirmTemplate(tx, u, c, out); err != nil {
+		if _, err := s.confirmTemplate(tx, r, u, c, out); err != nil {
 			return err
 		}
 		if c.createsSpace() {

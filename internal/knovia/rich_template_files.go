@@ -47,7 +47,7 @@ func (site pageLinkSite) formalFiles(source string) map[string]bool {
 	return refs
 }
 
-func (s *Server) prepareTemplate(tx *sql.Tx, u User, space int64, plan *templatePlan) error {
+func (s *Server) prepareTemplate(tx *sql.Tx, r *http.Request, u User, space int64, plan *templatePlan) error {
 	var err error
 	plan.targets, err = templateTargets(plan.Pages)
 	if err != nil {
@@ -79,7 +79,7 @@ func (s *Server) prepareTemplate(tx *sql.Tx, u User, space int64, plan *template
 		if err = s.loadPage(&src); err != nil {
 			return err
 		}
-		site, err := s.pageLinkSite(tx, nil)
+		site, err := s.pageLinkSite(tx, r)
 		if err != nil {
 			return err
 		}
@@ -99,7 +99,7 @@ func (s *Server) prepareTemplate(tx *sql.Tx, u User, space int64, plan *template
 			// That page gets its own download and live-reference check in this loop.
 			if owner != p.source {
 				index, ok := plan.targets[owner]
-				if !ok || index < 0 || !slices.Contains(attachmentIDs(plan.Pages[index].HTML), id) {
+				if !ok || index < 0 || plan.Pages[index].source != owner || !slices.Contains(attachmentIDs(plan.Pages[index].HTML), id) {
 					return missingTemplateTarget
 				}
 				file.index = index

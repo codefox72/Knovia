@@ -1,7 +1,7 @@
-import { api, button, dialog, element as e, field, htmlView, input } from './dom.js'
+import { api, button, dialog, element as e, field, htmlView, input, notice } from './dom.js'
 import { t } from './i18n.js'
 import { presets, visibilityOptions } from './space-access.js'
-import { recheckTemplateAccess } from './template-access.js'
+import { recheckTemplateAccess, templateNavigationAllowed } from './template-access.js'
 import { bytes } from './storage.js'
 import './templates.css'
 
@@ -97,7 +97,9 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
     modal.invalidateTemplate = () => recheckTemplateAccess(modal)
     modal.revokeTemplate = () => {
       generation++
-      manager?.close()
+      manager?.revokeTemplate?.()
+      modal.refreshTemplate = null
+      modal.templateAccessPath = null
       custom = []
       trees = []
       entered.clear()
@@ -113,10 +115,11 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
     // One slow or unavailable library should not delay the others. A
     // destination denial still revokes the entire generation, including
     // responses that have not arrived yet.
-    async function load(path, kind) {
+    let refreshId = 0
+    async function load(path, kind, id) {
       try {
         const result = await api(path)
-        if (current !== generation || !modal.open) return
+        if (current !== generation || id !== refreshId || !modal.open) return
         const entries = result.map(row => [kind + ':' + row.id, row.name, row])
         if (kind === 'custom') custom = entries
         else trees = entries
@@ -125,8 +128,12 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
         libraryFailure(error)
       }
     }
-    if (!newSpace) load(pagePath, 'custom')
-    load(treePath, newSpace ? 'space' : 'directory')
+    modal.refreshTemplate = () => {
+      const id = ++refreshId
+      return Promise.all([newSpace ? null : load(pagePath, 'custom', id),
+        load(treePath, newSpace ? 'space' : 'directory', id)])
+    }
+    void modal.refreshTemplate()
   }
   function filter() {
     list.replaceChildren()
@@ -149,7 +156,11 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
   function choose(template, title, customPage) {
     generation++
     const tree = customPage?.branches
-    modal.templateAccessPath = (newSpace || tree ? treePath : pagePath) + (customPage ? '&selection=' + customPage.id : '')
+    modal.refreshTemplate = null
+    modal.templateCheck = null
+    modal.templateAccessPath = (newSpace || tree ? treePath : pagePath) +
+      (customPage ? '&selection=' + customPage.id + '&version=' + customPage.version : '')
+    let revoked = false
     const values = entered.get(template) || new Map()
     if (customPage) entered.set(template, values)
     const variables = (customPage?.fields || []).map(({ label, required, limit, default: initial }, i) => {
@@ -231,12 +242,13 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
       else invalidate()
       return recheckTemplateAccess(modal)
     }
-    modal.revokeTemplate = () => {
+    modal.revokeTemplate = (receipt = false) => {
+      revoked = true
       custom = []
       trees = []
       list.replaceChildren()
       entered.clear()
-      if (!customPage) {
+      if (!customPage && !receipt) {
         if (pending) preview.replaceChildren()
         else invalidate()
         return
@@ -251,15 +263,16 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
         copy.value = values.get(label)
         kept.push(copy)
       }
-      if (tree && !newSpace && values.get('')) {
+      if (!newSpace && (tree || !customPage) && name.value) {
         const copy = input('name', { readonly: true, 'aria-label': t`填写内容 ${kept.length + 1}` })
-        copy.value = values.get('')
+        copy.value = name.value
         kept.push(copy)
       }
-      body.replaceChildren(e('p', { role: 'alert' }, t('目标位置的访问权限已变化。你可以复制保留的输入。')), ...kept)
+      body.replaceChildren(...kept)
+      if (!receipt) body.prepend(e('p', { role: 'alert' }, t('目标位置的访问权限已变化。你可以复制保留的输入。')))
       modal.invalidateTemplate = modal.revokeTemplate = () => {}
       modal.classList.remove('template-catalog')
-      modal.querySelector('header button').disabled = pending = false
+      modal.templateAccessPath = null
     }
     fields.addEventListener('input', invalidate)
     fields.addEventListener('change', invalidate)
@@ -305,9 +318,12 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
           const close = modal.querySelector('header button')
           fields.disabled = confirm.disabled = close.disabled = pending = true
           error.hidden = true
-          let created
+          let created, navigate
           try {
             created = await api('/api/templates', { method: 'POST', body: { ...command, token: result.token } })
+            // A concurrent access check may finish on either side of the
+            // commit response. Acknowledge success even if the form is gone.
+            navigate = await templateNavigationAllowed(modal)
           } catch (reason) {
             if ([400, 401, 403, 404, 409].includes(reason.status)) invalidate()
             failure(reason)
@@ -315,7 +331,13 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
           } finally {
             fields.disabled = confirm.disabled = close.disabled = pending = false
           }
-          if (current !== generation || !modal.open) return
+          if (!navigate || revoked || current !== generation || !modal.open) {
+            const message = revoked ? t('内容已创建，当前权限已变化。') : t('内容已创建。')
+            if (modal.open) modal.revokeTemplate(true)
+            if (modal.open) body.prepend(e('p', { role: 'status' }, message))
+            else notice(message)
+            return
+          }
           modal.close()
           await done(created)
         }, { class: 'primary' })

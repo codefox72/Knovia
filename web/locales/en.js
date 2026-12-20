@@ -1,4 +1,6 @@
 export default {
+  "内容已创建。": "Content created.",
+  "内容已创建，当前权限已变化。": "Content created. Your access has changed.",
   "有链接指向未选中的分支，请重新勾选。": "A link points to an excluded branch. Select that branch again.",
   "另存为目录模板": "Save as folder template",
   "模板来源空间": "Template source space",

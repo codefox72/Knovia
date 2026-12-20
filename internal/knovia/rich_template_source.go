@@ -83,7 +83,7 @@ func (s *Server) captureTemplate(tx *sql.Tx, r *http.Request, u User, space, roo
 	if err = visit(root, 0); err != nil {
 		return d, plan, err
 	}
-	if err = s.prepareTemplate(tx, u, space, &plan); err != nil {
+	if err = s.prepareTemplate(tx, r, u, space, &plan); err != nil {
 		return d, plan, err
 	}
 	return d, plan, nil
@@ -93,6 +93,11 @@ func (s *Server) captureTemplate(tx *sql.Tx, r *http.Request, u User, space, roo
 // ones. Check access before returning any of it or processing a skip list.
 func (s *Server) checkTreeSources(tx *sql.Tx, u User, space int64, nodes []treeNode) error {
 	for _, n := range nodes {
+		if n.MetadataSource != 0 {
+			if _, err := s.templateSource(tx, u, space, n.MetadataSource); err != nil {
+				return err
+			}
+		}
 		if n.Source == 0 {
 			continue
 		}
@@ -107,9 +112,15 @@ func (s *Server) checkTreeSources(tx *sql.Tx, u User, space int64, nodes []treeN
 	return nil
 }
 
-func checkTemplateSelection(r *http.Request, id int64) bool {
-	selected := r.URL.Query().Get("selection")
-	return selected == "" || selected == strconv.FormatInt(id, 10)
+func checkTemplateSelection(tx *sql.Tx, r *http.Request, u User, space, id, version int64, files bool) bool {
+	q := r.URL.Query()
+	if q.Get("selection") != strconv.FormatInt(id, 10) || q.Get("version") != strconv.FormatInt(version, 10) {
+		return false
+	}
+	if q.Has("forSpace") {
+		space = parseID(q.Get("forSpace"))
+	}
+	return !files || allowed(tx, u, parseID(q.Get("parent")), space, "upload")
 }
 
 func (s *Server) templateDestination(tx *sql.Tx, r *http.Request, u User, space int64) error {

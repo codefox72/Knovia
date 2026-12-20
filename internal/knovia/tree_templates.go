@@ -130,7 +130,7 @@ func readTreeTemplate(tx *sql.Tx, space, id int64) (treeTemplateRecord, error) {
 	return rec, err
 }
 
-func (s *Server) sampleTree(rec *treeTemplateRecord, tx *sql.Tx, u User, space int64) (treeDraft, error) {
+func (s *Server) sampleTree(rec *treeTemplateRecord, tx *sql.Tx, r *http.Request, u User, space int64) (treeDraft, error) {
 	name := u.lang.text("新建空间")
 	if space > 0 {
 		if err := tx.QueryRow("SELECT name FROM active_spaces WHERE id=?", space).Scan(&name); err != nil {
@@ -139,7 +139,10 @@ func (s *Server) sampleTree(rec *treeTemplateRecord, tx *sql.Tx, u User, space i
 	}
 	compiled, preview, err := rec.Draft.compile(tx, u, space, name, templateDate(time.Now()))
 	if err == nil {
-		err = s.prepareTemplate(tx, u, space, &preview)
+		err = s.checkTreeSources(tx, u, space, compiled.Nodes)
+	}
+	if err == nil {
+		err = s.prepareTemplate(tx, r, u, space, &preview)
 	}
 	if err == nil {
 		err = preview.previewContent()
@@ -202,11 +205,14 @@ func (s *Server) getTreeTemplates(w http.ResponseWriter, r *http.Request, u User
 		if err != nil {
 			return err
 		}
+		if q.Has("revision") && q.Get("revision") != strconv.FormatInt(rec.Revision, 10) {
+			return sql.ErrNoRows
+		}
 		if err = s.checkTreeSources(tx, u, space, rec.Draft.Nodes); err != nil {
 			return err
 		}
 		// A disabled or updated child must not strand a manager's draft.
-		if _, err = s.sampleTree(&rec, tx, u, space); err != nil {
+		if _, err = s.sampleTree(&rec, tx, r, u, space); err != nil {
 			if _, recoverable := err.(problem); !recoverable {
 				return err
 			}
@@ -220,7 +226,7 @@ func (s *Server) getTreeTemplates(w http.ResponseWriter, r *http.Request, u User
 	}
 	if q.Has("selection") {
 		for _, item := range list {
-			if checkTemplateSelection(r, item.ID) {
+			if checkTemplateSelection(tx, r, u, space, item.ID, item.Version, slices.ContainsFunc(item.Branches, func(n treeBranch) bool { return n.FileCount > 0 })) {
 				write(w, 200, nil)
 				return nil
 			}
@@ -260,7 +266,7 @@ func (s *Server) updateTreeTemplate(w http.ResponseWriter, r *http.Request, u Us
 		object = "spaceTemplate"
 	}
 	action := object + "." + c.Action
-	rec, err := s.changeTreeTemplate(tx, u, space, c)
+	rec, err := s.changeTreeTemplate(tx, r, u, space, c)
 	if err != nil {
 		if _, ok := err.(problem); ok {
 			finish()
@@ -279,7 +285,7 @@ func (s *Server) updateTreeTemplate(w http.ResponseWriter, r *http.Request, u Us
 	return nil
 }
 
-func (s *Server) changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChange) (treeTemplateRecord, error) {
+func (s *Server) changeTreeTemplate(tx *sql.Tx, r *http.Request, u User, space int64, c treeChange) (treeTemplateRecord, error) {
 	var rec treeTemplateRecord
 	var err error
 	if c.ID != 0 {
@@ -321,7 +327,7 @@ func (s *Server) changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChang
 		_, err = tx.Exec(`UPDATE tree_templates SET revision=?,version=0,disabled=1,published=NULL,published_name='',summary=NULL WHERE id=?`, rec.Revision, c.ID)
 		return rec, err
 	}
-	compiled, err := s.sampleTree(&rec, tx, u, space)
+	compiled, err := s.sampleTree(&rec, tx, r, u, space)
 	if err != nil {
 		return rec, err
 	}

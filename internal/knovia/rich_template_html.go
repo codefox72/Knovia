@@ -163,11 +163,14 @@ func templateTargets(pages []templateNode) (map[int64]int, error) {
 	targets := map[int64]int{}
 	anchors := make([]map[string]bool, len(pages))
 	for i, p := range pages {
-		if p.source != 0 {
-			if _, dup := targets[p.source]; dup {
-				targets[p.source] = -1
+		for _, source := range []int64{p.source, p.metadataSource} {
+			if source == 0 {
+				continue
+			}
+			if previous, dup := targets[source]; dup && previous != i {
+				targets[source] = -1
 			} else {
-				targets[p.source] = i
+				targets[source] = i
 			}
 		}
 		if !p.rich {

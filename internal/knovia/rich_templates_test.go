@@ -318,3 +318,138 @@ func TestRichTemplateSharedBranchFileUsesSelectedOwnerOnce(t *testing.T) {
 		t.Fatal(err, page, refs)
 	}
 }
+
+func TestRichTemplateReboundNodeRequiresOriginalMetadataSource(t *testing.T) {
+	f := setupFixture(t)
+	original := f.page(1, 0, "Private title")
+	linked := f.changeTemplate("publish", f.changeTemplate("draft", libraryRecord{}, map[string]any{"name": "Basis", "title": "Neutral", "body": "replacement"}, 200), nil, 200)
+	node := map[string]any{"title": original.Title, "tags": "private tag", "source": original.ID, "pageId": linked.ID, "version": linked.Version}
+	draft := f.changeTree(directoryLibrary, "draft", treeRecord{}, map[string]any{"name": "Tree", "nodes": []any{node}}, 200)
+	live := f.changeTree(directoryLibrary, "publish", draft, nil, 200)
+	cmd := map[string]any{"template": "directory:1", "name": "New", "version": live.Version, "userId": 1, "space": 1}
+	var plan templateResponse
+	f.request(f.admin, "POST", templatePath+"/preview", 200, cmd, &plan)
+	if len(plan.Pages) != 1 || plan.Pages[0].Tags != "private tag" || !strings.Contains(plan.Pages[0].HTML, "replacement") {
+		t.Fatal(plan)
+	}
+	cmd["token"] = plan.Token
+	if _, err := f.app.db.Exec("INSERT INTO page_restrictions VALUES(?)", original.ID); err != nil {
+		t.Fatal(err)
+	}
+	if data := f.request(f.admin, "GET", directoryLibrary+"?userId=1", 200, nil, nil); strings.TrimSpace(string(data)) != "[]" {
+		t.Fatal(string(data))
+	}
+	f.request(f.admin, "GET", directoryLibrary+"?userId=1&edit=1", 404, nil, nil)
+	f.request(f.admin, "POST", templatePath+"/preview", 404, cmd, nil)
+	f.request(f.admin, "POST", templatePath, 404, cmd, nil)
+	f.changeTree(directoryLibrary, "publish", live, nil, 404)
+}
+
+func TestRichTemplateRepairAndDisable(t *testing.T) {
+	for _, remove := range []string{"bytes", "reference"} {
+		t.Run(remove, func(t *testing.T) {
+			f := setupFixture(t)
+			source, url := f.richSource()
+			live := f.publishRich(source)
+			status := 409
+			if remove == "bytes" {
+				if err := os.Remove(filepath.Join(f.app.uploads, strings.TrimPrefix(url, "/files/"))); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				var fresh Page
+				f.request(f.admin, "GET", source.api(), 200, nil, &fresh)
+				f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: "<p>no file</p>", Revision: fresh.Revision, Epoch: fresh.Epoch}, nil)
+				status = 404
+			}
+			f.request(f.admin, "POST", templatePath+"/preview", status, richCommand(live, 1), nil)
+			f.changeTemplate("publish", live, nil, status)
+			var rec libraryRecord
+			f.request(f.admin, "GET", templateLibraryPath+"?userId=1&edit=1", 200, nil, &rec)
+			if rec.Preview.HTML != "" || !strings.Contains(rec.Draft.Body, url) {
+				t.Fatal(rec)
+			}
+			disabled := f.changeTemplate("disable", rec, nil, 200)
+			if disabled.Version != 0 || disabled.Preview.Title != "" {
+				t.Fatal(disabled)
+			}
+			repaired := f.changeTemplate("draft", disabled, map[string]any{"name": "fixed", "source": source.ID, "title": "Fixed", "rich": true, "body": "<p>no file</p>"}, 200)
+			f.changeTemplate("publish", repaired, nil, 200)
+		})
+	}
+}
+
+func TestRichTemplateLocalAbsoluteFileAndStagingQuota(t *testing.T) {
+	for _, absolute := range []bool{true, false} {
+		t.Run(fmt.Sprintf("absolute=%t", absolute), func(t *testing.T) {
+			f := setupFixture(t)
+			p := f.page(1, 0, "Absolute")
+			var body strings.Builder
+			for _, name := range []string{"first.txt", "second.txt"} {
+				var upload map[string]string
+				f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, name, []byte("file")), &upload)
+				url := upload["url"]
+				if absolute {
+					url = fmt.Sprintf("http://knovia.test:%d%s", 8000+f.generation, url)
+				}
+				fmt.Fprintf(&body, `<a href="%s">%s</a>`, url, name)
+			}
+			f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<table><tbody><tr><td><p><strong>{{系统}}</strong></p></td></tr></tbody></table><p>` + body.String() + "</p>"}, nil)
+			live := f.publishRich(p)
+			cmd := richCommand(live, 1)
+			var plan templateResponse
+			f.request(f.admin, "POST", templatePath+"/preview", 200, cmd, &plan)
+			cmd["token"] = plan.Token
+			if absolute {
+				f.request(f.admin, "POST", templatePath, 201, cmd, nil)
+				return
+			}
+			f.quota("user", 1, 12) // Original 8 + first 4 fit. The second must fail.
+			f.request(f.admin, "POST", templatePath, 413, cmd, nil)
+			files, err := os.ReadDir(filepath.Join(f.app.uploads, ".bulk-staging"))
+			if err != nil || len(files) != 0 {
+				t.Fatal(err, files)
+			}
+			if usage := f.usage(); usage.Reserved != 0 || usage.Uploads != 8 {
+				t.Fatal(usage)
+			}
+			var count int
+			if err := f.app.db.QueryRow("SELECT (SELECT count(*) FROM pages)+(SELECT count(*) FROM files)+(SELECT count(*) FROM template_instances)").Scan(&count); err != nil || count != 3 {
+				t.Fatal(count, err)
+			}
+		})
+	}
+}
+
+func TestRichTemplateSelectionChecksVersionAndUpload(t *testing.T) {
+	f := setupFixture(t)
+	m := f.addAccountTestMember()
+	f.allowDefaultPages(m, "edit")
+	source, _ := f.richSource()
+	live := f.publishRich(source)
+	path := fmt.Sprintf("%s?userId=%d&selection=%d&version=%d", templateLibraryPath, m, live.ID, live.Version)
+	f.request(f.member, "HEAD", path, 200, nil, nil)
+	if _, err := f.app.db.Exec(`INSERT INTO permission_sets VALUES(99,1,'Limited','','["read","create","download","copy"]'); UPDATE spaces SET default_role='set:99'`); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.member, "HEAD", path, 404, nil, nil)
+	if _, err := f.app.db.Exec("UPDATE spaces SET default_role='edit'"); err != nil {
+		t.Fatal(err)
+	}
+	f.changeTemplate("publish", live, nil, 200)
+	f.request(f.member, "HEAD", path, 404, nil, nil)
+}
+
+func TestRichTemplateManagerRevisionCheck(t *testing.T) {
+	f := setupFixture(t)
+	page := f.changeTemplate("draft", libraryRecord{}, templateDraft(), 200)
+	tree := f.changeTree(directoryLibrary, "draft", treeRecord{}, map[string]any{"name": "Tree", "nodes": []any{map[string]any{"title": "first"}}}, 200)
+	for _, lib := range []string{templateLibraryPath, directoryLibrary} {
+		f.request(f.admin, "HEAD", lib+"?userId=1&edit=1&revision=1", 200, nil, nil)
+	}
+	f.changeTemplate("publish", page, nil, 200)
+	f.changeTree(directoryLibrary, "publish", tree, nil, 200)
+	for _, lib := range []string{templateLibraryPath, directoryLibrary} {
+		f.request(f.admin, "HEAD", lib+"?userId=1&edit=1&revision=1", 404, nil, nil)
+	}
+}

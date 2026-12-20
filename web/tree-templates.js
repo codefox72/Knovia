@@ -1,4 +1,4 @@
-import { button, element as e, field, input } from './dom.js'
+import { api, button, element as e, field, input } from './dom.js'
 import { t } from './i18n.js'
 import { templateFields, templateLibrary, templateStatus } from './page-templates.js'
 import { templateBody } from './rich-template-body.js'
@@ -93,7 +93,7 @@ function branchEditor(nodes, multiple, choices, changed) {
     group.readTree = () => {
       const item = choices().find(item => item.key === binding.value)
       return [{ depth, title: title.value.trim(), tags: tags.value, optional: optional.checked,
-        ...(item ? { body: '' } : { ...body.read(), source: data.source }), pageId: item?.pageId, version: item?.version, starter: item?.starter },
+        source: data.source, ...(item ? { body: '' } : body.read()), pageId: item?.pageId, version: item?.version, starter: item?.starter },
       ...read(children)]
     }
     parent.append(group)
@@ -112,11 +112,13 @@ function branchEditor(nodes, multiple, choices, changed) {
 
 export function manageTreeTemplates({ space, parent, userId }, pages, source) {
   const workspace = !space
+  const pagePath = `/api/spaces/${space}/templates?userId=${userId}&parent=${parent}`
   return templateLibrary({
+    refreshChoices: workspace ? null : async () => { pages = await api(pagePath) },
     path: workspace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`, userId, source,
     title: workspace ? t('管理空间模板') : t('管理目录模板'),
     createLabel: workspace ? t('新建空间模板') : t('新建目录模板'),
-  }, (record, { content, error, library, request, submit }) => {
+  }, (record, { content, error, library, request, submit, onRefresh }) => {
     const { id, revision, draft } = record
     const name = templateName(draft.name)
     const variables = templateFields(draft.fields, changed)
@@ -140,8 +142,9 @@ export function manageTreeTemplates({ space, parent, userId }, pages, source) {
     function refreshBindings() {
       for (const node of form.querySelectorAll('.template-node')) node.refreshBinding(false)
     }
-    function refreshVersions() {
-      return request(`/api/spaces/${space}/templates?userId=${userId}&parent=${parent}`, latest => {
+    if (!workspace) onRefresh(() => refreshVersions(true))
+    function refreshVersions(background = false) {
+      return request(pagePath, latest => {
         // A choice includes the pinned version. Refreshing the options
         // never silently binds a replacement, even with the same page ID.
         pages = latest
@@ -149,6 +152,7 @@ export function manageTreeTemplates({ space, parent, userId }, pages, source) {
         const stale = form.querySelector('select:invalid')
         if (!stale) return
         changed()
+        if (background) return
         for (let node = stale.closest('details'); node; node = node.parentElement.closest('details')) node.open = true
         stale.reportValidity()
       })

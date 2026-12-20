@@ -1,0 +1,45 @@
+import './style.css'
+import { t } from './i18n.js'
+import { $, api, appPath, documentPath, element as e } from './dom.js'
+import { auth, brand } from './auth.js'
+import { migrateBrowserStorage } from './local-storage.js'
+
+const app = $('#app')
+const mailLinkKeys = ['register', 'invite', 'reset']
+const hasMailLink = () => {
+  const links = new URLSearchParams(location.hash.slice(1))
+  return mailLinkKeys.some(key => links.get(key))
+}
+
+async function boot() {
+  const path = documentPath(location.pathname)
+  if (path.startsWith('/share/')) {
+    const { openPublicPage } = await import('./external-shares.js')
+    await openPublicPage(app, path, brand)
+    return
+  }
+  // The cookie hint only schedules a local download. The session endpoint
+  // decides which screen to display, even after logout in another tab.
+  const warm = document.body.hasAttribute('data-workspace') && !hasMailLink()
+    ? import('./main.js').catch(() => null) : null
+  const session = await api('/api/session')
+  if (!session.user.id || (session.ready && hasMailLink())) {
+    auth(app, session, new URLSearchParams(location.hash.slice(1)))
+    return
+  }
+  const [workspace, preferences, details] = await Promise.all([
+    warm || import('./main.js'),
+    api('/api/account/preferences').catch(() => null),
+    api('/api/account/details').catch(() => null),
+  ])
+  await (workspace || await import('./main.js')).openWorkspace(session, preferences, details)
+}
+
+window.addEventListener('hashchange', () => {
+  if (hasMailLink()) location.reload()
+})
+migrateBrowserStorage(localStorage)
+document.documentElement.dataset.theme = localStorage.getItem('knovia-theme') || 'system'
+boot().catch(error => {
+  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, t('无法打开 Knovia')), e('p', {}, error.message), e('a', { href: appPath('/') }, t('返回首页'))))
+})

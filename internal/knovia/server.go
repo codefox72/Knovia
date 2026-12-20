@@ -609,6 +609,11 @@ func (s *Server) routes(assets fs.FS) {
 				http.Error(w, "missing frontend", 500)
 				return
 			}
+			// This hint starts the workspace download alongside /api/session.
+			// It contains no identity and grants no access.
+			if _, err := readSessionCookie(r); err == nil && !strings.HasPrefix(r.URL.Path, "/share/") {
+				b = bytes.Replace(b, []byte("<body>"), []byte("<body data-workspace>"), 1)
+			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			w.Write(bytes.Replace(lang.localizeHTML(b), []byte(`<base href="/">`), base, 1))
 		})

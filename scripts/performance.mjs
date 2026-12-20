@@ -44,15 +44,21 @@ async function measure(browser, baseURL, storageState, first, second) {
       return ms
     }
     const cold = await open()
+    const assets = () => page.evaluate(() => performance.getEntriesByType('resource')
+      .filter(entry => /\/assets\/[^?]+\.(?:css|js)$/.test(entry.name))
+      .map(entry => ({ name: entry.name, size: entry.encodedBodySize, transferred: entry.transferSize })))
+    const files = await assets()
+    const bytes = files.reduce((sum, file) => sum + file.size, 0)
+    assert.ok(files.length >= 4 && bytes > 0 && bytes <= 500000, 'workspace JS and CSS bytes ' + bytes)
     await page.goto('about:blank')
     const warm = await open()
-    const transferred = await page.evaluate(() => performance.getEntriesByType('resource')
-      .filter(entry => /\/assets\/index-[\w-]+\.(?:css|js)$/.test(entry.name)).map(entry => entry.transferSize))
-    assert.ok(transferred.length >= 2 && transferred.every(size => size === 0), 'entry assets re-downloaded')
+    const cached = await assets()
+    assert.deepEqual(cached.map(file => file.name).sort(), files.map(file => file.name).sort())
+    assert.ok(cached.every(file => file.transferred === 0), 'workspace assets re-downloaded')
     const navigate = await ready(page, second, '.tree-link[title="操作手册2"]')
     await delay(240)
     const edit = await ready(page, second, '.mode-switch')
-    return { cold, warm, navigate, edit }
+    return { cold, warm, navigate, edit, bytes }
   } finally {
     await context.close()
   }

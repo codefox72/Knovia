@@ -1,6 +1,6 @@
 import { t, locale } from './i18n.js'
 import { api, appPath, button, dialog, element as e, form, htmlView, input, notice, userName } from './dom.js'
-import { renderBlocks } from './editor.js'
+import { renderBlocks } from './blocks.js'
 import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
 import { mountShareNavigation } from './share-navigation.js'

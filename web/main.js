@@ -1,15 +1,15 @@
 import { t, locale, languages } from './i18n.js'
-import './style.css'
+import { accountNameField, brand, confirmPasswordMatch, newPasswordFields } from './auth.js'
 import { homePage } from './space-home.js'
 import { showSpaceAttachments } from './space-attachments.js'
 import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
-import 'katex/dist/katex.min.css'
-import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { enableSidebarResize } from './sidebar-resize.js'
 import { documentHeadings } from './document-headings.js'
-import { editorToolbar, mountEditor, renderBlocks, titleField } from './editor.js'
+import { preparePrint, renderBlocks } from './blocks.js'
+import { editorToolbar, mountEditor, titleField } from './editor.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
 import { leaveSpace, spaceFields, presets, summary, can, operationNames } from './space-access.js'
@@ -17,8 +17,6 @@ import { showCommentsPanel } from './comments.js'
 import './comments.css'
 import { icon } from './icons.js'
 import { mountSource } from './source.js'
-import { showLicenses } from './licenses.js'
-import { showAdminSettings } from './admin-settings.js'
 import { requestSpaceDeletion, retentionNotice, spaceDeletionPolicy, trashDeadline } from './trash.js'
 import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
@@ -27,21 +25,19 @@ import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
 import { showReviewRecords } from './review-records.js'
-import { forgetSpace, isLocalDraftKey, migrateBrowserStorage, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
+import { forgetSpace, isLocalDraftKey, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
 import './document-actions.css'
-import { managePageShare, openPublicPage, spaceShares } from './external-shares.js'
+import { managePageShare, spaceShares } from './external-shares.js'
 import { pageShareBadge, refreshShareBadge, watchPageShareStatus } from './page-share-badge.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
 const app = $('#app')
-migrateBrowserStorage(localStorage)
 const state = { user: null, version: '', canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
 const pageTreeOffsets = new Map()
-const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
 let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
@@ -49,10 +45,6 @@ let dismissedOutline = 0
 let displayedPosition = 0
 let restoringPosition = null
 let pendingVisit
-const brand = version => e('div', { class: 'brand' },
-  e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
-  e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
-    version ? e('small', { class: 'brand-version' }, t`版本 ${version}`) : null))
 const time = unix => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
 const pageAPI = (page, operation = '') => `/api/pages/${page.id}${operation}`
@@ -74,26 +66,12 @@ function content(html) {
   return root
 }
 
-async function boot() {
-  if (documentPath(location.pathname).startsWith('/share/')) {
-    await openPublicPage(app, documentPath(location.pathname), brand)
-    return
-  }
-  const session = await api('/api/session')
-  const links = new URLSearchParams(location.hash.slice(1))
-  if (!session.user.id || (session.ready && mailLinkKeys.some(key => links.get(key)))) {
-    auth(session, links)
-    return
-  }
+export async function openWorkspace(session, savedPreferences, details) {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
   state.version = session.version
   state.defaultLanguage = session.defaultLanguage
   state.canCreateSpace = session.canCreateSpace ?? true
-  const [savedPreferences, details] = await Promise.all([
-    api('/api/account/preferences').catch(() => null),
-    api('/api/account/details').catch(() => null),
-  ])
   if (details) profile = details
   if (savedPreferences) {
     preferences = savedPreferences
@@ -156,131 +134,6 @@ async function boot() {
     if ($('.workspace[inert]')) return
     run(() => showSearch(''))
   })
-}
-
-function auth({ ready, signupEnabled, signupApprovalRequired }, links) {
-  const token = links.get('register')
-  const invite = links.get('invite')
-  const reset = links.get('reset')
-  const forgot = ready && new URLSearchParams(location.search).get('forgot') === '1'
-  const loginLink = e('a', { href: appPath('/') }, t('返回登录'))
-  const signupURL = appPath('/?register=1')
-  const signup = signupEnabled && new URLSearchParams(location.search).get('register') === '1'
-  const email = field(t('邮箱'), input('email', { type: 'email', required: true, autocomplete: 'username' }))
-  const name = accountNameField()
-  const password = field(t('密码'), input('password', { type: 'password', required: true, autocomplete: ready ? 'current-password' : 'new-password' }))
-  const panel = e('div')
-  function show(title, body, link) {
-    document.title = `${title} · Knovia`
-    panel.replaceChildren(e('h1', {}, title), body, link ? e('p', { class: 'auth-link' }, link) : '')
-  }
-  function registrationForm(title, verification) {
-    const codeField = verification.email ? field(t('邮箱验证码'), input('code', {
-      required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6,
-    })) : null
-    show(title, authForm(async ({ code, name, password, confirmPassword }) => {
-      confirmPasswordMatch(password, confirmPassword)
-      const result = await put('/api/signup/verify', { ...verification, code, name, password })
-      if (result?.pendingApproval) complete(t('等待管理员审批'), t('邮箱已验证，注册申请已提交。审批结果将发送到你的邮箱，通过后即可登录。'))
-      else complete(t('注册完成'), t('邮箱已验证，可以登录 Knovia。'))
-    }, [verification.email ? e('p', {}, t('如果 '), e('strong', {}, verification.email), t(' 可以注册，你将收到验证邮件。验证码十分钟内有效。')) : null,
-      signupApprovalRequired ? e('p', {}, t('提交后需由工作区管理员审批，通过后即可登录。')) : null,
-      codeField, name, ...newPasswordFields()], t('创建账号')),
-    signupEnabled ? e('a', { href: signupURL }, t('重新申请验证邮件')) : loginLink)
-  }
-  function complete(title, message) {
-    history.replaceState(null, '', appPath('/'))
-    show(title, e('p', {}, message), loginLink)
-  }
-
-  if (ready && invite) {
-    show(t('接受邀请'), authForm(async ({ name, password, confirmPassword }) => {
-      confirmPasswordMatch(password, confirmPassword)
-      await put('/api/account/invitation', { token: invite, name, password })
-      complete(t('已加入工作区'), t('账号已创建，请使用受邀邮箱登录。'))
-    }, [name, ...newPasswordFields()], t('加入工作区')), loginLink)
-  } else if (ready && reset) {
-    show(t('设置新密码'), authForm(async ({ password, confirmPassword }) => {
-      confirmPasswordMatch(password, confirmPassword)
-      await put('/api/account/reset', { token: reset, password })
-      complete(t('密码已重置'), t('请使用新密码登录。'))
-    }, newPasswordFields(), t('保存新密码')), loginLink)
-  } else if (forgot) {
-    show(t('忘记密码'), authForm(async ({ email }) => {
-      await put('/api/account/reset/request', { email })
-      complete(t('请查收邮件'), t('如果该邮箱可以重置密码，你将收到一封含重置链接的邮件。'))
-    }, [email], t('发送重置邮件')), loginLink)
-  } else if (token && ready) {
-    registrationForm(t('完成注册'), { token })
-  } else if (signup) {
-    show(t('注册 Knovia'), authForm(async ({ email }) => {
-      await put('/api/signup', { email })
-      registrationForm(t('请查收邮件'), { email })
-    }, [email], t('发送验证邮件')), loginLink)
-  } else {
-    show(ready ? t('登录 Knovia') : t('创建工作区'), authForm(async values => {
-      await put(ready ? '/api/login' : '/api/setup', values)
-      location.reload()
-    }, ready ? [email, password] : [name, email, password, field(t('默认语言'), select('defaultLanguage', languages))], ready ? t('登录') : t('创建管理员账号')),
-    ready ? e('span', { class: 'auth-links' },
-      e('a', { href: appPath('/?forgot=1') }, t('忘记密码')),
-      signupEnabled ? e('a', { href: signupURL }, t('注册账号')) : null) : null)
-  }
-  app.replaceChildren(e('main', { class: 'auth-layout' },
-    e('section', { class: 'auth-intro' }, brand(),
-      e('div', { class: 'auth-heading' }, e('div', { class: 'auth-headline' }, t('把团队知识'), e('br'), t('写在一起。')),
-        e('p', {}, t('一个共享空间，用来写文档、找资料和记录讨论。')))),
-    e('section', { class: 'auth-panel' }, panel)))
-}
-
-function authForm(action, fields, submit) {
-  const error = e('p', { class: 'auth-form-error', id: 'auth-form-error', role: 'alert', hidden: true })
-  let invalidField
-  const editor = form(async values => {
-    clearError()
-    try {
-      await action(values)
-    } catch (failure) {
-      if (values.confirmPassword !== undefined && values.password !== values.confirmPassword) {
-        invalidField = editor.elements.confirmPassword
-      } else if (failure.message.startsWith(t('验证码'))) {
-        invalidField = editor.elements.code
-      }
-      if (invalidField) {
-        invalidField.closest('label').after(error)
-        invalidField.setAttribute('aria-invalid', 'true')
-        invalidField.setAttribute('aria-describedby', error.id)
-      } else editor.querySelector('[type=submit]').before(error)
-      error.textContent = failure.message
-      error.hidden = false
-      invalidField?.focus()
-    }
-  }, [...fields, error], submit)
-  function clearError() {
-    invalidField?.removeAttribute('aria-describedby')
-    invalidField?.removeAttribute('aria-invalid')
-    invalidField = null
-    error.hidden = true
-    error.textContent = ''
-  }
-  editor.addEventListener('input', event => {
-    if (!error.hidden && (!invalidField || event.target === invalidField)) clearError()
-  })
-  return editor
-}
-
-function accountNameField(value = '') {
-  return field(t('姓名'), input('name', { required: true, maxlength: 100, autocomplete: 'name', value }))
-}
-
-function newPasswordFields() {
-  const attrs = { type: 'password', required: true, autocomplete: 'new-password' }
-  return [field(t('新密码'), input('password', attrs)), field(t('确认密码'), input('confirmPassword', attrs)),
-    e('small', { class: 'password-hint' }, t('密码长度为 10–72 字节。'))]
-}
-
-function confirmPasswordMatch(password, confirmation) {
-  if (password !== confirmation) throw new Error(t('两次输入的密码不一致'))
 }
 
 async function leaveSource(keepOpen = false) {
@@ -1609,7 +1462,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const exports = live && can(page, 'export') ? [
     button(mobile ? t('导出页面') : t('导出'), () => exportMenu(page)),
     button(t('复制为 Markdown'), () => copyPageMarkdown(page)),
-    button(t('打印为 PDF'), () => window.print()),
+    button(t('打印为 PDF'), async () => { await preparePrint(); window.print() }),
   ] : []
   const deletion = !page.canDelete && !page.deleted ? null : page.deleted
     ? button(t('永久删除'), () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })
@@ -2036,9 +1889,14 @@ async function renderSettings(key, focus = false) {
     if (focus || previous) await refreshSession()
   }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
-  else if (section === 'licenses') await showLicenses(view, state.version)
-  else {
+  else if (section === 'licenses') {
+    const { showLicenses } = await import('./licenses.js')
+    if (!view.isConnected) return
+    await showLicenses(view, state.version)
+  } else {
     view.dataset.loading = 'true'
+    const { showAdminSettings } = await import('./admin-settings.js')
+    if (!view.isConnected) return
     await showAdminSettings(view, {
       section, spaceID: state.space, managedSpaces: section === 'managed' ? managedSpaces : null,
       signupRequest: state.user.admin && section === 'members' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
@@ -2050,12 +1908,3 @@ async function renderSettings(key, focus = false) {
   }
   restoreSettingsPanels(view)
 }
-
-window.addEventListener('hashchange', () => {
-  const links = new URLSearchParams(location.hash.slice(1))
-  if (mailLinkKeys.some(key => links.get(key))) location.reload()
-})
-setTheme()
-boot().catch(error => {
-  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, t('无法打开 Knovia')), e('p', {}, error.message), e('a', { href: appPath('/') }, t('返回首页'))))
-})

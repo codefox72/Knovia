@@ -1,10 +1,9 @@
-import english, { singular } from './locales/en.js'
-import traditional from './locales/zh-TW.js'
-
 export const languages = [['en', 'English'], ['zh-CN', '简体中文'], ['zh-TW', '繁體中文']]
 const lang = globalThis.document?.documentElement.lang
 export const locale = languages.some(([key]) => key === lang) ? lang : 'en'
-const translations = { en: english, 'zh-TW': traditional }[locale]
+const messages = locale === 'en' ? await import('./locales/en.js')
+  : locale === 'zh-TW' ? await import('./locales/zh-TW.js') : null
+const translations = messages?.default
 
 // Only source literals are keys. Interpolate user content after lookup so it
 // cannot be translated or interpreted as part of a message template.
@@ -14,7 +13,7 @@ export function t(source, ...values) {
     return translations?.[key] ?? source
   }
   const key = source.reduce((text, part, i) => text + '{' + (i - 1) + '}' + part)
-  const one = locale === 'en' && values[0] === 1 ? singular[key] : undefined
+  const one = values[0] === 1 ? messages?.singular?.[key] : undefined
   const message = one ?? translations?.[key] ?? key
   // Keep inline elements in the translated position without parsing user text as HTML.
   if (typeof Node !== 'undefined' && values.some(value => value instanceof Node)) {

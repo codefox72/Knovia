@@ -20,7 +20,8 @@ import { sourceExtensions } from './source-extensions.js'
 import { installWebsitePreviews } from './website-previews.js'
 import { attachmentDownloadURL, handleAttachmentClick } from './attachments.js'
 import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
-import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
+import { blockView, stopPreview } from './blocks.js'
+import { codeLanguages, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
 import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
@@ -29,7 +30,7 @@ const LocalImage = Image.extend({
   addNodeView() {
     return ({ node }) => {
       const { src, alt, title, width, height } = node.attrs
-      const image = element('img', { src: contentURL(src), alt, title, width, height })
+      const image = element('img', { loading: 'lazy', decoding: 'async', src: contentURL(src), alt, title, width, height })
       const source = attachmentDownloadURL(src)
       if (!source) return { dom: image }
       return { dom: element('div', { class: 'document-image', contenteditable: 'false' }, image,
@@ -105,7 +106,7 @@ const Block = Node.create({
         }
         return editBlock(editor, getPos(), node.attrs)
       }))
-      return { dom, ignoreMutation: () => true }
+      return { dom, ignoreMutation: () => true, destroy: () => stopPreview(dom) }
     }
   },
 })
@@ -821,79 +822,6 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       doc.destroy()
     },
   }
-}
-
-function blockView(kind, source, pageID) {
-  const box = element('div', { class: `document-block block-${kind}`, 'data-kind': kind, 'data-source': source })
-  if (kind === 'drawio' || kind === 'excalidraw') {
-    const { preview } = drawingSource(source)
-    box.append(preview ? element('img', { src: contentURL(preview), alt: kind, loading: 'lazy' }) : element('p', {}, kind))
-    return box
-  }
-  if (kind === 'sync-source') {
-    try {
-      const value = JSON.parse(source)
-      box.append(element('p', {}, value.text))
-      if (pageID) box.append(button(t('复制同步引用'), async () => {
-        await navigator.clipboard.writeText(`${pageID}/${value.id}`)
-        notice(t('同步引用已复制'))
-      }))
-    } catch { box.append(t('同步块格式无效')) }
-    return box
-  }
-  if (kind === 'sync') {
-    const target = element('p', {}, t('正在读取同步块…'))
-    box.append(target)
-    if (/^\d+\/[0-9a-f-]{36}$/i.test(source)) {
-      const refresh = () => api(`/api/blocks/${source}`).then(result => {
-        target.textContent = result.text
-        target.title = result.title
-      }).catch(() => { target.textContent = t('源内容不可访问') })
-      refresh()
-      const poll = () => {
-        if (box.isConnected) refresh().finally(() => setTimeout(poll, 3000))
-      }
-      setTimeout(poll, 3000)
-      box.append(button(t('刷新'), refresh))
-    } else target.textContent = t('同步引用格式无效')
-    return box
-  }
-  if (kind === 'embed') {
-    let url
-    try { url = new URL(source) } catch { /* invalid source */ }
-    if (url?.protocol === 'https:' && ['www.figma.com', 'www.loom.com', 'airtable.com', 'docs.google.com', 'www.youtube-nocookie.com', 'embed.diagrams.net', 'excalidraw.com'].includes(url.hostname)) {
-      box.append(element('iframe', { src: url.href, title: t('嵌入内容'), loading: 'lazy', sandbox: 'allow-scripts allow-same-origin allow-popups', referrerpolicy: 'no-referrer' }))
-      return box
-    }
-  }
-  if (kind === 'mermaid') {
-    const target = element('pre', {}, source)
-    box.append(target)
-    import('mermaid').then(async ({ default: mermaid }) => {
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true })
-      const { svg } = await mermaid.render(`mermaid-${crypto.randomUUID()}`, source)
-      target.replaceWith(element('img', { alt: t('Mermaid 图表'), src: `data:image/svg+xml,${encodeURIComponent(svg)}` }))
-    }).catch(() => { target.title = t('Mermaid 语法无效') })
-    return box
-  }
-  if (kind === 'math') {
-    const target = element('span', {}, source)
-    box.append(target)
-    import('katex').then(({ default: katex }) => katex.render(source, target, { throwOnError: false, displayMode: true, trust: false }))
-    return box
-  }
-  if (kind === 'fold') {
-    const [label, ...lines] = source.split('\n')
-    box.append(element('details', {}, element('summary', {}, label), element('p', {}, lines.join('\n'))))
-    return box
-  }
-  box.append(element('p', {}, source))
-  return box
-}
-
-export function renderBlocks(root) {
-  highlightCode(root)
-  for (const node of root.querySelectorAll('div[data-kind][data-source]')) node.replaceWith(blockView(node.dataset.kind, node.dataset.source))
 }
 
 function editBlock(editor, position, initial = { kind: 'note', source: '' }) {

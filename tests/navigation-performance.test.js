@@ -316,3 +316,37 @@ test('workspace navigation', { timeout: 90000 }, async t => {
     await document(last).waitFor()
   })
 })
+
+test('switching mode temporarily disables the obsolete source editor and releases it on failure', async t => {
+  const { context, create } = await testWorkspace(t)
+  const current = await create('/api/pages', { title: '切换期间的源码', space: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/?page=' + current.id)
+  const mode = page.locator('.mode-switch')
+  const source = page.locator('.source-toggle')
+  await source.waitFor()
+  for (const fail of [true, false]) {
+    const block = Promise.withResolvers()
+    const started = Promise.withResolvers()
+    await page.route('**/api/spaces', async route => {
+      started.resolve()
+      await block.promise
+      if (fail) await route.fulfill({ status: 503, json: { error: '稍后重试' } })
+      else await route.continue()
+    }, { times: 1 })
+    try {
+      await mode.click()
+      await started.promise
+      assert.equal(await source.isDisabled(), true)
+      assert.equal(await mode.isDisabled(), true)
+    } finally {
+      block.resolve()
+    }
+    await page.locator('.mode-switch:enabled').waitFor()
+    assert.equal(await source.isEnabled(), true)
+    assert.equal(await mode.getAttribute('aria-checked'), String(!fail))
+  }
+  await source.click()
+  await page.locator('.source-text[contenteditable="plaintext-only"]').waitFor()
+})

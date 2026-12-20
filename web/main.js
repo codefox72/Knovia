@@ -1313,8 +1313,18 @@ function renderPage(host, page, space) {
   const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
     const navigation = ++state.navigation
     const scrollTop = window.scrollY
-    await loadWorkspace(page.id, 0, { readOnly: !state.readOnly })
-    if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
+    // The old editor remains mounted during the access check. Opening
+    // its source panel now would discard the panel as soon as we switch.
+    const source = state.source
+    mode.disabled = true
+    if (source) source.toggle.disabled = true
+    try {
+      await loadWorkspace(page.id, 0, { readOnly: !state.readOnly })
+      if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
+    } finally {
+      if (mode.isConnected) mode.disabled = false
+      if (source && state.source === source) source.toggle.disabled = false
+    }
   }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
   const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null
   const permissions = button([icon('key'), t('权限')], () => showPagePermissions(state.page, () => visit(page.id, page.space)), {

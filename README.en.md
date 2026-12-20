@@ -19,6 +19,7 @@ One Go executable runs one workspace. It includes the web interface, diagram edi
 - **Control access** through space membership, groups and page permissions. Select chapters and set an expiry for each external link. HTTPS sites can also require a separate password.
 - **Enable [third-party sign-in](docs/deployment.en.md#third-party-sign-in)** for activated members with GitHub OAuth 2.0 or OIDC. Members confirm their own links and retain their local permissions.
 - **[Mattermost direct messages](docs/notifications.en.md#mattermost-direct-messages)** let members verify their username on an [approved connection](docs/deployment.en.md#mattermost-direct-messages) and select which inbox events to forward.
+- [Space webhooks](docs/deployment.en.md#space-webhooks) route events by branch to multiple Feishu groups, Mattermost channels and signed HTTPS receivers. Each destination has independent tests, pausing and retries.
 - **Import and export** Markdown and Notion exports. Export individual pages or entire branches as Markdown, HTML and attachments. Workspace backups also include an offline Markdown copy.
 - **Choose your language** from English, Simplified Chinese and Traditional Chinese. Administrators set the default and members can override it in Preferences.
 

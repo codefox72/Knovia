@@ -215,6 +215,119 @@ An operator can provision multiple connections. A workspace administrator approv
 
 Changing a credential or destination invalidates the previous approval. Queued messages stay off the new target. Review and reauthorize connections and member bindings after restoring a backup. Direct messages contain a generic alert. If the mail settings contain a site origin, Knovia adds `base_path` and a link to the authenticated inbox. Without an origin, delivery still works with text alone.
 
+## Space webhooks
+
+A space can send events to several Feishu groups, Mattermost channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). Group and personal connections have separate approvals and must use separate Mattermost webhooks.
+
+### Register destinations on the host
+
+Set the full HTTPS URLs and any signing keys in the service environment. Merge the following `group_webhooks` array into the configuration, keeping only the entries you need. Use distinct keys, URLs and credentials. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
+
+```json
+{
+  "group_webhooks": [
+    {
+      "key": "engineering",
+      "name": "Engineering",
+      "platform": "feishu",
+      "host": "open.feishu.cn",
+      "url_env": "KNOVIA_FEISHU_DEV_URL",
+      "secret_env": "KNOVIA_FEISHU_DEV_KEY"
+    },
+    {
+      "key": "delivery",
+      "name": "Delivery",
+      "platform": "feishu",
+      "host": "open.feishu.cn",
+      "url_env": "KNOVIA_FEISHU_DELIVERY_URL"
+    },
+    {
+      "key": "operations",
+      "name": "Operations",
+      "platform": "mattermost",
+      "host": "chat.example.org",
+      "url_env": "KNOVIA_MM_OPERATIONS_URL"
+    },
+    {
+      "key": "issues",
+      "name": "Internal issues",
+      "platform": "generic",
+      "host": "events.example.org",
+      "url_env": "KNOVIA_ISSUES_URL",
+      "secret_env": "KNOVIA_ISSUES_KEY"
+    }
+  ]
+}
+```
+
+| Platform | Receiver | Successful response |
+| --- | --- | --- |
+| Feishu | [Custom bot](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=en-US) at `/open-apis/bot/v2/hook/…`. Set `secret_env` to the name of the variable holding the bot key if signing is enabled. | HTTP 2xx and a numeric `code: 0` in JSON. Code `11232` indicates throttling. |
+| Mattermost | [Incoming webhook](https://docs.mattermost.com/developer/webhooks-incoming) at `/hooks/…`. The message carries text only and uses the configured channel. | HTTP 200 with `ok` in the response body. |
+| Generic HTTPS | For example, `https://events.example.org/events`. Use a separate random secret of at least 32 bytes per destination. | Return HTTP 2xx after verifying the signature and storing the event. |
+
+Set `host` to match the hostname and port in the URL. For an internal receiver, set `private_ip` to pin the connection to its approved address. TLS still checks the hostname. Knovia does not follow redirects. Keep response bodies within 4 KiB.
+
+### Route one space to four destinations
+
+1. As a workspace administrator, open **Settings → System → Group delivery approvals**. Send a synthetic test to each destination. After confirming receipt, choose spaces and events, enable the destination and save. [Approval example in Chinese](images/webhook-approval.png)
+2. As a space manager, open **Settings → Space → Space group delivery**. Choose the space and an approved destination. Enter a name and select a current space manager to authorize delivery. Choose up to 100 branch roots. **An empty selection subscribes the entire space.** Overlapping branches yield one delivery per subscription.
+3. Choose events, language, template and retry policy. Review the outgoing fields before enabling delivery. When copying a subscription, check the new destination and authorizing manager. Copies start disabled. [Mobile example in Chinese](images/webhook-subscription.png)
+
+| Connection | Scope | Events |
+| --- | --- | --- |
+| Engineering | All pages | Publications and review outcomes |
+| Delivery | Delivery manual and descendants | Publications and named versions |
+| Operations | Installation guide in the manual and its descendants | Publications and comment activity |
+| Internal issues | Delivery manual and descendants | All four types |
+
+For example, publishing **Delivery manual → Installation guide → Checklist** delivers one event to each destination. Naming that version also notifies Delivery and Internal issues. Publishing outside the manual notifies Engineering alone. Only the event type, time, ID and an optional sign-in link leave the site. Titles, page content, comment text, author names, files and public share links stay private.
+
+### Pausing and troubleshooting
+
+- The standard template can include a sign-in link built from the site URL in email settings and `base_path`. The compact template omits it. Generic receivers always get stable event codes.
+- Select zero to three retries at intervals of 1, 5 and 30 minutes. Rate limits apply per destination. Consecutive publications on the same page and subscription can coalesce before the first attempt. Retries keep the event ID.
+- The delivery log shows and exports the latest 50 attempts with event ID, type, time, outcome, duration and attempt count. Workspace tests and each space have separate histories capped at 100 records each. Check the receiver's log before manually retrying exhausted deliveries.
+- Explicit rejection of a live delivery pauses that destination in the affected spaces. Retest and resume separately in each space. If a workspace administrator's test is rejected, test and approve the destination again. Affected space managers receive an [inbox alert](notifications.en.md).
+- Losing the authorizing manager, pausing or deleting a subscription cancels its queue. Changing the receiver URL or signing key on the host or restoring a backup requires a fresh test and authorization. Earlier events cannot transfer to a new destination.
+
+### Verify generic deliveries
+
+The JSON body contains `id`, `kind`, `time` and `link`. Possible values of `kind` are `test`, `published`, `review`, `version` and `comment`. A test event only verifies the connection. The body time is the event time in Unix seconds. The timestamp header identifies the delivery attempt.
+
+Join `X-Knovia-Timestamp`, a period, `X-Knovia-Event-ID`, another period and the raw body bytes in this order. Compute HMAC-SHA256 using the literal secret. `X-Knovia-Signature` contains `sha256=` followed by lowercase hexadecimal digits. The Node.js example takes lowercase header names and an unparsed Buffer. It allows five minutes of clock skew.
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+export function verifyGroupEvent(headers, raw, secret) {
+  const timestamp = headers['x-knovia-timestamp']
+  const id = headers['x-knovia-event-id']
+  const signature = headers['x-knovia-signature']
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32 ||
+      !Buffer.isBuffer(raw) || raw.length > 20000 ||
+      typeof id !== 'string' || !id || id.length > 256 ||
+      typeof timestamp !== 'string' || !/^[0-9]{1,12}$/.test(timestamp) ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 ||
+      typeof signature !== 'string' || !/^sha256=[a-f0-9]{64}$/.test(signature)) {
+    return null
+  }
+  const mac = createHmac('sha256', secret)
+    .update(timestamp + '.' + id + '.')
+    .update(raw)
+    .digest()
+  if (!timingSafeEqual(mac, Buffer.from(signature.slice(7), 'hex'))) return null
+  try {
+    const event = JSON.parse(raw.toString('utf8'))
+    return event?.id === id ? event : null
+  } catch {
+    return null
+  }
+}
+```
+
+Reject failed verification. For valid messages, deduplicate by connection and event ID. Store that key and the handling result in a single transaction. Return success on duplicates to avoid creating multiple issues after timeouts. Revoking a connection prevents future deliveries. It cannot recall messages already received.
+
 ## Storage and retention
 
 In **Settings → Storage**, configure workspace capacity, default quotas, warning percentage and the attachment limit. The defaults are 5 GiB per person, 20 GiB per space, 20 MiB per attachment and an 80% warning. Strong warnings start at 90%. The workspace has no logical cap until configured. Set one for the actual volume, leaving space for the database, backups and other services. A quota of 0 means unlimited. Custom quotas in the member and space lists take precedence until reset. Members see their own usage in **Profile**.

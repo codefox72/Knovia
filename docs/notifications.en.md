@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **33 in-app notification types**. Under **Settings → Account → Email notifications**, members have **11 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **34 in-app notification types**. Under **Settings → Account → Email notifications**, members have **11 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 
@@ -78,6 +78,7 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Account | Provider disabled `providerDisabled` | Active members linked to that provider. Use local sign-in or password recovery. | Security email |
 | Administration | Provider failure `providerFailure` | Active workspace administrators after two consecutive failures within ten minutes. Alerts for one provider are combined and clear on recovery or deactivation. | No email |
 | Administration | Mattermost connection disabled `mattermostFailure` | Active workspace administrators when the receiver rejects the connection. The alert clears after successful verification. | No email |
+| Administration | Space group delivery failure `groupHookFailure` | Current space managers receive one alert each per affected subscription on rejection or exhausted retries. Success clears the alert when no exhausted items remain. See [delivery logs](deployment.en.md#pausing-and-troubleshooting). | No email |
 | Administration | Registration `signupApproval` | Active workspace administrators after form submission and email verification. The task clears after a decision. | Registration requests awaiting approval |
 
 Knovia sends a sign-in security email only if SMTP is configured and it has proof that the member controls the local mailbox. Members establish that proof by redeeming a mailed invitation, completing email signup with any required approval, or using an emailed link to reset their password. First administrator setup, manual invitation approval and an external identity alone do not confirm the address. Upgrades leave unknown addresses unverified. Completing a password reset through the mailbox enables future security emails. Earlier events remain available in the inbox and are never mailed retroactively.

@@ -217,6 +217,119 @@ location /knovia/ {
 
 [查看管理员授权界面示例](images/mattermost-admin.png)
 
+## 空间群推送
+
+一个空间可以同时使用多个飞书群、Mattermost 频道和内部系统。群推送默认关闭，适合向一个固定团队发布动态。需要把本人的站内通知发到私信时，请使用[个人私信连接](#mattermost-个人私信)。两种连接分开配置，不能共用同一条 Mattermost Webhook。
+
+### 预设接收端
+
+主机运维人员在服务运行环境中设置完整 HTTPS 地址，按平台设置密钥。把下面的 `group_webhooks` 合入现有配置，只保留要使用的条目。每个目标使用独立的连接标识、地址和凭据。配置文件仅记录环境变量名。请勿把真实地址、密钥或请求体写入日志。
+
+```json
+{
+  "group_webhooks": [
+    {
+      "key": "engineering",
+      "name": "研发群",
+      "platform": "feishu",
+      "host": "open.feishu.cn",
+      "url_env": "KNOVIA_FEISHU_DEV_URL",
+      "secret_env": "KNOVIA_FEISHU_DEV_KEY"
+    },
+    {
+      "key": "delivery",
+      "name": "交付群",
+      "platform": "feishu",
+      "host": "open.feishu.cn",
+      "url_env": "KNOVIA_FEISHU_DELIVERY_URL"
+    },
+    {
+      "key": "operations",
+      "name": "运维频道",
+      "platform": "mattermost",
+      "host": "chat.example.org",
+      "url_env": "KNOVIA_MM_OPERATIONS_URL"
+    },
+    {
+      "key": "issues",
+      "name": "内部工单",
+      "platform": "generic",
+      "host": "events.example.org",
+      "url_env": "KNOVIA_ISSUES_URL",
+      "secret_env": "KNOVIA_ISSUES_KEY"
+    }
+  ]
+}
+```
+
+| 平台 | 接收端 | 接收成功的条件 |
+| --- | --- | --- |
+| 飞书 | [自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)的 `/open-apis/bot/v2/hook/…` 地址。若启用了签名校验，`secret_env` 指向机器人签名密钥 | HTTP 2xx 且 JSON 含数值 `code: 0`。业务码 `11232` 按限流处理 |
+| Mattermost | [Incoming Webhook](https://docs.mattermost.com/developer/webhooks-incoming) 的 `/hooks/…` 地址。群推送只发文本，沿用既定频道 | HTTP 200 且响应内容为 `ok` |
+| 通用 HTTPS | 如 `https://events.example.org/events`。每个接收端用独立随机密钥，至少 32 字节 | 完成签名校验和持久化后返回 HTTP 2xx |
+
+`host` 必须与完整地址中的主机及端口一致。内网接收端另配 `private_ip` 固定实际连接地址，证书仍需匹配主机名。程序不跟随重定向。接收端响应体应保持在 4 KiB 以内。
+
+### 一个空间向四个目标推送
+
+1. 工作区管理员打开「设置 → 系统 → 群推送授权」，逐条测试虚构事件。收件方确认后勾选允许推送的空间和事件，启用并保存。[查看授权界面](images/webhook-approval.png)
+2. 空间管理员打开「设置 → 空间 → 空间群推送」，选择空间和已批准的目标。填写名称，指定现任空间管理员作为授权人。选择目录和子页，最多 100 个根页。**不选目录时订阅整个空间**。含上级和下级的重叠范围只投递一次。
+3. 勾选事件、语言、模板和重试策略。核对外发字段后启用。复制配置时应重新检查目标和授权人。复制后的订阅默认停用。[查看手机设置界面](images/webhook-subscription.png)
+
+| 连接 | 订阅范围 | 事件 |
+| --- | --- | --- |
+| 研发群 | 全部页面 | 正式发布、审阅结果 |
+| 交付群 | 交付手册及子页 | 正式发布、命名版本 |
+| 运维频道 | 交付手册下的安装指南及子页 | 正式发布、评论动态 |
+| 内部工单 | 交付手册及子页 | 四种事件 |
+
+例如，在「交付手册 → 安装指南 → 检查步骤」发布正式内容，四个目标各收到一次。若再给该版本命名，只有交付群和内部工单收到命名事件。在目录之外发布的内容只通知研发群。推送只含事件种类、时间、编号和可选的登录入口。标题、正文、评论、作者、附件和站外分享链接都不会发出。
+
+### 停用和故障处理
+
+- 标准模板可以附加登录入口，地址由邮件设置中的站点根地址与 `base_path` 拼成。精简模板省去入口。通用接收端始终使用固定事件码。
+- 选择 0 到 3 次自动重试。间隔依次为 1、5、30 分钟。限流按目标独立等待。首次尝试前，同一订阅下同一页的连续正式发布可能合并。重试沿用事件编号。
+- 「投递记录」可以查看或导出最近 50 次的编号、类别、时间、结果、耗时和尝试次数。主机和空间的记录分开，分别最多保留 100 条。超出自动重试次数后，管理员可在核对接收方记录后重试失败的投递。
+- 接收端明确拒绝正式推送时，关联空间会暂停该目标。各空间须试发成功后再启用。管理员复测目标被明确拒绝时，需要重新授权。相关空间管理员可在[站内通知](notifications.md)查看故障。
+- 授权人离任、暂停或删除订阅会取消相应队列。更换主机预设的接收地址或密钥，或从备份恢复，须重新测试并授权。以前的待发事件不会转交给新目标。
+
+### 通用接收端验签
+
+请求正文为 JSON，字段为 `id`、`kind`、`time` 和 `link`。事件种类依次为 `test`、`published`、`review`、`version`、`comment`。测试事件只用于确认连接。时间字段按 Unix 秒记录事件发生时间，验签使用请求头中的本次发送时间。
+
+签名原文依次拼接 `X-Knovia-Timestamp`、英文句点、`X-Knovia-Event-ID`、英文句点和请求体原始字节。使用密钥的原始值计算 HMAC-SHA256，`X-Knovia-Signature` 为 `sha256=` 加小写十六进制结果。下面的 Node.js 示例读取小写头名和未解析的 Buffer，允许 5 分钟时差。
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+export function verifyGroupEvent(headers, raw, secret) {
+  const timestamp = headers['x-knovia-timestamp']
+  const id = headers['x-knovia-event-id']
+  const signature = headers['x-knovia-signature']
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32 ||
+      !Buffer.isBuffer(raw) || raw.length > 20000 ||
+      typeof id !== 'string' || !id || id.length > 256 ||
+      typeof timestamp !== 'string' || !/^[0-9]{1,12}$/.test(timestamp) ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 ||
+      typeof signature !== 'string' || !/^sha256=[a-f0-9]{64}$/.test(signature)) {
+    return null
+  }
+  const mac = createHmac('sha256', secret)
+    .update(timestamp + '.' + id + '.')
+    .update(raw)
+    .digest()
+  if (!timingSafeEqual(mac, Buffer.from(signature.slice(7), 'hex'))) return null
+  try {
+    const event = JSON.parse(raw.toString('utf8'))
+    return event?.id === id ? event : null
+  } catch {
+    return null
+  }
+}
+```
+
+校验失败就拒绝请求。校验成功后按连接和事件编号去重，记录去重键和处理结果应在同一事务内完成。接收过的事件再次到达时返回成功，避免重复创建工单。发送超时可能导致重试。撤销连接可阻止后续发送，无法撤回已被外部服务接收的消息。
+
 ## 存储配额与保留期限
 
 管理员可在 **设置 → 存储管理** 配置总容量、默认配额、提醒比例和单附件上限。默认每人 5 GiB、每空间 20 GiB、单附件最多 20 MiB，80% 提醒，90% 起加强提醒。工作区初始不设逻辑上限，请按实际磁盘容量设置，给数据库、备份和其他服务留出余量。配额填 0 表示不限。成员和空间列表可单独设置或恢复默认值。成员可在 **个人资料** 查看自己的用量。

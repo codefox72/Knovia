@@ -19,6 +19,7 @@ Knovia 是面向个人和小团队的自托管知识库。团队可以在浏览�
 - 通过**空间成员、用户组和页面授权**控制站内访问。站外链接可指定公开章节和截止时间，在 HTTPS 站点还可设置独立访问密码。
 - 可为已激活成员开启[第三方登录](docs/deployment.md#第三方登录)。支持 GitHub OAuth 2.0 和 OIDC，成员确认绑定后仍按本地账号权限访问。
 - 可[配置多条 Mattermost 私信连接](docs/deployment.md#mattermost-个人私信)。管理员按成员或组授权，成员[验证本人用户名、选择转发类型](docs/notifications.md#mattermost-个人私信)。
+- [空间群推送](docs/deployment.md#空间群推送)支持多个飞书群、Mattermost 频道和签名 HTTPS 接收端。按目录和事件订阅，每个目标可单独试发、暂停和重试。
 - **导入与导出**。导入 Markdown 和 Notion 导出包，按页或按目录导出 Markdown、HTML 和附件。整站备份另附可离线阅读的 Markdown 副本。
 - **界面语言**。默认使用英文，也可选择简体中文或繁体中文。管理员和成员可分别设置[默认语言和个人偏好](docs/workspace.md#界面语言)。
 

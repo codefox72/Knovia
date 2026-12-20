@@ -17,6 +17,7 @@ One Go executable runs one workspace. It includes the web interface, diagram edi
 - **Review and publish** drafts with other members. Readers can still see the last published version during review.
 - **Maintain published pages** by checking broken links, updating tags in bulk and handing pages to another owner. Schedule verification and name important versions for retention.
 - **Control access** through space membership, groups and page permissions. Select chapters and set an expiry for each external link. HTTPS sites can also require a separate password.
+- **Enable [third-party sign-in](docs/deployment.en.md#third-party-sign-in)** for activated members with GitHub OAuth 2.0 or OIDC. Members confirm their own links and retain their local permissions.
 - **Import and export** Markdown and Notion exports. Export individual pages or entire branches as Markdown, HTML and attachments. Workspace backups also include an offline Markdown copy.
 - **Choose your language** from English, Simplified Chinese and Traditional Chinese. Administrators set the default and members can override it in Preferences.
 
@@ -56,6 +57,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 | [Workspace guide](docs/workspace.en.md) | Languages, membership, permissions, review, external sharing, exports and trash |
 | [Registration and notifications](docs/notifications.en.md) | Approval, allowed domains, in-app events and email subscriptions |
 | [Deployment and maintenance](docs/deployment.en.md) | Linux installation, systemd, HTTPS proxy, upgrades and recovery |
+| [Third-party sign-in](docs/deployment.en.md#third-party-sign-in) | Configuration examples, callback URLs, tests, activation, account linking and deactivation |
 | [Migration from Docmost](docs/docmost-migration.en.md) | Backup conversion, permission checks and cutover |
 | [Storage and collaboration](docs/architecture.en.md) | Version files, concurrency, synchronization and search |
 | [Development and testing](docs/development.en.md) | Source tree, builds, browser tests and dependency inventory |

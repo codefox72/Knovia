@@ -266,7 +266,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     const model = editor.state.doc
     if (cachedContent?.model !== model) {
       const bytes = Y.encodeStateAsUpdate(doc)
-      cachedContent = { model, bytes, state: encode(bytes), text: editor.getText({ blockSeparator: '\n' }) }
+      cachedContent = {
+        model, bytes, state: encode(bytes), text: editor.getText({ blockSeparator: '\n' }),
+        // null denotes a collaborative base. Older unmarked drafts remain readable.
+        baseSeed: page.state ? null : page.blockSeed,
+      }
     }
     return cachedContent
   }
@@ -274,8 +278,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   function keepDraft() {
     if (!dirty) return
     try {
-      const { state, text } = draftContent()
-      const value = JSON.stringify({ state, epoch, title: title.value, titleDirty, text })
+      const { state, text, baseSeed } = draftContent()
+      const value = JSON.stringify({ state, epoch, title: title.value, titleDirty, text, baseSeed })
       const key = draftKey()
       // Only replace a copy we loaded or wrote. A failed quota write can be
       // retried after another tab has already put newer work in this slot.
@@ -301,6 +305,18 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const value = localStorage.getItem(draftKey())
       const draft = JSON.parse(value)
       if (!draft || draft.epoch !== epoch || !editable()) return
+      // An HTML-only replacement has no common Yjs ancestry. Never apply
+      // the previous document's edits to a different base, even on reload.
+      if (!page.state && draft.baseSeed !== undefined && draft.baseSeed !== page.blockSeed) {
+        const key = draftKey()
+        // Retain the old bytes for export before reusing the active slot.
+        // On quota failure the original remains protected in that slot.
+        const suffix = crypto.getRandomValues(new Uint32Array(3)).join('-')
+        localStorage.setItem(key + ':replaced:' + suffix, value)
+        if (localStorage.getItem(key) === value) localStorage.removeItem(key)
+        notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
+        return
+      }
       Y.applyUpdate(doc, decode(draft.state), localOrigin)
       if (draft.titleDirty) setTitleValue(title, draft.title)
       storedDraft = value
@@ -416,7 +432,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       onAccessLost?.()
       return false
     }
-    const replaced = remote.epoch !== epoch
+    // Older writers can replace HTML without changing the collaboration
+    // epoch. Remount that content instead of advancing only the revision.
+    const htmlReplaced = remote.revision > revision && !remote.state &&
+      (page.state || (remote.html || '') !== (page.html || ''))
+    const replaced = remote.epoch !== epoch || htmlReplaced
     const policyChanged = !draft && Boolean(remote.reviewEnabled) !== Boolean(page.reviewEnabled)
     if (dirty && (replaced || policyChanged)) {
       // Both onRestore and onPage can remount the editor. Keep this tab's
@@ -439,11 +459,12 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (remote.revision < revision) return true
     // A reply echoing our own PUT adds nothing to a newer local edit.
     // Actual Yjs updates always invalidate the body in the listener above.
-    if (!dirty || remote.state !== submittedState) cachedContent = undefined
     if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
     if (!titleDirty) setTitleValue(title, remote.title)
     revision = remote.revision
     page = remote
+    // Editor callbacks during applyUpdate can still see the previous base.
+    if (!dirty || remote.state !== submittedState) cachedContent = undefined
     onPage(remote)
     renderCursors(cursors)
     renderComments()

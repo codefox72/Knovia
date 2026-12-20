@@ -116,7 +116,7 @@ test('editor drafts and autosave', { timeout: 60000 }, async t => {
     assert.match(merged.body, /新/)
     assert.equal(merged.title, '协作者标题')
     assert.deepEqual(await draft(), {
-      title: merged.title, titleDirty: false, text: merged.body, epoch: merged.epoch, state: merged.state,
+      title: merged.title, titleDirty: false, text: merged.body, epoch: merged.epoch, state: merged.state, baseSeed: null,
     })
     retry.resolve()
     await saved()
@@ -287,4 +287,44 @@ test('editor drafts and autosave', { timeout: 60000 }, async t => {
       assert.equal(await page.locator('.tiptap').getAttribute('contenteditable'), 'false')
     })
   }
+})
+
+test('an HTML-only replacement cannot merge or publish an offline edit from the previous body', async t => {
+  const { create, context, request } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '旧稿保护' })
+  const path = '/api/pages/' + doc.id
+  const page = await context.newPage()
+  page.setDefaultTimeout(8000)
+  const gate = Promise.withResolvers()
+  const sent = Promise.withResolvers()
+  let puts = 0
+  await page.route('**' + path, async route => {
+    if (route.request().method() === 'PUT') {
+      puts++
+      sent.resolve()
+      await gate.promise
+    }
+    await route.continue()
+  })
+  await page.goto('/?page=' + doc.id)
+  await page.locator('.mode-switch').click()
+  const editor = page.locator('.tiptap[contenteditable=true]')
+  await editor.fill('仅保存在本地')
+  try {
+    await sent.promise
+    const remote = await request.put(path, { data: { ...doc, html: '<p>正式替换</p>', body: '正式替换' } })
+    assert.ok(remote.ok(), await remote.text())
+  } finally {
+    gate.resolve()
+  }
+  await editor.getByText('正式替换').waitFor()
+  await page.reload()
+  await page.locator('.mode-switch').click()
+  await editor.getByText('正式替换').waitFor()
+  await page.waitForTimeout(1200)
+  assert.equal(puts, 1)
+  const latest = await (await request.get(path)).json()
+  assert.equal(latest.body, '正式替换')
+  assert.ok(await page.evaluate(() => Object.keys(localStorage).some(key => key.startsWith('knovia-draft') &&
+    JSON.parse(localStorage.getItem(key)).text === '仅保存在本地')))
 })

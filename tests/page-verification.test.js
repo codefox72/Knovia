@@ -187,4 +187,5 @@ test('a verified replacement must not certify the older body while its fetch is 
   }
   await page.locator('.breadcrumb-current', { hasText: '已核对新版' }).waitFor()
   await page.locator('.page-byline .verification-label[data-verification=valid]').waitFor()
+  assert.equal(await page.locator('.editor-host .ProseMirror').innerText(), '新内容')
 })

@@ -182,7 +182,8 @@ func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) err
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM mattermost_connections;
+	if _, err = tx.ExecContext(ctx, `DELETE FROM group_hooks;
+ DELETE FROM mattermost_connections;
  DELETE FROM mattermost_throttle;
  DELETE FROM activity_alerts WHERE kind='mattermostFailure';
  DELETE FROM sessions;

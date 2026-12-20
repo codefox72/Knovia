@@ -151,6 +151,7 @@ func (s *Server) updateHistoryLabel(w http.ResponseWriter, r *http.Request, u Us
 	if err != nil {
 		return err
 	}
+	originalName := label.Name
 	if change.LabelRevision != label.Revision {
 		return reject(problem{409, "版本信息已变化，请重新打开版本历史"})
 	}
@@ -180,6 +181,11 @@ func (s *Server) updateHistoryLabel(w http.ResponseWriter, r *http.Request, u Us
   ON CONFLICT(history_id) DO UPDATE SET name=excluded.name,description=excluded.description,revision=excluded.revision`, change.ID, p.ID, label.Name, label.Description, label.Revision)
 	if err != nil {
 		return err
+	}
+	if label.Name != "" && label.Name != originalName {
+		if err = s.queueGroupEvent(tx, p.ID, "version"); err != nil {
+			return err
+		}
 	}
 	fields := "name,description"
 	if change.Retain != nil {

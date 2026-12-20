@@ -1741,6 +1741,11 @@ async function openNotification(alert) {
   if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
   if (['identityLinked', 'identityUnlinked', 'providerDisabled'].includes(alert.Kind)) return showSettings('identities')
+  if (alert.Kind === 'groupHookFailure') {
+    await visit(0, alert.Space)
+    if (state.space === alert.Space) return showSettings('space-hooks')
+    return
+  }
   if (alert.Kind === 'mattermostFailure') return showSettings('integrations')
   if (alert.Kind === 'providerFailure') return showSettings('providers')
   if (alert.Kind === 'backupFailure') return showSettings('backups')
@@ -2074,10 +2079,10 @@ async function renderSettings(key, focus = false) {
   const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['integrations', t('私信集成'), 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['integrations', t('私信集成'), 'bell'], ['group-hooks', t('群推送授权'), 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
   }
   if (managedSpaces.length) {
-    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ['space-audit', t('空间审计'), 'clock']]])
+    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])
   }
   groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
@@ -2101,6 +2106,10 @@ async function renderSettings(key, focus = false) {
     if (focus || previous) await refreshSession()
   }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
+  else if (section === 'group-hooks' || section === 'space-hooks') {
+    const { showGroupHooks } = await import('./group-hooks.js')
+    if (view.isConnected) await showGroupHooks(view, section === 'space-hooks' ? managedSpaces : null, state.space)
+  }
   else if (section === 'mattermost' || section === 'integrations') {
     const { showMattermost } = await import('./mattermost.js')
     if (view.isConnected) await showMattermost(view, section === 'integrations')

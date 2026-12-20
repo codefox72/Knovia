@@ -98,6 +98,16 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	if err != nil {
 		return err
 	}
+	if published || in.Action == "return" {
+		if err = s.queueGroupEvent(tx, page.ID, "review"); err != nil {
+			return err
+		}
+	}
+	if published {
+		if err = s.queueGroupEvent(tx, page.ID, "published"); err != nil {
+			return err
+		}
+	}
 	finished := published || in.Action == "discard"
 	if finished {
 		// Closing here releases this page's draft-member grants in the same transaction.

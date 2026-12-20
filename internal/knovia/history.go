@@ -113,6 +113,9 @@ func (s *Server) recordHistoryEdit(tx *sql.Tx, previous Page, author int64) erro
 	}
 	// Bulk imports resolve their complete hierarchy at the end of publication.
 	if previous.Space != 0 {
+		if err := s.queueGroupEvent(tx, previous.ID, "published"); err != nil {
+			return err
+		}
 		if err := stagePageWatchEdit(tx, previous, pending); err != nil {
 			return err
 		}

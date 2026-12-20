@@ -1,0 +1,27 @@
+.group-settings { overflow-wrap: anywhere; }
+.group-settings p { color: var(--muted); line-height: 1.55; }
+.group-settings [role="alert"] { color: var(--danger); }
+.group-settings .form { grid-template-columns: minmax(0, 1fr); border-top: 1px solid var(--rule); padding-top: 16px; }
+.group-settings .field { min-width: 0; max-width: 440px; }
+.group-settings button { white-space: normal; }
+.group-settings .form > button { justify-self: start; min-width: 116px; }
+.group-settings fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
+.group-settings legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
+.group-settings .hook-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(220px,100%),1fr)); gap: 2px 14px; max-height: 17rem; overflow: auto; }
+.group-settings .hook-check { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
+.group-settings .hook-check input { width: 17px; height: 17px; flex: none; }
+.group-settings .hook-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-block: 12px; }
+.group-settings .hook-actions .field { flex: 1 1 164px; }
+.group-settings details { margin-block: 15px; }
+.group-settings summary { cursor: pointer; }
+.group-settings ol { list-style: none; padding: 0; max-height: 18rem; overflow: auto; }
+.group-settings li { margin-block: 8px; }
+.hook-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(430px, 100%), 1fr));
+  gap: 18px;
+  margin-top: 14px;
+}
+.hook-cards .settings-card { min-width: 0; margin: 0; }
+.hook-cards .form { width: 100%; }
+.hook-cards small { display: block; color: var(--muted); margin-block: 8px; }

@@ -298,6 +298,13 @@ func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, histo
 			}
 		}
 	}
+	if len(b.s.groupHooks) > 0 {
+		for _, p := range b.pages {
+			if err = b.s.queueGroupEvent(tx, p.ID, "published"); err != nil {
+				return err
+			}
+		}
+	}
 	if err = recordBulkPageWatches(tx, b.pages, d.Space, created, b.imported); err != nil {
 		return err
 	}

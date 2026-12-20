@@ -13,6 +13,7 @@ import (
 )
 
 type runtimeOptions struct {
+	GroupWebhooks      []knovia.GroupWebhook      `json:"group_webhooks"`
 	MattermostWebhooks []knovia.MattermostWebhook `json:"mattermost_webhooks"`
 	IdentitySite       string                     `json:"identity_site"`
 	IdentityProviders  []knovia.IdentityProvider  `json:"identity_providers"`

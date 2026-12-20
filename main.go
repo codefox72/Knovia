@@ -98,6 +98,7 @@ func main() {
 	}
 	handler, err := knovia.OpenDataDirectory(dir, assets, knovia.Options{
 		BackupDirectories:  options.BackupDirectories,
+		GroupWebhooks:      options.GroupWebhooks,
 		MattermostWebhooks: options.MattermostWebhooks,
 		IdentitySite:       options.IdentitySite, IdentityProviders: options.IdentityProviders,
 		BackupOnly:     options.Backup != "",

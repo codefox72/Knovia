@@ -164,6 +164,8 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return reviewActivityVisible(q, user, *alert)
 	case "personalQuota", "identityLinked", "identityUnlinked", "providerDisabled":
 		return true
+	case "groupHookFailure":
+		return canManagePagePermissions(q, user, alert.Space)
 	case "spaceQuota":
 		return canManagePagePermissions(q, user, alert.Space)
 	case "spaceMember", "memberQuota":
@@ -233,6 +235,30 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
+	case "groupHookFailure":
+		tx, err := s.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err = verifyAccountSession(tx, r, user.ID, false); err != nil {
+			return err
+		}
+		var space int64
+		if err = tx.QueryRow("SELECT space_id FROM activity_alerts WHERE id=? AND user_id=? AND kind=?", id, user.ID, kind).Scan(&space); err != nil {
+			return err
+		}
+		if err = requireSpaceManagement(tx, user, space); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE activity_alerts SET seen=1 WHERE id=?", id); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		write(w, 200, nil)
+		return nil
 	case "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure", "mattermostFailure":
 		adminOnly := kind == "providerFailure" || kind == "mattermostFailure"
 		if adminOnly && !user.Admin {

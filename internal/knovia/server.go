@@ -39,6 +39,7 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
+	groupHooks          map[string]*groupHook
 	mattermost          map[string]*webhook
 	mattermostWorkers   sync.WaitGroup
 	identityFlows       identityFlows
@@ -99,6 +100,7 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
+	GroupWebhooks      []GroupWebhook
 	MattermostWebhooks []MattermostWebhook
 	IdentitySite       string
 	IdentityProviders  []IdentityProvider
@@ -170,7 +172,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema + mattermostSchema)
+		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -227,6 +229,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	// Only a restore into a new data directory changes this value. Cache it
 	// for the lifetime of the exclusive lock, including all editor requests.
 	if err = db.QueryRow("SELECT coalesce((SELECT generation FROM restore_generation WHERE singleton=1),'')").Scan(&s.restoreGeneration); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.configureGroupHooks(options); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -291,6 +297,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	go s.runVerificationReminders(ctx)
 	s.mailDone = make(chan struct{})
 	go s.runNotificationMail(ctx)
+	for key := range s.groupHooks {
+		s.mattermostWorkers.Go(func() { s.runGroupHook(ctx, key) })
+	}
 	for key := range s.mattermost {
 		s.mattermostWorkers.Go(func() { s.runMattermost(ctx, key) })
 	}
@@ -583,6 +592,12 @@ func (s *Server) user(r *http.Request) (User, error) {
 }
 
 func (s *Server) routes(assets fs.FS) {
+	s.route("GET /api/admin/group-hooks", true, s.groupSettings)
+	s.route("HEAD /api/admin/group-hooks/{key}", true, s.groupSettings)
+	s.route("POST /api/admin/group-hooks/{key}", true, s.groupSettings)
+	s.route("GET /api/spaces/{id}/group-hooks", true, s.groupSettings)
+	s.route("HEAD /api/spaces/{id}/group-hooks/{key}", true, s.groupSettings)
+	s.route("POST /api/spaces/{id}/group-hooks/{key}", true, s.groupSettings)
 	s.route("GET /api/admin/mattermost", true, s.adminMattermost)
 	s.route("POST /api/admin/mattermost/{key}", true, s.adminMattermost)
 	s.route("GET /api/account/mattermost", true, s.accountMattermost)

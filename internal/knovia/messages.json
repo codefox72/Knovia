@@ -1,4 +1,12 @@
 {
+  "正式内容已发布": {"en":"Published content updated","zh-TW":"正式內容已發佈"},
+  "有新的评论动态": {"en":"New comment activity","zh-TW":"有新的評論動態"},
+  "审阅已有结果": {"en":"Review completed","zh-TW":"審閱已有結果"},
+  "已命名版本": {"en":"Version named","zh-TW":"已命名版本"},
+  "群推送测试": {"en":"Group delivery test","zh-TW":"群推送測試"},
+  "请检查群推送连接、授权范围和事件": {"en":"Check the group connection, access and events.","zh-TW":"請檢查群推送連線、授權範圍和事件"},
+  "群推送设置已变化或未经测试，请重新检查": {"en":"Group settings changed or have not been tested. Check again.","zh-TW":"群推送設定已變更或尚未測試，請重新檢查"},
+  "群推送测试失败，请检查连接和投递记录": {"en":"Test failed. Check the connection and delivery log.","zh-TW":"群推送測試失敗，請檢查連線和投遞記錄"},
   "你有一条新通知。": {"en":"You have a new notification.","zh-TW":"你有一則新通知。"},
   "请检查私信连接、授权范围和通知类型": {"en":"Check the direct message connection, access and notification types.","zh-TW":"請檢查私訊連線、授權範圍與通知類型"},
   "私信设置已变化或未经验证，请重新检查": {"en":"Direct message settings changed or are unverified. Check again.","zh-TW":"私訊設定已變更或尚未驗證，請重新檢查"},

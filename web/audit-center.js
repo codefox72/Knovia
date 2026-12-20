@@ -3,7 +3,11 @@ import { locale, t } from './i18n.js'
 import { select } from './select.js'
 import './audit-center.css'
 
+const groupActions = {
+  'groupHook.test': t('测试群推送'), 'groupHook.pause': t('暂停群推送'), 'groupHook.export': t('导出群推送记录'),
+}
 const workspaceActions = {
+  ...groupActions, 'groupHook.save': t('保存群推送授权'), 'groupHook.delete': t('删除群推送授权'),
   'identity.test': t('测试连接'), 'identity.enable': t('启用登录'), 'identity.disable': t('停用登录'),
   'identity.login': t('第三方登录'), 'identity.link': t('绑定账号'), 'identity.unlink': t('解除绑定'),
   'backup.restore': t('恢复工作区备份'), 'backup.mail.resume': t('继续投递恢复前的邮件'), 'backup.mail.discard': t('丢弃恢复前的邮件'),
@@ -11,6 +15,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  ...groupActions, 'groupHook.save': t('保存群推送订阅'), 'groupHook.delete': t('删除群推送订阅'), 'groupHook.retry': t('重试群推送'),
   'share.password': t('修改分享密码设置'),
   'share.create': t('创建分享链接'), 'share.expiry': t('修改链接有效期'), 'share.replace': t('换发分享链接'), 'share.revoke': t('取消分享'),
   'space.templates.draft': t('保存模板草稿'), 'space.templates.publish': t('发布页面模板'), 'space.templates.disable': t('停用页面模板'),

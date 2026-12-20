@@ -59,6 +59,7 @@ function notificationLabel(alert) {
     case 'identityLinked': return t`已绑定 ${title} 账号`
     case 'identityUnlinked': return t`已解除 ${title} 绑定`
     case 'providerDisabled': return t`${title} 登录已停用`
+    case 'groupHookFailure': return t`${title} 群推送失败，请检查投递记录。`
     case 'mattermostFailure': return t`${title} 私信连接已停用，请重新测试。`
     case 'providerFailure': return t`${title} 身份验证连续失败，请检查提供方连接`
     case 'signupApproval': return t`${title}（${detail}）申请加入工作区`
@@ -103,7 +104,7 @@ function notificationLabel(alert) {
 }
 
 const identityNotices = new Set(['identityLinked', 'identityUnlinked', 'providerDisabled', 'providerFailure'])
-const requiresRefresh = alert => alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
+const requiresRefresh = alert => alert.Kind === 'groupHookFailure' || alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
 
 function identityDetail(item) {
   const when = new Date(item.Created * 1000)
@@ -119,7 +120,7 @@ function identityDetail(item) {
 
 const notificationActions = {
   identityLinked: t('登录方式'), identityUnlinked: t('登录方式'), providerDisabled: t('登录方式'), providerFailure: t('身份与登录'),
-  mattermostFailure: t('私信集成'), backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
+  groupHookFailure: t('空间群推送'), mattermostFailure: t('私信集成'), backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
   pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),

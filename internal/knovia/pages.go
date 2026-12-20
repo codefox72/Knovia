@@ -472,6 +472,9 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = s.storePage(tx, Page{ID: in.ID, Title: in.Title}); err != nil {
 		return err
 	}
+	if err = s.queueGroupEvent(tx, in.ID, "published"); err != nil {
+		return err
+	}
 	if err = recordNewPageWatches(tx, in, in.Created, 0); err != nil {
 		return err
 	}
@@ -1183,6 +1186,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		if resolved != c.Resolved {
+			if err = s.queueGroupEvent(tx, p.ID, "comment"); err != nil {
+				return err
+			}
 			if _, err = tx.Exec("UPDATE comments SET resolved=? WHERE id=?", c.Resolved, c.ID); err != nil {
 				return err
 			}
@@ -1210,6 +1216,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		res, err := tx.Exec("INSERT INTO comments(page_id,user_id,reply_to,quote,body) VALUES(?,?,nullif(?,0),?,?)", p.ID, u.ID, c.ReplyTo, c.Quote, c.Body)
 		if err != nil {
+			return err
+		}
+		if err = s.queueGroupEvent(tx, p.ID, "comment"); err != nil {
 			return err
 		}
 		if c.ReplyTo == 0 && c.Anchor != "" {

@@ -65,14 +65,14 @@ npm run test:performance
 
 The [throttled test](../scripts/performance.mjs) uses a temporary database and signed-in Chromium with 80 ms latency, 10 Mbps down and 5 Mbps up. Each of 30 rounds checks the workspace JS and CSS budget of 500,000 bytes and verifies zero repeat transfers on a warm visit. The median limits for first open, revisit, navigation and entering edit mode are 1,300, 800, 400 and 400 ms respectively. The report also covers P95 and failed rounds. Use `KNOVIA_PERF_ROUNDS=3 npm run test:performance` for a smoke test. These timings cover first text and edit readiness. First keystroke latency, full diagram rendering and concurrent writes require separate measurements.
 
-Local run on December 20, 2026 with Chromium 159 at 1440 × 900. The workspace contained 20 top-level pages. Timings in milliseconds cover the first two documents of 40 paragraphs each. The 1,200-paragraph document was outside the timed path. Workspace scripts and styles transferred 413,620 bytes on first open and zero on revisit. All 30 rounds succeeded.
+Local run on December 20, 2026 with Chromium 159 at 1440 × 900. The workspace contained 20 top-level pages. Timings in milliseconds cover the first two documents of 40 paragraphs each. The 1,200-paragraph document was outside the timed path. Workspace scripts and styles transferred 420,187 bytes on first open and zero on revisit. All 30 rounds succeeded.
 
-| Action | 5b01078 median, 5 rounds | 7038217 median, 30 rounds | 7038217 P95 |
+| Action | 5b01078 median, 5 rounds | 8059204 median, 30 rounds | 8059204 P95 |
 | --- | ---: | ---: | ---: |
-| First open | 2,031 | 1,005 | 1,026 |
-| Revisit | 1,951 | 511.5 | 518 |
-| Navigate | 700 | 228.5 | 237 |
-| Start editing | 604 | 224 | 241 |
+| First open | 2,031 | 1,022.5 | 1,612 |
+| Revisit | 1,951 | 513 | 528 |
+| Navigate | 700 | 233 | 323 |
+| Start editing | 604 | 231 | 321 |
 
 The PDF preview integration test requires a browser with a built-in PDF viewer. Set `KNOVIA_CHROME` to the full Chrome executable if the headless browser lacks one. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
 
@@ -88,6 +88,20 @@ go test ./internal/knovia -run '^$' -bench '^BenchmarkArchiveSmallFile$' -benchm
 Ten separate accounts participate. Three save their own pages, two run paged searches and five read. Each user has at most one outstanding request, with starts spaced at least 250 ms apart. After warming up, the test records medians and P95 before, during and after a backup. Clients continue sending requests until the backup finishes. The middle group only counts requests started within the backup call. Requests taking at least 500 ms are logged with their start time relative to the backup. Use `KNOVIA_LOAD_REPEATS=3` for three passes against one workspace. New edits accumulate between runs. One of every ten branches in a ten-level tree is restricted. A hidden branch is deliberately sorted first, and the first 30 visible IDs, parent IDs and complete paths are checked.
 
 Timings include the HTTP handler, session and access checks. Network and browser time are excluded. File sizes, content length, disk performance and other processes affect the results. For memory measurements, compile with `go test -c -tags knovia_load -o /tmp/knovia-load.test ./internal/knovia`. From `internal/knovia` on macOS, run `/usr/bin/time -l /tmp/knovia-load.test -test.run '^TestMixedWorkspaceLoad$' -test.v -test.timeout 35m`. Peak resident memory covers the entire test process, including setup.
+
+### Results for 10,000 pages
+
+Local Apple M4 run on December 20, 2026. The server used `0342743`, continuous sampling from `b27b582` and additional timestamps for backup stages. The same workspace with ten-level branches, restricted pages, 10,000 pages and 20,000 small uploads was used for all three runs. Each cell shows P95 in milliseconds for **read / search / save**, in that order. Each before and after period included 200 reads, 80 searches and 120 saves. The three backup windows together contained 1,760 reads, 690 searches and 1,048 saves.
+
+| Run | Before | During backup | After | Backup seconds | Save P95 vs. before |
+| --- | --- | --- | --- | ---: | ---: |
+| 1 | 17.7 / 333.0 / 496.0 | 5.3 / 180.3 / 127.7 | 9.8 / 445.4 / 361.2 | 29.4 | −74.2% |
+| 2 | 28.7 / 144.0 / 94.4 | 31.0 / 176.4 / 112.3 | 15.3 / 551.4 / 555.1 | 20.5 | +19.0% |
+| 3 | 20.9 / 417.0 / 245.7 | 17.0 / 273.2 / 163.0 | 34.8 / 150.3 / 71.3 | 42.5 | −33.7% |
+
+Peak resident memory including setup was 217.3 MiB. Search P95 stayed below 500 ms during each backup but reached 551.4 ms after the second. The largest increase in save P95 was 19.0%. Baselines varied widely. A separate shorter sample of the start of a backup recorded 645 ms for search P95 and 605 ms for save P95. Other development tests ran on the same machine. Repeat on a dedicated host with representative documents and large uploads before drawing conclusions about production latency.
+
+For a 512-byte input, `BenchmarkArchiveSmallFile` measured a reduction from 32,816 to 64 allocated bytes per copy. This measures only the copying step.
 
 ## Editor assets
 

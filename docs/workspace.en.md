@@ -106,6 +106,8 @@ Under Page details → Content verification → Set up verification, space manag
 
 After checking the published page, the owner chooses Verify current content. If the published version or the verification settings change during confirmation, check them again. Changes to the published title or body require verification again. Work in a review draft leaves the published status intact. Readers with access to the relevant history can compare the last verified version. If the owner loses eligibility, a space manager can reassign the page.
 
+Verification checks the title, rendered content, searchable text and collaboration data. Re-encoding or clearing collaboration data can require a fresh check even if the page looks unchanged. The history comparison may not show differences limited to searchable text or collaboration data.
+
 ### Maintenance center
 
 Space managers can open Maintenance center from the space overview. It starts with pages awaiting handover or past their deadline. Other filters cover pending verification, upcoming deadlines, 180 days without an update, empty content and pages without an owner. Narrow the list by branch, owner name, tag or update date. All maintenance reasons groups multiple findings on one row per page.

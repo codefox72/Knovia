@@ -9,7 +9,8 @@ const route = () => history.state?.settingsNavigation || { workspace: null, home
 const advance = value => value == null ? null : value + 1
 
 function write(method, url, entry) {
-  history[method]({ ...history.state, settingsNavigation: entry }, '', url)
+  const position = (history.state?.position ?? 0) + (method === 'pushState' ? 1 : 0)
+  history[method]({ ...history.state, position, settingsNavigation: entry }, '', url)
 }
 
 function settingsURL(section) {
@@ -65,7 +66,7 @@ export function leaveSettingsHistory() {
   url.searchParams.delete('settings')
   url.searchParams.delete('deletionRequest')
   url.searchParams.delete('signupRequest')
-  history.replaceState(null, '', url)
+  history.replaceState({ position: history.state?.position ?? 0 }, '', url)
   return null
 }
 

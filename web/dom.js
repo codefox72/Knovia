@@ -234,12 +234,12 @@ export function popoverMenu(trigger, label, children, align = 'start', className
   const buttons = [...menu.querySelectorAll('button')]
   for (const item of buttons) item.setAttribute('role', 'menuitem')
   decorateMenu(buttons)
-  const enabled = buttons.filter(item => !item.disabled)
   const close = openFloatingPanel(menu, trigger.getBoundingClientRect(), { trigger, align })
   menu.addEventListener('click', event => {
     if (event.target.closest('button:not([disabled])')) close(true)
   }, { capture: true })
   menu.addEventListener('keydown', event => {
+    const enabled = buttons.filter(item => item.isConnected && !item.disabled)
     const index = enabled.indexOf(document.activeElement)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!enabled.length) return
@@ -251,6 +251,6 @@ export function popoverMenu(trigger, label, children, align = 'start', className
       enabled[event.key === 'Home' ? 0 : enabled.length - 1]?.focus()
     } else if (event.key === 'Tab') close(true)
   })
-  enabled[0]?.focus({ preventScroll: true })
+  buttons.find(item => !item.disabled)?.focus({ preventScroll: true })
   return menu
 }

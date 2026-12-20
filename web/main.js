@@ -46,6 +46,9 @@ let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
 let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
 let dismissedOutline = 0
+let displayedPosition = 0
+let restoringPosition = null
+let pendingVisit
 const brand = version => e('div', { class: 'brand' },
   e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
   e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
@@ -109,6 +112,14 @@ async function boot() {
   watchNotifications()
   watchPageShareStatus()
   window.addEventListener('popstate', () => run(async () => {
+    const position = history.state?.position ?? 0
+    const restored = restoringPosition === position
+    restoringPosition = null
+    const previous = $('.workspace')
+    if (restored) {
+      if (previous) previous.inert = false
+      return
+    }
     const navigation = ++state.navigation
     const url = new URL(location.href)
     const view = $('.settings-view')
@@ -120,12 +131,18 @@ async function boot() {
       prepareSettingsHistory(url.searchParams.get('settings'))
       return
     }
+    // Back and Forward change the URL before the page has been authorized.
+    // Don't let a mode switch on the old page take over the new history entry.
+    if (previous) previous.inert = true
     let loaded = false
     try {
       loaded = await loadWorkspaceURL(url, true) !== false
     } finally {
-      if (!loaded && navigation === state.navigation && state.controller) {
-        history.pushState({ pageSpace: state.space }, '', workspaceURL(state.page.id, state.space, state.trash))
+      if (!loaded && navigation === state.navigation && previous?.isConnected && displayedPosition !== position) {
+        restoringPosition = displayedPosition
+        history.go(displayedPosition - position)
+      } else if (previous && navigation === state.navigation) {
+        previous.inert = false
       }
     }
   }))
@@ -395,7 +412,8 @@ async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, 
     if (previous && !available(previous)) forgetSpace(localStorage, basePath, state.user.id, previous)
   }
   Object.assign(state, { spaces, space, pages, favorites, page, comments: [], trash, readOnly })
-  if (url) history.pushState(null, '', url)
+  if (url) history.pushState({ position: (history.state?.position ?? 0) + 1 }, '', url)
+  displayedPosition = history.state?.position ?? 0
   const currentURL = new URL(location.href)
   if (page && history.state?.pageSpace !== page.space) {
     history.replaceState({ ...history.state, pageSpace: page.space }, '', currentURL)
@@ -423,6 +441,15 @@ function workspaceURL(id, space, trash) {
   return appPath(params.size ? `/?${params}` : '/')
 }
 
+function showPendingVisit() {
+  if (pendingVisit?.navigation !== state.navigation) return
+  const link = $(`.tree-link[data-page="${pendingVisit.id}"]`)
+  if (!link) return
+  $('.tree-link.active')?.classList.remove('active')
+  link.classList.add('active')
+  if (pendingVisit.loading) link.after(pendingVisit.loading)
+}
+
 async function visit(id, space = 0, trash = false, home = '') {
   const navigation = ++state.navigation
   closeFloatingPanel()
@@ -430,13 +457,13 @@ async function visit(id, space = 0, trash = false, home = '') {
   if (home) url.searchParams.set('home', home)
   const switching = space && space !== state.space ? $('.workspace') : null
   if (switching) switching.inert = true
-  const link = $(`.tree-link[data-page="${id}"]`)
-  $('.tree-link.active')?.classList.remove('active')
-  link?.classList.add('active')
-  $('.tree-row [role=status]')?.remove()
-  const loading = e('span', { class: 'save-status', role: 'status' }, t('正在加载…'))
+  pendingVisit?.loading?.remove()
+  const visit = pendingVisit = { navigation, id }
+  showPendingVisit()
   const timer = setTimeout(() => {
-    if (navigation === state.navigation) link?.after(loading)
+    if (navigation !== state.navigation) return
+    visit.loading = e('span', { class: 'save-status', role: 'status' }, t('正在加载…'))
+    showPendingVisit()
   }, 150)
   try {
     await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode })
@@ -444,9 +471,10 @@ async function visit(id, space = 0, trash = false, home = '') {
     if (navigation === state.navigation) throw error
   } finally {
     clearTimeout(timer)
-    loading.remove()
-    if (navigation === state.navigation) {
-      link?.classList.remove('active')
+    visit.loading?.remove()
+    if (pendingVisit === visit) {
+      pendingVisit = null
+      $('.tree-link.active')?.classList.remove('active')
       $('.tree-link[aria-current]')?.classList.add('active')
     }
     if (switching) switching.inert = false
@@ -683,6 +711,7 @@ function renderWorkspace() {
       for (const ancestor of ancestors(state.page)) expandedPages.add(ancestor.id)
       pendingTree = pageTree()
       tree.replaceWith(pendingTree)
+      showPendingVisit()
       restoreTreePosition()
       updatePath()
     })
@@ -697,13 +726,17 @@ function renderWorkspace() {
 function refreshPageSidebar(workspace, updateTree) {
   const { page, controller, favorites, comments } = state
   const [pages, saved] = spaceContents(state.space, state.trash)
+  state.loadingFavorites = saved
   const active = () => workspace.isConnected && controller === state.controller
   const failed = error => { if (active()) notice(error.message) }
   pages.then(items => {
     if (active()) updateTree(items)
   }).catch(failed)
   saved.then(items => {
-    if (active() && state.favorites === favorites) state.favorites = items
+    if (active() && state.favorites === favorites) {
+      state.favorites = items
+      state.loadingFavorites = null
+    }
   }).catch(failed)
   api(pageAPI(page, '/comments')).then(items => {
     // A drawer mutation or source replacement can finish before this read.
@@ -1482,8 +1515,25 @@ function widePage(page) {
   return preference === null ? preferences.fullWidth : preference === '1'
 }
 
+function favoriteAction(page) {
+  let favorite
+  const action = button(t('正在加载…'), async () => {
+    await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
+    const items = await api(`/api/favorites?space=${page.space}`)
+    if (state.space === page.space) state.favorites = items
+  }, { disabled: true })
+  function update(items) {
+    favorite = items.some(item => item.id === page.id)
+    action.disabled = false
+    action.textContent = favorite ? t('取消收藏') : t('收藏页面')
+    if (action.isConnected) decorateMenu([action])
+  }
+  if (!state.loadingFavorites) update(state.favorites)
+  else state.loadingFavorites.then(update).catch(() => action.remove())
+  return action
+}
+
 function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
-  const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
   const live = !page.deleted
   const reading = live ? [
@@ -1498,10 +1548,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
         field.select()
       }
     }),
-    button(favorite ? t('取消收藏') : t('收藏页面'), async () => {
-      await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
-      state.favorites = await api(`/api/favorites?space=${page.space}`)
-    }),
+    favoriteAction(page),
     button(wide ? t('恢复标准宽度') : t('全宽显示'), () => {
       localStorage.setItem(widthKey(page), wide ? '0' : '1')
       $('.document')?.classList.toggle('document-wide', !wide)

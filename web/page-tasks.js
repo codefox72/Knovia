@@ -5,6 +5,7 @@ import './page-tasks.css'
 
 const stale = () => new Error(t('任务或权限已变化，请刷新后重试'))
 const feedbackHint = () => t('负责人已提交完成反馈，请核实后在正文勾选。')
+const assigneeLabel = (name, id) => name && id ? `${name} (#${id})` : ''
 const taskName = item => item.text || t('未命名任务')
 const due = item => item.due || t('无期限')
 const taskPath = (pageId, draftId) => '/api/pages/' + pageId + '/tasks' + (draftId ? '?draftId=' + draftId : '')
@@ -35,7 +36,7 @@ export function taskSettingsButton(controller, pageId, draftId) {
     const member = e('select', { name: 'assignee' },
       e('option', { value: 0 }, t('不指派')),
       preview.members.map(person => e('option', { value: person.id },
-        person.name, ' · ', person.canCheck ? t('可勾选') : t('仅可反馈'))))
+        assigneeLabel(person.name, person.id), ' · ', person.canCheck ? t('可勾选') : t('仅可反馈'))))
     member.value = String(item?.assignee || 0)
     const date = input('due', { type: 'date', value: item?.due || '', min: '0001-01-01', max: '9999-12-31' })
     const remind = input('remind', { type: 'checkbox', checked: item?.remind })
@@ -88,7 +89,7 @@ export function taskSettingsButton(controller, pageId, draftId) {
     })
   }, { hidden: true, class: 'task-trigger editor-context-docked', 'data-task-settings': true, 'aria-haspopup': 'dialog' })
   function update() {
-    trigger.hidden = !selectedTask(editor)?.attrs.blockID
+    trigger.hidden = !controller.canAssign || !selectedTask(editor)?.attrs.blockID
   }
   editor.on('transaction', update)
   editor.on('focus', update)
@@ -160,7 +161,7 @@ export function showMyTasks(open) {
 
 function impactLine(item) {
   const labels = { assign: t('指派任务'), update: t('更新任务'), remove: t('取消指派') }
-  return [labels[item.action], taskName(item), item.name, due(item), item.done ? t('已完成') : t('待办'),
+  return [labels[item.action], taskName(item), assigneeLabel(item.name, item.assignee), due(item), item.done ? t('已完成') : t('待办'),
     item.remind && t('在截止前一天和逾期首日提醒')].filter(Boolean).join(' · ')
 }
 

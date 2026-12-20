@@ -1,9 +1,13 @@
 package knovia
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -460,4 +464,101 @@ func TestPageTaskReviewQuotaAndRecipientRecheck(t *testing.T) {
 	expectTaskAlerts(f, a.client)
 	f.request(reviewer.client, "POST", review+"/actions", 200, map[string]any{"action": "publish", "draftId": d.DraftID, "revision": d.Revision}, nil)
 	myTasks(f, a.client, 1)
+}
+
+func TestPageTaskDraftGuestProtection(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	guest := addPermissionAccount(f, "guest", space.ID)
+	owner := addPermissionAccount(f, "muststayprivate", space.ID)
+	p := f.page(space.ID, 0, "Draft tasks")
+	f.request(f.admin, "PUT", p.api(), 200, taskInput(p, taskHTML, owner.id), &p)
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": 1, "draftMemberIds": []int64{guest.id}}, nil)
+	path := review + "/draft"
+	f.request(f.admin, "POST", path, 201, nil, nil)
+	var d reviewDraftPage
+	check := func(raw []byte) {
+		t.Helper()
+		var view struct {
+			Protected []string `json:"protectedTaskBlocks"`
+		}
+		if err := json.Unmarshal(raw, &view); err != nil || len(view.Protected) != 1 || view.Protected[0] != taskSecond {
+			t.Errorf("expected only the protected task ID in draft response, got %v (%v)", view.Protected, err)
+		}
+		for _, hidden := range []string{"muststayprivate", taskDate, "assignee", "remind", "taskChanges"} {
+			if strings.Contains(string(raw), hidden) {
+				t.Errorf("draft leaked %s", hidden)
+			}
+		}
+	}
+	check(f.request(guest.client, "GET", path, 200, nil, &d))
+	f.request(guest.client, "GET", fmt.Sprintf("%s/tasks?draftId=%d", p.api(), d.DraftID), 404, nil, nil)
+	if raw := f.request(f.admin, "GET", path, 200, nil, nil); strings.Contains(string(raw), "protectedTaskBlocks") {
+		t.Error("page editor received task restrictions")
+	}
+	f.request(owner.client, "GET", path, 404, nil, nil)
+	input := func(html string) map[string]any {
+		in := taskInput(d.Page, html, 0)
+		in["draftId"] = d.DraftID
+		return in
+	}
+	f.request(guest.client, "PUT", path, 404, input(strings.Replace(taskHTML, "false", "true", 2)), nil)
+	f.request(guest.client, "PUT", path, 404, input("<p>removed</p>"), nil)
+	old := input(taskHTML)
+	check(f.request(guest.client, "PUT", path, 200, input(strings.Replace(taskHTML, "false", "true", 1)+"<p>new text</p>"), &d))
+	check(f.request(guest.client, "PUT", path, 409, old, nil))
+	f.request(f.admin, "GET", path, 200, nil, &d)
+	if !strings.Contains(d.HTML, "new text") || strings.Count(d.HTML, `data-checked="true"`) != 1 {
+		t.Fatal(d.HTML)
+	}
+	setPermissionRows(f, p, "view", pageGrant{User: owner.id, Role: "none"})
+	var preview struct{ Items []taskView }
+	f.request(f.admin, "GET", fmt.Sprintf("%s/tasks?draftId=%d", p.api(), d.DraftID), 200, nil, &preview)
+	if len(preview.Items) != 1 || preview.Items[0].Assignee != 0 || preview.Items[0].Name != "" {
+		t.Fatal("revoked recipient is identifiable", preview.Items)
+	}
+}
+
+func TestPageTaskSnapshotHoldsDocumentLock(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "Task snapshot")
+	f.app.readers.SetMaxOpenConns(1)
+	conn, err := f.app.readers.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	req := workspaceRequest(f, f.admin, "GET", p.api()+"/tasks", nil).WithContext(ctx)
+	req.SetPathValue("id", fmt.Sprint(p.ID))
+	wait := f.app.readers.Stats().WaitCount
+	done := make(chan error, 1)
+	go func() { done <- f.app.pageTasks(httptest.NewRecorder(), req, User{ID: 1, Admin: true}) }()
+	deadline := time.After(2 * time.Second)
+	for f.app.readers.Stats().WaitCount == wait {
+		select {
+		case <-deadline:
+			t.Fatal("task settings never requested a read snapshot")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	if f.app.documentWrites.TryLock() {
+		f.app.documentWrites.Unlock()
+		t.Error("document cleanup can race the task settings snapshot")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("canceled task settings read kept waiting")
+	}
+	if !f.app.documentWrites.TryLock() {
+		t.Fatal("canceled task settings read kept document lock")
+	}
+	f.app.documentWrites.Unlock()
 }

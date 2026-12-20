@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -726,7 +728,8 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 
 type reviewDraftPage struct {
 	Page
-	DraftID int64 `json:"draftId"`
+	DraftID             int64    `json:"draftId"`
+	ProtectedTaskBlocks []string `json:"protectedTaskBlocks,omitempty"`
 }
 
 func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Page, User, reviewDraft, error) {
@@ -750,6 +753,7 @@ func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPag
 		publishedEpoch = p.blockEpoch.Int64
 		p.blockEpoch = sql.NullInt64{}
 	}
+	canAssign := p.Writable
 	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
 	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated
@@ -763,7 +767,17 @@ func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPag
 	} else {
 		p.BlockSeed = legacyBlockSeed(p)
 	}
-	return reviewDraftPage{Page: p, DraftID: draft.ID}, err
+	data := reviewDraftPage{Page: p, DraftID: draft.ID}
+	// A guest can edit the draft without page edit permission. Only the
+	// protected identities are needed to prevent unsavable local changes.
+	if err == nil && p.Writable && !canAssign {
+		plans, readErr := readDraftTasks(q, draft.ID)
+		if readErr != nil {
+			return reviewDraftPage{}, readErr
+		}
+		data.ProtectedTaskBlocks = slices.Sorted(maps.Keys(plans))
+	}
+	return data, err
 }
 
 func (s *Server) getPageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {

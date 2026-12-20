@@ -195,7 +195,7 @@ func checkTaskRecipients(tx *sql.Tx, p Page, old, next taskPlans) error {
 	return nil
 }
 
-func readDraftTasks(tx *sql.Tx, id int64) (taskPlans, error) {
+func readDraftTasks(tx reader, id int64) (taskPlans, error) {
 	var tasks taskPlans
 	var data string
 	err := tx.QueryRow("SELECT plans FROM draft_tasks WHERE draft_id=?", id).Scan(&data)

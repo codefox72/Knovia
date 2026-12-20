@@ -133,7 +133,7 @@ test('source conversion previews a lost assignment and cancellation leaves the t
   const confirm = tab.waitForEvent('dialog')
   await source.fill('Updated minutes')
   const prompt = await confirm
-  assert.match(prompt.message(), /Review minutes.*2034-04-23/)
+  assert.match(prompt.message(), /Review minutes.*作者 \(#1\).*2034-04-23/)
   await prompt.dismiss()
   await tab.locator('.source-status').filter({ hasText: '已取消保存，源码修改仍保留。' }).waitFor()
   assert.equal((await (await request.get('/api/tasks')).json()).count, 1)
@@ -175,4 +175,164 @@ test('a long English task fits a phone in read and edit mode with My tasks open'
       await tab.locator('.mobile-nav-backdrop').click({ position: { x: width - 2, y: 100 } })
     }
   }
+})
+
+async function taskDraft(t, { assigned = true, guestRole = 'view', namesake = false } = {}) {
+  const { context, request, browser, baseURL, create } = await testWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  async function addReader(name) {
+    const account = { email: name + '@example.test', password: 'guest password', name }
+    const { users } = await inviter.add(account)
+    const id = users.find(x => x.email === account.email).id
+    const tab = await browser.newPage({ baseURL })
+    tab.setDefaultTimeout(6000)
+    assert.ok((await tab.request.post('/api/login', { data: account })).ok())
+    await inviteSpace(request, tab.request, 1, id)
+    if (namesake) assert.ok((await tab.request.post('/api/account/profile', { data: { name: '赵辰' } })).ok())
+    return { id, tab }
+  }
+  const guest = await addReader('guest')
+  const other = namesake ? await addReader('second') : null
+  const doc = await create('/api/pages', { space: 1, title: 'Protected rows' })
+  const path = '/api/pages/' + doc.id
+  const access = role => request.put(path + '/permissions', { data: {
+    restricted: true, defaultRole: 'view', grants: [{ user: guest.id, role }],
+  } })
+  assert.ok((await access('view')).ok())
+  const block = 'kb-' + 'b'.repeat(32)
+  const row = (id, name) => '<li data-type="taskItem" data-checked="false"><p data-knovia-block="' + id + '">' + name + '</p></li>'
+  const html = '<ul data-type="taskList">' + row('kb-' + 'a'.repeat(32), 'Ordinary') + row(block, 'Protected') + '</ul><p>Other text</p>'
+  const taskChanges = [{ block, assignee: guest.id, due: '2034-05-17', remind: true }]
+  assert.ok((await request.put(path, { data: { title: doc.title, html, taskFormat: 1, taskChanges: assigned ? taskChanges : [] } })).ok())
+  const review = path + '/review'
+  const draft = review + '/draft'
+  assert.ok((await request.put(review, { data: { enabled: true, reviewer: 1, expectedSettingsRevision: 0, draftMemberIds: [guest.id] } })).ok())
+  assert.equal((await request.post(draft)).status(), 201)
+  if (guestRole === 'edit') assert.ok((await access('edit')).ok())
+  const url = '/?page=' + doc.id
+  const tab = namesake ? await context.newPage() : guest.tab
+  tab.setDefaultTimeout(6000)
+  await tab.goto(url)
+  await tab.getByRole('button', { name: '打开草稿', exact: true }).click()
+  const editor = tab.locator('.review-editor .ProseMirror[contenteditable=true]')
+  const checks = editor.locator('input[type=checkbox]')
+  await checks.nth(1).waitFor()
+  const put = r => r.request().method() === 'PUT' && new URL(r.url()).pathname === draft
+  const draftPage = async () => (await request.get(draft)).json()
+  const saveText = async text => {
+    const save = tab.waitForResponse(put)
+    await editor.locator('p').last().click()
+    await tab.keyboard.press('End')
+    await tab.keyboard.insertText(text)
+    assert.equal((await save).status(), 200)
+    assert.ok((await draftPage()).html.includes(text))
+  }
+  return { guest, other, tab, editor, checks, taskChanges, put, saveText, draft, draftPage, request, access }
+}
+
+test('invited draft writers keep assigned checkboxes intact and can still edit other rows', async t => {
+  const { tab, checks, put, saveText } = await taskDraft(t)
+  const rejected = []
+  tab.on('response', r => { if (put(r) && !r.ok()) rejected.push(r.status()) })
+  assert.equal(await tab.locator('.review-dialog [data-task-settings]').count(), 0)
+  await checks.nth(1).click()
+  assert.equal(await checks.nth(1).isChecked(), false)
+  await saveText(' after checkbox')
+  const saved = tab.waitForResponse(put)
+  await checks.first().click()
+  assert.equal((await saved).status(), 200)
+  assert.equal(await checks.first().isChecked(), true)
+  assert.deepEqual(rejected, [])
+})
+
+test('invited draft writers cannot delete an assigned row by spanning it in a selection', async t => {
+  const { tab, editor, checks, put, saveText, draftPage } = await taskDraft(t)
+  const rejected = []
+  tab.on('response', r => { if (put(r) && !r.ok()) rejected.push(r.status()) })
+  await editor.evaluate(el => {
+    el.focus()
+    const [first, , last] = el.querySelectorAll('p')
+    getSelection().setBaseAndExtent(first.firstChild, first.firstChild.length, last.firstChild, 0)
+  })
+  await tab.waitForFunction(() => getSelection().toString().includes('Protected'))
+  await tab.keyboard.press('Backspace')
+  assert.equal(await checks.count(), 2)
+  await saveText(' after range')
+  const html = (await draftPage()).html
+  assert.match(html, /data-checked="false".*Ordinary.*data-checked="false".*Protected.*after range/)
+  assert.deepEqual(rejected, [])
+})
+
+for (const conflict of ['new assignment', 'reduced rights', 'unrelated text']) {
+  const unrelated = conflict === 'unrelated text'
+  const title = unrelated ? 'assignment arriving during a text edit still merges unrelated text'
+    : 'unsaved task conflict after ' + conflict + ' keeps a recoverable local copy and ends retries'
+  test(title, async t => {
+    const reduced = conflict === 'reduced rights'
+    const { tab, editor, checks, draft, request, access, draftPage, taskChanges, saveText, put } = await taskDraft(t, {
+      assigned: reduced, guestRole: reduced ? 'edit' : 'view',
+    })
+    const held = tab.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).pathname === draft)
+    const release = Promise.withResolvers()
+    let puts = 0
+    await tab.route('**' + draft + '?*', async route => {
+      if (route.request().method() === 'PUT') {
+        puts++
+        await release.promise
+      }
+      await route.continue()
+    })
+    const merged = unrelated && tab.waitForResponse(r => put(r) && r.ok())
+    try {
+      if (!unrelated) await checks.nth(1).click()
+      await editor.locator('p').last().click()
+      await tab.keyboard.press('End')
+      await tab.keyboard.insertText('keep this local note')
+      await held
+      if (reduced) assert.ok((await access('view')).ok())
+      else {
+        const current = await draftPage()
+        const reply = await request.put(draft, { data: { ...current, taskFormat: 1, taskChanges } })
+        assert.equal(reply.status(), 200, await reply.text())
+      }
+    } finally {
+      release.resolve()
+    }
+    const recovery = tab.locator('.task-draft-conflict')
+    if (unrelated) {
+      await merged
+      assert.equal(puts, 2)
+      assert.match((await draftPage()).html, /keep this local note/)
+      assert.equal(await recovery.count(), 0)
+      await checks.nth(1).click()
+      assert.equal(await checks.nth(1).isChecked(), false)
+      return
+    }
+    await recovery.getByText(/任务或权限已变化/).waitFor()
+    await recovery.locator('[data-continue-draft]').click()
+    await recovery.waitFor({ state: 'hidden' })
+    await tab.waitForFunction(() => !document.querySelector('.review-editor .ProseMirror')?.textContent.includes('keep this local note'))
+    await checks.nth(1).waitFor()
+    assert.equal(await checks.nth(1).isChecked(), false)
+    assert.equal(puts, 1)
+    await saveText(' fresh note')
+    assert.ok(await tab.evaluate(() => Object.keys(localStorage).some(key =>
+      key.includes(':review:') && key.includes(':replaced:') && JSON.parse(localStorage[key]).text.includes('keep this local note'))))
+  })
+}
+
+test('same-name recipients are distinct in task settings and review impact', async t => {
+  const { tab, editor, guest, other } = await taskDraft(t, { namesake: true })
+  await editor.locator('li p').nth(1).click()
+  await tab.locator('.review-dialog [data-task-settings]').click()
+  const picker = tab.locator('.task-settings select[name=assignee]')
+  for (const { id } of [guest, other]) {
+    const label = '赵辰 (#' + id + ') · 仅可反馈'
+    assert.equal(await picker.locator('option[value="' + id + '"]').textContent(), label)
+  }
+  await picker.selectOption(String(other.id))
+  await tab.locator('.task-settings button[type=submit]').click()
+  await tab.locator('.task-settings').waitFor({ state: 'hidden' })
+  await tab.locator('.review-tabs button').last().click()
+  await tab.locator('.task-review').getByText('赵辰 (#' + other.id + ')', { exact: false }).waitFor()
 })

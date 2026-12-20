@@ -598,7 +598,9 @@ export async function showPageReview(page, user, {
       text: opinionForm.elements.text.value, section: opinionForm.elements.section.value,
       focus: opinionForm.contains(document.activeElement), round: Number(opinionForm.dataset.round),
     }
-    const selection = controller?.editor.state.selection
+    // A protected draft conflict can invalidate local positions without
+    // advancing the shared epoch. Start with the fresh document's selection.
+    const selection = controller?.editor.isEditable && controller.editor.state.selection
     const previousEpoch = version?.epoch
     controller?.close()
     controller = undefined

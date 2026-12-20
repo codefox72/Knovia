@@ -203,6 +203,40 @@ function initialDocument(page) {
   return doc
 }
 
+// Invited draft contributors can edit text, but cannot remove an assigned
+// row or change its checkbox. Read the checked state from the saved HTML.
+function draftTaskChecks(page) {
+  if (!page.protectedTaskBlocks?.length) return
+  const checks = new Map(page.protectedTaskBlocks.map(block => [block, undefined]))
+  const template = document.createElement('template')
+  template.innerHTML = page.html
+  for (const p of template.content.querySelectorAll('p[data-knovia-block]')) {
+    const block = p.dataset.knoviaBlock
+    if (checks.has(block)) checks.set(block, p.closest('li')?.dataset.checked === 'true')
+  }
+  return checks
+}
+
+function keepsDraftTasks(doc, checks) {
+  if (!checks) return true
+  const remaining = new Map(checks)
+  doc.descendants(node => {
+    if (node.type.name === 'taskItem') {
+      const block = node.firstChild?.attrs.blockID
+      if (remaining.get(block) === node.attrs.checked) remaining.delete(block)
+    }
+    return !node.isTextblock
+  })
+  return !remaining.size
+}
+
+function archiveLocalDraft(key, value) {
+  // Copy before releasing the active slot. A quota failure leaves it intact.
+  const suffix = crypto.getRandomValues(new Uint32Array(3)).join('-')
+  localStorage.setItem(key + ':replaced:' + suffix, value)
+  if (localStorage.getItem(key) === value) localStorage.removeItem(key)
+}
+
 function documentHTML(model) {
   const inert = document.implementation.createHTMLDocument()
   const container = inert.createElement('div')
@@ -244,7 +278,9 @@ function setTitleValue(title, value) {
 export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
   onPresence, onComment, onSourceComments, onAccessLost, draft = null, scrollInsets }) {
   let activeComment = 0
-  const canWrite = () => page.writable && (draft !== null || !page.reviewEnabled)
+  let protectedChecks = draftTaskChecks(page)
+  let taskConflict = false
+  const canWrite = () => !taskConflict && page.writable && (draft !== null || !page.reviewEnabled)
   const editable = () => !readOnly && canWrite()
   let revision = page.revision
   let epoch = page.epoch
@@ -318,12 +354,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       // An HTML-only replacement has no common Yjs ancestry. Never apply
       // the previous document's edits to a different base, even on reload.
       if (!page.state && draft.baseSeed !== undefined && draft.baseSeed !== page.blockSeed) {
-        const key = draftKey()
-        // Retain the old bytes for export before reusing the active slot.
-        // On quota failure the original remains protected in that slot.
-        const suffix = crypto.getRandomValues(new Uint32Array(3)).join('-')
-        localStorage.setItem(key + ':replaced:' + suffix, value)
-        if (localStorage.getItem(key) === value) localStorage.removeItem(key)
+        archiveLocalDraft(draftKey(), value)
         notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
         return
       }
@@ -357,11 +388,24 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
   window.addEventListener('beforeunload', protectUnsaved)
 
+  const protectedMessage = () => status(t('仅页面编辑者可勾选或删除已指派的任务'))
+  const draftGuard = Extension.create({
+    name: 'draftTaskGuard',
+    addProseMirrorPlugins: () => [new Plugin({
+      filterTransaction(tr) {
+        // Remote Yjs transactions have already reached the shared document.
+        if (!tr.docChanged || tr.getMeta(ySyncPluginKey) || keepsDraftTasks(tr.doc, protectedChecks)) return true
+        protectedMessage()
+        return false
+      },
+    })],
+  })
   const editor = new Editor({
     element: host,
     extensions: [
       ...schemaExtensions(page.id), BlockIdentities.configure({ seed: () => page.blockSeed }), CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
       Collaboration.configure({ document: doc, field: 'content' }),
+      ...(draft ? [draftGuard] : []),
     ],
     editable: editable(),
     editorProps: {
@@ -375,6 +419,15 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           return false
         },
         click(_view, event) {
+          // Cancel the native toggle before Tiptap receives its change event.
+          if (protectedChecks && event.target.matches('input[type=checkbox]')) {
+            const paragraph = event.target.closest('li')?.querySelector(':scope > div > p')
+            if (protectedChecks.has(paragraph?.dataset.knoviaBlock)) {
+              event.preventDefault()
+              protectedMessage()
+              return true
+            }
+          }
           if (editor.isEditable && event.target instanceof HTMLImageElement) return false
           return handleAttachmentClick(event)
         },
@@ -442,6 +495,34 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
   title.addEventListener('input', changeTitle)
 
+  // A change of rights or a new assignment can invalidate an unsent
+  // checkbox edit. Retrying that Yjs update can never make it acceptable.
+  function recoverDraftTasks() {
+    if (taskConflict) return true
+    if (!dirty || !protectedChecks || keepsDraftTasks(editor.state.doc, protectedChecks)) return false
+    taskConflict = true
+    clearTimeout(bumpTimer)
+    keepDraft()
+    editor.setEditable(false)
+    title.readOnly = true
+    status(t('草稿保存冲突'))
+    try {
+      if (!hasLocalDraft()) throw new Error()
+      archiveLocalDraft(draftKey(), storedDraft)
+      dirty = false
+    } catch {
+      // Leave the original text selectable and protect it on unload.
+      status(t('任务或权限已变化，浏览器无法保存本地副本。请保留此页面。'))
+      return true
+    }
+    const modal = dialog(t('草稿保存冲突'), element('div', {},
+      element('p', {}, t('任务或权限已变化。未提交的修改已保留在此浏览器，可从账户面板导出本地草稿。')),
+      button(t('打开最新草稿'), () => modal.close(), { 'data-continue-draft': true })))
+    modal.classList.add('task-draft-conflict')
+    modal.addEventListener('close', () => { if (!closed) onRestore(page) }, { once: true })
+    return true
+  }
+
   function merge(remote, submittedState) {
     if (draft && remote.draftId !== draft.id) {
       keepDraft()
@@ -487,6 +568,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       cachedContent = undefined
       throw error
     }
+    protectedChecks = draftTaskChecks(remote)
+    if (recoverDraftTasks()) return false
     if (!titleDirty) setTitleValue(title, remote.title)
     revision = remote.revision
     onPage(remote)
@@ -510,7 +593,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   async function attempt() {
-    if (closed) return
+    if (closed || recoverDraftTasks()) return
     for (let attempt = 0; attempt < 5; attempt++) {
       if (checkPermission || !dirty || !editable()) {
         checkPermission = false
@@ -586,7 +669,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   async function applyDelta(remote) {
-    if (!remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
+    // A delta cannot convey a newly protected task or its saved checkbox state.
+    if ((draft && !page.abilities?.includes('edit')) || !remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
         remote.revision !== revision + 1 || remote.epoch !== epoch || remote.writable !== canWrite() || sourceSave) return false
     const baseState = page.state
     // The sender may retain deleted attributes for undo. Do not garbage
@@ -896,7 +980,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   return {
-    editor, sync, sourceState, saveSource, saveTask, draftId: draft?.id, canAssign: !draft || page.abilities?.includes('edit'), waitForUploads, prepareLeave,
+    editor, sync, sourceState, saveSource, saveTask, draftId: draft?.id, waitForUploads, prepareLeave,
+    get canAssign() { return !draft || page.abilities?.includes('edit') },
     blocks: () => editorBlocks(editor, page.blockSeed),
     highlightBlock(target) {
       // Use a view decoration. Mutating the contenteditable DOM directly

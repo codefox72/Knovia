@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -146,6 +147,14 @@ func taskPreview(tx *sql.Tx, p Page, plans taskPlans, facts taskFacts) ([]taskVi
 }
 
 func (s *Server) pageTasks(w http.ResponseWriter, r *http.Request, u User) error {
+	// Pin the current version before taking the snapshot, then release
+	// before enumerating members. Draft content lives entirely in SQLite.
+	draftView := r.URL.Query().Has("draftId")
+	release := sync.OnceFunc(s.documentWrites.RUnlock)
+	if !draftView {
+		s.documentWrites.RLock()
+		defer release()
+	}
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -158,7 +167,7 @@ func (s *Server) pageTasks(w http.ResponseWriter, r *http.Request, u User) error
 	if err != nil {
 		return err
 	}
-	if r.URL.Query().Has("draftId") {
+	if draftView {
 		draft, err := activePageReviewDraft(tx, p.ID)
 		if err != nil {
 			return err
@@ -175,8 +184,11 @@ func (s *Server) pageTasks(w http.ResponseWriter, r *http.Request, u User) error
 		if err != nil {
 			return err
 		}
-	} else if err = s.loadPage(&p); err != nil {
-		return err
+	} else {
+		if err = s.loadPage(&p); err != nil {
+			return err
+		}
+		release()
 	}
 	facts, err := taskBlocks(p.HTML)
 	if err != nil {

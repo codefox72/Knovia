@@ -12,11 +12,20 @@ import (
 
 const backupAdmin = "/api/admin/backups"
 
+func testBackupDestination(t *testing.T) string {
+	t.Helper()
+	dst, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dst
+}
+
 func TestBackupScheduleAPI(t *testing.T) {
 	f := setupFixture(t)
 	member := f.addAccountTestMember()
 	f.request(f.member, "GET", backupAdmin, 403, nil, nil)
-	dir := t.TempDir()
+	dir := testBackupDestination(t)
 	f.app.Close()
 	app, err := OpenWithOptions(filepath.Join(f.dir, databaseName), nil, Options{BackupDirectories: map[string]string{"vault": dir}})
 	if err != nil {
@@ -89,7 +98,7 @@ func TestBackupScheduleTime(t *testing.T) {
 
 func TestBackupScheduleCatchupAndRotation(t *testing.T) {
 	f := setupFixture(t)
-	dst := t.TempDir()
+	dst := testBackupDestination(t)
 	if err := os.WriteFile(filepath.Join(dst, "unrelated.zip"), []byte("unmanaged"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -124,6 +133,11 @@ func TestBackupScheduleCatchupAndRotation(t *testing.T) {
 	check(1)
 	check(2)
 	check(3)
+	var report struct{ VerifiedRun *backupRecord }
+	f.request(f.admin, "GET", backupAdmin, 200, nil, &report)
+	if report.VerifiedRun == nil || report.VerifiedRun.Target != "vault" || report.VerifiedRun.Bytes == 0 || report.VerifiedRun.Finished == 0 {
+		t.Fatalf("missing verified details %+v", report)
+	}
 	var alerts []notification
 	f.request(f.admin, "GET", "/api/notifications", 200, nil, &alerts)
 	if len(alerts) != 2 || alerts[0].Kind != "backupFailure" || alerts[0].Detail != "repeated" {
@@ -146,7 +160,7 @@ func TestBackupScheduleCatchupAndRotation(t *testing.T) {
 
 func TestBackupScheduleRestoredRunning(t *testing.T) {
 	f := setupFixture(t)
-	dir := t.TempDir()
+	dir := testBackupDestination(t)
 	f.app.backups.targets = map[string]string{"vault": dir}
 	plan := map[string]any{"userId": 1, "target": "vault", "weekday": -1, "at": "02:00", "retention": 1, "revision": 0, "enabled": true}
 	f.request(f.admin, "PUT", backupAdmin, 200, plan, nil)
@@ -178,7 +192,7 @@ func TestBackupScheduleRestoredRunning(t *testing.T) {
 func TestBackupScheduleRejectQueuedAfterDemotion(t *testing.T) {
 	f := setupFixture(t)
 	b := f.app.backups
-	b.targets = map[string]string{"vault": t.TempDir()}
+	b.targets = map[string]string{"vault": testBackupDestination(t)}
 	plan := map[string]any{"userId": 1, "target": "vault", "weekday": -1, "at": "02:00", "retention": 1, "revision": 0}
 	f.request(f.admin, "PUT", backupAdmin, 200, plan, nil)
 	plan["revision"] = 1
@@ -193,5 +207,91 @@ func TestBackupScheduleRejectQueuedAfterDemotion(t *testing.T) {
 	var state string
 	if err := f.app.db.QueryRow("SELECT state FROM backup_runs").Scan(&state); err != nil || state != "interrupted" {
 		t.Fatal(state, err)
+	}
+}
+
+func TestBackupScheduleHeadIsReadOnly(t *testing.T) {
+	f := setupFixture(t)
+	f.request(f.admin, "HEAD", backupAdmin, 200, map[string]any{"userId": 1, "target": "", "at": "13:00", "retention": 1, "weekday": 3}, nil)
+	var status backupStatus
+	f.request(f.admin, "GET", backupAdmin, 200, nil, &status)
+	if status.Revision != 0 || status.At != "02:00" || status.Retention != 7 {
+		t.Fatalf("HEAD changed settings %+v", status)
+	}
+	f.request(f.admin, "HEAD", backupAdmin, 200, nil, nil)
+}
+
+func TestBackupScheduleRotateOnlyExisting(t *testing.T) {
+	for _, replaced := range []bool{false, true} {
+		name := "missing"
+		if replaced {
+			name = "replaced"
+		}
+		t.Run(name, func(t *testing.T) {
+			f := setupFixture(t)
+			dir := testBackupDestination(t)
+			b := f.app.backups
+			b.targets = map[string]string{"vault": dir}
+			plan := map[string]any{"userId": 1, "target": "vault", "weekday": -1, "at": "02:00", "retention": 2, "revision": 0}
+			f.request(f.admin, "PUT", backupAdmin, 200, plan, nil)
+			var names []string
+			b.run = func(_ context.Context, path string) error {
+				names = append(names, path)
+				return os.WriteFile(path, []byte("fixture"), 0600)
+			}
+			var status backupStatus
+			for i := 1; i <= 3; i++ {
+				plan["revision"] = i
+				f.request(f.admin, "POST", backupAdmin+"/run", 202, plan, nil)
+				if err := b.tick(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if i == 2 {
+					if err := os.Remove(names[1]); err != nil {
+						t.Fatal(err)
+					}
+					if replaced {
+						if err := os.WriteFile(names[1], []byte("personal"), 0600); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+			}
+			f.request(f.admin, "GET", backupAdmin, 200, nil, &status)
+			if _, err := os.Stat(names[0]); err != nil {
+				t.Fatalf("oldest remaining backup removed %v", err)
+			}
+			if replaced {
+				if data, err := os.ReadFile(names[1]); err != nil || string(data) != "personal" || status.Last.State != "rotation" {
+					t.Fatalf("replaced file %s %v %+v", data, err, status.Last)
+				}
+			} else if status.Last.State != "verified" {
+				t.Fatal(status.Last)
+			}
+		})
+	}
+}
+
+func TestBackupScheduleWarnOnceOnRemovedConfig(t *testing.T) {
+	f := setupFixture(t)
+	dir := testBackupDestination(t)
+	f.app.backups.targets = map[string]string{"vault": dir}
+	f.request(f.admin, "PUT", backupAdmin, 200, map[string]any{"userId": 1, "target": "vault", "weekday": -1, "at": "02:00", "retention": 1, "revision": 0, "enabled": true}, nil)
+	for range 2 {
+		f.app.Close()
+		f.start()
+		var alerts []notification
+		f.request(f.admin, "GET", "/api/notifications", 200, nil, &alerts)
+		if len(alerts) != 1 || alerts[0].Kind != "backupFailure" {
+			t.Fatalf("want one pause warning, got %+v", alerts)
+		}
+		var s backupStatus
+		f.request(f.admin, "GET", backupAdmin, 200, nil, &s)
+		if s.Enabled || !s.Paused || s.Next != 0 {
+			t.Fatalf("expected paused %+v", s)
+		}
+	}
+	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+		t.Fatal(files, err)
 	}
 }

@@ -231,6 +231,20 @@ func (s *Server) copyBackupObjects(ctx context.Context, snapshot *Server) error 
 	return nil
 }
 
+func backupPreflight(ctx context.Context, db *sql.DB, temp, destinationDir string) error {
+	var size int64
+	if err := db.QueryRowContext(ctx, `SELECT (SELECT page_count FROM pragma_page_count)*(SELECT page_size FROM pragma_page_size)
+ +(SELECT coalesce(sum(bytes),0) FROM storage_objects WHERE kind IN ('document','upload'))`).Scan(&size); err != nil {
+		return err
+	}
+	for _, dir := range []string{temp, destinationDir} {
+		if err := backupRoom(dir, size); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) snapshotDatabase(ctx context.Context, filename, destinationDir string) error {
 	// A dedicated read-only connection leaves the writer and the read pool
 	// free. VACUUM INTO takes one SQLite snapshot, including committed WAL data.
@@ -240,15 +254,8 @@ func (s *Server) snapshotDatabase(ctx context.Context, filename, destinationDir 
 		return err
 	}
 	defer db.Close()
-	var size int64
-	if err = db.QueryRowContext(ctx, `SELECT (SELECT page_count FROM pragma_page_count)*(SELECT page_size FROM pragma_page_size)
- +(SELECT coalesce(sum(bytes),0) FROM storage_objects WHERE kind IN ('document','upload'))`).Scan(&size); err != nil {
+	if err = backupPreflight(ctx, db, filepath.Dir(filename), destinationDir); err != nil {
 		return err
-	}
-	for _, dir := range []string{filepath.Dir(filename), destinationDir} {
-		if err = backupRoom(dir, size); err != nil {
-			return err
-		}
 	}
 	_, err = db.ExecContext(ctx, "VACUUM INTO ?", filename)
 	return err

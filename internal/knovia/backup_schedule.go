@@ -12,7 +12,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -72,11 +71,11 @@ type backupRecord struct {
 
 type backupStatus struct {
 	backupPlan
-	Targets  []string      `json:"targets"`
-	UserID   int64         `json:"userId"`
-	Paused   bool          `json:"paused"`
-	Last     *backupRecord `json:"last,omitempty"`
-	Verified int64         `json:"verified"`
+	Targets     []string      `json:"targets"`
+	UserID      int64         `json:"userId"`
+	Paused      bool          `json:"paused"`
+	Last        *backupRecord `json:"last,omitempty"`
+	VerifiedRun *backupRecord `json:"verifiedRun,omitempty"`
 }
 
 func nextBackupTime(now time.Time, weekday, minutes int) time.Time {
@@ -136,7 +135,7 @@ func (b *backupScheduler) binding(alias string, create bool) (string, error) {
 	return impactToken(string(id), alias, path), nil
 }
 
-func (b *backupScheduler) checkTarget(alias string) (string, error) {
+func (b *backupScheduler) checkTarget(ctx context.Context, alias string) (string, error) {
 	target, ok := b.targets[alias]
 	if !ok || !backupAlias.MatchString(alias) || !filepath.IsAbs(target) {
 		return "", backupUnavailable
@@ -153,14 +152,22 @@ func (b *backupScheduler) checkTarget(alias string) (string, error) {
 	if err != nil {
 		return "", backupUnavailable
 	}
-	for _, pair := range [][2]string{{data, target}, {target, data}} {
-		rel, err := filepath.Rel(pair[0], pair[1])
-		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+	for _, pair := range [][2]string{{data, resolved}, {resolved, data}} {
+		ancestor, err := os.Stat(pair[0])
+		if err != nil {
 			return "", backupUnavailable
 		}
+		for dir := pair[1]; ; dir = filepath.Dir(dir) {
+			info, err := os.Stat(dir)
+			if err != nil || os.SameFile(info, ancestor) {
+				return "", backupUnavailable
+			}
+			if filepath.Dir(dir) == dir {
+				break
+			}
+		}
 	}
-	free, err := availableDisk(target)
-	if err != nil || free < minDiskFree {
+	if err := backupPreflight(ctx, b.server.readers, os.TempDir(), target); err != nil {
 		return "", backupUnavailable
 	}
 	probe, err := os.CreateTemp(target, ".knovia-check-")
@@ -194,15 +201,22 @@ func (b *backupScheduler) status(tx *sql.Tx, actor int64) (backupStatus, error) 
 			out.Next = 0
 		}
 	}
-	var record backupRecord
-	err = tx.QueryRow("SELECT state,target,started,finished,bytes FROM backup_runs ORDER BY id DESC LIMIT 1").
-		Scan(&record.State, &record.Target, &record.Started, &record.Finished, &record.Bytes)
-	if err == nil {
-		out.Last = &record
-	} else if err != sql.ErrNoRows {
-		return out, err
+	last := func(where string) (*backupRecord, error) {
+		var record backupRecord
+		err := tx.QueryRow("SELECT state,target,started,finished,bytes FROM backup_runs "+where+" ORDER BY id DESC LIMIT 1").
+			Scan(&record.State, &record.Target, &record.Started, &record.Finished, &record.Bytes)
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return &record, nil
 	}
-	err = tx.QueryRow("SELECT coalesce(max(finished),0) FROM backup_runs WHERE state IN ('verified','retired','rotation')").Scan(&out.Verified)
+	out.Last, err = last("")
+	if err == nil {
+		out.VerifiedRun, err = last("WHERE state IN ('verified','rotation')")
+	}
 	return out, err
 }
 
@@ -211,7 +225,7 @@ func (s *Server) backupSettings(w http.ResponseWriter, r *http.Request, u User) 
 		return problem{403, "需要管理员权限"}
 	}
 	b := s.backups
-	change := r.Method != http.MethodGet
+	change := r.Method == http.MethodPut || r.Method == http.MethodPost
 	manual := r.Method == http.MethodPost
 	var in struct {
 		backupPlan
@@ -232,7 +246,7 @@ func (s *Server) backupSettings(w http.ResponseWriter, r *http.Request, u User) 
 			}
 			in.minutes = at.Hour()*60 + at.Minute()
 			if in.Target != "" || in.Enabled {
-				if _, err = b.checkTarget(in.Target); err != nil {
+				if _, err = b.checkTarget(r.Context(), in.Target); err != nil {
 					return err
 				}
 			}
@@ -350,20 +364,47 @@ func (b *backupScheduler) recoverInterrupted(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback()
-	var j backupJob
-	err = tx.QueryRow("SELECT id,actor,target,host FROM backup_runs WHERE state IN ('queued','running')").Scan(&j.id, &j.actor, &j.plan.Target, &j.plan.host)
-	if err == sql.ErrNoRows {
-		return nil
-	}
+	p, err := readBackupPlan(tx)
 	if err != nil {
 		return err
 	}
-	if host, e := b.binding(j.plan.Target, false); e == nil && host == j.plan.host {
-		err = finishJob(tx, j, "interrupted", 0, 0)
-	} else {
-		_, err = tx.Exec("UPDATE backup_runs SET state='interrupted',finished=unixepoch() WHERE id=?", j.id)
+	j := backupJob{plan: p}
+	err = tx.QueryRow("SELECT id,actor FROM backup_runs WHERE state IN ('queued','running')").Scan(&j.id, &j.actor)
+	if err != nil && err != sql.ErrNoRows {
+		return err
 	}
-	if err != nil {
+	if p.Enabled {
+		host, e := b.binding(p.Target, false)
+		if e != nil || host != p.host {
+			return pauseUnboundPlan(tx, j)
+		}
+	}
+	if j.id == 0 {
+		return nil
+	}
+	if err = finishJob(tx, j, "interrupted", 0, 0); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// Removing a target or restoring a schedule on another host requires an
+// explicit reactivation. Disable it and warn once, even without a worker.
+func pauseUnboundPlan(tx *sql.Tx, j backupJob) error {
+	state := "interrupted"
+	if j.id == 0 {
+		state = "destination"
+		if err := queueBackup(tx, j.plan, 0); err != nil {
+			return err
+		}
+		if err := tx.QueryRow("SELECT id FROM backup_runs WHERE state='queued'").Scan(&j.id); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.Exec("UPDATE backup_schedule SET enabled=0,next_at=0,host='',revision=revision+1 WHERE id=1"); err != nil {
+		return err
+	}
+	if err := finishJob(tx, j, state, 0, 0); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -400,10 +441,10 @@ func (b *backupScheduler) claim(ctx context.Context) (backupJob, error) {
 	}
 	binding, e := b.binding(p.Target, false)
 	valid := e == nil && binding == p.host
-	if state == "" && !valid {
-		return backupJob{}, nil
+	if !valid {
+		return backupJob{}, pauseUnboundPlan(tx, j)
 	}
-	if state == "queued" && valid && j.actor != 0 {
+	if state == "queued" && j.actor != 0 {
 		if e := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM users WHERE id=? AND admin=1
 			AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=users.id))`, j.actor).Scan(&valid); e != nil {
 			return backupJob{}, e
@@ -439,7 +480,7 @@ func (b *backupScheduler) tick(ctx context.Context) error {
 	}
 	state := "failed"
 	var size, mtime int64
-	dir, err := b.checkTarget(j.plan.Target)
+	dir, err := b.checkTarget(ctx, j.plan.Target)
 	if err != nil {
 		state = "destination"
 	} else if ownedBackup.MatchString(j.name) {
@@ -500,7 +541,7 @@ func (b *backupScheduler) rotate(ctx context.Context, dir string, j backupJob) e
 		return backupConflict
 	}
 	rows, err := b.server.readers.QueryContext(ctx, `SELECT id,name,bytes,mtime FROM backup_runs
- WHERE host=? AND state IN ('verified','rotation') ORDER BY id DESC LIMIT -1 OFFSET ?`, j.plan.host, j.plan.Retention-1)
+ WHERE host=? AND state IN ('verified','rotation') ORDER BY id DESC`, j.plan.host)
 	if err != nil {
 		return err
 	}
@@ -510,6 +551,9 @@ func (b *backupScheduler) rotate(ctx context.Context, dir string, j backupJob) e
 		return err
 	}
 	defer root.Close()
+	// The newly published file accounts for the first copy. Missing names
+	// do not count toward the number that should remain on disk.
+	kept := 1
 	for rows.Next() {
 		var id, size, mtime int64
 		var name string
@@ -523,6 +567,10 @@ func (b *backupScheduler) rotate(ctx context.Context, dir string, j backupJob) e
 		if err == nil {
 			if !info.Mode().IsRegular() || info.Size() != size || info.ModTime().UnixNano() != mtime {
 				return backupConflict
+			}
+			if kept < j.plan.Retention {
+				kept++
+				continue
 			}
 			if err = root.Remove(name); err != nil {
 				return err

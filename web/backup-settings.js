@@ -24,14 +24,15 @@ export async function loadBackupSettings(section, userId) {
       section.replaceChildren(e('p', { role: 'alert' }, t('账号已切换，请刷新页面')))
       return
     }
-    const { last, targets, revision } = data
+    const { last, targets, revision, verifiedRun } = data
     const active = ['running', 'queued'].includes(last?.state)
+    const details = run => [run.target, when(run.finished || run.started),
+      ...(run.finished ? [t`耗时 ${run.finished - run.started} 秒`] : []),
+      ...(run.bytes ? [t`${run.bytes.toLocaleString(locale)} 字节`] : [])]
     const status = e('section', { class: 'settings-card', 'aria-live': 'polite' },
       e('h2', {}, t('备份状态')),
-      last ? line(states[last.state], last.target, when(last.started),
-        ...(last.finished ? [t`耗时 ${last.finished - last.started} 秒`] : []),
-        ...(last.bytes ? [t`${last.bytes.toLocaleString(locale)} 字节`] : [])) : e('p', {}, t('还没有执行过备份')),
-      data.verified ? line(t('最近校验通过'), when(data.verified)) : null,
+      last ? line(states[last.state], ...details(last)) : e('p', {}, t('还没有执行过备份')),
+      verifiedRun && last?.state !== 'verified' ? line(t('最近校验通过'), ...details(verifiedRun)) : null,
       data.failures ? line(t('连续异常次数'), data.failures) : null,
       data.next ? line(t('下次执行'), when(data.next)) : null,
       data.paused ? e('p', { role: 'alert' }, t('备份已暂停，请重新选择目录并保存设置')) : null,

@@ -26,11 +26,13 @@ test('all documented inbox events render in three languages on a narrow screen',
     spaceUpdate: '邀请你加入空间', pageVerification: 'assigned', pageFeedback: 'pending', reviewResult: 'published',
     personalQuota: '80%', spaceQuota: '85%', memberQuota: '95%', shareResult: '2', shareRevoked: '3',
     pageAccessRequest: 'read', pageAccessResult: 'approved', signupApproval: 'demo@example.test',
+    apiFailure: 'api.page 404',
   }
   const events = kinds.flatMap(Kind => Kind === 'pageTask'
     ? Object.keys(taskLabels).map((Detail, i) => ({ Kind, Detail, Request: i + 1, Block: 'kb-' + String(i + 1).padStart(32, '0') }))
     : [{ Kind, Detail: detail[Kind] || '' }])
   const fixture = events.map((event, i) => ({
+    Request: event.Kind.startsWith('api') ? 37 : 0,
     ...event, ID: i + 1, Title: 'Demo <img src=x>', Actor: 'Editor',
     Created: 1767225600, Day: '2026-12-20', To: 1799107200, Updates: 2, Page: 1, Space: 1, Seen: true,
   }))
@@ -55,6 +57,8 @@ test('all documented inbox events render in three languages on a narrow screen',
     for (const [i, text] of rows.entries()) {
       const { Kind, Detail, Title } = fixture[i]
       if (Kind === 'pageTask') assert.equal(text, Title + ' · ' + taskLabels[Detail][language], Detail + ' in ' + language)
+      if (Kind.startsWith('api')) assert.match(text, /#37\b/)
+      if (Kind === 'apiFailure') assert.match(text, /api\.page 404/)
       assert.ok(text.trim() && !/undefined|null|\[object |NaN|Invalid Date/.test(text), Kind + ' in ' + language)
       if (language === 'en') assert.doesNotMatch(text, /\p{Script=Han}/u, Kind + ' in English')
       else assert.match(text, /\p{Script=Han}/u, Kind + ' in ' + language)

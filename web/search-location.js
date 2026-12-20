@@ -60,7 +60,14 @@ function reveal(range, tools) {
   window.scrollBy(0, rect.top + rect.height / 2 - (innerHeight + tools.offsetHeight) / 2)
 }
 
+const openLocations = new WeakMap()
+
+export function searchBeforeRestore(editor) {
+  return openLocations.get(editor)
+}
+
 export function showSearchLocation(editor, target, revision, reopen) {
+  openLocations.set(editor, (next, version) => showSearchLocation(next, target, version, reopen))
   const root = editor.view.dom
   const tools = root.closest('.workspace-page').querySelector('.page-tools')
   const query = e('span', { class: 'search-location-query', title: target.query }, target.query)
@@ -78,6 +85,7 @@ export function showSearchLocation(editor, target, revision, reopen) {
   tools.append(bar)
   const highlights = typeof Highlight === 'function' ? CSS.highlights : null
   let body
+  let model = editor.state.doc
   let index = 0
   let frame
 
@@ -92,7 +100,10 @@ export function showSearchLocation(editor, target, revision, reopen) {
 
   function refresh() {
     const current = matchBody(root, target.pattern)
-    const changed = body && current.text !== body.text
+    // Late link labels and formatting widgets also replace DOM text. Only a
+    // document change should interrupt reading or announce a new version.
+    const changed = body && model !== editor.state.doc && current.text !== body.text
+    model = editor.state.doc
     const scroll = !body || (changed && !editor.isFocused)
     if (changed) updated.hidden = false
     body = current
@@ -142,6 +153,7 @@ export function showSearchLocation(editor, target, revision, reopen) {
   }
 
   function close() {
+    openLocations.delete(editor)
     observer.disconnect()
     cancelAnimationFrame(frame)
     editor.off('destroy', close)

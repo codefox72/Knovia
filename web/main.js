@@ -21,7 +21,7 @@ import { mountSource } from './source.js'
 import { requestSpaceDeletion, retentionNotice, spaceDeletionPolicy, trashDeadline } from './trash.js'
 import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
-import { showSearchLocation } from './search-location.js'
+import { searchBeforeRestore, showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
@@ -1347,6 +1347,7 @@ function renderPage(host, page, space) {
           notice(t('页面已恢复，源码草稿仍可复制。'))
           return
         }
+        const restoreSearch = searchBeforeRestore(state.controller?.editor)
         state.source?.destroy()
         state.source = null
         state.controller?.close()
@@ -1354,6 +1355,7 @@ function renderPage(host, page, space) {
         state.page = remote
         state.comments = []
         renderWorkspace()
+        if (state.controller && state.page?.id === remote.id) restoreSearch?.(state.controller.editor, remote.revision)
       },
       onPresence: names => { presence.textContent = names.length ? t`在线：${names.join(t('、'))}` : '' },
     })

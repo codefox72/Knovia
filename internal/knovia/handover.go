@@ -184,7 +184,11 @@ func (s *Server) previewHandover(w http.ResponseWriter, r *http.Request, u User)
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if err = s.recheckManagementScope(r, u, space); err != nil {
+	pages := make([]maintenanceItem, len(out.Items))
+	for i, item := range out.Items {
+		pages[i] = maintenanceItem{ID: item.ID, Title: item.Title}
+	}
+	if err = s.verifyMaintenanceItems(r, u, space, pages); err != nil {
 		return err
 	}
 	write(w, 200, out)
@@ -224,7 +228,7 @@ func (s *Server) confirmHandover(w http.ResponseWriter, r *http.Request, u User)
 		if err != nil {
 			return err
 		}
-		if !hmac.Equal([]byte(out.Preview), []byte(in.Preview)) {
+		if in.Expires <= time.Now().Unix() || !hmac.Equal([]byte(out.Preview), []byte(in.Preview)) {
 			return handoverConflict
 		}
 		batch = rand.Text()

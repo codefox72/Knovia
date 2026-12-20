@@ -3,6 +3,8 @@ package knovia
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"slices"
 )
 
 type archiveShare struct {
@@ -13,14 +15,19 @@ type archiveShare struct {
 	Revoke   bool            `json:"revoke"`
 	Chapters []publicChapter `json:"chapters"`
 	link     shareRecord
+	roots    string
 }
 
 // A link rooted in a changed page is revoked. On ancestor links only the
 // affected branch is removed, including pending grants and implicit grants
 // on personal links. A separately shared active child remains independent.
-func (out *archivePlan) planShares(pages batchPageSnapshot, space, root int64, ids []int64, enc *json.Encoder) error {
+func (out *archivePlan) planShares(pages batchPageSnapshot, space int64, roots, ids []int64, enc *json.Encoder) error {
 	tx := pages.tx
 	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rootIDs, err := json.Marshal(roots)
 	if err != nil {
 		return err
 	}
@@ -30,8 +37,11 @@ func (out *archivePlan) planShares(pages batchPageSnapshot, space, root int64, i
  OR x.id IN (SELECT share_id FROM share_selected_chapters WHERE page_id IN (SELECT value FROM json_each(?2))
   UNION SELECT share_id FROM share_page_consents WHERE page_id IN (SELECT value FROM json_each(?2)) AND state IN ('approved','pending')
   UNION SELECT share_id FROM fixed_share_pages WHERE page_id IN (SELECT value FROM json_each(?2)))
- OR ((x.descendants OR fs.share_id IS NOT NULL) AND x.page_id IN (`+pageAncestors+`SELECT id FROM ancestors WHERE depth>0)))
- ORDER BY x.id`, space, string(data), root)
+ OR ((x.descendants OR fs.share_id IS NOT NULL) AND x.page_id IN (
+  WITH RECURSIVE ancestors(id) AS (SELECT value FROM json_each(?3)
+   UNION SELECT p.parent_id FROM pages p JOIN ancestors a ON p.id=a.id WHERE p.parent_id IS NOT NULL)
+  SELECT id FROM ancestors)))
+ ORDER BY x.id`, space, string(data), string(rootIDs))
 	if err != nil {
 		return err
 	}
@@ -41,9 +51,9 @@ func (out *archivePlan) planShares(pages batchPageSnapshot, space, root int64, i
 	}
 	for _, link := range links {
 		impact := archiveShare{ID: link.ID, PageID: link.PageID, Title: link.Title, Fixed: link.Fixed, Revoke: changed[link.PageID], link: link, Chapters: []publicChapter{}}
-		branch := root
+		branch := string(rootIDs)
 		if impact.Revoke {
-			branch = link.PageID
+			branch = fmt.Sprintf("[%d]", link.PageID)
 		}
 		if err = impact.readChapters(tx, branch); err != nil {
 			return err
@@ -62,10 +72,11 @@ func (out *archivePlan) planShares(pages batchPageSnapshot, space, root int64, i
 	return nil
 }
 
-func (a *archiveShare) readChapters(tx *sql.Tx, root int64) error {
+func (a *archiveShare) readChapters(tx *sql.Tx, root string) error {
+	a.roots = root
 	// A link can now be rooted below its own formerly selected chapter.
 	// Stop at that root so its independent chapters remain shared.
-	const affected = `WITH RECURSIVE tree(id) AS (SELECT ?1 UNION ALL SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id WHERE p.id<>?2) `
+	const affected = `WITH RECURSIVE tree(id) AS (SELECT value FROM json_each(?1) UNION SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id WHERE p.id<>?2) `
 	// Probe pages by tree ID. Otherwise SQLite can rescan the recursive
 	// result for every live page in the space just to satisfy ORDER BY.
 	query := affected + `SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree CROSS JOIN pages p USING(id)
@@ -216,6 +227,27 @@ func (out implicitSharePlan) excludeImplicitChapters(tx *sql.Tx, actor, space in
 			}
 			previous = pair[0]
 		}
+	}
+	return nil
+}
+
+// Ancestor links and their chapters can expose titles outside the selected
+// pages. Fixed links display the retained version's title.
+func (a archiveShare) recheck(tx *sql.Tx) error {
+	current, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", a.ID))
+	if err != nil {
+		return err
+	}
+	if a.link != current {
+		return archiveConflict
+	}
+	chapters := a.Chapters
+	a.Chapters = nil
+	if err = a.readChapters(tx, a.roots); err != nil {
+		return err
+	}
+	if !slices.Equal(chapters, a.Chapters) {
+		return archiveConflict
 	}
 	return nil
 }

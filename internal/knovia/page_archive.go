@@ -115,6 +115,8 @@ func upgradePageArchive(db *sql.DB) error {
 }
 
 type archiveRequest struct {
+	PageIDs, ExpectedIDs     []int64
+	LargeBranch              bool
 	UserID, PageID, Expires  int64
 	Restore, Branch, Confirm bool
 	Preview                  string
@@ -130,11 +132,14 @@ type archiveItem struct {
 }
 
 type archivePlan struct {
-	Items  []archiveItem  `json:"items"`
-	Count  int            `json:"count"`
-	Tasks  int            `json:"tasks"`
-	Drafts int            `json:"drafts"`
-	Shares []archiveShare `json:"shares"`
+	nodes   []archiveNode
+	Batches []archiveBatch `json:"batches,omitempty"`
+	Bytes   int64          `json:"bytes"`
+	Items   []archiveItem  `json:"items"`
+	Count   int            `json:"count"`
+	Tasks   int            `json:"tasks"`
+	Drafts  int            `json:"drafts"`
+	Shares  []archiveShare `json:"shares"`
 	implicitSharePlan
 	Preview string `json:"preview"`
 	Expires int64  `json:"expires"`
@@ -148,67 +153,58 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 	out := archivePlan{Expires: in.Expires, Shares: []archiveShare{}}
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
 	enc := json.NewEncoder(mac)
-	var members, rootBatch string
-	err := tx.QueryRow(`SELECT coalesce(a.batch_id,''),
- (SELECT json_group_array(json_array(m.user_id,s.user_id IS NULL,g.user_id IS NOT NULL,
+	nodes, batches, err := in.selection(tx, space)
+	if err != nil {
+		return out, err
+	}
+	out.nodes = nodes
+	if len(batches) != 0 {
+		out.Batches = batches
+		out.Expires = 0
+		for _, part := range batches {
+			out.Count += part.Count
+		}
+		return out, nil
+	}
+	var members string
+	err = tx.QueryRow(`SELECT json_group_array(json_array(m.user_id,s.user_id IS NULL,g.user_id IS NOT NULL,
    EXISTS(SELECT 1 FROM space_bans WHERE space_id=m.space_id AND user_id=m.user_id),
    (SELECT json_group_array(group_id ORDER BY group_id) FROM group_users WHERE user_id=m.user_id))
    ORDER BY m.user_id) FROM space_memberships m
    LEFT JOIN suspended_users s ON s.user_id=m.user_id LEFT JOIN active_managers g USING(space_id,user_id)
-   WHERE m.space_id=?2)
- FROM pages p LEFT JOIN page_archives a ON a.page_id=p.id WHERE p.id=?1 AND p.space_id=?2 AND p.deleted=0`, in.PageID, space).Scan(&rootBatch, &members)
+   WHERE m.space_id=?1`, space).Scan(&members)
 	if err != nil {
 		return out, err
 	}
-	if in.Restore != (rootBatch != "") {
-		return out, archiveConflict
-	}
-	if err = enc.Encode([]any{"page.archive", space, in.UserID, in.PageID, in.Restore, in.Branch, in.Expires, members}); err != nil {
+	if err = enc.Encode([]any{"page.archive", space, in.UserID, in.PageID, in.PageIDs, in.ExpectedIDs, in.LargeBranch, in.Restore, in.Branch, in.Expires, members}); err != nil {
 		return out, err
 	}
-	// Keep the parent outermost so SQLite can seek children by
-	// (space_id,parent_id) instead of scanning the space at every step.
-	rows, err := tx.Query(`WITH RECURSIVE branch(id) AS (
- SELECT ?1 UNION SELECT p.id FROM branch b CROSS JOIN pages p ON p.parent_id=b.id WHERE ?2 AND p.space_id=?3 AND p.deleted=0)
- SELECT b.id,coalesce(a.batch_id,''),coalesce(v.revision,0),coalesce(o.revision,0)
- FROM branch b LEFT JOIN page_archives a ON a.page_id=b.id
- LEFT JOIN page_review_settings_versions v ON v.page_id=b.id LEFT JOIN page_owners o ON o.page_id=b.id ORDER BY b.id`, in.PageID, in.Branch, space)
-	if err != nil {
-		return out, err
-	}
-	defer rows.Close()
 	pages := newArchivePageSnapshot(tx)
 	var ids []int64
-	for rows.Next() {
-		var id, policy, owner int64
-		var batch string
-		if err = rows.Scan(&id, &batch, &policy, &owner); err != nil {
-			return out, err
-		}
+	for _, node := range nodes {
+		id := node.ID
 		p, err := pages.read(space, id, in.UserID)
 		if err != nil {
 			return out, err
 		}
-		if err = enc.Encode([]any{p, batch, policy, owner}); err != nil {
+		if err = enc.Encode([]any{p, node}); err != nil {
 			return out, err
 		}
-		if batch != rootBatch {
+		if !node.affected {
 			continue
 		}
+		out.Bytes += node.Bytes
 		if p.Draft != 0 {
 			out.Drafts++
 		}
 		ids = append(ids, id)
 		out.Items = append(out.Items, archiveItem{ID: id, Title: p.Title, Draft: p.Draft != 0, version: p.Version, epoch: p.Epoch, revision: p.Revision})
 	}
-	if err = rows.Err(); err != nil {
-		return out, err
-	}
 	out.Count = len(out.Items)
 	if in.Restore {
 		err = out.planExclusions(pages, space, ids, enc)
 	} else {
-		err = out.planShares(pages, space, in.PageID, ids, enc)
+		err = out.planShares(pages, space, in.roots(), ids, enc)
 	}
 	if err != nil {
 		return out, err
@@ -266,13 +262,16 @@ func (s *Server) pageArchive(preview bool) endpoint {
 	return func(w http.ResponseWriter, r *http.Request, u User) error {
 		var in archiveRequest
 		w.Header().Set("Cache-Control", "private, no-store")
-		r.Body = maxRequestBody(w, r.Body, 4096)
+		r.Body = maxRequestBody(w, r.Body, 1<<20)
 		if err := read(w, r, &in); err != nil {
 			return err
 		}
 		space := pageID(r)
-		if space <= 0 || in.PageID <= 0 || in.UserID != u.ID {
+		if space <= 0 || in.UserID != u.ID {
 			return sql.ErrNoRows
+		}
+		if err := in.normalize(); err != nil {
+			return err
 		}
 		db := s.db
 		if preview {
@@ -288,10 +287,36 @@ func (s *Server) pageArchive(preview bool) endpoint {
 		if err = verifyManagementScope(tx, r, u, space); err != nil {
 			return err
 		}
+		var batch string
 		if preview {
 			in.Expires = time.Now().Unix() + 300
-		} else if !in.Confirm || in.Expires <= time.Now().Unix() || in.Preview == "" {
-			return archiveConflict
+		} else {
+			if !in.Confirm || in.Preview == "" {
+				return archiveConflict
+			}
+			// A replay after a lost response returns just the receipt. Audit rows
+			// are committed atomically with the archive and share transitions.
+			data, err := json.Marshal([]any{"page.archive", space, in})
+			if err != nil {
+				return err
+			}
+			digest := sha256.Sum256(data)
+			batch = hex.EncodeToString(digest[:])
+			var count int
+			if err = tx.QueryRow(`SELECT count(*) FROM audit_events WHERE space_id=? AND actor_id=? AND request_id=?
+   AND action IN ('page.archive','page.unarchive')`, space, u.ID, batch).Scan(&count); err != nil {
+				return err
+			}
+			if count > 0 {
+				if err = tx.Commit(); err != nil {
+					return err
+				}
+				write(w, 200, map[string]any{"count": count, "batchId": batch})
+				return nil
+			}
+			if in.Expires <= time.Now().Unix() {
+				return archiveConflict
+			}
 		}
 		out, err := planPageArchive(tx, space, in)
 		if err != nil {
@@ -304,7 +329,7 @@ func (s *Server) pageArchive(preview bool) endpoint {
 			if err = s.countArchiveTasks(r, &out); err != nil {
 				return err
 			}
-			if err = s.recheckManagementScope(r, u, space); err != nil {
+			if err = s.recheckArchivePreview(r, u, space, in, out); err != nil {
 				return err
 			}
 			write(w, 200, out)
@@ -313,7 +338,6 @@ func (s *Server) pageArchive(preview bool) endpoint {
 		if !hmac.Equal([]byte(in.Preview), []byte(out.Preview)) || out.Drafts != 0 || out.Count == 0 || in.Expires <= time.Now().Unix() {
 			return archiveConflict
 		}
-		batch := rand.Text()
 		if err = out.excludeImplicitChapters(tx, u.ID, space, batch); err != nil {
 			return err
 		}

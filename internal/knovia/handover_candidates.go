@@ -74,7 +74,7 @@ func eligibleHandoverOwners(q reader, space int64, ids []int64) ([]reviewPerson,
  SELECT p.id,p.parent_id,0`+followPageAncestors+`SELECT json_group_array(id ORDER BY depth)
  FROM ancestors JOIN page_restrictions ON page_id=id)
  FROM pages p JOIN page_owners o ON o.page_id=p.id
- WHERE p.id IN (SELECT value FROM json_each(?)) AND p.space_id=? AND p.deleted=0 AND o.enabled=1`, string(data), space)
+ WHERE p.id IN (SELECT value FROM json_each(?)) AND p.space_id=? AND p.deleted=0 AND o.enabled=1 AND p.id NOT IN (SELECT page_id FROM page_archives)`, string(data), space)
 	if err != nil {
 		return nil, err
 	}

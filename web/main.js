@@ -434,6 +434,26 @@ function archiveAction(page) {
   }, { 'aria-haspopup': 'dialog' })
 }
 
+function treeBatchAction(page) {
+  const space = state.spaces.find(space => space.id === page.space)
+  if (!space || !(space.manageable || can(page, 'read') && can(page, 'properties'))) return null
+  return button(t('批量操作'), async () => {
+    const route = state.route
+    if (!await flushEditor({ route, close: false })) return
+    const refresh = () => {
+      if (state.route === route) run(() => loadWorkspace(state.page?.id, space.id))
+    }
+    if (page.archivedAt) {
+      const { showMaintenance } = await import('./maintenance.js')
+      if (state.route === route) return showMaintenance(space, state.user.id, state.pages,
+        id => visit(id, space.id), () => feedbackWork(space), refresh, page.id)
+    } else {
+      const { showTreeBatch } = await import('./tree-batch.js')
+      if (state.route === route) return showTreeBatch(space, state.user.id, page.id, refresh)
+    }
+  }, { 'aria-haspopup': 'dialog' })
+}
+
 function treeTitle(page) {
   return page.archivedAt && !page.deleted ? t('已归档的上级') : page.title
 }
@@ -511,7 +531,7 @@ function pageTree() {
       : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
     const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${label}下新建子页面` }) : null
     const actions = !state.trash ? iconButton('more', t`${label}的页面操作`, () => {
-      popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true)), archiveAction(page)])
+      popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true)), archiveAction(page), treeBatchAction(page)])
     }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
     const indent = Math.min(level, 10) * 14
     const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
@@ -810,7 +830,9 @@ function spaceCommands(space) {
     if (space.manageable) add(quick, 'list', t('维护中心'), async () => {
       const { showMaintenance } = await import('./maintenance.js')
       if (space.id === state.space && state.spaces.includes(space)) {
-        await showMaintenance(space, state.user.id, state.pages, id => visit(id, space.id), () => feedbackWork(space))
+        await showMaintenance(space, state.user.id, state.pages, id => visit(id, space.id), () => feedbackWork(space), () => {
+          if (space.id === state.space && !state.page) run(() => loadWorkspace(0, space.id))
+        })
       }
     })
     else add(quick, 'comment', t('内容反馈'), () => feedbackWork(space))

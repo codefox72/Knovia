@@ -26,6 +26,35 @@ function implicitShareNotice(count) {
   return e('p', {}, t`恢复的页面及其附件不会自动加入已有的 ${count} 个个人分享链接，即使以后移入其目录。`)
 }
 
+export function archiveDetails(details, plan, restore, submit) {
+  const pageName = item => item.title + ' #' + item.id
+  details.append(e('ul', {}, plan.items.map(item => e('li', {}, pageName(item),
+    item.draft ? e('strong', {}, ' · ', t('审阅草稿')) : '',
+    item.tasks ? ' · ' + t`未完成任务 ${item.tasks} 项` : ''))))
+  if (plan.drafts) {
+    details.append(e('p', { role: 'alert' }, t('请先发布或放弃标记的审阅草稿。')))
+    return
+  }
+  if (!restore) details.append(e('p', {}, t('归档期间暂停任务、关注摘要、复核提醒和新反馈。')))
+  if (plan.implicitShares) details.append(implicitShareNotice(plan.implicitShares))
+  if (plan.shares.length) {
+    details.append(e('strong', {}, t`受影响的分享 ${plan.shares.length} 个`),
+      e('ul', {}, plan.shares.map(link => e('li', {},
+        link.revoke ? t('撤销根链接') : t('移除分享章节'), ' · ', link.fixed ? t('固定版本分享') : t('跟随最新版本'),
+        ' · ', link.title + ' #' + link.pageId + ' · ' + t`链接编号 ${link.id}`,
+        link.chapters.length ? e('ul', {}, link.chapters.map(item => e('li', {}, pageName(item)))) : null))))
+  }
+  let approval = null
+  if (!restore && (plan.shares.length || plan.tasks)) {
+    approval = input('approve', { type: 'checkbox', onchange: () => { submit.disabled = !approval.checked } })
+    const consent = !plan.tasks ? t('确认撤销以上分享范围。恢复页面不会重新开放分享。')
+      : !plan.shares.length ? t('确认暂停列出的任务。')
+        : t('确认暂停列出的任务并撤销以上分享范围。恢复页面不会重新开放分享。')
+    details.append(e('label', {}, approval, consent))
+  }
+  return approval
+}
+
 export function showArchive(page, userId, refresh) {
   const restore = Boolean(page.archivedAt)
   const path = '/api/spaces/' + page.space + '/archive'
@@ -78,31 +107,8 @@ export function showArchive(page, userId, refresh) {
       const plan = await api(path + '/preview', { method: 'POST', body: request, signal })
       if (!modal.open || signal.aborted) return
       status.textContent = t`页面数 ${plan.count}` + ' · ' + t`未完成任务 ${plan.tasks} 项`
-      const pageName = item => item.title + ' #' + item.id
-      details.append(e('ul', {}, plan.items.map(item => e('li', {}, pageName(item),
-        item.draft ? e('strong', {}, ' · ', t('审阅草稿')) : '',
-        item.tasks ? ' · ' + t`未完成任务 ${item.tasks} 项` : ''))))
-      if (plan.drafts) {
-        details.append(e('p', { role: 'alert' }, t('请先发布或放弃标记的审阅草稿。')))
-        return
-      }
-      if (!restore) details.append(e('p', {}, t('归档期间暂停任务、关注摘要、复核提醒和新反馈。')))
-      if (plan.implicitShares) details.append(implicitShareNotice(plan.implicitShares))
-      if (plan.shares.length) {
-        details.append(e('strong', {}, t`受影响的分享 ${plan.shares.length} 个`),
-          e('ul', {}, plan.shares.map(link => e('li', {},
-            link.revoke ? t('撤销根链接') : t('移除分享章节'), ' · ', link.fixed ? t('固定版本分享') : t('跟随最新版本'),
-            ' · ', link.title + ' #' + link.pageId + ' · ' + t`链接编号 ${link.id}`,
-            link.chapters.length ? e('ul', {}, link.chapters.map(item => e('li', {}, pageName(item)))) : null))))
-      }
-      approval = null
-      if (!restore && (plan.shares.length || plan.tasks)) {
-        approval = input('approve', { type: 'checkbox', onchange: () => { submit.disabled = !approval.checked } })
-        const consent = !plan.tasks ? t('确认撤销以上分享范围。恢复页面不会重新开放分享。')
-          : !plan.shares.length ? t('确认暂停列出的任务。')
-            : t('确认暂停列出的任务并撤销以上分享范围。恢复页面不会重新开放分享。')
-        details.append(e('label', {}, approval, consent))
-      }
+      approval = archiveDetails(details, plan, restore, submit)
+      if (plan.drafts) return
       current = { ...request, preview: plan.preview, expires: plan.expires, confirm: true }
       submit.disabled = Boolean(approval)
     } catch (error) {

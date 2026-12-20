@@ -1,8 +1,8 @@
-import { api, appPath, button, dialog, element as e, field, input } from './dom.js'
+import { api, appPath, workspaceScope, button, dialog, element as e, field, input } from './dom.js'
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
 import { linkCheck } from './link-check.js'
-import { editBatchTags } from './batch-tags.js'
+import { batchActions } from './batch-actions.js'
 import './maintenance.css'
 
 const reasons = {
@@ -13,9 +13,10 @@ const reasons = {
 const states = { ...reasons, valid: t('有效') }
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
 
-export function showMaintenance(space, userId, pages, openPage, feedback) {
+export function showMaintenance(space, userId, pages, openPage, feedback, reload, initialArchive) {
   const path = '/api/spaces/' + space.id + '/maintenance?userId=' + userId
   const reason = select('reason', Object.entries(reasons), { 'aria-label': t('维护原因') })
+  if (initialArchive) reason.setChoices(Object.entries(reasons), 'archived')
   const directory = select('directory', [], { 'aria-label': t('所在目录') })
   const parents = new Set(pages.map(page => page.parent))
   const branches = pages.filter(page => !page.archivedAt && parents.has(page.id))
@@ -43,15 +44,27 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
   const more = button(t('继续检查'), () => load(true), { hidden: true })
   const selected = new Set()
   const unowned = new Set()
-  const batchTags = button(t('批量标签'), changeTags, { disabled: true })
-  const handover = button(t('批量交接'), chooseOwner, { disabled: true })
-  const selection = e('span', { 'aria-live': 'polite' })
-  const toolbar = e('div', { class: 'handover-tools', hidden: true }, handover, batchTags, selection)
-  const listing = e('div', {}, filters, e('small', {}, t('正式版的链接在后台分批核对。保存或升级后，列表可能稍有延迟。')), status, toolbar, rows, more)
-  const panel = e('section', { hidden: true, 'aria-label': t('批量交接') })
-  const modal = dialog(t('维护中心'), [e('strong', {}, space.name), listing, panel])
-  modal.classList.add('maintenance')
   const events = new AbortController()
+  const currentPage = button(t('全选本页'), () => {
+    selected.clear()
+    for (const id of results) selected.add(id)
+    reflect()
+  })
+  const all = button(t('选择全部匹配项'), selectAll)
+  const clear = button(t('清除选择'), () => { selected.clear(); reflect() })
+  const selection = e('div', { class: 'handover-tools' }, currentPage, all, clear)
+  const listing = e('div', {}, filters, e('small', {}, t('正式版的链接在后台分批核对。保存或升级后，列表可能稍有延迟。')), status, selection, rows, more)
+  let dirty = false
+  const actions = batchActions({
+    space, userId, selected, listing, signal: events.signal, changed: () => { dirty = true },
+    refresh(message, conflict, action) {
+      const eligible = action === 'handover' ? item => !item.reasons.includes('missing') : () => true
+      return load(false, conflict ? message : '', selected.size ? eligible : null)
+    },
+  })
+  rows.before(actions.toolbar)
+  const modal = dialog(t('维护中心'), [e('strong', {}, space.name), actions.receipts, listing, actions.panel])
+  modal.classList.add('maintenance')
   const links = linkCheck(space, userId, modal, listing, events.signal, () => load())
   listing.prepend(links.launch, button(t('内容反馈'), () => { modal.close(); return feedback() }))
   listing.after(links.panel)
@@ -59,8 +72,8 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
   let unavailable = 0
   let matches = 0
   let next = 0
-  let pendingSelection = null
-  let filtersAtSearch = ''
+  let pendingSelection = initialArchive ? { ids: new Set([initialArchive]) } : null
+  let filtersAtSearch = parameters()
   let generation = 0
   const alive = () => modal.open && !events.signal.aborted
   function parameters() {
@@ -72,128 +85,81 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
     return params.toString()
   }
   function updateSelection() {
-    batchTags.disabled = !selected.size || submit.disabled
-    handover.disabled = batchTags.disabled || [...selected].some(id => unowned.has(id))
-    selection.textContent = t`已选 ${selected.size} / 100 页`
+    const busy = submit.disabled || filtersAtSearch !== parameters()
+    const archived = reason.value === 'archived'
+    selection.hidden = actions.toolbar.hidden = !next && !results.size && !selected.size
+    all.disabled = busy
+    currentPage.disabled = busy || !results.size
+    clear.disabled = busy || !selected.size
+    rows.inert = submit.disabled
+    actions.update({ archived, busy, unowned: [...selected].some(id => unowned.has(id)) })
+  }
+  filters.addEventListener('input', updateSelection)
+  filters.addEventListener('change', updateSelection)
+  function reflect() {
+    for (const box of rows.querySelectorAll('input[name=page]')) box.checked = selected.has(Number(box.value))
+    updateSelection()
   }
   function selectPage(item) {
-    if (item.reasons.includes('archived')) return null
     if (item.reasons.includes('missing')) unowned.add(item.id)
-    toolbar.hidden = false
     const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${item.title}」` + ' #' + item.id })
     box.checked = selected.has(item.id)
     box.addEventListener('change', () => {
-      if (box.checked && selected.size >= 100) {
-        box.checked = false
-        selection.textContent = t('每批最多选择 100 页，请分批操作。')
-        return
-      }
       if (box.checked) selected.add(item.id)
       else selected.delete(item.id)
       updateSelection()
     })
     return e('label', { class: 'handover-check' }, box)
   }
-  function showList(message) {
-    panel.replaceChildren()
-    panel.hidden = true
-    listing.hidden = false
-    if (message) status.textContent = message
-    if (handover.disabled) batchTags.focus()
-    else handover.focus()
-  }
-  function refreshSelection(message, eligible = item => !item.reasons.includes('missing')) {
-    showList()
-    return load(false, message, eligible)
-  }
-  function changeTags() {
-    panel.setAttribute('aria-label', t('批量标签'))
-    listing.hidden = true
-    panel.hidden = false
-    editBatchTags({
-      panel, space, userId, pageIds: [...selected], signal: events.signal, back: () => showList(),
-      refresh: message => refreshSelection(message, () => true),
-      done(message) {
-        showList()
-        void load(false, message)
-      },
-    })
-  }
-  function chooseOwner() {
-    panel.setAttribute('aria-label', t('批量交接'))
-    const pageIds = [...selected]
-    const request = { userId, pageIds }
-    const endpoint = '/api/spaces/' + space.id + '/handover'
-    listing.hidden = true
-    panel.hidden = false
-    const back = button(t('返回列表'), () => showList())
-    const message = e('p', { role: 'status' })
-    const tools = (...buttons) => e('div', { class: 'handover-tools' }, back, buttons)
-    async function send(path, body, done) {
-      if (!alive() || panel.hidden || panel.inert) return
-      panel.inert = true
-      message.textContent = t('正在检查页面…')
-      try {
-        const result = await api(endpoint + path, { method: 'POST', body, signal: events.signal })
-        if (alive()) {
-          panel.inert = false
-          message.textContent = ''
-          done(result)
+  // Descending immutable page numbers exclude later creations. Keep only
+  // matched IDs from each bounded scan. A failed scan never selects a prefix.
+  async function selectAll() {
+    clearTimeout(retry)
+    const current = ++generation
+    const params = filtersAtSearch
+    const ids = new Set()
+    const missing = new Set()
+    const dataReason = reason.value
+    let cursor = 0
+    submit.disabled = more.disabled = true
+    updateSelection()
+    try {
+      do {
+        status.textContent = t`已找到 ${ids.size} 页，仍有页面待检查`
+        const data = await api(path + '&' + params + (cursor ? '&cursor=' + cursor : ''), { signal: events.signal })
+        if (!alive() || generation !== current) return
+        if (params !== parameters()) return load()
+        for (const item of data.items) {
+          if (item.reasons.includes('unavailable') && (dataReason === 'empty' || item.reasons.length === 1)) continue
+          ids.add(item.id)
+          if (item.reasons.includes('missing')) missing.add(item.id)
         }
-      } catch (error) {
-        if (!alive()) return
-        panel.inert = false
-        if ([401, 403, 404].includes(error.status)) modal.close()
-        else if (error.status === 409) await refreshSelection(error.message)
-        else message.textContent = error.message
+        cursor = data.next
+      } while (cursor)
+      selected.clear()
+      for (const id of ids) {
+        selected.add(id)
+        if (missing.has(id)) unowned.add(id)
+        else unowned.delete(id)
+      }
+      status.textContent = t`页面数 ${ids.size}`
+    } catch (error) {
+      if (!alive() || generation !== current) return
+      if ([401, 403, 404].includes(error.status)) modal.close()
+      else status.textContent = error.message
+    } finally {
+      if (generation === current) {
+        submit.disabled = more.disabled = false
+        reflect()
       }
     }
-    function preview(data) {
-      const rows = data.items.map(item => {
-        const due = item.date || (item.dueAt ? date.format(item.dueAt * 1000) : '')
-        const owner = item.owner ? item.owner + ' #' + item.ownerId : t('未设负责人')
-        return e('li', {}, e('strong', {}, item.title + ' #' + item.id),
-          e('span', {}, states[item.status]),
-          e('small', {}, [owner, due && t('下次复核') + ' ' + due, item.feedback && t`未解决的反馈 ${item.feedback} 条`].filter(Boolean).join(' · ')))
-      })
-      const drafts = data.items.filter(item => item.draft)
-      const submit = button(t('确认交接'), () => send('', { ...request, preview: data.preview, expires: data.expires }, result => {
-        showList()
-        void load(false, t`已交接 ${result.count} 页`)
-      }), { class: 'primary' })
-      const summary = e('h3', { tabindex: -1 }, t`将 ${data.items.length} 页交接给 ${data.target}` + ' #' + request.ownerId)
-      panel.replaceChildren(summary,
-        e('p', {}, t('仅交接勾选的页面。保留确认记录和复核日期，作者和权限不变。预览 5 分钟内有效。')),
-        e('ul', {}, rows),
-        drafts.length ? e('p', {}, t('以下页面的审阅草稿须另行处理'), ' · ',
-          drafts.map(item => item.title + ' #' + item.id).join(t('、'))) : '',
-        message, tools(submit))
-      summary.focus()
-    }
-    panel.replaceChildren(message, back)
-    return send('/candidates', request, people => {
-      if (!people.length) {
-        message.textContent = t('没有其他成员能读写全部所选页面，请调整选择。')
-        panel.append(back)
-        back.focus()
-        return
-      }
-      const target = select('ownerId', [['', t('选择负责人')], ...people.map(p => [p.id, p.name + ' #' + p.id])],
-        { 'aria-label': t('新负责人') })
-      const next = button(t('预览交接'), () => {
-        request.ownerId = Number(target.value)
-        return send('/preview', request, preview)
-      }, { disabled: true, class: 'primary' })
-      target.addEventListener('change', () => { next.disabled = !target.value })
-      panel.replaceChildren(e('p', {}, t`已选 ${pageIds.length} / 100 页`), field(t('新负责人'), target), message, tools(next))
-      target.focus()
-    })
   }
   function render(item) {
     const action = item.reasons.includes('handover') || item.reasons.includes('missing')
       ? t('在页面详情设置负责人') : t('打开页面核对内容')
     const details = [item.owner, date.format(item.updated * 1000), action].filter(Boolean)
     return e('li', {}, e('div', { class: 'maintenance-page' }, selectPage(item), button(item.title, () => {
+      dirty = false
       modal.close()
       return openPage(item.id)
     })), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : states[key]).join(' · ')), e('small', {}, details.join(' · ')),
@@ -215,7 +181,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
       results.clear()
       selected.clear()
       unowned.clear()
-      toolbar.hidden = true
+      selection.hidden = actions.toolbar.hidden = true
       matches = 0
       unavailable = 0
       rows.replaceChildren()
@@ -224,6 +190,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
     status.textContent = t('正在检查页面…')
     more.hidden = true
     submit.disabled = true
+    more.disabled = false
     updateSelection()
     try {
       const data = await api(path + '&' + params + (next ? '&cursor=' + next : ''), { signal: events.signal })
@@ -232,11 +199,21 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
       // Each supplemental request checks up to 50 IDs against the live filters.
       if (data.next && keep) {
         const later = [...keep.ids].filter(id => id < data.next)
-        while (later.length) {
-          const ids = later.splice(0, 50)
+        const retained = new Map()
+        for (let start = 0; start < later.length; start += 50) {
+          const ids = later.slice(start, start + 50)
           const extra = await api(path + '&' + params + '&selected=' + ids.join(','), { signal: events.signal })
           if (!alive() || generation !== current) return
-          data.items.push(...extra.items)
+          for (const item of extra.items) {
+            if (data.items.length < 100) data.items.push(item)
+            else if (!keep.eligible || keep.eligible(item)) retained.set(item.id, item.reasons.includes('missing'))
+          }
+        }
+        // Preserve offscreen IDs without materializing the entire result
+        // set in the DOM. A later scan will display their checked boxes.
+        for (const [id, missing] of retained) {
+          selected.add(id)
+          if (missing) unowned.add(id)
         }
       }
       for (const item of data.items) {
@@ -271,14 +248,14 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
         submit.disabled = false
         updateSelection()
         if (receipt) status.textContent = receipt + ' · ' + status.textContent
-        if (keep?.eligible && alive()) (selected.size ? (handover.disabled ? batchTags : handover) : submit).focus()
+        if (keep?.eligible && alive()) (actions.toolbar.querySelector('button:not([hidden]):enabled') || submit).focus()
       }
     }
   }
   async function checkAccess() {
     if (!alive() || document.hidden) return
     try {
-      const response = await fetch(appPath(path), { method: 'HEAD', cache: 'no-store', signal: events.signal })
+      const response = await fetch(appPath(path), { method: 'HEAD', headers: { 'X-Knovia-Workspace': workspaceScope }, cache: 'no-store', signal: events.signal })
       if (alive() && !response.ok) modal.close()
     } catch {
       if (alive()) modal.close()
@@ -291,6 +268,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
     clearInterval(timer)
     clearTimeout(retry)
     events.abort()
+    if (dirty) reload?.()
   }, { once: true })
   return load()
 }

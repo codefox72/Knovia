@@ -24,6 +24,7 @@ type batchTagItem struct {
 	ID      int64  `json:"id"`
 	Title   string `json:"title"`
 	Changed bool   `json:"changed"`
+	Draft   bool   `json:"draft"`
 	tags    string
 }
 
@@ -56,7 +57,7 @@ func readBatchTags(w http.ResponseWriter, r *http.Request, u User) (batchTagRequ
 }
 
 // Signing the complete selection (including unchanged rows) prevents a
-// concurrent edit from silently changing which pages the manager updates.
+// concurrent edit from silently changing which pages the member updates.
 func previewTagsForPages(tx *sql.Tx, space int64, in batchTagRequest) (batchTagPlan, error) {
 	out := batchTagPlan{Name: in.Name, Expires: in.Expires}
 	// Distinguish a deliberate second preview after undo from a retry.
@@ -66,10 +67,18 @@ func previewTagsForPages(tx *sql.Tx, space int64, in batchTagRequest) (batchTagP
 	if err := enc.Encode([]any{"page.tags", space, in.UserID, in.Name, in.Remove, in.Expires, nonce}); err != nil {
 		return out, err
 	}
+	_, manager, err := spaceAccess(tx, User{ID: in.UserID}, space)
+	if err != nil {
+		return out, err
+	}
+	denied := sql.ErrNoRows
+	if manager {
+		denied = tagConflict()
+	}
 	for _, id := range in.PageIDs {
 		p, err := readBatchPage(tx, space, id, in.UserID)
 		if err == sql.ErrNoRows {
-			return out, tagConflict()
+			return out, denied
 		}
 		if err != nil {
 			return out, err
@@ -79,19 +88,48 @@ func previewTagsForPages(tx *sql.Tx, space int64, in batchTagRequest) (batchTagP
 			return out, err
 		}
 		if !ops.Has("read") || !ops.Has("properties") {
-			return out, tagConflict()
+			return out, denied
 		}
-		if err := enc.Encode(p); err != nil {
+		if err := enc.Encode([]any{p, ops, manager}); err != nil {
 			return out, err
 		}
 		tags, changed := updatePageTags(p.Tags, in.Name, in.Remove)
 		if changed {
 			out.Count++
 		}
-		out.Items = append(out.Items, batchTagItem{ID: id, Title: p.Title, Changed: changed, tags: strings.Join(tags, ", ")})
+		out.Items = append(out.Items, batchTagItem{ID: id, Title: p.Title, Changed: changed, Draft: manager && p.Draft != 0, tags: strings.Join(tags, ", ")})
 	}
 	out.Preview = nonce + "." + hex.EncodeToString(mac.Sum(nil))
 	return out, nil
+}
+
+// Space membership permits a request, never the operation itself. Recheck
+// every page before releasing titles and before returning a retry receipt.
+func verifyBatchTagScope(tx *sql.Tx, r *http.Request, u User, space int64, in batchTagRequest, preview []batchTagItem) error {
+	if err := verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	_, manager, err := spaceAccess(tx, u, space)
+	if err != nil {
+		return err
+	}
+	for i, id := range in.PageIDs {
+		var title string
+		err = tx.QueryRow("SELECT title FROM pages WHERE space_id=? AND id=? AND deleted=0", space, id).Scan(&title)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if err == sql.ErrNoRows || !allowed(tx, u, id, space, "properties") {
+			if manager || preview == nil && in.Preview != "" {
+				return tagConflict()
+			}
+			return sql.ErrNoRows
+		}
+		if preview != nil && (preview[i].Title != title || preview[i].Draft && !manager) {
+			return tagConflict()
+		}
+	}
+	return nil
 }
 
 func (s *Server) previewBatchTags(w http.ResponseWriter, r *http.Request, u User) error {
@@ -105,7 +143,7 @@ func (s *Server) previewBatchTags(w http.ResponseWriter, r *http.Request, u User
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyManagementScope(tx, r, u, space); err != nil {
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
 		return err
 	}
 	in.Expires = time.Now().Unix() + 300
@@ -117,7 +155,15 @@ func (s *Server) previewBatchTags(w http.ResponseWriter, r *http.Request, u User
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if err = s.recheckManagementScope(r, u, space); err != nil {
+	live, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer live.Rollback()
+	if err = verifyBatchTagScope(live, r, u, space, in, out.Items); err != nil {
+		return err
+	}
+	if err = live.Commit(); err != nil {
 		return err
 	}
 	write(w, 200, out)
@@ -135,7 +181,7 @@ func (s *Server) confirmBatchTags(w http.ResponseWriter, r *http.Request, u User
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyManagementScope(tx, r, u, space); err != nil {
+	if err = verifyBatchTagScope(tx, r, u, space, in, nil); err != nil {
 		return err
 	}
 	action := "page.tags.add"
@@ -160,7 +206,7 @@ func (s *Server) confirmBatchTags(w http.ResponseWriter, r *http.Request, u User
 		if err != nil {
 			return err
 		}
-		if plan.Count == 0 || !hmac.Equal([]byte(in.Preview), []byte(plan.Preview)) {
+		if in.Expires <= time.Now().Unix() || plan.Count == 0 || !hmac.Equal([]byte(in.Preview), []byte(plan.Preview)) {
 			return tagConflict()
 		}
 		batch, count = rand.Text(), plan.Count

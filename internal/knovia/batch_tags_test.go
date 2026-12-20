@@ -93,7 +93,7 @@ func TestBatchTagsSelectedOnlyAtomicAndReplay(t *testing.T) {
 
 func TestBatchTagsScopeAndValidation(t *testing.T) {
 	f := setupFixture(t)
-	space := permissionScenarioSpace(f, "edit")
+	space := permissionScenarioSpace(f, "view")
 	user := addPermissionAccount(f, "other", space.ID)
 	page := f.page(space.ID, 0, "所选页")
 	foreign := f.page(1, 0, "另一空间")

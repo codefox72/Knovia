@@ -118,3 +118,52 @@ func TestBatchTagsScopeAndValidation(t *testing.T) {
 	body["pageIds"] = ids
 	f.request(f.admin, "POST", path+"/preview", 400, body, nil)
 }
+
+func TestBatchTagsRemoveLegacyNamesAndRespectAuthorisationAndDraftChanges(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	reviewer := addPermissionAccount(f, "reviewer", space.ID)
+	root := f.page(space.ID, 0, "根")
+	p := f.page(space.ID, root.ID, "子")
+	legacy := strings.Repeat("旧", 101)
+	if _, err := f.app.db.Exec("UPDATE pages SET tags=? WHERE id=?", legacy+", 文档", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/spaces/%d/batch-tags", space.ID)
+	in := map[string]any{"userId": 1, "pageIds": []int64{p.ID}, "name": legacy}
+	f.request(f.admin, "POST", path+"/preview", 400, in, nil)
+	in["remove"] = true
+	prepare := func() {
+		var out batchTagPlan
+		f.request(f.admin, "POST", path+"/preview", 200, in, &out)
+		if out.Count != 1 {
+			t.Fatal(out)
+		}
+		in["expires"], in["preview"] = out.Expires, out.Preview
+	}
+	prepare()
+	setPermissionRows(f, root, "edit", pageGrant{User: reviewer.id, Role: "edit"})
+	f.request(f.admin, "POST", path, 409, in, nil)
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
+	prepare()
+	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
+	f.request(f.admin, "POST", path, 409, in, nil)
+	state := func() [3]int64 {
+		var result [3]int64
+		if err := f.app.db.QueryRow(`SELECT revision,(SELECT count(*) FROM activity_alerts),(SELECT count(*) FROM notification_outbox) FROM pages WHERE id=?`, p.ID).Scan(&result[0], &result[1], &result[2]); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	before := state()
+	prepare()
+	f.request(f.admin, "POST", path, 200, in, nil)
+	if after := state(); after != before {
+		t.Fatal(before, after)
+	}
+	var tags string
+	if err := f.app.db.QueryRow("SELECT tags FROM pages WHERE id=?", p.ID).Scan(&tags); err != nil || tags != "文档" {
+		t.Fatal(err, tags)
+	}
+}

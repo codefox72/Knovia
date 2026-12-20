@@ -3,7 +3,7 @@ import { t } from './i18n.js'
 
 export function editBatchTags({ panel, space, userId, pageIds, signal, back, refresh, done }) {
   const path = '/api/spaces/' + space.id + '/batch-tags'
-  const name = input('target', { required: true, maxlength: 100 })
+  const name = input('target', { required: true })
   const message = e('p', { role: 'status' })
   const cancel = button(t('返回列表'), back)
   const tools = (...actions) => e('div', { class: 'handover-tools' }, cancel, actions)

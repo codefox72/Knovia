@@ -51,7 +51,7 @@ func readBatchTags(w http.ResponseWriter, r *http.Request, u User) (batchTagRequ
 		return in, problem{400, "请分批选择，每批 1 至 100 页"}
 	}
 	var err error
-	in.Name, err = checkedPageTag(in.Name, false)
+	in.Name, err = checkedPageTag(in.Name, in.Remove)
 	return in, err
 }
 

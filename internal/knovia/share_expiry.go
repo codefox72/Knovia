@@ -108,6 +108,9 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 			return 0, err
 		}
 		if consent {
+			if fixed {
+				return 0, problem{409, "固定分享可缩短期限或更改密码。如需延长期限或移除密码，请取消分享，重新生成清单并再次征得作者同意"}
+			}
 			if change.PasswordAction == "remove" {
 				return 0, problem{409, "移除密码前，请先改为仅当前页面，保存后重新邀请其他作者"}
 			}
@@ -118,7 +121,5 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 }
 
 func auditShareChange(tx *sql.Tx, space, actor, id int64, action, fields string) error {
-	_, err := tx.Exec(`INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
-        VALUES(?,?,?,'web','share',?,?,'success',?,?)`, rand.Text(), space, actor, id, action, rand.Text(), fields)
-	return err
+	return recordWebAudit(tx, actor, space, id, "share", action, fields, rand.Text())
 }

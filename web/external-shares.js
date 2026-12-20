@@ -7,6 +7,7 @@ import { mountBlockLinks, sharedBlocks } from './block-links.js'
 import { mountShareNavigation } from './share-navigation.js'
 import { atExpiry, expired, expiryLabel, expiryPicker, expiryTime, shareSnapshot, shareStatuses, shareStatusFilter } from './share-expiry.js'
 import { passwordPicker, promptSharePassword } from './share-password.js'
+import { stalePreview, visitorPreview } from './share-preview.js'
 import { fixedShareEditor } from './fixed-share.js'
 import './external-shares.css'
 
@@ -280,8 +281,10 @@ export async function managePageShare(page) {
     modal.querySelector('header .share-link-section')?.remove()
     const body = e('div', { class: 'share-form-body' })
     if (feedback) body.append(e('p', { class: 'share-help', role: 'status' }, feedback))
-    if (inherited) body.append(ancestorShareSection(ancestorShares, page.id, now, timers))
-    if (otherDirectShare) body.append(e('p', { class: 'share-help' }, t('其他分享者也创建了本页的独立链接。')))
+    const sources = []
+    if (inherited) sources.push(ancestorShareSection(ancestorShares, page.id, now, timers))
+    if (otherDirectShare) sources.push(e('p', { class: 'share-help' }, t('其他分享者也创建了本页的独立链接。')))
+    body.append(...sources)
     if (!canShare || (inherited && !current && !configuring)) {
       if (canShare) {
         body.append(e('section', { class: 'share-independent' }, e('h3', {}, t('本页的独立分享')),
@@ -312,9 +315,11 @@ export async function managePageShare(page) {
       visitorHint = e('p', { class: 'share-help' }, record?.paused ? t('这条分享链接已暂停。') : t('访客通过链接即可阅读本页最新正式内容，无需登录。'))
       body.append(visitorHint)
     }
+    let guest
     function fixed() {
+      guest?.cancel()
       return fixedShareEditor({
-        box, page, settings, reload: load, show, initial, back: () => show(settings, true),
+        box, page, settings, sources, timers, reload: load, show, initial, back: () => show(settings, true),
         revoke: () => confirmRevoke(page.space, current, load),
       })
     }
@@ -352,8 +357,21 @@ export async function managePageShare(page) {
     let loading = false
     let saving = false
     let stale = false
+    let counted = false
+    guest = visitorPreview(page, value => { counted = value; update() }, timers)
+    errorBox.before(guest.node)
+    function previewScope() {
+      if (stale) return
+      const scope = { id: current?.id, descendants: include.checked }
+      if (replacing) scope.replaceExpired = true
+      if (include.checked) {
+        scope.action = direct ? 'add' : 'invite'
+        scope.pages = selected
+      }
+      guest.update(scope)
+    }
     function displayPages(items) {
-      picker.replaceChildren(shareChapterPicker(items, direct, ids => { selected = ids; update() }))
+      picker.replaceChildren(shareChapterPicker(items, direct, ids => { selected = ids; previewScope(); update() }))
       ready = true
     }
     function update() {
@@ -370,7 +388,7 @@ export async function managePageShare(page) {
         : record ? t('保存更改') : inherited ? t('创建独立分享链接') : t('创建分享链接')
       // WebKit cancels a click if input blur replaces its submit text node.
       if (submit.textContent !== submitLabel) submit.textContent = submitLabel
-      submit.disabled = saving || stale || !valid || !protection.valid || !dirty || (withChildren && !ready)
+      submit.disabled = saving || stale || !counted || !valid || !protection.valid || !dirty || (withChildren && !ready)
     }
     async function preview() {
       if (loading || ready || stale || !include.checked) return
@@ -386,13 +404,21 @@ export async function managePageShare(page) {
         }
         displayPages(result.pages || [])
       } catch (error) {
+        if (stale || stalePreview(error)) {
+          stale = true
+          guest.invalidate()
+        }
         if (editor.isConnected) loadError(picker, error, stale ? load : preview)
       } finally { loading = false; update() }
     }
     expiry.node.addEventListener('input', update)
     password.node.addEventListener('input', update)
     if (pages) displayPages(pages)
-    editor.addEventListener('change', () => { update(); if (include.checked && !ready) void preview() })
+    editor.addEventListener('change', event => {
+      if (event.target === rootOnly || event.target === include) previewScope()
+      update()
+      if (include.checked && !ready) void preview()
+    })
     editor.addEventListener('submit', async event => {
       event.preventDefault()
       if (submit.disabled) return
@@ -421,13 +447,15 @@ export async function managePageShare(page) {
         void refreshShareBadge()
         notice(selected.length && !direct && include.checked ? t('分享邀请已发送') : record ? t('分享设置已保存') : t('分享链接已生成'))
       } catch (error) {
-        stale = [403, 404, 409].includes(error.status)
+        stale = stalePreview(error)
+        if (stale) guest.invalidate()
         errorBox.replaceChildren(e('span', {}, error.message))
         if (stale) errorBox.append(button(t('重新加载'), load))
         errorBox.hidden = false
         errorBox.scrollIntoView({ block: 'nearest' })
       } finally { saving = false; editor.inert = false; update() }
     })
+    previewScope()
     update()
     if (include.checked && !ready) void preview()
   }

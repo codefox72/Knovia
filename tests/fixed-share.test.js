@@ -25,13 +25,13 @@ test('fixed delivery previews the exact named version and requests version-speci
     page.setDefaultTimeout(3500)
     const requests = []
     const candidates = [{ id: 1, title: 'Book', versions: [{ id: 3, name: 'Release 1', revision: 2 }] }, { id: 2, parent: 1, title: 'Appendix' }]
-    const chapters = [{ id: 1, historyId: 3, revision: 2, state: 'approved', title: 'Book V1', files: [{ name: 'Manual.pdf' }] }, { id: 2, parent: 1, historyId: 6, revision: 7, state: 'approved', title: 'Appendix' }]
+    const chapters = [{ id: 1, historyId: 3, revision: 2, state: 'approved', title: 'Book V1', files: [{ name: 'Manual.pdf' }] }, { id: 2, parent: 1, historyId: 6, revision: 0, state: 'approved', title: 'Appendix' }]
     const invite = { shareId: 15, invitationId: 8, title: 'Book', sharer: 'Alice', fixed: true, pages: [{ ...chapters[1], state: 'pending' }] }
     let share = null
     let policyBlocked = false
     let changed = false
     await page.route('**/fixture', route => route.fulfill({ contentType: 'text/html', body: `<html lang="${locale}"><head><base href="/"></head><body></body></html>` }))
-    await page.route('**/api/pages/1/share', route => route.fulfill({ json: { canShare: true, share } }))
+    await page.route('**/api/pages/1/share', route => route.fulfill({ json: { canShare: true, share, otherDirectShare: true } }))
     await page.route('**/api/pages/1/delivery', route => {
       if (route.request().method() === 'POST') {
         const body = route.request().postDataJSON()
@@ -45,6 +45,7 @@ test('fixed delivery previews the exact named version and requests version-speci
       if (route.request().method() === 'PATCH') requests.push(route.request().postDataJSON())
       return route.fulfill({ json: invite })
     })
+    await page.route('**/api/pages/1/share/preview', route => route.fulfill({ json: { chapterCount: 1, fileCount: 0 } }))
     await page.goto('/fixture')
     await page.evaluate(async () => {
       await import('/web/style.css')
@@ -54,6 +55,7 @@ test('fixed delivery previews the exact named version and requests version-speci
     const click = name => page.getByRole('button', { name, exact: true }).click()
     assert.equal(await page.getByRole('button', { name: open }).count(), 1, 'fixed mode must be an explicit choice')
     await click(open)
+    assert.match(await page.locator('.share-form-body').innerText(), /其他分享者|Other people have created direct links/)
     await page.getByRole('checkbox', { name: /Appendix/ }).check()
     await chooseOption(page.getByRole('combobox', { name: /Book/ }), '3')
     await click(prepare)
@@ -71,6 +73,7 @@ test('fixed delivery previews the exact named version and requests version-speci
       document.body.append(ui.shareInvitationDetails(15))
     })
     await page.locator('a[href*="version=6"]').waitFor()
+    assert.match(await page.locator('.share-invitation').innerText(), /(?:Version|版本) 0 · #6/)
     await page.locator('input[value=approved]').check()
     await page.locator('.share-invitation [type=submit]').click()
     await page.waitForFunction(() => !document.querySelector('input[value=approved]:checked'))

@@ -1,4 +1,13 @@
 export default {
+  "访客预览": "Visitor preview",
+  "公开章节": "Public chapters",
+  "公开章节 {0} · 附件 {1}": "Public chapters {0} · Attachments {1}",
+  "正在读取访客预览…": "Loading visitor preview…",
+  "预览中链接不可点击，图片仅显示占位符。": "Links are inactive in this preview. Placeholders stand in for images.",
+  "更新交付版本": "Update delivery versions",
+  "移除交付分支": "Remove delivery branch",
+  "发布固定分享": "Publish fixed share",
+  "答复固定版本邀请": "Respond to fixed version invitation",
   "空间规则已变化。请取消分享，再按新规则设置期限与密码并生成清单。": "The space policy changed. Cancel sharing and prepare a new manifest with the required expiry and password.",
   "使用最新版本并重新邀请受影响的作者": "Use latest versions and invite affected authors again",
   "固定版本分享": "Fixed version share",

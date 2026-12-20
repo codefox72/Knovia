@@ -2,6 +2,7 @@ import { t, locale } from './i18n.js'
 import { appPath, button, element as e, input, notice } from './dom.js'
 import { select } from './select.js'
 import { expired, expiryLabel, expiryPicker, shareSnapshot } from './share-expiry.js'
+import { stalePreview, visitorPreview } from './share-preview.js'
 import { passwordPicker } from './share-password.js'
 import { refreshShareBadge } from './page-share-badge.js'
 
@@ -66,14 +67,16 @@ function manifest(data, remove) {
   return [e('p', { class: 'share-help' }, t`保留占用 ${bytes.toLocaleString(locale)} 字节，共用文件只计一次。`), list]
 }
 
-export async function fixedShareEditor({ box, page, settings, back, revoke, reload, show, initial }) {
+export async function fixedShareEditor({ box, page, settings, sources, timers, back, revoke, reload, show, initial }) {
   const path = `/api/pages/${page.id}/delivery`
-  const body = e('div', { class: 'share-form-body' }, e('h3', {}, t('固定版本分享')))
+  const body = e('div', { class: 'share-form-body' }, ...sources, e('h3', {}, t('固定版本分享')))
   const footer = e('footer', { class: 'share-footer' })
   const error = e('div', { class: 'share-error', role: 'alert', hidden: true })
   const editor = e('div', { class: 'page-share-form' }, body, footer)
   box.replaceChildren(editor)
+  let preview
   function failed(failure) {
+    if (stalePreview(failure)) preview?.invalidate()
     error.hidden = false
     error.replaceChildren(e('span', {}, failure.message), button(t('重新加载'), reload))
     body.append(error)
@@ -120,8 +123,13 @@ export async function fixedShareEditor({ box, page, settings, back, revoke, relo
         if (!data.policyBlocked && data.chapters.some(p => p.state === 'changed' && !p.named)) {
           body.append(button(t('使用最新版本并重新邀请受影响的作者'), () => save({ ...action, action: 'refresh' })))
         }
-        footer.append(button(t('刷新清单'), reload),
-          button(t('确认发布'), () => save({ ...action, action: 'publish' }), { class: 'primary', disabled: !data.ready }))
+        const publish = button(t('确认发布'), () => save({ ...action, action: 'publish' }), { class: 'primary', disabled: true })
+        if (data.ready) {
+          preview = visitorPreview(page, ready => { publish.disabled = !ready }, timers)
+          body.append(preview.node)
+          preview.update(action)
+        }
+        footer.append(button(t('刷新清单'), reload), publish)
         return
       }
     } else {

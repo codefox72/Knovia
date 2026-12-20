@@ -43,6 +43,11 @@ test('password-protected shares keep secrets out of URLs and off the locked page
       await page.route('**/notes/assets/**', route => route.fulfill({ body: '' }))
       const requests = []
       let share
+      const counts = []
+      await page.route('**/notes/api/pages/1/share/preview', route => {
+        counts.push(route.request().postDataJSON())
+        return route.fulfill({ json: { chapterCount: 1, fileCount: 0 } })
+      })
       await page.route('**/notes/api/pages/1/share', route => {
         if (route.request().method() === 'PUT') {
           const data = route.request().postDataJSON()
@@ -85,6 +90,8 @@ test('password-protected shares keep secrets out of URLs and off the locked page
       assert.equal(requests.at(-1).confirmPasswordRemoval, true)
       assert.equal(requests.at(-1).expectedAccessGeneration, 2)
       assert.equal(requests.at(-1).password, undefined)
+      assert.ok(counts.length >= 3 && counts.length <= 4, 'only one summary per mounted panel')
+      assert.ok(counts.every(data => !JSON.stringify(data).includes(secret) && data.summaryOnly))
       let documents = 0
       let checks = 0
       const urls = []

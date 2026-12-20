@@ -290,6 +290,11 @@ func (s *Server) prepareFixed(tx *sql.Tx, u User, item shareRecord, entries []fi
 	if _, err = tx.Exec("INSERT INTO fixed_shares VALUES(?,1)", item.ID); err != nil {
 		return item, err
 	}
+	// The deadline starts at preparation. Publication must preserve any
+	// reminder (and mail) already issued for that same deadline.
+	if err = planShareReminder(tx, item.ID, item.ExpiresAt); err != nil {
+		return item, err
+	}
 	if err = s.pinFixedEntries(tx, u, item, entries, false); err != nil {
 		return item, err
 	}
@@ -367,9 +372,6 @@ func (item shareRecord) publishFixed(tx *sql.Tx, chapters []fixedEntry) error {
 		return err
 	}
 	if err := auditShareChange(tx, item.space, item.CreatorID, item.ID, "share.publish", "versions,files"); err != nil {
-		return err
-	}
-	if err := planShareReminder(tx, item.ID, item.ExpiresAt); err != nil {
 		return err
 	}
 	item.Prepared = false

@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -133,6 +134,7 @@ func (s *Server) registerExternalShareRoutes() {
 	s.route("GET /api/pages/{id}/delivery", true, s.fixedDelivery)
 	s.route("POST /api/pages/{id}/delivery", true, s.fixedDelivery)
 	s.route("GET /api/pages/{id}/share", true, s.ownShare)
+	s.route("POST /api/pages/{id}/share/preview", true, s.sharePreview)
 	s.route("GET /api/pages/{id}/share-status", true, s.pageShareStatus)
 	s.route("PUT /api/pages/{id}/share", true, s.ownShare)
 	s.route("GET /api/shares/{id}/candidates", true, s.shareCandidates)
@@ -744,21 +746,20 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	return nil
 }
 
-func (item shareRecord) revoke(tx *sql.Tx, actor int64) error {
+func (item shareRecord) revoke(tx *sql.Tx, actor int64, request string) error {
+	// Deleting the link cascades to the manifest needed by active.
+	kind := "shareResult"
+	if item.CreatorID != actor && item.active(tx) {
+		kind = "shareRevoked"
+	}
 	if _, err := tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 		return err
 	}
-	if err := auditShareChange(tx, item.space, actor, item.ID, "share.revoke", "token"); err != nil {
+	if err := recordWebAudit(tx, actor, item.space, item.ID, "share", "share.revoke", "token", request); err != nil {
 		return err
 	}
 	if item.CreatorID != actor {
-		kind := "shareResult"
-		if item.active(tx) {
-			kind = "shareRevoked"
-		}
-		if err := item.notifyCreator(tx, actor, kind, "管理员已撤销链接"); err != nil {
-			return err
-		}
+		return item.notifyCreator(tx, actor, kind, "管理员已撤销链接")
 	}
 	return nil
 }
@@ -787,7 +788,7 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 		if err != nil {
 			return err
 		}
-		if err := item.revoke(tx, u.ID); err != nil {
+		if err := item.revoke(tx, u.ID, rand.Text()); err != nil {
 			return err
 		}
 		if err := tx.Commit(); err != nil {
@@ -886,17 +887,29 @@ func (item shareRecord) collectChapters(q reader, pageIDs string, downloads map[
 	if item.Fixed {
 		return item.fixedChapters(q, downloads)
 	}
+	return item.liveChapters(q, pageIDs, downloads, "")
+}
+
+// Proposed manager selections are read only for an authenticated preview.
+// Existing selections, consent and path checks stay identical to public reads.
+func (item shareRecord) liveChapters(q reader, pageIDs string, downloads map[int64]bool, proposed string) ([]publicChapter, error) {
 	root := publicChapter{ID: item.PageID, Title: item.Title}
 	chapters := []publicChapter{root}
 	if !item.Descendants {
 		return chapters, nil
+	}
+	grants := "share_selected_chapters"
+	args := []any{item.PageID, item.space, item.CreatorID, item.ID, pageIDs, item.manager, item.SelectedOnly}
+	if proposed != "" {
+		grants = "(SELECT share_id,page_id FROM share_selected_chapters WHERE share_id=?4 UNION SELECT ?4,value FROM json_each(?8))"
+		args = append(args, proposed)
 	}
 	rows, err := q.Query(`WITH RECURSIVE branches(id,depth,direct) AS (
 		SELECT ?1,0,0
 		UNION ALL SELECT p.id,b.depth+1,?6 AND g.page_id IS NOT NULL
 		FROM branches b JOIN pages p ON p.parent_id=b.id AND p.space_id=?2 AND p.deleted=0
 		LEFT JOIN page_creation pc ON pc.page_id=p.id
-		LEFT JOIN share_selected_chapters g ON g.share_id=?4 AND g.page_id=p.id
+		LEFT JOIN `+grants+` g ON g.share_id=?4 AND g.page_id=p.id
 		WHERE (?5='' OR p.id IN (SELECT value FROM json_each(nullif(?5,''))))
 		AND ((?6 AND g.page_id IS NOT NULL) OR (
 			pc.creator_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM suspended_users su WHERE su.user_id=pc.creator_id)
@@ -904,7 +917,7 @@ func (item shareRecord) collectChapters(q reader, pageIDs string, downloads map[
 				SELECT 1 FROM share_page_consents c WHERE c.share_id=?4 AND c.page_id=p.id AND c.author_id=pc.creator_id AND c.state='approved'))))
 	) SELECT p.id,p.parent_id,p.title,coalesce(u.id,0),coalesce(u.admin,0),b.direct,EXISTS(SELECT 1 FROM page_restrictions WHERE page_id=p.id)
 	FROM branches b JOIN pages p ON p.id=b.id LEFT JOIN page_creation pc ON pc.page_id=p.id
-	LEFT JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, item.PageID, item.space, item.CreatorID, item.ID, pageIDs, item.manager, item.SelectedOnly)
+	LEFT JOIN users u ON u.id=pc.creator_id WHERE depth>0 ORDER BY depth,p.sort,p.id`, args...)
 	if err != nil {
 		return nil, err
 	}

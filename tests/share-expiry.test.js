@@ -33,6 +33,7 @@ test('share expiry handles delayed snapshots, skew and suspended timers', async 
   await page.route('**/api/spaces/1/shares', route => route.fulfill({ json: {
     serverTimeMs: now * 1000, shares: [{ ...record, token: undefined, paused: true, expiresAt: now + 2 }],
   } }))
+  await page.route('**/api/pages/1/share/preview', route => route.fulfill({ json: { chapterCount: 1, fileCount: 0 } }))
   await page.goto('/fixture')
   await page.evaluate(async () => {
     window.shareUI = await import('/web/external-shares.js')

@@ -76,6 +76,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
     }
     return route.fulfill({ json })
   })
+  await page.route('**/api/pages/1/share/preview', route => route.fulfill({ json: { chapterCount: 1, fileCount: 0 } }))
   await page.goto('/?page=1')
   await page.locator('.document').getByText('作者甲', { exact: false }).waitFor()
   const trigger = page.getByRole('button', { name: '页面详情', exact: true })

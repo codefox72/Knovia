@@ -31,14 +31,15 @@ type shareRenderer struct {
 	server *Server
 	q      reader
 	shareScope
-	wantedFile  string // File requests can stop when this visible reference has been found.
-	targetNodes map[*html.Node]bool
-	site        pageLinkSite
-	files       map[string]attachment
-	blocks      map[int64]map[string]string
-	documents   map[int64]publishedVersion
-	downloads   map[int64]bool
-	fileOwners  map[string]int64
+	wantedFile    string // File requests can stop when this visible reference has been found.
+	targetNodes   map[*html.Node]bool
+	site          pageLinkSite
+	files         map[string]attachment
+	blocks        map[int64]map[string]string
+	documents     map[int64]publishedVersion
+	downloads     map[int64]bool
+	fileOwners    map[string]int64
+	preparedFiles map[string]fixedFile // Validated manifest files for the creator preview only.
 }
 
 func (s *Server) publishedPage(q reader, id int64) (Page, error) {
@@ -79,15 +80,20 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 	if err = q.QueryRow("SELECT coalesce((SELECT language FROM account_languages WHERE user_id=?),language) FROM workspace_language WHERE singleton=1", uid).Scan(&render.lang); err != nil {
 		return nil, publicDocument{}, err
 	}
+	page, err := render.renderDocument(doc, false)
+	return render, page, err
+}
+
+func (render *shareRenderer) renderDocument(doc Page, preview bool) (publicDocument, error) {
 	body := doc.HTML
 	if body == "" && doc.Body != "" {
 		body = "<p>" + html.EscapeString(doc.Body) + "</p>"
 	}
 	// Earlier imports and snapshots use the same persisted HTML format.
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	nodes, err := html.ParseFragment(strings.NewReader(s.clean.Sanitize(body)), root)
+	nodes, err := html.ParseFragment(strings.NewReader(render.server.clean.Sanitize(body)), root)
 	if err != nil {
-		return nil, publicDocument{}, err
+		return publicDocument{}, err
 	}
 	var out strings.Builder
 	if render.wantedFile != "" {
@@ -99,7 +105,7 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 		}
 		projected, err := render.project(n)
 		if err != nil {
-			return nil, publicDocument{}, err
+			return publicDocument{}, err
 		}
 		if render.wantedFile != "" {
 			if render.files[render.wantedFile].id != "" {
@@ -107,11 +113,14 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 			}
 			continue
 		}
+		if preview {
+			inertSharePreview(projected)
+		}
 		if err := html.Render(&out, projected); err != nil {
-			return nil, publicDocument{}, err
+			return publicDocument{}, err
 		}
 	}
-	return render, publicDocument{scope.current, out.String(), legacyBlockSeed(doc)}, nil
+	return publicDocument{render.current, out.String(), legacyBlockSeed(doc)}, nil
 }
 
 func (s *Server) readPublicContent(r *http.Request) (*shareRenderer, publicDocument, error) {
@@ -174,6 +183,14 @@ func shareElement(name string, attrs ...html.Attribute) *html.Node {
 func shareValue(key, value string) html.Attribute { return html.Attribute{Key: key, Val: value} }
 
 func (r *shareRenderer) fileURL(id string) (string, error) {
+	if r.preparedFiles != nil {
+		file, ok := r.preparedFiles[id]
+		if !ok {
+			return "", nil
+		}
+		r.fileOwners[id] = file.owner
+		return "#", nil
+	}
 	file, ok := r.files[id]
 	if !ok {
 		var owner int64

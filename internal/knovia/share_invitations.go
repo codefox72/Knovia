@@ -244,7 +244,7 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 
 type shareInvitationPage struct {
 	HistoryID  int64  `json:"historyId,omitempty"`
-	Revision   int64  `json:"revision,omitempty"`
+	Revision   int64  `json:"revision"`
 	CanHistory bool   `json:"canHistory"`
 	ID         int64  `json:"id"`
 	Title      string `json:"title"`

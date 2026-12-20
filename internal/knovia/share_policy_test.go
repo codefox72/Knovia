@@ -281,6 +281,9 @@ func TestSharePolicyRetiresOnlyAffectedLinksAndVisitorSessions(t *testing.T) {
 	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE space_id=? AND actor_id=1 AND action IN ('space.sharePolicy.update','share.expiry','share.revoke') AND instr(fields,?)=0 AND instr(fields,?)=0 AND instr(fields,?)=0 AND instr(fields,'$2a$')=0", space.ID, book.Token, unprotected.Token, sampleSharePassword).Scan(&n); err != nil || n != 3 {
 		t.Fatalf("audit count=%d %v", n, err)
 	}
+	if err := f.app.db.QueryRow("SELECT count(DISTINCT request_id) FROM audit_events WHERE space_id=? AND actor_id=1 AND action IN ('space.sharePolicy.update','share.expiry','share.revoke')", space.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("expected one policy request, got %d %v", n, err)
+	}
 	var due int64
 	if err := f.app.db.QueryRow("SELECT due FROM share_reminders WHERE share_id=?", book.ID).Scan(&due); err != nil || due != count.Deadline-86400 {
 		t.Fatalf("reminder %d %v", due, err)

@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -142,9 +143,27 @@ func (s *Server) inspectSharePolicy(tx *sql.Tx, space int64, in sharePolicyReque
 // both pending decisions and the effective published scope for affected links.
 func (link shareRecord) signPolicyScope(tx *sql.Tx, enc *json.Encoder, download bool) error {
 	downloads := map[int64]bool{link.PageID: download}
-	chapters, err := link.collectChapters(tx, "", downloads)
-	if err != nil {
-		return err
+	var chapters []publicChapter
+	var err error
+	if link.Prepared {
+		// A prepared manifest has no public chapters. Bind its complete
+		// ordered selection, including self-authored pages without consents.
+		entries, err := link.fixedEntries(tx, false)
+		if err != nil {
+			return err
+		}
+		for _, p := range entries {
+			if err = enc.Encode([]any{p.ID, p.Parent, p.position, p.HistoryID, p.version, p.epoch, p.author, p.Named, p.State, p.present, p.current, p.CanHistory}); err != nil {
+				return err
+			}
+			downloads[p.ID] = p.download
+			chapters = append(chapters, p.publicChapter)
+		}
+	} else {
+		chapters, err = link.collectChapters(tx, "", downloads)
+		if err != nil {
+			return err
+		}
 	}
 	if err = enc.Encode(downloads); err != nil {
 		return err
@@ -252,8 +271,9 @@ func (out sharePolicyImpact) apply(tx *sql.Tx, space, actor int64, policy shareP
 	if err != nil {
 		return err
 	}
+	request := rand.Text()
 	for _, item := range out.revoke {
-		if err := item.revoke(tx, actor); err != nil {
+		if err := item.revoke(tx, actor, request); err != nil {
 			return err
 		}
 	}
@@ -274,9 +294,9 @@ func (out sharePolicyImpact) apply(tx *sql.Tx, space, actor int64, policy shareP
 				return err
 			}
 		}
-		if err = auditShareChange(tx, space, actor, id, "share.expiry", "expiresAt"); err != nil {
+		if err = recordWebAudit(tx, actor, space, id, "share", "share.expiry", "expiresAt", request); err != nil {
 			return err
 		}
 	}
-	return recordAuditAction(tx, actor, space, "space.sharePolicy.update", "maxDays,requirePassword,applyExisting")
+	return recordWebAudit(tx, actor, space, space, "space", "space.sharePolicy.update", "maxDays,requirePassword,applyExisting", request)
 }

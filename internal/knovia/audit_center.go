@@ -269,8 +269,12 @@ func recordAuditAction(tx *sql.Tx, actor, space int64, action, fields string) er
 	if space != 0 {
 		kind, id = "space", space
 	}
+	return recordWebAudit(tx, actor, space, id, kind, action, fields, rand.Text())
+}
+
+func recordWebAudit(tx *sql.Tx, actor, space, id int64, kind, action, fields, request string) error {
 	_, err := tx.Exec(`INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
-	VALUES(?,?,?,'web',?,?,?,'success',?,?)`, rand.Text(), space, actor, kind, id, action, rand.Text(), fields)
+	VALUES(?,?,?,'web',?,?,?,'success',?,?)`, rand.Text(), space, actor, kind, id, action, request, fields)
 	return err
 }
 

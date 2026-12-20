@@ -79,6 +79,19 @@ For ordinary members, the space default determines who can create top-level page
 - Workspace administrators maintain groups. If any matching group at a level uses a preset, only the highest matching preset applies, with edit above read and read above no access. If all matching grants use custom sets, their operations are combined.
 - Space administrators define custom sets for their space. Deleting a set removes its grants and access is recalculated from remaining rules. A space default referencing the deleted set becomes no access.
 
+### Requesting page access
+
+- If a colleague sends you an internal link you cannot open, sign in, select **Request read access** and describe what you need. Only eligible requests from current space members reach space administrators. Ask for an invitation if you have yet to join a private space.
+- To edit a page you can already read, choose **More → My permissions → Request edit access**. On a narrow screen, open the reading section of **More** first. You do not need comment permission. Under **My permissions → Access requests**, you can check your edit requests for the current page or withdraw a pending request.
+- A request expires after seven days. You can withdraw it before a decision. Duplicate pending requests are combined. Each account can submit up to ten times per minute. The seven days apply to the **pending request**. Once granted, access follows the page permissions.
+- Hidden, deleted, missing and out-of-space targets return the same acknowledgement. It confirms receipt only. To withdraw a read request, reopen the original link and select **Request read access → Withdraw request**. Withdrawal also has a generic acknowledgement. A decision notification can take you to the page once you have read access.
+
+Space administrators can open the request from the inbox or choose **More → Access requests** on the page. Check the applicant's purpose and permissions at submission and at present. Choose **Preview access** to review the individual grant, new operations, inherited changes and impact on sharing. Give a reason to approve or decline. Preview again if the permissions or affected pages have changed.
+
+For example, an on-call engineer requests access to a release manual. The rollback guide and post-release checklist inherit permissions from the manual. The administrator can see all three pages before approving. The **Read only** preset includes history, download and export. To limit access to reading the current text, first create a custom set that allows only reading. To keep child pages private, change their inheritance before previewing again.
+
+See the sample [request](images/access-read.png), [grant preview](images/access-approval.png) and [result](images/access-result.png) in Chinese. Administrators can enable **Page access request awaiting review** under **Settings → Account → Email notifications**. It is off by default. Neither event is forwarded to personal messages or group webhooks.
+
 ## Finding content and resuming reading
 
 Search for a title, text, alias or file. All terms must match. Use double quotes for a phrase. **Advanced filters** can combine spaces, pages and subpages, creators, tags, types and dates. You can limit matches to titles or file names. Dates use your browser’s local time zone. Older files without a reliable uploader or upload date cannot match a filter on that field.

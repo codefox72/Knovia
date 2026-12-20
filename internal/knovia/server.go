@@ -39,6 +39,8 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
+	identityFlows       identityFlows
+	providers           map[string]*identityProvider
 	backups             *backupScheduler
 	offlineDrill        bool
 	database            string
@@ -95,6 +97,8 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
+	IdentitySite      string
+	IdentityProviders []IdentityProvider
 	BackupDirectories map[string]string
 	offlineDrill      bool
 	BackupOnly        bool
@@ -163,7 +167,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema)
+		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -217,6 +221,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	// Only a restore into a new data directory changes this value. Cache it
 	// for the lifetime of the exclusive lock, including all editor requests.
 	if err = db.QueryRow("SELECT coalesce((SELECT generation FROM restore_generation WHERE singleton=1),'')").Scan(&s.restoreGeneration); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.configureIdentity(options); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -556,6 +564,12 @@ func (s *Server) user(r *http.Request) (User, error) {
 
 func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/session", false, s.session)
+	s.route("POST /api/login/{key}", false, s.providerLogin)
+	s.route("GET /api/account/identities", true, s.loginMethods)
+	s.route("POST /api/account/identities/{key}", true, s.changeLoginMethod)
+	s.route("GET /api/admin/providers", true, s.adminProviders)
+	s.route("POST /api/admin/providers/{key}", true, s.changeProvider)
+	s.mux.HandleFunc("GET /auth/callback/{key}", s.identityCallback)
 	s.route("POST /api/setup", false, s.setup)
 	s.route("POST /api/signup", false, s.requestSignup)
 	s.route("POST /api/signup/verify", false, s.completeSignup)
@@ -766,13 +780,35 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	if effective == "" {
 		effective = fallback
 	}
-	write(w, http.StatusOK, map[string]any{
+	session := map[string]any{
 		"workspaceGeneration": s.restoreGeneration,
 		"defaultLanguage":     fallback, "language": effective,
 		"ready": exists, "user": u, "siteOrigin": siteOrigin, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"signupApprovalRequired": approvalRequired,
 		"canCreateSpace":         canCreateSpace,
-	})
+	}
+	if u.ID == 0 && exists && len(s.providers) > 0 {
+		rows, err := s.readers.QueryContext(r.Context(), "SELECT instance,name FROM identity_providers WHERE enabled=1 ORDER BY id")
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var entries []map[string]string
+		for rows.Next() {
+			var key, name string
+			if err = rows.Scan(&key, &name); err != nil {
+				return err
+			}
+			entries = append(entries, map[string]string{"key": key, "name": name})
+		}
+		if err = rows.Err(); err != nil {
+			return err
+		}
+		if len(entries) > 0 {
+			session["providers"] = entries
+		}
+	}
+	write(w, 200, session)
 	return nil
 }
 

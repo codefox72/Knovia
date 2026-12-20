@@ -1,4 +1,6 @@
 {
+  "请先添加其他登录方式": {"en":"Add another sign-in method first.","zh-TW":"請先新增其他登入方式"},
+  "登录方式已变化，请重新检查": {"en":"Sign-in methods have changed. Review them and try again.","zh-TW":"登入方式已變更，請重新檢查"},
   "无法验证访问密码，请重试": {"en":"Could not verify the access password. Try again.","zh-TW":"無法驗證存取密碼，請重試"},
   "请使用 HTTPS 设置或验证访问密码": {"en":"Use HTTPS to set or verify the access password.","zh-TW":"請使用 HTTPS 設定或驗證存取密碼"},
   "请确认访问密码设置": {"en":"Check the access password settings.","zh-TW":"請確認存取密碼設定"},

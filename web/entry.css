@@ -97,3 +97,7 @@
   .auth-panel h1 { font-size: 25px; margin-bottom: 21px; }
   .auth-panel .form :is(input, button[type=submit]) { min-height: 44px; }
 }
+
+.auth-providers { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.auth-providers button { border-color: var(--rule); min-height: 44px; overflow-wrap: anywhere; }
+.auth-panel h1 + [role=alert] { margin-bottom: 14px; }

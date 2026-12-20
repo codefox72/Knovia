@@ -1,5 +1,5 @@
-import { t, languages } from './i18n.js'
-import { api, appPath, element as e, field, form, input } from './dom.js'
+import { t, languages, locale } from './i18n.js'
+import { api, appPath, button, element as e, field, form, input } from './dom.js'
 import { select } from './select.js'
 
 const put = (path, body) => api(path, { method: 'POST', body })
@@ -8,7 +8,23 @@ export const brand = version => e('div', { class: 'brand' },
   e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
     version ? e('small', { class: 'brand-version' }, t`版本 ${version}`) : null))
 
-export function auth(app, { ready, signupEnabled, signupApprovalRequired }, links) {
+export async function identityFeedback(params) {
+  const messages = {
+    cancelled: '已取消授权。',
+    unavailable: '第三方登录暂不可用，请使用邮箱和密码登录。',
+    unlinked: '请先使用原账号登录，再到设置中的登录方式绑定账号。',
+    conflict: '无法绑定此账号，请核对后重试。',
+    expired: '登录已过期，请重试。',
+  }
+  const source = Object.hasOwn(messages, params.get('identity')) ? messages[params.get('identity')] : messages.expired
+  const lang = params.get('lang')
+  if (!lang || lang === locale) return t(source)
+  const dictionary = lang === 'en' ? await import('./locales/en.js')
+    : lang === 'zh-TW' ? await import('./locales/zh-TW.js') : null
+  return dictionary?.default[source] ?? source
+}
+
+export function auth(app, { ready, signupEnabled, signupApprovalRequired, providers, identityError }, links) {
   const token = links.get('register')
   const invite = links.get('invite')
   const reset = links.get('reset')
@@ -75,6 +91,14 @@ export function auth(app, { ready, signupEnabled, signupApprovalRequired }, link
     ready ? e('span', { class: 'auth-links' },
       e('a', { href: appPath('/?forgot=1') }, t('忘记密码')),
       signupEnabled ? e('a', { href: signupURL }, t('注册账号')) : null) : null)
+    if (ready && providers?.length) {
+      panel.append(e('div', { class: 'auth-providers' }, providers.map(({ key, name }) =>
+        button(t`使用 ${name} 登录`, async () => {
+          const { url } = await put('/api/login/' + encodeURIComponent(key), { returnTo: '/' + location.search + location.hash })
+          location.assign(url)
+        }))))
+    }
+    if (identityError) panel.querySelector('h1').after(e('p', { role: 'alert', class: 'auth-form-error' }, identityError))
   }
   app.replaceChildren(e('main', { class: 'auth-layout' },
     e('section', { class: 'auth-intro' }, brand(),

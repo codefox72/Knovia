@@ -8,23 +8,27 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+
+	"local/knovia/internal/knovia"
 )
 
 type runtimeOptions struct {
-	BackupDirectories map[string]string `json:"backup_directories"`
-	TrustedProxies    string            `json:"trusted_proxies"`
-	Listen            string            `json:"listen"`
-	Data              string            `json:"data"`
-	BasePath          string            `json:"base_path"`
-	SecureCookie      bool              `json:"secure_cookie"`
-	Backup            string            `json:"-"`
-	RestoreBackup     string            `json:"-"`
-	Into              string            `json:"-"`
-	RestoredMail      string            `json:"-"`
-	VerifyBackup      string            `json:"-"`
-	Drill             bool              `json:"-"`
-	JSON              bool              `json:"-"`
-	ShowVersion       bool              `json:"-"`
+	IdentitySite      string                    `json:"identity_site"`
+	IdentityProviders []knovia.IdentityProvider `json:"identity_providers"`
+	BackupDirectories map[string]string         `json:"backup_directories"`
+	TrustedProxies    string                    `json:"trusted_proxies"`
+	Listen            string                    `json:"listen"`
+	Data              string                    `json:"data"`
+	BasePath          string                    `json:"base_path"`
+	SecureCookie      bool                      `json:"secure_cookie"`
+	Backup            string                    `json:"-"`
+	RestoreBackup     string                    `json:"-"`
+	Into              string                    `json:"-"`
+	RestoredMail      string                    `json:"-"`
+	VerifyBackup      string                    `json:"-"`
+	Drill             bool                      `json:"-"`
+	JSON              bool                      `json:"-"`
+	ShowVersion       bool                      `json:"-"`
 }
 
 func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, error) {

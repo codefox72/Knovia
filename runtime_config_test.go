@@ -238,3 +238,19 @@ func TestRestoreCommandFlags(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentityConfigRequiresSecretReference(t *testing.T) {
+	config := `{"base_path":"/wiki","secure_cookie":true,"identity_site":"https://kb.example.test/wiki","identity_providers":[
+		{"key":"github-com","type":"github","name":"GitHub","client_id":"public-app","secret_env":"KNOVIA_GITHUB_SECRET"},
+		{"key":"corp","type":"oidc","name":"Corporate","client_id":"public-app","secret_env":"KNOVIA_OIDC_SECRET","issuer":"https://id.example.test","authorization_url":"https://id.example.test/auth","token_url":"https://id.example.test/token","jwks_url":"https://id.example.test/keys"}]}`
+	args := func(raw string) error {
+		_, err := parseRuntimeOptions(flag.NewFlagSet("knovia", flag.ContinueOnError), []string{"-config", writeRuntimeConfig(t, raw)})
+		return err
+	}
+	if err := args(config); err != nil {
+		t.Fatal(err)
+	}
+	if err := args(strings.Replace(config, "secret_env", "client_secret", 1)); err == nil {
+		t.Fatal("accepted a literal secret")
+	}
+}

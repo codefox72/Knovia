@@ -1,8 +1,8 @@
 import './style.css'
 import './entry.css'
 import { t } from './i18n.js'
-import { $, api, appPath, bindWorkspace, documentPath, element as e } from './dom.js'
-import { auth, brand } from './auth.js'
+import { $, api, appPath, notice, bindWorkspace, documentPath, element as e } from './dom.js'
+import { auth, brand, identityFeedback } from './auth.js'
 import { migrateBrowserStorage } from './local-storage.js'
 
 const app = $('#app')
@@ -33,6 +33,10 @@ async function boot() {
   const warm = document.body.hasAttribute('data-workspace') && !hasMailLink()
     ? import('./main.js').catch(() => null) : null
   const session = await api('/api/session')
+  if (location.hash.startsWith('#identity=')) {
+    session.identityError = await identityFeedback(new URLSearchParams(location.hash.slice(1)))
+    history.replaceState(history.state, '', location.pathname + location.search)
+  }
   if (!session.user.id || (session.ready && hasMailLink())) {
     auth(app, session, new URLSearchParams(location.hash.slice(1)))
     return
@@ -44,6 +48,7 @@ async function boot() {
     api('/api/account/details').catch(() => null),
   ])
   await (workspace || await import('./main.js')).openWorkspace(session, preferences, details)
+  if (session.identityError) notice(session.identityError)
 }
 
 window.addEventListener('hashchange', () => {

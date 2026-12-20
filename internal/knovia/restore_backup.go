@@ -173,6 +173,7 @@ func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) err
    -- must neither release an old digest nor disappear into a held one.
    UPDATE page_watch_digests SET day=substr(day,1,10)||':restored:'||id
      WHERE id IN (SELECT alert_id FROM notification_outbox WHERE kind='pageWatch');
+   UPDATE identity_providers SET enabled=0,tested=0,revision=revision+1;
    UPDATE backup_schedule SET enabled=0,next_at=0,host='',revision=revision+1;
    UPDATE backup_runs SET state='interrupted',finished=unixepoch() WHERE state IN ('queued','running');`); err != nil {
 			return err

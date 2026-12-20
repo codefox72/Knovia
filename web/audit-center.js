@@ -4,6 +4,8 @@ import { select } from './select.js'
 import './audit-center.css'
 
 const workspaceActions = {
+  'identity.test': t('测试连接'), 'identity.enable': t('启用登录'), 'identity.disable': t('停用登录'),
+  'identity.login': t('第三方登录'), 'identity.link': t('绑定账号'), 'identity.unlink': t('解除绑定'),
   'backup.restore': t('恢复工作区备份'), 'backup.mail.resume': t('继续投递恢复前的邮件'), 'backup.mail.discard': t('丢弃恢复前的邮件'),
   'backup.settings': t('修改备份计划'), 'backup.request': t('请求立即备份'), 'backup.run': t('执行备份'),
   'audit.retention': t('调整审计保留期'),

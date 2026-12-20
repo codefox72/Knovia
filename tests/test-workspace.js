@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 
-export async function testWorkspace(t, { backupTarget = false } = {}) {
+export async function testWorkspace(t, { backupTarget = false, identityProviders = [] } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-nav-'))
   const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
@@ -19,10 +19,14 @@ export async function testWorkspace(t, { backupTarget = false } = {}) {
   const destination = backupTarget ? join(await realpath(dir), 'backups') : undefined
   const args = ['-listen', address]
   let dataDir = backupTarget ? join(dir, 'data') : dir
-  if (backupTarget) {
-    await mkdir(destination, { mode: 0o700 })
+  if (backupTarget || identityProviders.length) {
+    if (backupTarget) await mkdir(destination, { mode: 0o700 })
     const config = join(dir, 'config.json')
-    await writeFile(config, JSON.stringify({ backup_directories: { vault: destination } }))
+    await writeFile(config, JSON.stringify({
+      backup_directories: { vault: destination },
+      identity_site: identityProviders.length ? 'https://' + address : undefined,
+      identity_providers: identityProviders,
+    }))
     args.push('-config', config)
   }
   let server

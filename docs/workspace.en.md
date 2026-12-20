@@ -162,7 +162,7 @@ Notifications follow current permissions. To receive email, enable **Page feedba
 
 ### Maintenance center
 
-Space managers can open Maintenance center from the space overview. It starts with pages awaiting handover or past their deadline. Other filters cover pending verification, upcoming deadlines, 180 days without an update, empty content and pages without an owner. Narrow the list by branch, owner name, tag or update date. All maintenance reasons groups multiple findings on one row per page.
+Space managers can open Maintenance center from the space overview. It starts with pages awaiting handover, past their deadline or containing links to review. Other filters cover pending verification, upcoming deadlines, 180 days without an update, empty content and pages without an owner. Narrow the list by branch, owner name, tag or update date. All maintenance reasons groups multiple findings on one row per page.
 
 Each batch checks up to 50 candidates. Select Check more pages to continue. The count covers distinct matches found so far. Open a page by its title and manage verification under Page details. Checks never archive or delete content automatically.
 
@@ -187,9 +187,13 @@ An older personal share that automatically includes the author’s other pages w
 
 ### Checking broken links
 
-In Maintenance center, select **Check broken links**. The check covers published links to pages, paragraphs and attachments in the space. It processes up to 16 source pages and 64 references at a time. An empty batch may have more batches after it. The report shows issues and skipped checks. Readers receive no notifications. External URLs only receive a local format check.
+Space managers can filter the **Maintenance center** by **Links to review**. On mobile, open **Space actions** first. Background checks read published content. Saving or publishing queues the changed page and affected references. After an upgrade, existing documents are checked in batches. Results can take a moment to appear. Changes in drafts take effect after publication.
 
-Open a source title in a new tab to locate the paragraph, or the page when the link has no paragraph anchor. Save or publish a correction using the normal workflow, then select **Recheck batch**. Check unavailable targets manually. This status also covers targets in other spaces. The checker skips HTML larger than 2 MiB.
+1. In the [maintenance list](images/maintenance-links.png), choose **View link issues** for a page. For example, a paragraph linked from a release guide may have been removed. Open the source title to locate the original sentence in a new tab. If there is no paragraph anchor, the source page opens.
+2. Verify the destination and correct the link using the normal editing or review workflow. After saving or publishing, return to the report and select **Recheck batch**. Consider restoring a target from the trash. An unavailable target may be in another space or have restricted access. Check it manually. Archived targets remain readable. They are listed separately in the report and do not, on their own, put the source on the repair list.
+3. Select **Check broken links → Recheck space in background** to run a full check. You can close the window and come back later to see the [completion time](images/maintenance-recheck.png). The report covers up to 16 source pages and 64 references per batch. Even when one batch shows no issues, more pages may remain.
+
+The checker streams references and anchor identifiers from HTML larger than 2 MiB. External URLs receive a local format check. Configure the canonical site URL for background checks of absolute internal links. Manual checks also recognize the current site address. The checker sends no requests to those sites, edits no content and sends no reader notifications.
 
 ### Adding or removing a tag on several pages
 

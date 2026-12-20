@@ -12,6 +12,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { absolutePositionToRelativePosition, initProseMirrorDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
+import { BlockAttributes, BlockIdentities, editBlockIDs, editorBlocks } from './editor-block-ids.js'
 import { icon } from './icons.js'
 import { internalPageLink } from './page-link-routes.js'
 import { PageReference, configurePageLinks, insertPageLink, pageLinkBookmark, pageLinkShortcut, pageLinkView } from './page-links.js'
@@ -142,16 +143,17 @@ const Mention = Node.create({
   renderHTML({ node }) { return ['span', { 'data-mention': node.attrs.id, class: 'mention' }, `@${node.attrs.label}`] },
   renderText({ node }) { return `@${node.attrs.label}` },
 })
-schemaExtensions.push(Block, Footnote, Mention, PageReference)
+schemaExtensions.push(BlockAttributes, Block, Footnote, Mention, PageReference)
 const schema = getSchema(schemaExtensions)
 const localOrigin = Symbol('draft')
 const remoteOrigin = Symbol('remote')
 const cursorKey = new PluginKey('remoteCursors')
 const commentKey = new PluginKey('commentRanges')
+const blockKey = new PluginKey('blockTarget')
 const CursorOverlay = Extension.create({
   name: 'remoteCursors',
   addProseMirrorPlugins() {
-    return [cursorKey, commentKey].map(key => new Plugin({
+    return [cursorKey, commentKey, blockKey].map(key => new Plugin({
       key,
       state: {
         init: () => DecorationSet.empty,
@@ -332,7 +334,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const editor = new Editor({
     element: host,
     extensions: [
-      ...schemaExtensions, CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
+      ...schemaExtensions, BlockIdentities.configure({ seed: () => page.blockSeed }), CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
       Collaboration.configure({ document: doc, field: 'content' }),
     ],
     editable: editable(),
@@ -395,6 +397,15 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (origin !== remoteOrigin) changed()
   })
   function changeTitle() {
+    if (!titleDirty && editable()) {
+      // A title-only save also advances the legacy revision.
+      const tr = editBlockIDs([], editor.state, editor.state, page.blockSeed)
+      if (tr) {
+        titleDirty = true
+        editor.view.dispatch(tr.setMeta('addToHistory', false))
+        return
+      }
+    }
     titleDirty = true
     changed()
   }
@@ -732,7 +743,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (closed || editor.isDestroyed) return null
     const { pending, failed } = editor.storage.attachmentDrop
     return {
-      revision, epoch, writable: canWrite(), pending: dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
+      revision, epoch, blockSeed: page.blockSeed, writable: canWrite(), pending: dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
       localDraft: canWrite() && hasLocalDraft(),
     }
   }
@@ -800,6 +811,19 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   return {
     editor, sync, sourceState, saveSource, waitForUploads, prepareLeave,
+    blocks: () => editorBlocks(editor, page.blockSeed),
+    highlightBlock(target) {
+      // Use a view decoration. Mutating the contenteditable DOM directly
+      // would cause ProseMirror to parse the block as user input.
+      const pos = editor.view.posAtDOM(target, 0) - 1
+      const model = editor.state.doc
+      const mark = Decoration.node(pos, pos + model.nodeAt(pos).nodeSize, { class: 'block-link-target' })
+      editor.view.dispatch(editor.state.tr.setMeta(blockKey, DecorationSet.create(model, [mark])))
+      setTimeout(() => {
+        if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(blockKey, DecorationSet.empty))
+      }, 2400)
+      return editor.view.nodeDOM(pos)
+    },
     pageLinkAction() {
       const bookmark = pageLinkBookmark(editor)
       return () => insertPageLink(editor, bookmark)

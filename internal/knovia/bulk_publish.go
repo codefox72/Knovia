@@ -583,6 +583,10 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 		if err != nil {
 			return 0, err
 		}
+		refs, err = normalizeBlockIDs(refs, p.ID)
+		if err != nil {
+			return 0, err
+		}
 		p.HTML, err = before.site.copiedPageLinks(refs, copied)
 		if err != nil {
 			return 0, err

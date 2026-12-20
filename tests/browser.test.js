@@ -595,8 +595,16 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.equal(await language.textContent({ timeout: 3000 }), 'JavaScript')
     await chooseOption(language, 'python')
     await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('language-python'), 'changed code language did not save')
-    await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('<h1>粘贴标题</h1>'), 'Markdown paste did not persist')
+    await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.match(/<h1 data-knovia-block="kb-[a-f0-9]{32}">粘贴标题<\/h1>/), 'Markdown paste did not persist')
 
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: text => { window.copiedBlock = text } },
+    }))
+    await editor.locator('h1').hover()
+    await page.locator('.block-link-trigger').click()
+    await page.getByRole('menuitem', { name: '复制定位链接', exact: true }).click()
+    assert.equal(await page.evaluate(() => window.copiedBlock), page.url() + '&block=' + await editor.locator('h1').getAttribute('data-knovia-block'))
+    await page.evaluate(() => { delete navigator.clipboard })
     const cookie = (await owner.cookies()).find(cookie => cookie.name === 'knovia_session')
     assert.equal(cookie.path, scoped('/'))
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUNsAAAAASUVORK5CYII=', 'base64')

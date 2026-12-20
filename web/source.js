@@ -1,5 +1,6 @@
 import { t } from './i18n.js'
 import { appPath, button, element } from './dom.js'
+import { sourceBlockIDs } from './editor-block-ids.js'
 import { applySourceEdit, markdownDocument, sourceProjection } from './markdown-paste.js'
 import './source.css'
 
@@ -160,7 +161,7 @@ export function mountSource({ path, controller, onToggle, onReload }) {
     retryable = false
     try {
       parsed = markdownDocument(text, current.document.type.schema)
-      next = applySourceEdit(projection, parsed)
+      next = sourceBlockIDs(current.document, applySourceEdit(projection, parsed), current.blockSeed)
     } catch (error) {
       message = error.message
       refresh()

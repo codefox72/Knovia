@@ -155,6 +155,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	p.AllowAttrs("data-type", "data-checked", "data-language", "data-local-url", "data-kind", "data-source").OnElements("div", "ul", "li", "pre", "code", "span", "figure")
 	p.AllowAttrs("type", "checked", "disabled").OnElements("input")
 	p.AllowAttrs("data-footnote", "title").OnElements("sup")
+	blockTags := []string{"p", "h1", "h2", "h3", "h4", "h5", "h6"}
+	p.AllowAttrs("data-knovia-block").Matching(blockID).OnElements(blockTags...)
+	p.AllowAttrs("data-knovia-merged").Matching(mergedIDs).OnElements(blockTags...)
 	p.AllowAttrs("data-mention").OnElements("span")
 	p.AllowAttrs("data-page-ref").Matching(regexp.MustCompile(`^[1-9][0-9]*$`)).OnElements("span")
 	p.AllowAttrs("class", "id").Globally()

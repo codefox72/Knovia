@@ -1,0 +1,143 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { testWorkspace } from './test-workspace.js'
+import { enableSharing } from './space-access.js'
+
+test('paragraph links survive edits, identify repeated headings, and stay inside the authorized view', { timeout: 55000 }, async t => {
+  const { browser, context, request, create, baseURL } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '定位' })
+  const path = '/api/pages/' + doc.id
+  const body = '<h2>重复</h2><p>开头</p>' + '<p>前文</p>'.repeat(18) +
+    '<h2>重复</h2><p>原始段落</p><p>待删除</p>' + '<p>下文</p>'.repeat(20)
+  const stored = await (await request.put(path, { data: { title: doc.title, html: body } })).json()
+  await enableSharing(request)
+  const { share } = await (await request.put(path + '/share', { data: { descendants: false } })).json()
+  const page = await context.newPage()
+  const guest = await browser.newPage({ baseURL })
+  const errors = []
+  for (const tab of [page, guest]) {
+    tab.setDefaultTimeout(6000)
+    tab.on('pageerror', error => errors.push(error.message))
+    await tab.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: text => { window.copied = text } },
+    }))
+  }
+  async function copy(tab, block) {
+    await tab.evaluate(() => { window.copied = null })
+    await block.hover()
+    await tab.locator('.block-link-trigger').click()
+    await tab.getByRole('menuitem', { name: '复制定位链接' }).click()
+    await tab.waitForFunction(() => window.copied)
+    const link = new URL(await tab.evaluate(() => window.copied))
+    assert.match(link.searchParams.get('block'), /^kb-[a-f0-9]{32}$/)
+    return link.href
+  }
+  async function verify(tab, href, text, selector = '.tiptap') {
+    await tab.goto(href)
+    const highlighted = tab.locator(selector + ' .block-link-target')
+    await highlighted.waitFor()
+    assert.equal(await highlighted.textContent(), text)
+    assert.equal(await highlighted.evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const bottom = document.querySelector('.page-tools')?.getBoundingClientRect().bottom || 0
+      return rect.top >= bottom && rect.top < innerHeight
+    }), true)
+  }
+  const url = '/?page=' + doc.id
+  await page.goto(url)
+  const editor = page.locator('.tiptap')
+  const heading = await copy(page, editor.locator('h2').last())
+  const first = await copy(page, editor.locator('h2').first())
+  const paragraph = await copy(page, editor.getByText('原始段落'))
+  const deleted = await copy(page, editor.getByText('待删除'))
+  assert.notEqual(first, heading)
+  assert.ok(heading.startsWith(baseURL + url + '&block='))
+  await verify(page, heading, '重复')
+  assert.equal(await editor.locator('h2').last().evaluate(x => x.classList.contains('block-link-target')), true)
+  await page.locator('.tree-link[aria-current]').click()
+  await page.waitForURL(url)
+  await page.goBack()
+  await editor.locator('h2.block-link-target').waitFor()
+  const shareURL = baseURL + '/share/' + share.token
+  await guest.goto(paragraph)
+  await guest.getByRole('button', { name: '登录', exact: true }).waitFor()
+  assert.equal(await guest.locator('.tiptap').count(), 0)
+  await guest.goto(shareURL)
+  const scoped = await copy(guest, guest.getByText('原始段落'))
+  assert.equal(scoped, shareURL + '?block=' + new URL(paragraph).searchParams.get('block'))
+  await verify(guest, scoped, '原始段落', '.public-document')
+  await guest.setViewportSize({ width: 390, height: 780 })
+  await guest.getByText('原始段落').click()
+  await guest.getByRole('button', { name: '更多', exact: true }).click()
+  await guest.getByRole('menuitem', { name: '复制定位链接' }).click()
+  assert.equal(await guest.evaluate(() => window.copied), scoped)
+  const read = await (await request.get(path)).json()
+  assert.deepEqual([read.revision, read.html, read.state], [stored.revision, body, stored.state])
+
+  await page.locator('.mode-switch').click()
+  await page.locator('.tiptap[contenteditable=true]').waitFor()
+  const saved = async action => {
+    const response = page.waitForResponse(r => r.url().endsWith(path) && r.request().method() === 'PUT' && r.ok())
+    await action()
+    await response
+    await page.locator('.save-status').filter({ hasText: '已保存' }).waitFor()
+  }
+  await saved(() => page.locator('.page-title').fill('只改页名'))
+  assert.equal(await editor.locator('h2').last().getAttribute('data-knovia-block'), new URL(heading).searchParams.get('block'))
+  await saved(() => editor.evaluate(({ editor }) => {
+    editor.commands.insertContentAt(editor.state.doc.children.slice(0, 20).reduce((pos, node) => pos + node.nodeSize, 1), '修改')
+  }))
+  const blockID = node => node.getAttribute('data-knovia-block')
+  const modified = editor.getByText('修改重复')
+  assert.equal(await blockID(modified), new URL(heading).searchParams.get('block'))
+  const original = new URL(paragraph).searchParams.get('block')
+  assert.equal(await blockID(editor.getByText('原始段落')), original)
+  await saved(() => editor.evaluate(({ editor }) => {
+    let pos
+    editor.state.doc.descendants((node, n) => { if (node.isTextblock && node.textContent === '原始段落') pos = n })
+    editor.chain().setTextSelection(pos + 3).splitBlock().run()
+  }))
+  const split = await copy(page, editor.getByText('段落', { exact: true }))
+  assert.notEqual(split, paragraph)
+  assert.equal(await blockID(editor.getByText('原始', { exact: true })), original)
+  await saved(() => editor.evaluate(({ editor }) => {
+    let pos
+    editor.state.doc.descendants((node, n) => { if (node.isTextblock && node.textContent === '段落') pos = n })
+    editor.view.dispatch(editor.state.tr.join(pos))
+  }))
+  await saved(() => editor.evaluate(({ editor }) => {
+    let pos
+    editor.state.doc.descendants((node, n) => { if (node.isTextblock && node.textContent === '待删除') pos = n })
+    editor.view.dispatch(editor.state.tr.delete(pos, pos + editor.state.doc.nodeAt(pos).nodeSize))
+  }))
+  await verify(page, heading, '修改重复')
+  await verify(page, split, '原始段落')
+  await verify(guest, scoped, '原始段落', '.public-document')
+  await page.goto(deleted)
+  await page.getByText('原段落已变更', { exact: true }).waitFor()
+  assert.equal(await editor.locator('.block-link-target').count(), 0)
+  await page.setViewportSize({ width: 390, height: 780 })
+  await editor.getByText('原始段落').click()
+  await page.locator('.mobile-document-more').click()
+  await page.getByRole('button', { name: '阅读与收藏' }).click()
+  await page.getByRole('button', { name: '复制定位链接' }).click()
+  assert.equal(await page.evaluate(() => window.copied), paragraph)
+  assert.ok((await request.put('/api/account/preferences', { data: { theme: 'system', editMode: true, toolbar: true, outline: true } })).ok())
+  await verify(page, paragraph, '原始段落')
+  assert.equal(await page.locator('.side-panel .outline-panel').count(), 0)
+  assert.ok(await page.evaluate(() => !Object.keys(localStorage).some(key => key.startsWith('knovia-draft'))))
+  await page.setViewportSize({ width: 1250, height: 800 })
+  await page.locator('.source-toggle').click()
+  const markdown = page.locator('.source-text')
+  await markdown.waitFor()
+  assert.equal(await markdown.getAttribute('aria-readonly'), 'false')
+  await markdown.fill('原始段落\n\n改写正文')
+  await page.getByText('源码已保存', { exact: true }).waitFor()
+  await verify(page, paragraph, '原始段落')
+  await page.goto(heading)
+  await page.getByText('原段落已变更', { exact: true }).waitFor()
+  assert.equal((await request.delete('/api/spaces/1/shares/' + share.id)).ok(), true)
+  await guest.goto(scoped)
+  assert.equal(await guest.locator('.block-link-target').count(), 0)
+  assert.deepEqual(errors, [])
+})

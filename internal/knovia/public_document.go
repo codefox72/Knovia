@@ -22,7 +22,8 @@ const omittedShareContent = "此内容未包含在分享中"
 
 type publicDocument struct {
 	publicChapter
-	HTML string `json:"html"`
+	HTML      string `json:"html"`
+	BlockSeed string `json:"blockSeed"`
 }
 
 type shareRenderer struct {
@@ -39,7 +40,7 @@ type shareRenderer struct {
 
 func (s *Server) publishedPage(q reader, id int64) (Page, error) {
 	var p Page
-	err := q.QueryRow(`SELECT p.id,p.html,p.body,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.id=? AND p.deleted=0`, id).Scan(&p.ID, &p.HTML, &p.Body, &p.document)
+	err := q.QueryRow(`SELECT p.id,p.html,p.body,p.epoch,p.revision,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.id=? AND p.deleted=0`, id).Scan(&p.ID, &p.HTML, &p.Body, &p.Epoch, &p.Revision, &p.document)
 	if err == nil {
 		err = s.loadPage(&p)
 	}
@@ -105,7 +106,7 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 			return nil, publicDocument{}, err
 		}
 	}
-	return render, publicDocument{scope.current, out.String()}, nil
+	return render, publicDocument{scope.current, out.String(), legacyBlockSeed(doc)}, nil
 }
 
 func (s *Server) readPublicContent(r *http.Request) (*shareRenderer, publicDocument, error) {
@@ -353,7 +354,11 @@ func (r *shareRenderer) projectURL(raw string, image bool) (value string, file b
 	}
 	if !image && (sitePath == "/" || sitePath == "") && u.Query().Has("page") {
 		if id := r.site.pageID("?" + u.RawQuery); r.byID[id].ID != 0 {
-			return r.chapterPath(r.server.basePath, id) + preserveFragment(u), false, nil
+			href := r.chapterPath(r.server.basePath, id)
+			if ids := u.Query()["block"]; len(ids) == 1 && blockID.MatchString(ids[0]) {
+				href += "?block=" + ids[0]
+			}
+			return href + preserveFragment(u), false, nil
 		}
 	}
 	if !image && sitePath == "" && u.RawQuery == "" && u.Fragment != "" && !strings.HasPrefix(u.Fragment, "/") {
@@ -415,7 +420,7 @@ func (r *shareRenderer) project(n *html.Node) (*html.Node, error) {
 	}
 	for _, a := range n.Attr {
 		switch a.Key {
-		case "id", "class", "alt", "title", "width", "height", "rowspan", "colspan", "start", "type", "checked", "disabled", "open", "color", "data-type", "data-checked", "data-language", "data-footnote":
+		case "data-knovia-block", "data-knovia-merged", "id", "class", "alt", "title", "width", "height", "rowspan", "colspan", "start", "type", "checked", "disabled", "open", "color", "data-type", "data-checked", "data-language", "data-footnote":
 			target = append(target, a)
 		}
 	}

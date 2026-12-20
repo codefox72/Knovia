@@ -1,4 +1,9 @@
 export default {
+  "暂无可定位的段落": "There are no blocks to link to yet.",
+  "段落操作": "Block actions",
+  "复制定位链接": "Copy link to block",
+  "原段落已变更": "The original block has changed",
+  "选择要定位的段落": "Choose a block to link to",
   "页内查找": "Find on page",
   "查找内容": "Find text",
   "替换为": "Replace with",

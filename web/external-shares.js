@@ -1,8 +1,9 @@
 import { t, locale } from './i18n.js'
-import { api, appPath, button, dialog, element as e, form, htmlView, input, notice, userName } from './dom.js'
+import { api, appPath, button, dialog, element as e, form, htmlView, iconButton, input, notice, popoverMenu, userName } from './dom.js'
 import { printDocument, renderBlocks } from './blocks.js'
 import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
+import { mountBlockLinks, sharedBlocks } from './block-links.js'
 import { mountShareNavigation } from './share-navigation.js'
 import './external-shares.css'
 
@@ -494,6 +495,12 @@ export async function openPublicPage(host, path, brand) {
     const reading = e('main', { class: 'public-reading' }, documentBody, watermark(creatorName))
     host.replaceChildren(reading)
     mountShareNavigation(reading, files, body)
+    const links = mountBlockLinks(body, sharePath(token, page.id === rootId ? 0 : page.id), () => sharedBlocks(body, page.blockSeed))
+    const more = iconButton('more', t('更多'), () => popoverMenu(more, t('段落操作'), [
+      button(t('复制定位链接'), links.copySelected),
+    ], 'end'), { class: 'icon-button share-block-menu', 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+    documentBody.querySelector('.share-credits').append(more)
+    links.follow(new URLSearchParams(location.search))
     document.title = `${page.title} · Knovia`
   } catch { unavailable() }
 }

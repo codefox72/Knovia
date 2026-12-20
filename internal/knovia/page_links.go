@@ -89,6 +89,22 @@ func (site pageLinkSite) rewrite(source string, rewrite func(*html.Node, int64, 
 	if !strings.Contains(source, "data-page-ref") && !strings.Contains(source, "<a") {
 		return source, nil
 	}
+	return rewritePageTree(source, func(root *html.Node) (bool, error) {
+		changed := false
+		for n := range root.Descendants() {
+			if id, automatic := site.target(n.Data, n.Attr); id > 0 || automatic {
+				updated, err := rewrite(n, id, automatic)
+				if err != nil {
+					return false, err
+				}
+				changed = changed || updated
+			}
+		}
+		return changed, nil
+	})
+}
+
+func rewritePageTree(source string, rewrite func(*html.Node) (bool, error)) (string, error) {
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
 	nodes, err := html.ParseFragment(strings.NewReader(source), root)
 	if err != nil {
@@ -97,15 +113,9 @@ func (site pageLinkSite) rewrite(source string, rewrite func(*html.Node, int64, 
 	for _, n := range nodes {
 		root.AppendChild(n)
 	}
-	changed := false
-	for n := range root.Descendants() {
-		if id, automatic := site.target(n.Data, n.Attr); id > 0 || automatic {
-			updated, err := rewrite(n, id, automatic)
-			if err != nil {
-				return "", err
-			}
-			changed = changed || updated
-		}
+	changed, err := rewrite(root)
+	if err != nil {
+		return "", err
 	}
 	if !changed {
 		return source, nil
@@ -126,7 +136,10 @@ func emptyPageReference(n *html.Node) {
 }
 
 func (s *Server) cleanPageHTML(source string) (string, error) {
-	clean := s.clean.Sanitize(source)
+	clean, err := normalizeBlockIDs(s.clean.Sanitize(source), 0)
+	if err != nil {
+		return "", err
+	}
 	if !strings.Contains(clean, "data-page-ref") {
 		return clean, nil
 	}
@@ -204,6 +217,9 @@ func (site pageLinkSite) copiedPageLinks(source string, copied map[int64]int64) 
 				}
 				params := u.Query()
 				params.Set("page", strconv.FormatInt(newID, 10))
+				if id := params.Get("block"); blockID.MatchString(id) {
+					params.Set("block", copiedBlockID(newID, id))
+				}
 				u.RawQuery = params.Encode()
 				n.Attr[i].Val = u.String()
 			}

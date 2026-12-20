@@ -27,6 +27,7 @@ type Page struct {
 	Indexable          bool      `json:"indexable,omitempty"`
 	Tags               string    `json:"tags"`
 	HTML               string    `json:"html,omitempty"`
+	BlockSeed          string    `json:"blockSeed,omitempty"`
 	Body               string    `json:"body,omitempty"`
 	State              string    `json:"state,omitempty"`
 	Revision           int64     `json:"revision"`
@@ -111,6 +112,7 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 			p.Public, p.ShareID, p.Descendants, p.Indexable = true, item.Token, item.Descendants, item.Indexable
 		}
 	}
+	p.BlockSeed = legacyBlockSeed(p)
 	write(w, status, p)
 	return nil
 }

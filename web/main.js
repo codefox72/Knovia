@@ -8,6 +8,7 @@ import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel,
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { enableSidebarResize } from './sidebar-resize.js'
+import { mountBlockLinks } from './block-links.js'
 import { documentHeadings } from './document-headings.js'
 import { printDocument, renderBlocks } from './blocks.js'
 import { editorToolbar, mountEditor, titleField } from './editor.js'
@@ -186,6 +187,11 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   const remembered = !page && !space && !trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
   if (!await loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })) return false
   if (location.href !== url.href || url.searchParams.has('settings')) return
+  if (state.page?.id === page && url.searchParams.has('block')) {
+    const outline = $('.workspace-main .outline-panel')
+    if (outline && getComputedStyle(outline.closest('.side-panel')).position === 'fixed') closeDrawerPane(outline)
+    state.controller?.blockLinks.follow(url.searchParams)
+  }
   const comment = Number(url.searchParams.get('comment'))
   if (comment && state.page?.id === page) showComments(state.page, comment)
   const target = /^([a-zA-Z]+)-(\d+)$/.exec(url.searchParams.get('notice'))
@@ -288,6 +294,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, 
   } else if (!page && (id || (requestedSpace && space !== requestedSpace) || (!trash && currentURL.searchParams.has('trash')))) {
     currentURL.searchParams.delete('page')
     currentURL.searchParams.delete('comment')
+    currentURL.searchParams.delete('block')
     currentURL.searchParams.delete('trash')
     if (space) currentURL.searchParams.set('space', space)
     else currentURL.searchParams.delete('space')
@@ -1380,6 +1387,7 @@ function renderPage(host, page, space) {
     state.source = source
     more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
     doc.append(...[tools?.actions, editorHost, selection, source.panel].filter(Boolean))
+    controller.blockLinks = mountBlockLinks(controller.editor.view.dom, pageURL(page.id), controller.blocks, controller.highlightBlock)
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
@@ -1464,6 +1472,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
         field.select()
       }
     }),
+    state.controller?.blockLinks && state.source?.panel.hidden ? button(t('复制定位链接'), state.controller.blockLinks.copySelected) : null,
     favoriteAction(page),
     button(t('页内查找'), async () => {
       const controller = state.controller

@@ -739,6 +739,11 @@ func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Pag
 }
 
 func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPage, error) {
+	// A new draft starts with the published content, including its legacy
+	// block identities. Never infer positions from a different revision.
+	if draft.Revision == 0 && p.Revision == draft.BaseRevision {
+		p.BlockSeed = legacyBlockSeed(p)
+	}
 	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
 	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated

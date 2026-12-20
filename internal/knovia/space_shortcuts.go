@@ -184,6 +184,9 @@ func (s *Server) spaceShortcuts(w http.ResponseWriter, r *http.Request, user Use
 		if err = saveShortcuts(tx, site, space, items, change.Items); err != nil {
 			return err
 		}
+		if err = auditShortcutChange(tx, user.ID, space); err != nil {
+			return err
+		}
 		items = change.Items
 		result.Revision++
 	}

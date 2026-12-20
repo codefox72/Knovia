@@ -142,7 +142,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema)
 	}
 	if err != nil {
 		db.Close()

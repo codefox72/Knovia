@@ -4,6 +4,8 @@
 
 Run commands at the repository root. Examples use a POSIX shell. Release scripts also require Bash. See the [README](../README.en.md#quick-start) for build requirements.
 
+The [implementation and verification tracker](implementation-2026-12-20.md) lists feature coverage, measured performance and remaining environment checks in Chinese.
+
 ## Build
 
 ```sh

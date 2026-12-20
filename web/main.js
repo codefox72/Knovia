@@ -437,6 +437,7 @@ function pageTree() {
     const current = page.id === state.page?.id
     const label = renamed.get(page.id) ?? (current ? state.page.title : page.title)
     const pending = pendingVisit && pendingVisit.navigation === state.navigation && pendingVisit.id === page.id
+    if (pending) $('.tree-link.active', tree)?.classList.remove('active')
     const link = button(label, () => visit(page.id, 0, state.trash), {
       class: (pending || current && !pendingVisit) ? 'active tree-link' : 'tree-link', title: label, 'data-page': page.id,
     })

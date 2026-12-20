@@ -150,3 +150,42 @@ test('a long expanded branch keeps its true drop edge and the current title acro
   await tree.locator('[role=status]').waitFor({ state: 'detached' })
   assert.ok(await current.evaluate(link => link.classList.contains('active')))
 })
+
+test('opening a branch during delayed search navigation has only one highlighted row even on failure', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const current = await create('/api/pages', { title: '正在阅读', space: 1 })
+  const folder = await create('/api/pages', { title: '折叠章节', space: 1 })
+  const target = await create('/api/pages', { title: '目标文档', space: 1, parent: folder.id })
+  const list = await (await request.get('/api/pages?space=1&trash=0')).json()
+  const rows = [current, folder, target].map(p => list.find(row => row.id === p.id))
+  for (let i = 0; i < 350; i++) rows.push({ ...rows[0], title: '条目' + i, id: i + 30000 })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  await tab.route('**/api/pages?space=1&trash=0', route => route.fulfill({ json: rows }))
+  await tab.goto('/?page=' + current.id)
+  const tree = tab.locator('.page-tree')
+  const toggle = tree.locator('button.tree-toggle')
+  await toggle.waitFor()
+  const release = Promise.withResolvers()
+  const received = Promise.withResolvers()
+  await tab.route('**/api/pages/' + target.id, async route => {
+    received.resolve()
+    await release.promise
+    await route.fulfill({ status: 503, json: { error: '稍后重试' } })
+  })
+  await tab.keyboard.press('Control+k')
+  const search = tab.getByRole('dialog', { name: '搜索文档' })
+  await search.getByRole('searchbox', { name: '搜索词' }).fill(target.title)
+  await search.getByRole('button', { name: target.title, exact: true }).click()
+  try {
+    await received.promise
+    await tab.waitForTimeout(230) // Expand after the 150 ms loading indicator timer has fired.
+    await toggle.click()
+    await tree.locator('[role=status]').waitFor()
+    assert.deepEqual(await tree.locator('.tree-link.active').allTextContents(), [target.title])
+  } finally {
+    release.resolve()
+  }
+  await tree.locator('[role=status]').waitFor({ state: 'detached' })
+  assert.deepEqual(await tree.locator('.tree-link.active').allTextContents(), [current.title])
+})

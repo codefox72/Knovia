@@ -64,6 +64,32 @@ test('login, public reading and workspace load only the components they need', a
     await page.getByRole('heading', { name: '登录 Knovia' }).waitFor()
     assert.equal(requests.some(path => /\/main-.*\.js$/.test(path)), false)
   })
+  await t.test('session starts ahead of workspace downloads and gates private requests', async t => {
+    const page = await freshPage(t)
+    await page.context().addCookies(await context.cookies())
+    const requests = []
+    const workspace = /\/main-.*\.js$/
+    const gate = Promise.withResolvers()
+    t.after(() => gate.resolve())
+    await page.route('**/api/session', async route => {
+      await gate.promise
+      await route.continue()
+    })
+    page.on('request', req => {
+      const path = new URL(req.url()).pathname
+      if (path.startsWith('/api/')) requests.push(path)
+      if (workspace.test(path)) requests.push('workspace')
+    })
+    const download = page.waitForResponse(workspace)
+    await page.goto('/?page=' + doc.id, { waitUntil: 'commit' })
+    await download
+    assert.deepEqual(requests, ['/api/session', 'workspace'])
+    gate.resolve()
+    await page.getByText('可读正文', { exact: true }).first().waitFor()
+    for (const path of ['/api/session', '/api/account/preferences', '/api/account/details']) {
+      assert.equal(requests.filter(item => item === path).length, 1, path)
+    }
+  })
   for (const action of ['button', 'shortcut']) {
     await t.test('first print includes offscreen blocks via ' + action, async t => {
       const page = await freshPage(t)

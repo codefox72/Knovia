@@ -28,12 +28,13 @@ async function boot() {
     }
     return open()
   }
-  // The cookie hint only schedules a local download. The session endpoint
-  // decides which screen to display, even after logout in another tab.
+  // Start the session check before workspace preloads fill the connection pool.
+  // The cookie hint only schedules a local download, even after logout in another tab.
+  const sessionRequest = api('/api/session')
   const accountLink = hasMailLink() || new URLSearchParams(location.search).get('forgot') === '1'
   const warm = document.body.hasAttribute('data-workspace') && !accountLink
     ? import('./main.js').catch(() => null) : null
-  const [session] = await Promise.all([api('/api/session'), warm ? loadFullLanguage() : loadEntryLanguage()])
+  const [session] = await Promise.all([sessionRequest, warm ? loadFullLanguage() : loadEntryLanguage()])
   if (location.hash.startsWith('#identity=')) {
     session.identityError = await identityFeedback(new URLSearchParams(location.hash.slice(1)))
     history.replaceState(history.state, '', location.pathname + location.search)

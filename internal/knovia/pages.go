@@ -51,6 +51,8 @@ type Page struct {
 	HasReviewRecords   bool      `json:"hasReviewRecords,omitempty"`
 	ReviewEnabled      bool      `json:"reviewEnabled,omitempty"`
 	document           string
+
+	Verification *pageVerification `json:"verification,omitempty"`
 }
 
 const trashFields = `CASE WHEN deleted THEN coalesce((SELECT path FROM trash_paths WHERE page_id=pages.id),'') ELSE '' END,
@@ -104,6 +106,9 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 	projectPageParent(q, u, &p)
 	// Keep the original page-settings response useful to authenticated clients.
 	if !p.Deleted {
+		if err := loadPageVerification(q, &p, u.ID); err != nil {
+			return err
+		}
 		item, err := scanShare(q.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", p.ID, u.ID))
 		if err != nil && err != sql.ErrNoRows {
 			return err
@@ -667,6 +672,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = s.loadPage(&p); err != nil {
 			return err
 		}
+		if err = publishVerification(tx, p, *change.Title, p.HTML, p.Body); err != nil {
+			return err
+		}
 		if err = s.storePage(tx, p.ID, *change.Title, p.HTML, p.Body, p.State); err != nil {
 			return err
 		}
@@ -835,6 +843,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return s.writePage(w, r, 409, snapshot, u, p)
 	}
 	projectPageParent(snapshot, u, &p)
+	if err = loadPageVerification(snapshot, &p, u.ID); err != nil {
+		return err
+	}
 	if err = snapshot.Rollback(); err != nil {
 		return err
 	}
@@ -897,7 +908,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		p.Epoch++
 	}
-	if err = tx.QueryRow(`UPDATE pages SET body=?,title=?,revision=revision+1,epoch=?,updated=unixepoch() WHERE id=? RETURNING updated`, in.Body, in.Title, p.Epoch, p.ID).Scan(&p.Updated); err != nil {
+	var verifying bool
+	if err = tx.QueryRow(`UPDATE pages SET body=?,title=?,revision=revision+1,epoch=?,updated=unixepoch() WHERE id=?
+ RETURNING updated, EXISTS(SELECT 1 FROM page_owners WHERE page_id=? AND enabled=1)`, in.Body, in.Title, p.Epoch, p.ID, p.ID).Scan(&p.Updated, &verifying); err != nil {
 		return err
 	}
 	if err = recordPageUpdate(tx, p.ID, u.ID); err != nil {
@@ -914,6 +927,11 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if contentChanged {
+		if verifying {
+			if err = publishVerification(tx, p, in.Title, in.HTML, in.Body); err != nil {
+				return err
+			}
+		}
 		if err = s.recordHistoryEdit(tx, p, u.ID); err != nil {
 			return err
 		}
@@ -921,6 +939,11 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	p.State, p.HTML, p.Body, p.Title = in.State, in.HTML, in.Body, in.Title
 	p.BlockSeed = legacyBlockSeed(p)
 	p.Revision++
+	if verifying {
+		if err = loadPageVerification(tx, &p, u.ID); err != nil {
+			return err
+		}
+	}
 	projectPageParent(tx, u, &p)
 	unpublished = false
 	if err = tx.Commit(); err != nil {
@@ -1027,6 +1050,9 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if !same {
+		if err = publishVerification(tx, p, title, content.HTML, content.Body); err != nil {
+			return err
+		}
 		if err = s.recordHistoryEdit(tx, p, u.ID); err != nil {
 			return err
 		}

@@ -26,6 +26,7 @@ import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSetting
 import { showDocumentSearch } from './search.js'
 import { searchBeforeRestore, showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
+import { verificationBadge } from './page-verification.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
@@ -1329,7 +1330,8 @@ function renderPage(host, page, space) {
   })
   const author = page.creator ? e('span', { class: 'page-byline-author' }, t('作者'),
     pagePerson({ name: page.creator, suspended: page.creatorSuspended, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
-  const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info) : null
+  const { node: verification, render: showVerification } = verificationBadge(page, state.user.id, toggleDetails)
+  const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info, verification) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
   const attachments = button([icon('clip'), t('附件')], toggleAttachments, {
     class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
@@ -1355,6 +1357,14 @@ function renderPage(host, page, space) {
     detailsPanel = showPageDetails({
       host, page: state.page?.id === page.id ? state.page : page, trigger: info,
       editor: state.controller?.editor, openPage: visit, openTag: tag => showSearch('', tag), pageURL,
+      verification: {
+        userId: state.user.id, onStatus: showVerification,
+        compare: baseline => showHistory(state.page, { baseline }),
+        beforeConfirm: async current => {
+          if (state.page?.id !== page.id || !await flushEditor({ close: false })) return false
+          return state.page?.id === page.id && state.page.revision === current
+        },
+      },
     })
   }
   const separator = e('span', { 'aria-hidden': 'true' }, '/')
@@ -1402,6 +1412,8 @@ function renderPage(host, page, space) {
           const policyChanged = Boolean(state.page.reviewEnabled) !== Boolean(remote.reviewEnabled)
           const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable || JSON.stringify(state.page.abilities) !== JSON.stringify(remote.abilities)
           state.page = remote
+          if (remote.verification?.current === remote.revision || !remote.verification) showVerification(remote.verification)
+          else showVerification({ status: 'pending' })
           mode.hidden = !canSwitchMode(remote)
           readingMode.hidden = !mode.hidden
           permissions.hidden = !remote.managePermissions
@@ -1708,6 +1720,11 @@ async function openNotification(alert) {
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return
+  if (alert.Kind === 'pageVerification') {
+    const trigger = $('.page-details-trigger')
+    if (trigger?.getAttribute('aria-expanded') === 'false') trigger.click()
+    return
+  }
   if (['commentReply', 'commentResolved', 'commentReopened'].includes(alert.Kind)) return showComments(page, alert.Request)
   if (alert.Kind === 'shareResult') return managePageShare(page)
   if (alert.Kind === 'pageShared') {
@@ -1910,7 +1927,7 @@ async function showHistory(page, range = {}, active = () => true) {
   await state.controller?.sync()
   if (!currentRequest()) return
   const query = new URLSearchParams({ compare: '1' })
-  if (range.version) query.set('version', range.version)
+  if (range.version || range.baseline) query.set('version', range.version || range.baseline)
   if (range.initialFrom && range.initialTo) {
     query.set('from', range.initialFrom)
     query.set('to', range.initialTo)

@@ -66,6 +66,7 @@ type Server struct {
 	historyWake         chan struct{}
 	historyDone         chan struct{}
 	mailDone            chan struct{}
+	verificationDone    chan struct{}
 	trashDone           chan struct{}
 	attachmentIndexDone chan struct{}
 	stopHistory         context.CancelFunc
@@ -158,7 +159,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -256,6 +257,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	go s.backfillAttachments(ctx)
 	s.trashDone = make(chan struct{})
 	go s.runTrashCleanup(ctx)
+	s.verificationDone = make(chan struct{})
+	go s.runVerificationReminders(ctx)
 	s.mailDone = make(chan struct{})
 	go s.runNotificationMail(ctx)
 	go s.runHistory(ctx)
@@ -280,6 +283,7 @@ func (s *Server) Close() error {
 		}
 		<-s.historyDone
 		<-s.mailDone
+		<-s.verificationDone
 		<-s.trashDone
 		<-s.attachmentIndexDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
@@ -600,6 +604,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/pages", true, s.createPage)
 	s.route("GET /api/pages/{id}", true, s.getPage)
 	s.route("POST /api/page-link-titles", true, s.pageLinkTitles)
+	s.route("GET /api/pages/{id}/verification", true, s.getVerification)
+	s.route("PUT /api/pages/{id}/verification", true, s.changeVerification)
 	s.route("GET /api/pages/{id}/details", true, s.pageDetails)
 	s.rawRoute("GET /api/pages/{id}/details/avatar/{person}", true, s.pageDetailsAvatar)
 	s.route("GET /api/pages/{id}/tags", true, s.pageTagSuggestions)

@@ -131,6 +131,9 @@ func refreshAccessDependents(tx *sql.Tx, space int64) error {
 	if err := pruneWatchDeliveries(tx, watchPruneTarget{space: space}); err != nil {
 		return err
 	}
+	if err := refreshVerificationAccess(tx, space); err != nil {
+		return err
+	}
 	return refreshBlockedReviews(tx, space)
 }
 

@@ -1,4 +1,12 @@
 {
+  "你已成为文档负责人": {"en":"You are now the document owner","zh-TW":"你已成為文件負責人"},
+  "正式内容已更新，请重新确认": {"en":"Published content changed. Verify it again.","zh-TW":"正式內容已更新，請重新確認"},
+  "文档负责人已失去资格，请改派": {"en":"The document owner is no longer eligible. Assign a new owner.","zh-TW":"文件負責人已失去資格，請改派"},
+  "文档复核即将到期": {"en":"Document verification is due soon","zh-TW":"文件複核即將到期"},
+  "文档复核已到期": {"en":"Document verification has expired","zh-TW":"文件複核已到期"},
+  "正式版本或复核计划已变化，请重新核对": {"en":"The published version or schedule changed. Check again.","zh-TW":"正式版本或複核計畫已變更，請重新核對"},
+  "请选择能阅读和编辑本页的空间成员": {"en":"Choose a space member who can read and edit this page.","zh-TW":"請選擇能閱讀和編輯本頁的空間成員"},
+  "请选择复核周期或未来的指定日期": {"en":"Select a verification interval or a future date.","zh-TW":"請選擇複核週期或未來的指定日期"},
   "审计记录超过 5000 条，请缩小范围后导出": {"en":"More than 5,000 events match. Narrow the filters before exporting.","zh-TW":"稽核記錄超過 5000 筆，請縮小範圍後匯出"},
   "保留期或清理范围已变化，请重新预览": {"en":"Retention or the number of affected events changed. Preview again.","zh-TW":"保留期或清理範圍已變更，請重新預覽"},
   "请检查日期和审计筛选条件": {"en":"Check the dates and audit filters.","zh-TW":"請檢查日期和稽核篩選條件"},

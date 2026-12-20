@@ -2,6 +2,7 @@ import { t, locale } from './i18n.js'
 import { $, api, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
+import { verificationNotice } from './page-verification.js'
 import './notifications.css'
 
 let unread = false
@@ -69,6 +70,7 @@ function notificationLabel(alert) {
     case 'commentReopened': return t`${actor} 重新打开了你在「${title}」中的评论`
     case 'reviewComment': return t`${actor} 在「${title}」的草稿中添加了审阅意见`
     case 'draftMember': return t`${actor} 将你添加为「${title}」的草稿成员`
+    case 'pageVerification': return [title, verificationNotice(detail)].join(' · ')
     case 'reviewBlocked': return alert.Request ? t`「${title}」的审阅人资格已变化，需要重新送审` : t`「${title}」的负责人已无法参与，需要转交草稿`
     case 'pageShared': return t`${actor} 对外分享了你创建的「${title}」${detail ? t('等页面，') + detail : ''}`
     case 'shareResult': return t`${actor} 处理了「${title}」的分享邀请 · ${detail}`
@@ -96,7 +98,7 @@ const notificationActions = {
   backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
-  reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
+  pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
   shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
   spaceDeletion: t('查看删除申请'), pageWatch: t('查看版本对比'), reviewInvite: t('打开草稿'),
   reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
@@ -238,6 +240,7 @@ const emailGroups = [
   [t('审阅'), [
     ['emailReviewRequests', t('需要我审阅或接手草稿'), t('也会提醒你处理因成员权限变化而中断的审阅。')],
     ['emailReviewResults', t('我的草稿被退回或已发布')],
+    ['emailPageVerification', t('文档负责人和复核提醒')],
   ]],
   [t('分享'), [
     ['emailShareInvites', t('收到站外分享邀请')],

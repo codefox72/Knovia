@@ -4,6 +4,7 @@ import { select } from './select.js'
 import { icon } from './icons.js'
 import { filterCount, searchValues, showSearchFilters } from './search-filters.js'
 import { attachmentListPreview } from './attachments.js'
+import { verificationLabel } from './page-verification.js'
 import './search.css'
 
 const updatedDate = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
@@ -256,6 +257,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
           e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
           alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? t('附件别名 · ') : t('页面别名 · '), highlight(alias, pattern)) : null,
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, state.titleOnly ? null : pattern)) : null,
+          hit.verification ? e('span', { class: 'document-search-path' }, verificationLabel(hit.verification)) : null,
           file ? e('span', { class: 'document-search-path' }, t`上传者 · ${hit.creator || t('未记录')}`) : null),
         e('span', { class: 'document-search-meta' },
           hit.entry ? e('span', {}, visitTime(hit.entry)) : null,

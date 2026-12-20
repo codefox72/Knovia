@@ -119,6 +119,8 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 
 func notificationVisible(q reader, user User, alert *notification) bool {
 	switch alert.Kind {
+	case "pageVerification":
+		return verificationNoticeVisible(q, user, *alert)
 	case "pageWatch":
 		return watchNotification(q, user, alert)
 	case "shareResult", "shareRevoked":
@@ -203,7 +205,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
-	case "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
+	case "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
 		if (kind == "signupApproval" || kind == "backupFailure") && !user.Admin {
 			return sql.ErrNoRows
 		}
@@ -267,6 +269,7 @@ var emailEvents = map[string][]string{
 	"emailShareInvites":         {"shareInvite"},
 	"emailPageShared":           {"pageShared"},
 	"emailShareRevoked":         {"shareRevoked"},
+	"emailPageVerification":     {"pageVerification"},
 	"emailPageWatch":            {"pageWatch"},
 	"emailSignupApproval":       {"signupApproval"},
 	"emailSpaceDeletionResults": {"spaceTrashed", "spacePurged", "spaceDeletionCancelled"},

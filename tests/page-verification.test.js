@@ -1,0 +1,99 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
+import { testWorkspace } from './test-workspace.js'
+import { chooseOption } from './select-controls.js'
+
+test('verify a published page on mobile and compare with the held confirmation after renaming', async t => {
+  const { create, context, request } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '发布手册' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5500)
+  await page.setViewportSize({ width: 320, height: 600 })
+  const visit = () => page.goto('/?page=' + doc.id)
+  const click = (parent, name) => parent.getByRole('button', { name, exact: true }).click()
+  await visit()
+  await click(page, '页面详情')
+  const section = page.getByRole('region', { name: '内容复核' })
+  await click(section, '设置复核')
+  const modal = page.getByRole('dialog', { name: '设置复核' })
+  await chooseOption(modal.getByRole('combobox', { name: '文档负责人' }), 1)
+  await chooseOption(modal.getByRole('combobox', { name: '复核周期' }), 90)
+  assert.ok(await modal.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
+  await click(modal, '保存复核计划')
+  await section.getByText('待确认', { exact: true }).waitFor()
+  await click(section, '确认内容有效')
+  await section.getByText('有效', { exact: true }).waitFor()
+  assert.match(await section.innerText(), /90 天/)
+  assert.ok(await section.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
+  const changed = await request.patch('/api/pages/' + doc.id, { data: { title: '新版发布手册' } })
+  assert.ok(changed.ok())
+  await visit()
+  await page.locator('.page-byline').getByText(/待确认/).waitFor()
+  await click(page, '页面详情')
+  await click(section, '对比上次确认版本')
+  await page.getByRole('dialog', { name: '版本历史' }).getByText('新版', { exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await click(section, '设置复核')
+  await click(modal, '停用复核')
+  await section.getByText('未启用', { exact: true }).waitFor()
+  assert.equal(await section.getByRole('button', { name: '确认内容有效' }).count(), 0)
+})
+
+test('an owner opens the assignment from the inbox and loses the action when downgraded to viewer', async t => {
+  const { create, baseURL, browser, request } = await testWorkspace(t)
+  const email = 'owner@example.test', password = 'verification-test-password'
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add({ name: '维护人甲', email, password })
+  const user = users.find(x => x.email === email).id
+  const guest = await browser.newContext({ baseURL })
+  assert.ok((await guest.request.post('/api/login', { data: { email, password } })).ok())
+  await inviteSpace(request, guest.request, 1, user)
+  const doc = await create('/api/pages', { space: 1, title: '应急流程' })
+  const path = '/api/pages/' + doc.id
+  async function grant(role) {
+    const res = await request.put(path + '/permissions', { data: { restricted: true, grants: [{ user, role }] } })
+    assert.ok(res.ok(), await res.text())
+  }
+  await grant('edit')
+  const assigned = await request.put(path + '/verification', { data: { action: 'assign', userId: 1, ownerId: user, revision: 0 } })
+  assert.ok(assigned.ok(), await assigned.text())
+  const page = await guest.newPage()
+  page.setDefaultTimeout(6500)
+  await page.goto('/')
+  const click = name => page.getByRole('button', { name, exact: true }).click()
+  await click('通知')
+  await page.getByRole('button', { name: /应急流程.*你已成为文档负责人/ }).click()
+  await click('内容复核')
+  const section = page.getByRole('region', { name: '内容复核' })
+  const confirm = section.getByRole('button', { name: '确认内容有效' })
+  await confirm.waitFor()
+  assert.equal(await section.getByRole('button', { name: '设置复核' }).count(), 0)
+  await grant('view')
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await section.getByText('待交接', { exact: true }).waitFor()
+  assert.equal(await confirm.count(), 0)
+  const inbox = await (await guest.request.get('/api/notifications')).json()
+  assert.equal(inbox.some(item => item.Kind === 'pageVerification'), false)
+})
+
+test('an enabled page header drops a stale verification on focus without opening details', async t => {
+  const { create, context, request } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '已核对' })
+  const path = '/api/pages/' + doc.id + '/verification'
+  async function change(data) {
+    const result = await request.put(path, { data: { userId: 1, ...data } })
+    assert.ok(result.ok(), await result.text())
+  }
+  await change({ action: 'assign', ownerId: 1, revision: 0 })
+  await change({ action: 'confirm', current: 0, revision: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(4000)
+  await page.goto('/?page=' + doc.id)
+  const badge = page.locator('.page-byline').getByText(/内容复核.*有效/)
+  await badge.waitFor()
+  await change({ action: 'disable', revision: 2 })
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await badge.waitFor({ state: 'hidden' })
+})

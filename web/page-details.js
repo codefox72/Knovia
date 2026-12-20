@@ -3,6 +3,7 @@ import { openDrawerPane } from './page-drawer.js'
 import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run, personName } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
+import { verificationSection } from './page-verification.js'
 import './page-details.css'
 
 const number = new Intl.NumberFormat(locale)
@@ -52,7 +53,7 @@ function section(title, ...children) {
     e('h3', {}, title), children)
 }
 
-export function showPageDetails({ host, page, trigger, editor, openPage, openTag, pageURL }) {
+export function showPageDetails({ host, page, trigger, editor, openPage, openTag, pageURL, verification }) {
   const path = `/api/pages/${page.id}`
   const people = e('dl')
   const stats = e('dl')
@@ -76,8 +77,9 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     aliasesDialog = showSearchAliases(path, page.title)
   }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog' })
   const aliasesSection = section(t('搜索别名'), e('div', { class: 'page-details-links' }, manageAliases))
+  const review = verificationSection({ path, row, refresh, ...verification })
   const panel = openDrawerPane(host, 'page-details', t('页面详情'), [
-    people, section(t('统计'), stats), section(t('反向链接'), links), tagsSection, aliasesSection, error,
+    people, review.panel, section(t('统计'), stats), section(t('反向链接'), links), tagsSection, aliasesSection, error,
   ], t('详情'))
   panel.classList.add('page-details')
   trigger.setAttribute('aria-expanded', 'true')
@@ -120,6 +122,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
       row(t('最后更新者'), pagePerson(data.lastUpdatedBy, page.id, 'editor', data.updated)),
     )
     renderStats()
+    review.render(data.verification)
     for (const { direction, count, control } of linkRows) {
       const entries = data[direction]
       count.textContent = entries ? number.format(entries.length) : '…'
@@ -139,6 +142,12 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
     try {
       const latest = await api(`${path}/details`, { signal: request.signal })
       if (request.signal.aborted || !panel.isConnected) return
+      if (latest.userId != null && latest.userId !== verification.userId) {
+        data = {}
+        tags = []
+        render()
+        return
+      }
       data = latest
       if (!writing && version === tagVersion) tags = latest.tags
       error.hidden = true
@@ -190,6 +199,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   }
 
   panel.addEventListener('close', () => {
+    review.close()
     picker?.close()
     if (aliasesDialog?.open) aliasesDialog.close()
     refreshRequest?.abort()

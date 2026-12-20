@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -718,6 +719,9 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		result = result[:searchPageSize]
 		next = filters.cursor(result[len(result)-1])
 	}
+	if err := addSearchVerifications(tx, result); err != nil {
+		return err
+	}
 	for i := range result {
 		hit := &result[i]
 		hit.Creator, err = creatorName(hit.creatorID)
@@ -749,4 +753,44 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		write(w, http.StatusOK, result)
 	}
 	return nil
+}
+
+// Only the final, authorized result window can contribute a status. Probe
+// all IDs in one query so an unrelated enabled plan doesn't add a join per hit.
+func addSearchVerifications(tx *sql.Tx, hits []documentSearchHit) error {
+	ids := make([]int64, 0, len(hits))
+	index := make(map[int64]int, len(hits))
+	for i, hit := range hits {
+		if hit.Attachment == nil {
+			ids = append(ids, hit.ID)
+			index[hit.ID] = i
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query("SELECT page_id FROM page_owners WHERE enabled=1 AND page_id IN (SELECT value FROM json_each(?))", string(data))
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	now := time.Now().Unix()
+	for rows.Next() {
+		var id int64
+		if err = rows.Scan(&id); err != nil {
+			return err
+		}
+		hit := &hits[index[id]]
+		v, err := readVerification(tx, hit.Page, 0, now)
+		if err != nil {
+			return err
+		}
+		hit.Verification = &pageVerification{Status: v.Status, ConfirmedAt: v.ConfirmedAt, Current: hit.Revision,
+			Revision: v.Revision, Days: v.Days, DueAt: v.DueAt, ConfirmedRevision: v.ConfirmedRevision}
+	}
+	return rows.Err()
 }

@@ -1010,7 +1010,8 @@ test('notification settings separate admin options and reply links open the righ
   const mailPrompt = workspace.getByText('工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。', { exact: true })
   await mailPrompt.waitFor()
   const adminPanel = workspace.getByRole('region', { name: '邮件通知', exact: true })
-  assert.equal(await adminPanel.getByRole('checkbox').count(), 11)
+  assert.equal(await adminPanel.getByRole('checkbox').count(), 12)
+  assert.equal(await adminPanel.getByRole('checkbox', { name: '文档负责人和复核提醒' }).isChecked(), false)
   for (const width of [375, 1440]) {
     await workspace.setViewportSize({ width, height: 900 })
     // WebKit paints a fieldset's own top border through the middle of its legend.
@@ -1044,7 +1045,8 @@ test('notification settings separate admin options and reply links open the righ
   const panel = member.getByRole('region', { name: '邮件通知', exact: true })
   const replies = panel.getByRole('checkbox', { name: '有人回复我的评论' })
   assert.equal(await replies.isChecked(), false)
-  assert.equal(await panel.getByRole('checkbox').count(), 9)
+  assert.equal(await panel.getByRole('checkbox').count(), 10)
+  assert.equal(await panel.getByRole('checkbox', { name: '文档负责人和复核提醒' }).isChecked(), false)
   assert.equal(await panel.getByRole('checkbox', { name: '我的空间删除申请有处理结果' }).isChecked(), false)
   await replies.check()
   await panel.getByRole('button', { name: '保存通知偏好' }).click()

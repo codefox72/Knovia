@@ -195,6 +195,9 @@ func (lang language) notificationMessage(base string, items []notification) (str
 	if a.Kind == "reviewResult" && a.Detail == "returned" {
 		title = "你的草稿已退回修改"
 	}
+	if a.Kind == "pageVerification" {
+		title = map[string]string{"assigned": "你已成为文档负责人", "changed": "正式内容已更新，请重新确认", "handover": "文档负责人已失去资格，请改派", "soon": "文档复核即将到期", "expired": "文档复核已到期"}[a.Detail]
+	}
 	title = lang.text(title)
 	var body strings.Builder
 	fmt.Fprintf(&body, lang.text("%s。\r\n\r\n"), title)

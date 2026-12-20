@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -66,7 +67,14 @@ func (s *Server) pageDetails(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
 	p, err := s.live(tx, u, pageID(r), false)
+	if err != nil {
+		return err
+	}
+	verification, err := readVerification(tx, p, u.ID, time.Now().Unix())
 	if err != nil {
 		return err
 	}
@@ -94,7 +102,7 @@ func (s *Server) pageDetails(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	write(w, 200, map[string]any{
-		"creator": creator, "lastUpdatedBy": editor, "created": p.Created, "updated": p.Updated,
+		"userId": u.ID, "verification": verification, "creator": creator, "lastUpdatedBy": editor, "created": p.Created, "updated": p.Updated,
 		"tags": pageTags(p.Tags), "writable": p.Abilities.Has("properties"), "incoming": incoming, "outgoing": outgoing,
 	})
 	return nil

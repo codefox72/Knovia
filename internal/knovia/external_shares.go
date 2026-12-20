@@ -570,12 +570,16 @@ func listShares(q reader, where string, args ...any) ([]shareRecord, error) {
 	return items, rows.Err()
 }
 
-func automaticChapterShares(tx *sql.Tx, space, parent int64) ([]shareRecord, error) {
+// Pass a nonzero author when predicting exposure. Personal links can include
+// their author's new chapters even without an explicit manager selection.
+func newChapterShares(tx *sql.Tx, space, parent, author int64) ([]shareRecord, error) {
 	if parent == 0 {
 		return nil, nil
 	}
-	items, err := listShares(tx, `WHERE x.space_id=? AND x.auto_new_children AND x.descendants
-		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager+" ORDER BY x.id", space, parent)
+	items, err := listShares(tx, `WHERE x.space_id=? AND x.descendants
+		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors)
+		AND ((x.auto_new_children AND `+shareManager+`) OR (x.user_id=? AND NOT x.selected_only))
+		ORDER BY x.id`, space, parent, author)
 	if err != nil || len(items) == 0 {
 		return nil, err
 	}
@@ -603,7 +607,7 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	if parent == 0 || len(pages) == 0 {
 		return nil
 	}
-	items, err := automaticChapterShares(tx, space, parent)
+	items, err := newChapterShares(tx, space, parent, 0)
 	if err != nil || len(items) == 0 {
 		return err
 	}

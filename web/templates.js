@@ -18,7 +18,7 @@ export function templates(target, done) {
   const newSpace = !target.space
   const body = e('div', { class: 'template-picker' })
   const modal = dialog(t('从模板创建'), body)
-  if (newSpace) modal.classList.add('space-template-dialog')
+  modal.invalidateTemplate = () => {}
   const search = input('query', { type: 'search', 'aria-label': t('搜索模板'), placeholder: t('搜索模板') })
   const list = e('div')
   let generation = 0
@@ -36,7 +36,7 @@ export function templates(target, done) {
     const query = search.value.trim().toLowerCase()
     const groups = newSpace ? [[t('空间模板'), spaces]] : [[t('页面模板'), pages], [t('目录模板'), directories]]
     for (const [heading, entries] of groups) {
-      const matches = entries.filter(([, label]) => label.toLowerCase().includes(query))
+      const matches = heading.toLowerCase().includes(query) ? entries : entries.filter(([, label]) => label.toLowerCase().includes(query))
       if (matches.length) list.append(e('h3', {}, heading), e('div', { class: 'template-choices' },
         matches.map(([key, label]) => button(label, () => choose(key, label)))))
     }
@@ -51,24 +51,35 @@ export function templates(target, done) {
     const name = input('name', { required: true, maxlength: 100 })
     const sections = branches.map(([key, text]) => e('label', { class: 'check-line' },
       input(key, { type: 'checkbox', checked: true }), text))
+    const count = e('output', { 'aria-live': 'polite' })
+    function recount() {
+      const sizes = [3, 4, 3, 3, 3, 3]
+      const total = sections.reduce((sum, row, i) => sum + (row.firstChild.checked ? sizes[i] : 0), 2)
+      count.textContent = t`预计 ${total} 个页面`
+    }
+    if (template === 'project') recount()
     const fields = e('fieldset', {},
       button(t('重新选择模板'), library), e('h3', {}, title),
       newSpace ? e('div', {}, e('strong', {}, target.name), e('p', {}, [
         visibilityOptions.find(([key]) => key === target.visibility)?.[1],
         presets.find(([key]) => key === target.defaultRole)?.[1],
-        target.sharing ? t('允许有分享权限的成员发起站外分享') : '',
+        target.sharing ? t('允许有分享权限的成员发起站外分享') : t('站外分享已关闭'),
       ].filter(Boolean).join(' · '))) : field(label, name),
-      template === 'project' ? e('fieldset', { class: 'template-choices' }, e('legend', {}, t('选择分支')), sections) : null,
+      template === 'project' ? e('fieldset', { class: 'template-choices' }, e('legend', {}, t('选择分支')), sections, count) : null,
       e('button', { type: 'submit' }, t('预览创建内容')))
     const preview = e('div', { class: 'template-preview', 'aria-live': 'polite' })
     const error = e('p', { role: 'alert', hidden: true })
     const controls = e('form', { class: 'form', onsubmit: event => { event.preventDefault(); inspect() } }, fields)
     body.replaceChildren(controls, preview, error)
     if (!newSpace) name.focus()
+    modal.invalidateTemplate = () => {
+      if (!pending) invalidate()
+    }
     fields.addEventListener('input', invalidate)
     fields.addEventListener('change', invalidate)
     function invalidate() {
       generation++
+      if (template === 'project') recount()
       preview.replaceChildren()
       error.hidden = true
     }
@@ -108,10 +119,15 @@ export function templates(target, done) {
           modal.close()
           await done(created)
         }, { class: 'primary' })
+        const access = result.restricted ? t('沿用上级页面的独立权限')
+          : presets.find(([key]) => key === result.defaultRole)?.[1] || t('自定义权限集合')
         preview.replaceChildren(message, e('p', {}, result.destination),
+          newSpace ? null : e('p', {}, [
+            visibilityOptions.find(([key]) => key === result.visibility)?.[1], access,
+            result.sharing ? t('允许有分享权限的成员发起站外分享') : t('站外分享已关闭'),
+          ].join(' · ')),
           e('small', {}, newSpace ? t('新空间由你管理，使用创建表单中的权限和站外分享设置。') : t('按目标位置继承权限，未附带文件。')),
-          result.shared ? e('p', { class: 'template-sharing' }, t('该目录已启用自动分享，新增页面可能对外公开。'),
-            result.indexable ? t('其中有允许搜索引擎收录的链接。') : null) : null,
+          result.shared ? e('p', { class: 'template-sharing' }, t('现有站外链接将允许访客阅读本次创建的所有页面。')) : null,
           e('div', { class: 'template-tree' }, result.pages.map(item => e('details', {},
             e('summary', { style: 'padding-inline-start:' + item.depth + 'em' }, item.title,
               item.tags ? e('small', {}, ' · ' + item.tags) : null), htmlView(item.html)))), confirm)

@@ -1,4 +1,8 @@
 export default {
+  "站外分享已关闭": "External sharing is off",
+  "沿用上级页面的独立权限": "Inherits custom access from an ancestor page",
+  "现有站外链接将允许访客阅读本次创建的所有页面。": "Existing public links will let visitors read every page you create here.",
+  "预计 {0} 个页面": "Estimated pages · {0}",
   "从模板创建": "Create from template",
   "选择空间模板": "Choose a space template",
   "搜索模板": "Search templates",
@@ -18,8 +22,6 @@ export default {
   "将创建 {0} 个页面": "Pages to create · {0}",
   "按目标位置继承权限，未附带文件。": "Pages inherit access from the destination. No attached files.",
   "新空间由你管理，使用创建表单中的权限和站外分享设置。": "You will manage this space. Access and external sharing follow the creation form.",
-  "该目录已启用自动分享，新增页面可能对外公开。": "Automatic sharing is on. New pages may become public.",
-  "其中有允许搜索引擎收录的链接。": "At least one link allows search indexing.",
   "重新选择模板": "Choose another template",
   "未找到匹配模板": "No matching templates",
   "01 需求分析": "01 Requirements",

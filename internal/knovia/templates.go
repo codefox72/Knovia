@@ -23,7 +23,13 @@ const templateSchema = `
   token_hash TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, command_hash TEXT NOT NULL,
   space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, root_id INTEGER NOT NULL,
   template TEXT NOT NULL, version INTEGER NOT NULL
- );`
+ );
+ CREATE TABLE IF NOT EXISTS deleted_template_receipts(
+   token_hash TEXT PRIMARY KEY, expires INTEGER NOT NULL
+ );
+ CREATE TRIGGER IF NOT EXISTS keep_template_receipt BEFORE DELETE ON template_instances BEGIN
+   INSERT OR IGNORE INTO deleted_template_receipts VALUES(old.token_hash,unixepoch()+1800);
+ END;`
 
 var invalidTemplate = problem{400, "请检查模板、名称和目标位置"}
 var staleTemplate = problem{409, "模板或目标位置已变化，请重新预览"}
@@ -78,7 +84,10 @@ type templatePlan struct {
 	Pages       []templateNode `json:"pages"`
 	Destination string         `json:"destination"`
 	Shared      bool           `json:"shared"`
-	Indexable   bool           `json:"indexable"`
+	Visibility  string         `json:"visibility"`
+	Sharing     bool           `json:"sharing"`
+	DefaultRole string         `json:"defaultRole"`
+	Restricted  bool           `json:"restricted"`
 	Token       string         `json:"token"`
 }
 
@@ -104,27 +113,37 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 		if err != nil {
 			return plan, err
 		}
-		if err = tx.QueryRow(pageAncestors+`SELECT name,json_array(default_role,
+		if err = tx.QueryRow(pageAncestors+`SELECT s.name,p.visibility,p.sharing,s.default_role,
+    EXISTS(SELECT 1 FROM ancestors JOIN page_restrictions ON page_id=id),
+    json_array(default_role,
+    (SELECT json_group_array(json_array(m.user_id,a.user_id IS NOT NULL) ORDER BY m.user_id)
+       FROM space_memberships m LEFT JOIN active_managers a USING(space_id,user_id)
+       WHERE m.space_id=s.id AND m.user_id NOT IN (SELECT user_id FROM suspended_users)
+       AND NOT EXISTS(SELECT 1 FROM space_bans b WHERE b.space_id=m.space_id AND b.user_id=m.user_id)),
+    (SELECT json_group_array(json_array(g.group_id,g.user_id) ORDER BY g.group_id,g.user_id)
+       FROM group_users g JOIN space_memberships m USING(user_id) WHERE m.space_id=s.id
+       AND g.group_id IN (SELECT group_id FROM page_group_grants JOIN ancestors ON page_id=id)),
     (SELECT json_group_array(json_array(id,parent_id) ORDER BY depth) FROM ancestors),
     (SELECT json_group_array(json_array(page_id,user_id,role) ORDER BY page_id,user_id) FROM page_user_grants JOIN ancestors ON id=page_id),
     (SELECT json_group_array(json_array(page_id,group_id,role) ORDER BY page_id,group_id) FROM page_group_grants JOIN ancestors ON id=page_id),
     (SELECT json_group_array(json_array(page_id,role) ORDER BY page_id) FROM page_default_permissions JOIN ancestors ON id=page_id),
     (SELECT json_group_array(json_array(id,abilities) ORDER BY id) FROM permission_sets WHERE space_id=s.id))
-    FROM active_spaces s WHERE s.id=?`, c.Parent, c.Space).Scan(&space, &scope); err != nil {
+    FROM active_spaces s JOIN space_profiles p ON s.id=p.space_id WHERE s.id=?`, c.Parent, c.Space).
+			Scan(&space, &plan.Visibility, &plan.Sharing, &plan.DefaultRole, &plan.Restricted, &scope); err != nil {
 			return plan, err
+		}
+		if strings.HasPrefix(plan.DefaultRole, "set:") {
+			plan.DefaultRole = "custom"
 		}
 		plan.Destination = space
 		if c.Parent != 0 {
 			plan.Destination += " / " + parent.Title
 		}
-		shares, err = automaticChapterShares(tx, c.Space, c.Parent)
+		shares, err = newChapterShares(tx, c.Space, c.Parent, u.ID)
 		if err != nil {
 			return plan, err
 		}
 		plan.Shared = len(shares) > 0
-		for _, share := range shares {
-			plan.Indexable = plan.Indexable || share.Indexable
-		}
 		if c.directory() {
 			rows, err := tx.Query("SELECT id FROM pages WHERE space_id=? AND parent_id IS nullif(?,0) AND deleted=0 AND title=?", c.Space, c.Parent, c.Name)
 			if err != nil {
@@ -208,6 +227,15 @@ func (s *Server) confirmTemplate(tx *sql.Tx, u User, c templateCommand, out *tem
 	}
 	if err != sql.ErrNoRows {
 		return empty, err
+	}
+	// A cascading space purge removes the result, but must not make a
+	// recently submitted creation request valid again.
+	var removed bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM deleted_template_receipts WHERE token_hash=?)", digest(c.Token)).Scan(&removed); err != nil {
+		return empty, err
+	}
+	if removed {
+		return empty, staleTemplate
 	}
 	nonce, _, ok := strings.Cut(c.Token, ".")
 	stamp, _, _ := strings.Cut(nonce, "-")
@@ -304,6 +332,9 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 			d.Space = sp.ID
 		}
 		out.Root, out.Space = first, d.Space
+		if _, err := tx.Exec("DELETE FROM deleted_template_receipts WHERE expires<unixepoch()"); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("INSERT INTO template_instances VALUES(?,?,?,?,?,?,1)", digest(c.Token), u.ID, impactToken(c), d.Space, first, c.Template); err != nil {
 			return err
 		}

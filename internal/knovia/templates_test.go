@@ -1,8 +1,14 @@
 package knovia
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -169,5 +175,123 @@ func TestTemplateCatalogLanguages(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestTemplateScopeChanges(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.addSpaceMember(1, member)
+	root := f.page(1, 0, "Root")
+	tx, err := f.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO groups(id,name) VALUES(99,'QA')"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO page_restrictions VALUES(?)", root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tx.Exec("INSERT INTO page_group_grants(page_id,group_id,role) VALUES(?,99,'edit')", root.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	cmd := map[string]any{"userId": 1, "template": "meeting", "space": 1, "parent": root.ID, "name": "Project"}
+	for _, mutation := range []string{"UPDATE space_profiles SET visibility='open'", "UPDATE space_profiles SET sharing=0", fmt.Sprintf("INSERT INTO group_users VALUES(99,%d)", member), "DELETE FROM space_memberships WHERE user_id<>1"} {
+		var preview templateResponse
+		f.request(f.admin, "POST", templatePath+"/preview", 200, cmd, &preview)
+		cmd["token"] = preview.Token
+		if _, err = f.app.db.Exec(mutation); err != nil {
+			t.Fatal(err)
+		}
+		f.request(f.admin, "POST", templatePath, 409, cmd, nil)
+		delete(cmd, "token")
+	}
+}
+
+func TestTemplateNoReplayAfterPermanentSpaceDeletion(t *testing.T) {
+	f := setupFixture(t)
+	cmd := map[string]any{"userId": 1, "template": "ops", "name": "Test"}
+	var preview, created templateResponse
+	f.request(f.admin, "POST", templatePath+"/preview", 200, cmd, &preview)
+	cmd["token"] = preview.Token
+	f.request(f.admin, "POST", templatePath, 201, cmd, &created)
+	tx, err := f.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if err = deleteSpaceData(tx, created.Space); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", templatePath, 409, cmd, nil)
+}
+func TestTemplatePersonalDescendantLink(t *testing.T) {
+	f := setupFixture(t)
+	sp := permissionScenarioSpace(f, "edit")
+	author := addPermissionAccount(f, "writer", sp.ID)
+	root := shareTestPage(f, author.client, sp.ID, 0, "Root")
+	cmd := map[string]any{"userId": author.id, "template": "manual", "space": sp.ID, "parent": root.ID, "name": "Test"}
+	var preview, created templateResponse
+	f.request(author.client, "POST", templatePath+"/preview", 200, cmd, &preview)
+	cmd["token"] = preview.Token
+	var result struct{ Share shareRecord }
+	f.request(author.client, "PUT", root.api()+"/share", 200, map[string]bool{"descendants": true}, &result)
+	f.request(author.client, "POST", templatePath, 409, cmd, nil)
+	delete(cmd, "token")
+	f.request(author.client, "POST", templatePath+"/preview", 200, cmd, &preview)
+	if !preview.Shared {
+		t.Fatal(preview)
+	}
+	cmd["token"] = preview.Token
+	f.request(author.client, "POST", templatePath, 201, cmd, &created)
+	f.request(browser(t), "GET", publicChapterPath(result.Share.Token, created.Root), 200, nil, nil)
+}
+
+func TestTemplateFinalSpaceQuotaAndConcurrentRetry(t *testing.T) {
+	f := setupFixture(t)
+	cmd := map[string]any{"userId": 1, "template": "ops", "name": "Team"}
+	var preview templateResponse
+	f.request(f.admin, "POST", templatePath+"/preview", 200, cmd, &preview)
+	cmd["token"] = preview.Token
+	if _, err := f.app.db.Exec("UPDATE storage_settings SET space_bytes=1"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", templatePath, 413, cmd, nil)
+	var n int
+	if err := f.app.db.QueryRow(`SELECT (SELECT count(*) FROM spaces)+(SELECT count(*) FROM pages)
+ +(SELECT count(*) FROM storage_objects WHERE kind='reserved')+(SELECT count(*) FROM template_instances)`).Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	if files, err := os.ReadDir(f.app.documents); err != nil || len(files) > 0 {
+		t.Fatalf("orphaned files %v %v", files, err)
+	}
+	if _, err := f.app.db.Exec("UPDATE storage_settings SET space_bytes=10000000"); err != nil {
+		t.Fatal(err)
+	}
+	data, _ := json.Marshal(cmd)
+	target, _ := url.Parse("http://knovia.test:8001/api/templates")
+	var wg sync.WaitGroup
+	output := [2]*httptest.ResponseRecorder{httptest.NewRecorder(), httptest.NewRecorder()}
+	for _, response := range output {
+		req := httptest.NewRequest(http.MethodPost, target.String(), strings.NewReader(string(data)))
+		req.Header.Set("Content-Type", "application/json")
+		for _, cookie := range f.admin.Jar.Cookies(target) {
+			req.AddCookie(cookie)
+		}
+		wg.Go(func() { f.app.ServeHTTP(response, req) })
+	}
+	wg.Wait()
+	if output[0].Code+output[1].Code != 401 || output[0].Body.String() != output[1].Body.String() {
+		t.Fatalf("%d %s, %d %s", output[0].Code, output[0].Body, output[1].Code, output[1].Body)
+	}
+	if files, err := os.ReadDir(f.app.documents); err != nil || len(files) != 6 {
+		t.Fatal(files, err)
 	}
 }

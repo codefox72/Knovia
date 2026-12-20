@@ -1038,7 +1038,12 @@ async function refreshSpaceAccess() {
     if (!lost && (view.matches('.settings-layout') || $('dialog[open], .directory-row form'))) return
     if (lost) {
       closeFloatingPanel()
-      for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
+      for (const dialog of document.querySelectorAll('dialog[open]')) {
+        // Template fields are user input. Clear the privileged preview and
+        // require a new server check while preserving the entered values.
+        if (dialog.invalidateTemplate) dialog.invalidateTemplate()
+        else if (!dialog.hasAttribute('data-space-creation')) dialog.close()
+      }
       view.replaceChildren()
     }
     await loadWorkspace(0, state.space)
@@ -1099,6 +1104,7 @@ function createSpace() {
         notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
       })
     })], t('创建空间')))
+  modal.dataset.spaceCreation = ''
 }
 
 async function fromTemplate(parent = 0) {

@@ -689,6 +689,7 @@ function spaceCommands(space) {
     add(quick, 'home', t('返回页面'), () => visit(0, space.id))
   } else {
     if (space.manageable) add(quick, 'settings', t('空间设置'), () => showSettings('managed'))
+    if (space.manageable) add(quick, 'clock', t('空间审计'), () => showSettings('space-audit'))
     if (space.manageable) add(quick, 'settings', t('管理标签'), async () => {
       const { manageTags } = await import('./space-tags.js')
       await manageTags(space, state.user.id, () => {
@@ -1978,10 +1979,10 @@ async function renderSettings(key, focus = false) {
   const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
   }
   if (managedSpaces.length) {
-    groups.push([t('空间'), [['managed', t('空间设置'), 'folder']]])
+    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ['space-audit', t('空间审计'), 'clock']]])
   }
   groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
@@ -2005,6 +2006,11 @@ async function renderSettings(key, focus = false) {
     if (focus || previous) await refreshSession()
   }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
+  else if (section === 'audit' || section === 'space-audit') {
+    const { showAuditCenter } = await import('./audit-center.js')
+    if (!view.isConnected) return
+    await showAuditCenter(view, state.user.id, section === 'space-audit' ? managedSpaces : null, state.space)
+  }
   else if (section === 'licenses') {
     const { showLicenses } = await import('./licenses.js')
     if (!view.isConnected) return

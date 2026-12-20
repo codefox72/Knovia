@@ -1,0 +1,100 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { test } from 'node:test'
+import { testWorkspace } from './test-workspace.js'
+import { chooseOption } from './select-controls.js'
+import { memberInviter } from './smtp-inbox.js'
+
+const button = (host, name) => host.getByRole('button', { name, exact: true })
+
+test('audit filters, CSV and retention stay in the selected scope on mobile', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const change = { userId: 1, revision: 0, items: [{ title: 'Private link', url: 'https://example.test/private' }] }
+  assert.ok((await request.put('/api/spaces/1/shortcuts', { data: change })).ok())
+  assert.equal((await request.put('/api/spaces/1/shortcuts', { data: change })).status(), 409)
+  const space = await create('/api/spaces', { name: '独立空间' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(6000)
+  const loaded = []
+  page.on('request', r => { if (r.url().includes('/audit') || r.url().includes('audit-center')) loaded.push(r.url()) })
+  await page.goto('/?space=1')
+  await button(page, '空间审计').first().waitFor()
+  assert.deepEqual(loaded, [])
+  await button(page, '空间审计').first().click()
+  const panel = page.getByRole('region', { name: '空间审计', exact: true })
+  const entries = panel.locator('details')
+  await entries.nth(1).waitFor()
+  assert.ok(!(await panel.textContent()).includes('Private link'))
+  await page.setViewportSize({ width: 320, height: 600 })
+  await entries.first().locator('summary').click()
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  await button(panel, '更多筛选条件').click()
+  await panel.getByLabel('操作人编号').fill('1')
+  await chooseOption(panel.getByRole('combobox', { name: '结果', exact: true }), 'success')
+  await button(panel, '查询').click()
+  await entries.nth(1).waitFor({ state: 'detached' })
+  await entries.first().locator('summary').click()
+  await button(panel, '查看同一请求').click()
+  await button(panel, '导出 CSV').waitFor()
+  await panel.getByLabel('请求编号', { exact: true }).waitFor()
+  assert.ok(await panel.getByLabel('请求编号', { exact: true }).inputValue())
+  const saved = page.waitForEvent('download')
+  await button(panel, '导出 CSV').click()
+  const csv = await readFile(await (await saved).path(), 'utf8')
+  assert.match(csv, /space.shortcuts.update,success/)
+  assert.doesNotMatch(csv, /rejected|private/i)
+  await chooseOption(panel.getByRole('combobox', { name: '空间', exact: true }), space.id)
+  await panel.getByText('此范围内还没有审计记录').waitFor()
+  assert.equal(await entries.count(), 0)
+  await page.goto('/?settings=audit')
+  const system = page.getByRole('region', { name: '操作审计', exact: true })
+  const days = system.getByLabel('保留天数')
+  await days.waitFor()
+  assert.equal(await days.inputValue(), '180')
+  await days.fill('60')
+  await button(system, '预览清理').click()
+  await button(system, '确认保留并清理').waitFor()
+  await days.fill('30')
+  assert.equal(await button(system, '确认保留并清理').count(), 0)
+  await button(system, '预览清理').click()
+  await button(system, '确认保留并清理').click()
+  await system.getByText('保留期已更新').waitFor()
+  await system.locator('summary').filter({ hasText: '调整审计保留期' }).waitFor()
+  assert.ok(await system.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  assert.ok((await request.post('/api/logout')).ok())
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await system.locator('details').waitFor({ state: 'detached' })
+  assert.equal(await days.count(), 0)
+})
+
+test('a delayed audit download is discarded after workspace administrator access is revoked', async t => {
+  const { request, browser, baseURL } = await testWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  const email = 'auditor@example.test'
+  const password = 'admin test password'
+  const { users } = await inviter.add({ name: '临时管理员', email, password })
+  const user = users.find(entry => entry.email === email).id
+  async function role(role) {
+    assert.ok((await request.post('/api/admin', { data: { user, action: 'role', role } })).ok())
+  }
+  await role('admin')
+  assert.ok((await request.post('/api/admin/audit/export?userId=1')).ok())
+  const context = await browser.newContext({ baseURL })
+  assert.ok((await context.request.post('/api/login', { data: { email, password } })).ok())
+  const page = await context.newPage()
+  page.setDefaultTimeout(6000)
+  await page.goto('/?settings=audit')
+  await page.locator('.audit-center details').waitFor()
+  let downloaded = false
+  page.on('download', () => { downloaded = true })
+  await page.route('**/api/admin/audit/export?*', async route => {
+    const response = await route.fetch()
+    assert.ok(response.ok())
+    await role('member')
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await button(page, '导出 CSV').click()
+  await page.getByRole('alert').filter({ hasText: '无法确认审计权限' }).waitFor()
+  assert.equal(await page.locator('.audit-center').count(), 0)
+  assert.equal(downloaded, false)
+})

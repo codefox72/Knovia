@@ -1,4 +1,7 @@
 {
+  "审计记录超过 5000 条，请缩小范围后导出": {"en":"More than 5,000 events match. Narrow the filters before exporting.","zh-TW":"稽核記錄超過 5000 筆，請縮小範圍後匯出"},
+  "保留期或清理范围已变化，请重新预览": {"en":"Retention or the number of affected events changed. Preview again.","zh-TW":"保留期或清理範圍已變更，請重新預覽"},
+  "请检查日期和审计筛选条件": {"en":"Check the dates and audit filters.","zh-TW":"請檢查日期和稽核篩選條件"},
   "备份设置或运行状态已变化，请刷新": {"en":"Backup settings or status changed. Refresh the page.","zh-TW":"備份設定或執行狀態已變更，請重新整理"},
   "备份目标不可用，请检查目录、权限和可用空间": {"en":"Backup destination unavailable. Check the folder, permissions and available space.","zh-TW":"備份目標無法使用，請檢查目錄、權限和可用空間"},
   "请检查备份时间和保留份数": {"en":"Check the backup time and number of copies to keep.","zh-TW":"請檢查備份時間和保留份數"},

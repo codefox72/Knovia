@@ -19,6 +19,12 @@ CREATE TABLE IF NOT EXISTS audit_events(
 );
 CREATE INDEX IF NOT EXISTS audit_by_time ON audit_events(created,event_id);
 CREATE INDEX IF NOT EXISTS audit_by_space ON audit_events(space_id,created,event_id);
+CREATE INDEX IF NOT EXISTS audit_by_request ON audit_events(space_id,request_id,created,event_id);
+CREATE TABLE IF NOT EXISTS audit_retention(
+    id INTEGER PRIMARY KEY CHECK(id=1), days INTEGER NOT NULL DEFAULT 180 CHECK(days BETWEEN 1 AND 3650),
+    revision INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO audit_retention(id) VALUES(1);
 `
 
 // One shortcut revision is one request and one event, even when reordering
@@ -42,6 +48,6 @@ func auditSpaceRejection(ctx context.Context, db *sql.DB, actor, space int64, ac
 }
 
 func pruneAuditEvents(db *sql.DB) error {
-	_, err := db.Exec("DELETE FROM audit_events WHERE created < unixepoch()-180*86400")
+	_, err := db.Exec("DELETE FROM audit_events WHERE created < unixepoch()-(SELECT days FROM audit_retention WHERE id=1)*86400")
 	return err
 }

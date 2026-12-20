@@ -1,11 +1,5 @@
 .workspace-page .mobile-document-more, .mobile-reading-mode { display: none; }
 .page-actions :is(.mode-switch, .mobile-reading-mode, .has-icon)[hidden] { display: none; }
-.public-share-unavailable { max-width: calc(30rem + 44px); margin: 0 auto; padding: clamp(26px, 9vh, 90px) 22px; }
-.public-share-unavailable h1 { font-size: 26px; margin: 32px 0 10px; }
-.public-share-unavailable p { color: var(--muted); }
-.auth-form-error { margin: 0; color: light-dark(#a83031, #efaca7); font-size: 14px; overflow-wrap: anywhere; }
-.auth-panel input[aria-invalid=true] { border-color: light-dark(#a83031, #efaca7); }
-
 dialog.short-dialog { width: min(calc(100vw - 28px), 400px); }
 .short-dialog .end-actions { margin-top: 6px; }
 .short-dialog .field input[type=file] { width: 100%; }
@@ -83,20 +77,6 @@ dialog.page-export-dialog > .dialog-content {
 .export-options .export-layout .check-line + .check-line { margin: 0; }
 .export-result { margin: 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
 .page-export-dialog footer { border-top: 1px solid var(--rule); padding: 9px 18px; }
-
-@media (max-width: 760px) {
-  .auth-layout { display: block; min-height: 100dvh; }
-  .auth-intro, .auth-panel {
-    width: min(100%, 430px);
-    margin: 0 auto;
-    padding: 26px 22px 0;
-  }
-  .auth-intro { min-height: 0; color: var(--ink); background: none; }
-  .auth-heading { display: none; }
-  .auth-panel { display: block; padding-block: 30px 24px; }
-  .auth-panel h1 { font-size: 25px; margin-bottom: 21px; }
-  .auth-panel .form :is(input, button[type=submit]) { min-height: 44px; }
-}
 
 @media (max-width: 500px) {
   .workspace-page .topbar { gap: 0; padding: 0 10px; }

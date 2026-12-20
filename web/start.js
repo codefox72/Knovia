@@ -1,4 +1,5 @@
 import './style.css'
+import './entry.css'
 import { t } from './i18n.js'
 import { $, api, appPath, documentPath, element as e } from './dom.js'
 import { auth, brand } from './auth.js'

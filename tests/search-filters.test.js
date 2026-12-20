@@ -171,6 +171,7 @@ test('advanced filters fit small screens in English and Traditional Chinese', { 
 test('a daylight saving change at midnight does not extend the search into the next day', async t => {
   const { browser, request, baseURL } = await testWorkspace(t)
   const tab = await browser.newPage({ baseURL, storageState: await request.storageState(), timezoneId: 'America/Santiago' })
+  await tab.clock.setFixedTime(new Date('2026-09-06T15:00:00Z'))
   tab.setDefaultTimeout(5000)
   await tab.goto('/?space=1')
   await tab.locator('.workspace-search').waitFor({ state: 'attached' })
@@ -183,4 +184,12 @@ test('a daylight saving change at midnight does not extend the search into the n
   await dialog.getByRole('button', { name: '应用筛选' }).click()
   const params = new URL((await pending).url()).searchParams
   assert.equal(Number(params.get('until')), Date.parse('2026-09-07T03:00Z') / 1000)
+  for (const [days, first] of [['7', '2026-08-31'], ['30', '2026-08-08']]) {
+    await tab.getByRole('button', { name: '高级筛选' }).click()
+    await chooseOption(dialog.getByRole('combobox', { name: '更新时间' }), days)
+    const next = tab.waitForRequest(req => new URL(req.url()).searchParams.has('until'))
+    await dialog.getByRole('button', { name: '应用筛选' }).click()
+    const bounds = new URL((await next).url()).searchParams
+    assert.equal(Number(bounds.get('from')), Date.parse(first + 'T04:00Z') / 1000)
+  }
 })

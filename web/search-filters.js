@@ -12,8 +12,8 @@ function interval(period, start, end) {
   const custom = period === 'custom'
   const first = custom ? new Date(start + 'T00:00:00') : new Date()
   const last = custom ? new Date(end + 'T00:00:00') : new Date(first)
-  first.setHours(0, 0, 0, 0)
   if (!custom) first.setDate(first.getDate() - Number(period) + 1)
+  first.setHours(0, 0, 0, 0)
   last.setDate(last.getDate() + 1)
   // The preceding day may have started at 01:00. Re-evaluate midnight
   // on the end-exclusive date rather than inheriting that adjustment.

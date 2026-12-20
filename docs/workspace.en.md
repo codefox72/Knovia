@@ -195,15 +195,31 @@ Space managers can filter the **Maintenance center** by **Links to review**. On 
 
 The checker streams references and anchor identifiers from HTML larger than 2 MiB. External URLs receive a local format check. Configure the canonical site URL for background checks of absolute internal links. Manual checks also recognize the current site address. The checker sends no requests to those sites, edits no content and sends no reader notifications.
 
+### Selecting multiple pages
+
+Suppose a colleague is taking over the on-call manuals. Open **Maintenance center**, filter by the previous owner and the “On call” tag, and run the search.
+
+- **Select this page** selects the pages currently listed. Tag changes and ownership transfers leave unselected children alone.
+- **Select all matches** scans the remaining pages. Even if none of the first 50 candidates match, there may be matches later. Pages created after selection are excluded.
+- You can also choose **More → Bulk actions** beside a page in the tree. Members can add and remove tags on pages they can read and whose properties they can change. Transfers, archiving and restoration require a space manager.
+
+A standard batch covers up to 100 affected pages. Previews expire after five minutes. For example, 101 separate manuals take two batches. Check the scope of each before confirming. If someone changes a document or its permissions during the second preview, review that batch again. An earlier confirmed batch stays in effect. To reverse it, preview and confirm the opposite action separately.
+
+### Archiving or restoring several pages
+
+Choose **Archive pages** in the [filtered list](images/batch-pages.png). Select **Selected pages only** or **Entire branch**, then **Preview archive**. Selecting a parent and a child counts the child once. In this example, one of the three selected pages has an unselected child, so the [branch preview](images/batch-confirm.png) covers four pages. Check drafts, tasks and affected public shares. Preview and confirm an indivisible branch over the batch limit separately.
+
+To restore documents, filter the maintenance list by **Archived**, select the documents and choose **Restore pages**. Restoring a branch only includes pages archived together. For example, a weekly report archived on its own before the rest of the project stays in the archive. Revoked shares stay revoked.
+
 ### Adding or removing a tag on several pages
 
-Select up to 100 pages, including pages without an owner, and choose **Bulk tagging**. Enter one tag and select **Preview addition** or **Preview removal**. For example, when adding `dev-ops`, pages already tagged `Dev Ops` show **No change**. Confirm within five minutes. A change to a page or its permissions can cancel the entire batch. Unselected children retain their tags. Audit events for changed pages share a batch ID. Tag edits generate no content update alerts.
+Select the pages, including any without an owner, and choose **Bulk tagging**. Enter one tag and select **Preview addition** or **Preview removal**. For example, when adding `dev-ops`, pages already tagged `Dev Ops` show **No change**. Confirm within five minutes. A change to a page or its permissions can cancel the entire batch. Unselected children retain their tags. Audit events for changed pages share a batch ID. Tag edits generate no content update alerts.
 
 ### Transferring ownership
 
 When a maintainer leaves, filter **All pages with verification enabled** by owner and branch. Select their manuals and choose **Transfer ownership**. The new owner must already be able to read and edit every selected page and must not own any of them. Assign a first owner under Page details.
 
-Select up to 100 pages explicitly. Selecting a parent leaves its children unchanged. Choose **Preview transfer**, check the current owners, status, due dates and unresolved feedback counts, then handle any review drafts separately. Personal tasks keep their assignees without sending new notifications. To reassign an item, open [Task settings](#assign-tasks-on-a-page) on the page. The preview expires in five minutes. A change to a page, path or access rule can cancel the entire batch and require a fresh preview. Authorship, sharing consent, access rights, past confirmations and due dates stay in place.
+Each batch transfers up to 100 pages. Selecting a parent leaves its children unchanged. Choose **Preview transfer**, check the current owners, status, due dates and unresolved feedback counts, then handle any review drafts separately. Personal tasks keep their assignees without sending new notifications. To reassign an item, open [Task settings](#assign-tasks-on-a-page) on the page. The preview expires in five minutes. A change to a page, path or access rule can cancel the entire batch and require a fresh preview. Authorship, sharing consent, access rights, past confirmations and due dates stay in place.
 
 ### Watching pages, branches and spaces
 

@@ -287,13 +287,17 @@ export function mountSource({ path, controller, onToggle, onReload }) {
     },
   }
 
-  return { toggle, panel, buffer, refresh, hasChanges, prepareLeave, destroy() {
+  function discard() {
     const wasActive = active
     close()
-    toggle.disabled = true
     panel.hidden = true
     toggle.setAttribute('aria-pressed', 'false')
     if (wasActive) onToggle(false, { teardown: true })
+  }
+
+  return { toggle, panel, buffer, refresh, hasChanges, prepareLeave, discard, destroy() {
+    discard()
+    toggle.disabled = true
     window.removeEventListener('beforeunload', beforeUnload)
     window.removeEventListener('storage', refresh)
     window.removeEventListener('online', retryOnline)

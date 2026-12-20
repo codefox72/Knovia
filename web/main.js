@@ -154,7 +154,10 @@ async function leaveSource(keepOpen = false) {
   if (!(await source.prepareLeave())) return false
   // Keep the source editor usable if opening the destination fails. Remaining
   // changes here mean that the user explicitly confirmed discarding them.
-  if (keepOpen && !source.hasChanges()) return true
+  if (keepOpen) {
+    if (state.source === source && source.hasChanges()) source.discard()
+    return true
+  }
   if (state.source === source) {
     source.destroy()
     state.source = null
@@ -1317,14 +1320,15 @@ function renderPage(host, page, space) {
     // The old editor remains mounted during the access check. Opening
     // its source panel now would discard the panel as soon as we switch.
     const source = state.source
-    mode.disabled = true
-    if (source) source.toggle.disabled = true
+    const controls = [mode, more, mobileMore, source?.toggle].filter(control => control && !control.disabled)
+    for (const control of controls) control.disabled = true
     try {
       await loadWorkspace(page.id, 0, { readOnly: !state.readOnly })
       if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
     } finally {
-      if (mode.isConnected) mode.disabled = false
-      if (source && state.source === source) source.toggle.disabled = false
+      for (const control of controls) {
+        if (control.isConnected && (control !== source?.toggle || source === state.source)) control.disabled = false
+      }
     }
   }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
   const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null

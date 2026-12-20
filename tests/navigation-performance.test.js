@@ -339,14 +339,49 @@ test('switching mode temporarily disables the obsolete source editor and release
       await mode.click()
       await started.promise
       assert.equal(await source.isDisabled(), true)
+      assert.equal(await page.locator('.desktop-document-more').isDisabled(), true)
+      assert.equal(await page.locator('.mobile-document-more').isDisabled(), true)
       assert.equal(await mode.isDisabled(), true)
     } finally {
       block.resolve()
     }
     await page.locator('.mode-switch:enabled').waitFor()
     assert.equal(await source.isEnabled(), true)
+    assert.equal(await page.locator('.desktop-document-more').isEnabled(), true)
+    assert.equal(await page.locator('.mobile-document-more').isEnabled(), true)
     assert.equal(await mode.getAttribute('aria-checked'), String(!fail))
   }
   await source.click()
   await page.locator('.source-text[contenteditable="plaintext-only"]').waitFor()
+})
+
+test('discarding unsaved source does not disable the source button after a failed mode change', async t => {
+  const { context, create } = await testWorkspace(t)
+  const current = await create('/api/pages', { title: '重新打开源码', space: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/?page=' + current.id)
+  const mode = page.locator('.mode-switch')
+  await mode.click()
+  await page.locator('.mode-switch[aria-checked=true]').waitFor()
+  const source = page.locator('.source-toggle')
+  await source.click()
+  const editor = page.locator('.source-text[contenteditable="plaintext-only"]')
+  await editor.waitFor()
+  await page.route('**/api/pages/' + current.id, route => route.request().method() === 'PUT'
+    ? route.fulfill({ status: 503, json: { error: '稍后重试' } }) : route.continue())
+  await page.route('**/api/spaces', route => route.fulfill({ status: 503, json: { error: '稍后重试' } }))
+  await editor.fill('明确放弃本次修改')
+  let discarded = false
+  page.once('dialog', async prompt => {
+    discarded = true
+    await prompt.accept()
+  })
+  await mode.click()
+  await page.locator('.mode-switch:enabled').waitFor()
+  assert.ok(discarded)
+  assert.equal(await source.isEnabled(), true)
+  await source.click()
+  await editor.waitFor()
+  assert.doesNotMatch(await editor.innerText(), /明确放弃本次修改/)
 })

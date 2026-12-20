@@ -7,11 +7,17 @@ func TestShortcutAudit(t *testing.T) {
 	link := map[string]any{"title": "sensitive", "url": "https://example.test/private?secret=opaque"}
 	save := shortcutChange(0, link)
 	f.request(f.admin, "PUT", shortcutPath, 200, save, nil)
-	f.request(f.admin, "PUT", shortcutPath, 409, save, nil)
+	for range 4 {
+		f.request(f.admin, "PUT", shortcutPath, 409, save, nil)
+	}
 	f.request(f.admin, "GET", shortcutPath, 200, nil, nil)
 	var count int
-	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events").Scan(&count); err != nil || count != 1 {
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events").Scan(&count); err != nil || count != 2 {
 		t.Fatalf("audit count %d: %v", count, err)
+	}
+	if err := f.app.db.QueryRow(`SELECT count(*) FROM audit_events WHERE result='rejected' AND actor_id=1 AND space_id=1
+		AND action='space.shortcuts.update' AND fields='shortcuts' AND batch_id=''`).Scan(&count); err != nil || count != 1 {
+		t.Fatalf("rejected audit count %d: %v", count, err)
 	}
 	var id, request string
 	if err := f.app.db.QueryRow(`SELECT event_id,request_id FROM audit_events WHERE actor_id=1 AND space_id=1

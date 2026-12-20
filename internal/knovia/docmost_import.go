@@ -238,7 +238,7 @@ func (m *docmostImporter) run(t map[string][]docmostRow) error {
 		}
 	}
 	for _, r := range t["spaces"] {
-		id := m.exec("INSERT INTO spaces(name,default_role) VALUES(?,'none')", r.str("name"))
+		id := m.exec("INSERT INTO spaces(id,name,default_role) SELECT latest+1,?,'none' FROM space_number WHERE singleton=1", r.str("name"))
 		m.spaces[r.str("id")] = id
 		m.report.Spaces++
 	}

@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,6 +9,29 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 )
+
+func TestDocmostSpaceIDsDoNotReuseRetiredSpaces(t *testing.T) {
+	f := setupFixture(t)
+	if _, err := f.app.db.Exec("INSERT INTO spaces(id,name) VALUES(12,'old'); DELETE FROM spaces WHERE id=12"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	m := docmostImporter{s: f.app, tx: tx, report: &DocmostImportReport{}, spaces: map[string]int64{}}
+	var row docmostRow
+	if err := json.Unmarshal([]byte(`{"id":"new","name":"New space"}`), &row); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.run(map[string][]docmostRow{"spaces": {row}}); err != nil {
+		t.Fatal(err)
+	}
+	if m.spaces["new"] <= 12 {
+		t.Fatalf("reused retired range: %d", m.spaces["new"])
+	}
+}
 
 func TestDocmostImport(t *testing.T) {
 	root := t.TempDir()

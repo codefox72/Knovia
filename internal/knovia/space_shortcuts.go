@@ -171,18 +171,25 @@ func (s *Server) spaceShortcuts(w http.ResponseWriter, r *http.Request, user Use
 		return err
 	}
 	if update {
+		reject := func(reason error) error {
+			if _, ok := reason.(problem); ok {
+				tx.Rollback()
+				auditShortcutRejection(r.Context(), db, user.ID, space)
+			}
+			return reason
+		}
 		if change.UserID != user.ID || change.Items == nil || len(change.Items) > 50 {
-			return problem{400, "请求格式无效"}
+			return reject(problem{400, "请求格式无效"})
 		}
 		if change.Revision != result.Revision {
-			return problem{409, "快捷入口已变化，请重新打开后再保存"}
+			return reject(problem{409, "快捷入口已变化，请重新打开后再保存"})
 		}
 		site, err := s.pageLinkSite(tx, r)
 		if err != nil {
 			return err
 		}
 		if err = saveShortcuts(tx, site, space, items, change.Items); err != nil {
-			return err
+			return reject(err)
 		}
 		if err = auditShortcutChange(tx, user.ID, space); err != nil {
 			return err

@@ -427,7 +427,7 @@ The default retention period is 180 days. Workspace administrators can preview a
 
 ## Upgrades
 
-If a workspace has archived pages or chapters excluded from shares by archiving, some older versions stop at startup with `Knovia data requires an archive-aware version`. Use a version that supports archiving or follow the full rollback procedure below. Earlier releases may lack this safeguard.
+Some older versions stop at startup with `Knovia data requires an archive-aware version` if the workspace contains archived pages, excluded share chapters, pending restore destinations or saved paragraph identifiers. The workspace may need those identifiers for existing links even after the last page is restored. Use a version compatible with the data format or follow the full rollback procedure below. Earlier releases may lack this safeguard.
 
 **Never run an older binary on an upgraded data directory.** Older versions may ignore link deadlines, guest verification, fixed versions or the workspace identity set during recovery. For example, an older binary may treat a fixed delivery as a live link and expose later changes to the text and attachments. Older binaries cannot detect every incompatibility automatically.
 

@@ -152,6 +152,10 @@ If the handbook shared all three chapters, archiving Deployment removes both Dep
 
 Restored pages keep their position and use current permissions. Older editing sessions cannot overwrite them. Use the account panel to export local drafts. Copy unsaved Markdown separately before reloading. See [delivery and privacy](notifications.en.md#delivery-and-privacy) for paused notifications. Recovering an archived page from Trash keeps it archived. Before confirming permanent removal, check the affected archive, history, retained version and share counts.
 
+If the parent was permanently removed, restore the page from Trash and explicitly select a new parent or the space root. Review each member’s effective permissions and their source before confirming. Preview again if the destination or its permissions change. Archived pages remain read-only at their new location.
+
+An older personal share that automatically includes the author’s other pages will skip the restored page even if the author later moves it into the shared tree. Review the scope and obtain approval again, creating a new link if needed. Independent shares and unrelated chapters remain available.
+
 ### Checking broken links
 
 In Maintenance center, select **Check broken links**. The check covers published links to pages, paragraphs and attachments in the space. It processes up to 16 source pages and 64 references at a time. An empty batch may have more batches after it. The report shows issues and skipped checks. Readers receive no notifications. External URLs only receive a local format check.

@@ -119,6 +119,16 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
   const items = [...initial]
   const body = e('div', { class: 'shortcut-editor' })
   const modal = dialog(manage, body)
+  let choices
+  modal.refreshChoices = async () => {
+    if (!choices && !items.some(item => item.pageId && !item.broken && !initial.includes(item))) return
+    const updated = await api(`/api/pages?space=${space.id}`)
+    if (!modal.open) return
+    const labels = updated.map(page => [page.id, page.title])
+    const current = new Map(labels)
+    if ((choices && JSON.stringify(labels) !== choices) ||
+        items.some(item => item.pageId && !item.broken && current.get(item.pageId) !== item.title)) modal.close()
+  }
   const cancel = button(t('取消'), () => modal.close())
   const error = e('p', { role: 'alert' })
   const submit = button(t('保存'), async () => {
@@ -166,7 +176,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
   }
 
   function render(index, control = 2) {
-    delete modal.refreshChoices
+    choices = undefined
     error.textContent = ''
     const list = e('ol', {}, items.map(row))
     const addPage = button([icon('plus'), t('添加页面链接')], () => change(false), { class: 'has-icon', disabled: items.length >= 50 })
@@ -209,12 +219,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
         if (!pages.some(page => page.id === item.pageId)) return modal.close()
         picker.value = item.pageId
       }
-      modal.refreshChoices = async () => {
-        const updated = await api(`/api/pages?space=${space.id}`)
-        if (!picker.isConnected) return
-        const labels = source => source.map(page => [page.id, page.title])
-        if (JSON.stringify(labels(updated)) !== JSON.stringify(labels(pages))) modal.close()
-      }
+      choices = JSON.stringify(pages.map(page => [page.id, page.title]))
       fields.push(field(t('页面链接'), picker))
     }
     const editor = form(values => {

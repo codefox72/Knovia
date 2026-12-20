@@ -244,3 +244,131 @@ func TestBatchTagsKeepDraftStatusPrivate(t *testing.T) {
 		t.Fatal("draft visible to a non-reviewer")
 	}
 }
+
+func TestBatchArchivePersonalScopeDoesNotCrossIndependentRoots(t *testing.T) {
+	f := setupFixture(t)
+	author := f.addAccountTestMember()
+	f.allowDefaultPages(author, "edit")
+	doc := func(parent int64, title string) Page { return shareTestPage(f, f.member, 1, parent, title) }
+	r := doc(0, "R")
+	a := doc(r.ID, "A")
+	b := doc(0, "B")
+	c := doc(b.ID, "independent C")
+	nested := doc(a.ID, "nested")
+	link := testShare(f, f.member, r, true, false)
+	path := archivePath(a)
+	in := map[string]any{"userId": 1, "pageIds": []int64{a.ID, b.ID}}
+	var plan archiveResult
+	f.request(f.admin, "POST", path+"/preview", 200, in, &plan)
+	if len(plan.Shares) != 1 || plan.Shares[0].ID != link.ID {
+		t.Fatal(plan)
+	}
+	chapters := plan.Shares[0].Chapters
+	if len(chapters) != 2 || chapters[0].ID != a.ID || chapters[1].ID != nested.ID {
+		t.Errorf("unexpected chapter removals %+v", chapters)
+	}
+	in["preview"], in["expires"], in["confirm"] = plan.Preview, plan.Expires, true
+	f.request(f.admin, "POST", path, 200, in, nil)
+	var n int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM archive_share_exclusions WHERE share_id=? AND page_id=?", link.ID, c.ID).Scan(&n); err != nil || n != 0 {
+		t.Errorf("independent child excluded: %d (%v)", n, err)
+	}
+	f.request(f.admin, "PATCH", c.api(), 200, map[string]int64{"parent": r.ID}, nil)
+	f.request(browser(t), "GET", publicChapterPath(link.Token, c.ID), 200, nil, nil)
+}
+
+func TestBatchHandoverExplainsMissingVerificationWithoutExposingForeignRows(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	page := f.page(space.ID, 0, "unowned")
+	foreign := f.page(1, 0, "private")
+	in := map[string]any{"userId": 1, "pageIds": []int64{page.ID}}
+	url := handoverPath(space.ID) + "/candidates"
+	result := string(f.request(f.admin, "POST", url, 409, in, nil))
+	if !strings.Contains(result, "未启用复核") {
+		t.Errorf("missing explanation: %q", result)
+	}
+	in["pageIds"] = []int64{page.ID, foreign.ID}
+	result = string(f.request(f.admin, "POST", url, 409, in, nil))
+	if strings.Contains(result, "未启用复核") || strings.Contains(result, foreign.Title) {
+		t.Fatal(result)
+	}
+}
+
+// Exercise the actual selection query and grouping. Use unpublished test
+// rows so that the measurement excludes document reads and ACL signing.
+func BenchmarkBatchArchiveDeepSelection(b *testing.B) {
+	for _, size := range []int{1000, 4000, 8000} {
+		b.Run(fmt.Sprint(size), func(b *testing.B) {
+			s := overlappingArchive(b, 1)
+			if _, err := s.db.Exec(`WITH RECURSIVE chain(id) AS (SELECT 100 UNION ALL SELECT id+1 FROM chain WHERE id<99+?)
+    INSERT INTO pages(id,space_id,parent_id,title) SELECT id,1,nullif(id-1,99),'chapter' FROM chain`, size); err != nil {
+				b.Fatal(err)
+			}
+			tx, err := s.readers.Begin()
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer tx.Rollback()
+			in := archiveRequest{UserID: 1, PageIDs: []int64{100, 102}, Branch: true}
+			b.ReportAllocs()
+			for b.Loop() {
+				out, err := planPageArchive(tx, 1, in)
+				if err != nil || out.Count != size || len(out.Batches) != 1 || len(out.Batches[0].PageIDs) != 1 {
+					b.Fatal(out.Count, err)
+				}
+			}
+		})
+	}
+}
+
+func TestBatchArchiveMovedChapterRetiresOnlyItsDependentGrants(t *testing.T) {
+	for _, fixed := range []bool{false, true} {
+		t.Run(fmt.Sprint("fixed=", fixed), func(t *testing.T) {
+			f := setupFixture(t)
+			r := f.page(1, 0, "shared")
+			a := f.page(1, r.ID, "selected chapter")
+			leaf := f.page(1, a.ID, "dependent")
+			b := f.page(1, 0, "unrelated selection")
+			c := f.page(1, r.ID, "independent")
+			var linkID int64
+			if fixed {
+				linkID = prepareDelivery(f, f.admin, r, a.ID, leaf.ID, c.ID).Share.ID
+			} else {
+				linkID = testShare(f, f.admin, r, true, false).ID
+				selectShareChapters(f, f.admin, linkID, a.ID, leaf.ID, c.ID)
+			}
+			if fixed {
+				// Existing fixed pointers from a previous layout. Today's move
+				// operation already releases these pointers on a normal PATCH.
+				if _, err := f.app.db.Exec("UPDATE pages SET parent_id=CASE WHEN id=? THEN ? END WHERE id IN (?,?)", c.ID, b.ID, a.ID, c.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.request(f.admin, "PATCH", a.api(), 200, map[string]int64{"parent": 0}, nil)
+				f.request(f.admin, "PATCH", c.api(), 200, map[string]int64{"parent": b.ID}, nil)
+			}
+			in := map[string]any{"userId": 1, "pageIds": []int64{a.ID, b.ID}}
+			var plan archiveResult
+			f.request(f.admin, "POST", archivePath(a)+"/preview", 200, in, &plan)
+			if len(plan.Shares) != 1 {
+				t.Fatal(plan)
+			}
+			chapters := plan.Shares[0].Chapters
+			if len(chapters) != 2 || chapters[0].ID != a.ID || chapters[1].ID != leaf.ID {
+				t.Errorf("incorrect dependent chapter preview %+v", chapters)
+			}
+			in["preview"], in["expires"], in["confirm"] = plan.Preview, plan.Expires, true
+			f.request(f.admin, "POST", archivePath(a), 200, in, nil)
+			table := "share_selected_chapters"
+			if fixed {
+				table = "fixed_share_pages"
+			}
+			var count int
+			var id int64
+			if err := f.app.db.QueryRow("SELECT count(*),max(page_id) FROM "+table+" WHERE share_id=? AND page_id<>?", linkID, r.ID).Scan(&count, &id); err != nil || count != 1 || id != c.ID {
+				t.Fatalf("remaining grants %d/%d: %v", count, id, err)
+			}
+		})
+	}
+}

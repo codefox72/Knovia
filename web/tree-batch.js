@@ -46,7 +46,16 @@ export function showTreeBatch(space, userId, initial, reload) {
     button(t('全选本页'), () => select(matches.slice(offset, offset + limit))),
     button(t('选择全部匹配项'), () => select(matches)), button(t('清除选择'), () => select([])))
   const listing = e('div', {}, field(t('搜索页面标题'), search), status, scope, rows, previous, next)
-  const actions = batchActions({ space, userId, selected, listing, signal, refresh: load, changed: () => { dirty = true } })
+  function changed(action, items) {
+    dirty = true
+    if (action === 'archive') {
+      // A focus check during the next batch must compare against the tree
+      // after our own successful write, including expanded descendants.
+      const archived = new Set(items.map(item => item.id))
+      pages = pages.filter(page => !archived.has(page.id))
+    }
+  }
+  const actions = batchActions({ space, userId, selected, listing, signal, refresh: load, changed })
   rows.before(actions.toolbar)
   const modal = dialog(t('批量操作'), [e('strong', {}, space.name), actions.receipts, listing, actions.panel])
   modal.classList.add('maintenance')

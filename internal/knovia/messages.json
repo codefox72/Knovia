@@ -68,6 +68,7 @@
   "请选择有效的分享期限或未来的截止时间": {"en":"Select a valid duration or a future expiry date.","zh-TW":"請選擇有效的分享期限或未來的截止時間"},
   "延长期限前，请先改为仅当前页面，保存后重新邀请其他作者": {"en":"To extend this link, save it with only the current page, then invite the other authors again.","zh-TW":"延長期限前，請先改為僅目前頁面，儲存後重新邀請其他作者"},
   "请分批选择，每批 1 至 100 页": {"en":"Select between 1 and 100 pages per batch.","zh-TW":"請分批選擇，每批 1 到 100 頁"},
+  "部分页面未启用复核。设置负责人或取消勾选后，请重新预览。": {"en":"Some selected pages do not have verification enabled. Assign an owner or deselect those pages before previewing again.","zh-TW":"部分所選頁面尚未啟用複核。請先設定負責人或取消勾選，再重新預覽。"},
   "页面、负责人或权限已变化，或预览已过期。请重新预览": {"en":"The pages, owner or permissions changed, or the preview expired. Preview again.","zh-TW":"頁面、負責人或權限已變更，或預覽已過期。請重新預覽"},
   "你已接手 %d 页": {"en":"You now own %d pages","zh-TW":"你已接手 %d 頁"},
   "你已接手 1 页": {"en":"You now own 1 page","zh-TW":"你已接手 1 頁"},

@@ -153,7 +153,11 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 	out := archivePlan{Expires: in.Expires, Shares: []archiveShare{}}
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
 	enc := json.NewEncoder(mac)
-	nodes, batches, err := in.selection(tx, space)
+	nodes, err := in.readNodes(tx, space)
+	if err != nil {
+		return out, err
+	}
+	covering, batches, err := in.selection(nodes)
 	if err != nil {
 		return out, err
 	}
@@ -180,7 +184,7 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 		return out, err
 	}
 	pages := newArchivePageSnapshot(tx)
-	var ids []int64
+	var ids, roots []int64
 	for _, node := range nodes {
 		id := node.ID
 		p, err := pages.read(space, id, in.UserID)
@@ -190,8 +194,11 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 		if err = enc.Encode([]any{p, node}); err != nil {
 			return out, err
 		}
-		if !node.affected {
+		if covering[id] == 0 {
 			continue
+		}
+		if covering[id] == id {
+			roots = append(roots, id)
 		}
 		out.Bytes += node.Bytes
 		if p.Draft != 0 {
@@ -204,7 +211,7 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 	if in.Restore {
 		err = out.planExclusions(pages, space, ids, enc)
 	} else {
-		err = out.planShares(pages, space, in.roots(), ids, enc)
+		err = out.planShares(pages, space, roots, ids, enc)
 	}
 	if err != nil {
 		return out, err

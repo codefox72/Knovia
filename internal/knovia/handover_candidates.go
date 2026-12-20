@@ -69,12 +69,12 @@ func eligibleHandoverOwners(q reader, space int64, ids []int64) ([]reviewPerson,
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(`SELECT coalesce(o.owner_id,0),
+	rows, err := q.Query(`SELECT coalesce(o.owner_id,0),o.page_id IS NULL,
  (WITH RECURSIVE ancestors(id,parent_id,depth) AS (
  SELECT p.id,p.parent_id,0`+followPageAncestors+`SELECT json_group_array(id ORDER BY depth)
  FROM ancestors JOIN page_restrictions ON page_id=id)
- FROM pages p JOIN page_owners o ON o.page_id=p.id
- WHERE p.id IN (SELECT value FROM json_each(?)) AND p.space_id=? AND p.deleted=0 AND o.enabled=1 AND p.id NOT IN (SELECT page_id FROM page_archives)`, string(data), space)
+ FROM pages p LEFT JOIN page_owners o ON o.page_id=p.id AND o.enabled=1
+ WHERE p.id IN (SELECT value FROM json_each(?)) AND p.space_id=? AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives)`, string(data), space)
 	if err != nil {
 		return nil, err
 	}
@@ -82,14 +82,17 @@ func eligibleHandoverOwners(q reader, space int64, ids []int64) ([]reviewPerson,
 	owners := map[int64]bool{}
 	paths := map[string][]int64{}
 	var boundaries []int64
+	missing := false
 	count := 0
 	for rows.Next() {
 		var owner int64
 		var key string
-		if err = rows.Scan(&owner, &key); err != nil {
+		var unowned bool
+		if err = rows.Scan(&owner, &unowned, &key); err != nil {
 			return nil, err
 		}
 		count++
+		missing = missing || unowned
 		owners[owner] = true
 		if _, ok := paths[key]; ok {
 			continue
@@ -106,6 +109,9 @@ func eligibleHandoverOwners(q reader, space int64, ids []int64) ([]reviewPerson,
 	}
 	if count != len(ids) {
 		return nil, handoverConflict
+	}
+	if missing {
+		return nil, problem{409, "部分页面未启用复核。设置负责人或取消勾选后，请重新预览。"}
 	}
 	slices.Sort(boundaries)
 	rules, err := handoverPermissions(q, space, slices.Compact(boundaries))

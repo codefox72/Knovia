@@ -66,8 +66,10 @@ export function batchActions({ space, userId, selected, listing, signal, refresh
       } catch (error) {
         if (signal.aborted) return
         panel.inert = false
-        if ([401, 403, 404].includes(error.status)) panel.closest('dialog').close()
-        else if (error.status === 409) back(error.message, true)
+        // A missing page does not imply the space itself is inaccessible.
+        // Discard titles and recheck the live entry point before resuming.
+        if (error.status === 401) panel.closest('dialog').close()
+        else if ([403, 404, 409].includes(error.status)) back(error.message, true)
         else message.textContent = error.message
       }
     }
@@ -92,7 +94,7 @@ export function batchActions({ space, userId, selected, listing, signal, refresh
           function finish(result) {
             const summary = result ? receipt(result) : t('无需修改')
             for (const item of data.items) selected.delete(item.id)
-            if (result) changed()
+            if (result) changed(action, data.items)
             completed++
             receipts.append(e('p', {}, summary, ' · ', t`第 ${completed} 批，共 ${parts.length} 批`,
               result ? ' · ' + result.batchId : ''))

@@ -8,14 +8,14 @@ import (
 )
 
 type archiveShare struct {
-	ID       int64           `json:"id"`
-	PageID   int64           `json:"pageId"`
-	Title    string          `json:"title"`
-	Fixed    bool            `json:"fixed"`
-	Revoke   bool            `json:"revoke"`
-	Chapters []publicChapter `json:"chapters"`
-	link     shareRecord
-	roots    string
+	ID             int64           `json:"id"`
+	PageID         int64           `json:"pageId"`
+	Title          string          `json:"title"`
+	Fixed          bool            `json:"fixed"`
+	Revoke         bool            `json:"revoke"`
+	Chapters       []publicChapter `json:"chapters"`
+	link           shareRecord
+	roots, changed string
 }
 
 // A link rooted in a changed page is revoked. On ancestor links only the
@@ -50,7 +50,7 @@ func (out *archivePlan) planShares(pages batchPageSnapshot, space int64, roots, 
 		changed[id] = true
 	}
 	for _, link := range links {
-		impact := archiveShare{ID: link.ID, PageID: link.PageID, Title: link.Title, Fixed: link.Fixed, Revoke: changed[link.PageID], link: link, Chapters: []publicChapter{}}
+		impact := archiveShare{ID: link.ID, PageID: link.PageID, Title: link.Title, Fixed: link.Fixed, Revoke: changed[link.PageID], link: link, changed: string(data), Chapters: []publicChapter{}}
 		branch := string(rootIDs)
 		if impact.Revoke {
 			branch = fmt.Sprintf("[%d]", link.PageID)
@@ -76,21 +76,41 @@ func (a *archiveShare) readChapters(tx *sql.Tx, root string) error {
 	a.roots = root
 	// A link can now be rooted below its own formerly selected chapter.
 	// Stop at that root so its independent chapters remain shared.
-	const affected = `WITH RECURSIVE tree(id) AS (SELECT value FROM json_each(?1) UNION SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id WHERE p.id<>?2) `
+	// Only a root below this particular link can affect implicit personal
+	// grants. Explicitly selected, invited or fixed chapters may have moved
+	// outside its tree. Follow their dependent grants only if a changed
+	// page itself carries a grant on this link.
+	const linked = `WITH RECURSIVE linked(id) AS (
+ SELECT value FROM json_each(?1) roots WHERE EXISTS (
+  WITH RECURSIVE ancestors(id) AS (
+   SELECT roots.value UNION SELECT p.parent_id FROM ancestors a JOIN pages p ON p.id=a.id
+    WHERE p.id<>?2 AND p.deleted=0 AND p.space_id=?3
+  ) SELECT 1 FROM ancestors WHERE id=?2)
+ UNION SELECT p.id FROM linked t CROSS JOIN pages p ON p.parent_id=t.id WHERE p.id<>?2 AND p.space_id=?3) `
 	// Probe pages by tree ID. Otherwise SQLite can rescan the recursive
 	// result for every live page in the space just to satisfy ORDER BY.
-	query := affected + `SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree CROSS JOIN pages p USING(id)
+	query := linked + `, dormant(id) AS (
+ SELECT value FROM json_each(?7) WHERE value<>?2 AND (
+  EXISTS(SELECT 1 FROM share_selected_chapters WHERE share_id=?6 AND page_id=value)
+  OR EXISTS(SELECT 1 FROM share_page_consents WHERE share_id=?6 AND page_id=value AND state IN ('approved','pending')))
+ UNION SELECT p.id FROM dormant d CROSS JOIN pages p ON p.parent_id=d.id WHERE p.id<>?2 AND p.space_id=?3),
+ tree(id) AS (SELECT id FROM linked UNION SELECT id FROM dormant)
+ SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree CROSS JOIN pages p USING(id)
  LEFT JOIN page_creation pc ON pc.page_id=p.id
  WHERE p.id<>?2 AND p.deleted=0 AND p.space_id=?3 AND
- ((pc.creator_id=?4 AND NOT ?5 AND NOT EXISTS(SELECT 1 FROM archive_share_exclusions WHERE share_id=?6 AND page_id=p.id))
+ ((pc.creator_id=?4 AND NOT ?5 AND p.id IN (SELECT id FROM linked) AND NOT EXISTS(SELECT 1 FROM archive_share_exclusions WHERE share_id=?6 AND page_id=p.id))
  OR EXISTS(SELECT 1 FROM share_selected_chapters WHERE share_id=?6 AND page_id=p.id)
  OR EXISTS(SELECT 1 FROM share_page_consents WHERE share_id=?6 AND page_id=p.id AND state IN ('approved','pending')))
  ORDER BY p.id`
-	args := []any{root, a.PageID, a.link.space, a.link.CreatorID, a.link.SelectedOnly, a.ID}
+	args := []any{root, a.PageID, a.link.space, a.link.CreatorID, a.link.SelectedOnly, a.ID, a.changed}
 	if a.Fixed {
-		query = affected + `SELECT f.page_id,f.parent,h.title FROM tree JOIN fixed_share_pages f ON f.page_id=tree.id
- JOIN history h ON h.id=f.history_id WHERE f.share_id=?3 AND f.page_id<>?2 ORDER BY f.position`
-		args = []any{root, a.PageID, a.ID}
+		// removeFixedBranches follows the retained hierarchy, which can
+		// differ from the current page layout. Preview that same closure.
+		query = linked + `, tree(id) AS (
+ SELECT id FROM linked UNION SELECT value FROM json_each(?7)
+ UNION SELECT f.page_id FROM tree t JOIN fixed_share_pages f ON f.parent=t.id AND f.share_id=?6)
+ SELECT f.page_id,f.parent,h.title FROM tree JOIN fixed_share_pages f ON f.page_id=tree.id
+ JOIN history h ON h.id=f.history_id WHERE f.share_id=?6 AND f.page_id<>?2 ORDER BY f.position`
 	} else if !a.link.Descendants {
 		return nil
 	}

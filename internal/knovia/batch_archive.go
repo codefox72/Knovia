@@ -21,7 +21,6 @@ type archiveNode struct {
 	Revision, Epoch, Sort            int64
 	Title                            string
 	Batch                            string
-	affected                         bool
 }
 
 func (in *archiveRequest) normalize() error {
@@ -53,11 +52,11 @@ func (in archiveRequest) roots() []int64 {
 // Walk the union once, including previously archived intermediates. A
 // restore can cross one of them only to reach its own original batch.
 // Explicitly checked roots from different archive dates stay independent.
-func (in archiveRequest) selection(tx *sql.Tx, space int64) ([]archiveNode, []archiveBatch, error) {
+func (in archiveRequest) readNodes(tx *sql.Tx, space int64) ([]archiveNode, error) {
 	roots := in.roots()
 	data, err := json.Marshal(roots)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	rows, err := tx.Query(`WITH RECURSIVE branch(id) AS (
  SELECT id FROM pages WHERE id IN (SELECT value FROM json_each(?1)) AND space_id=?3 AND deleted=0
@@ -68,63 +67,90 @@ func (in archiveRequest) selection(tx *sql.Tx, space int64) ([]archiveNode, []ar
  LEFT JOIN page_review_settings_versions v ON v.page_id=b.id LEFT JOIN page_owners o ON o.page_id=b.id ORDER BY b.id`,
 		string(data), in.Branch, space)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer rows.Close()
 	var nodes []archiveNode
-	index := make(map[int64]int)
 	for rows.Next() {
 		var node archiveNode
 		if err = rows.Scan(&node.ID, &node.Title, &node.Revision, &node.Epoch, &node.Sort, &node.Parent, &node.Batch, &node.Policy, &node.Owner, &node.Bytes); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		index[node.ID] = len(nodes)
 		nodes = append(nodes, node)
 	}
 	if err = rows.Err(); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	return nodes, nil
+}
+
+// While walking a path, keep the first selected ancestor for each original
+// archive batch. Each node is visited once even when every ancestor is
+// checked. Do not rely on ID ordering, since a parent may have moved.
+func (in archiveRequest) selection(nodes []archiveNode) (map[int64]int64, []archiveBatch, error) {
+	roots := in.roots()
 	selected := make(map[int64]bool, len(roots))
 	for _, id := range roots {
-		i, ok := index[id]
-		if !ok {
-			return nil, nil, sql.ErrNoRows
-		}
-		if (nodes[i].Batch != "") != in.Restore {
-			return nil, nil, archiveConflict
-		}
 		selected[id] = true
 	}
-	grouped := make(map[int64][]int64)
-	var affected []int64
-	for i, node := range nodes {
-		var root int64
-		// Assign overlapping selections to the outermost matching root.
-		for j, depth := i, 0; ; depth++ {
-			if depth > len(nodes) {
+	present := make(map[int64]bool, len(nodes))
+	found := 0
+	for _, node := range nodes {
+		present[node.ID] = true
+		if selected[node.ID] {
+			if (node.Batch != "") != in.Restore {
 				return nil, nil, archiveConflict
 			}
-			parent := nodes[j]
-			if selected[parent.ID] && node.Batch == parent.Batch {
-				root = parent.ID
-			}
-			next, ok := index[parent.Parent]
-			if !in.Branch || !ok {
-				break
-			}
-			j = next
+			found++
 		}
-		if root != 0 {
-			nodes[i].affected = true
-			affected = append(affected, node.ID)
+	}
+	if found != len(roots) {
+		return nil, nil, sql.ErrNoRows
+	}
+
+	children := make(map[int64][]int)
+	for i, node := range nodes {
+		parent := node.Parent
+		if !in.Branch || !present[parent] {
+			parent = 0
+		}
+		children[parent] = append(children[parent], i)
+	}
+	path := make(map[string]int64)
+	covering := make(map[int64]int64, len(nodes))
+	var visit func(int64)
+	visit = func(parent int64) {
+		for _, i := range children[parent] {
+			node := &nodes[i]
+			start := selected[node.ID] && path[node.Batch] == 0
+			if start {
+				path[node.Batch] = node.ID
+			}
+			covering[node.ID] = path[node.Batch]
+			visit(node.ID)
+			if start {
+				delete(path, node.Batch)
+			}
+		}
+	}
+	visit(0)
+	if len(covering) != len(nodes) {
+		return nil, nil, archiveConflict
+	}
+
+	grouped := make(map[int64][]int64)
+	var affected []int64
+	for _, node := range nodes {
+		if root := covering[node.ID]; root != 0 {
 			grouped[root] = append(grouped[root], node.ID)
+			affected = append(affected, node.ID)
 		}
 	}
 	if in.ExpectedIDs != nil && !slices.Equal(in.ExpectedIDs, affected) {
 		return nil, nil, archiveConflict
 	}
 	if len(affected) <= 100 || in.PageID != 0 || in.LargeBranch {
-		return nodes, nil, nil
+		return covering, nil, nil
 	}
 
 	var batches []archiveBatch
@@ -141,7 +167,7 @@ func (in archiveRequest) selection(tx *sql.Tx, space int64) ([]archiveNode, []ar
 		part.ExpectedIDs = append(part.ExpectedIDs, ids...)
 		part.Count += len(ids)
 	}
-	return nodes, batches, nil
+	return covering, batches, nil
 }
 
 // Task counting can take time. Recheck the returned projection on the writer,
@@ -155,7 +181,7 @@ func (s *Server) recheckArchivePreview(r *http.Request, u User, space int64, in 
 	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
 	}
-	nodes, _, err := in.selection(tx, space)
+	nodes, err := in.readNodes(tx, space)
 	if err != nil {
 		return err
 	}

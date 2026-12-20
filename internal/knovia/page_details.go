@@ -246,6 +246,27 @@ func (s *Server) pageTagSuggestions(w http.ResponseWriter, r *http.Request, u Us
 	return nil
 }
 
+func checkedPageTag(raw string, remove bool) (string, error) {
+	name := normalizePageTag(raw)
+	if name == "" || !remove && (utf8.RuneCountInString(name) > 100 ||
+		strings.ContainsAny(name, ",，") || strings.ContainsFunc(raw, unicode.IsControl)) {
+		return "", problem{400, "请输入 1–100 个字符的标签名称，且不能包含逗号或控制字符"}
+	}
+	return name, nil
+}
+
+func updatePageTags(raw, name string, remove bool) ([]string, bool) {
+	tags := pageTags(raw)
+	exists := hasPageTag(tags, name)
+	if remove && exists {
+		tags = slices.DeleteFunc(tags, func(tag string) bool { return normalizePageTag(tag) == name })
+	}
+	if !remove && !exists {
+		tags = append(tags, name)
+	}
+	return tags, remove == exists
+}
+
 func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
 		Name   string
@@ -254,10 +275,9 @@ func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) e
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
-	name := normalizePageTag(in.Name)
-	if name == "" || !in.Remove && (utf8.RuneCountInString(name) > 100 ||
-		strings.ContainsAny(name, ",，") || strings.ContainsFunc(in.Name, unicode.IsControl)) {
-		return problem{400, "请输入 1–100 个字符的标签名称，且不能包含逗号或控制字符"}
+	name, err := checkedPageTag(in.Name, in.Remove)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -271,15 +291,8 @@ func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) e
 	if err != nil {
 		return err
 	}
-	tags := pageTags(p.Tags)
-	exists := hasPageTag(tags, name)
-	if in.Remove && exists {
-		tags = slices.DeleteFunc(tags, func(tag string) bool { return normalizePageTag(tag) == name })
-	}
-	if !in.Remove && !exists {
-		tags = append(tags, name)
-	}
-	if in.Remove == exists {
+	tags, changed := updatePageTags(p.Tags, name, in.Remove)
+	if changed {
 		if _, err = tx.Exec("UPDATE pages SET tags=? WHERE id=?", strings.Join(tags, ", "), p.ID); err != nil {
 			return err
 		}

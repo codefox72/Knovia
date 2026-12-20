@@ -2,6 +2,7 @@ import { api, appPath, button, dialog, element as e, field, input } from './dom.
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
 import { linkCheck } from './link-check.js'
+import { editBatchTags } from './batch-tags.js'
 import './maintenance.css'
 
 const reasons = {
@@ -41,9 +42,11 @@ export function showMaintenance(space, userId, pages, openPage) {
   const rows = e('ul')
   const more = button(t('继续检查'), () => load(true), { hidden: true })
   const selected = new Set()
+  const unowned = new Set()
+  const batchTags = button(t('批量标签'), changeTags, { disabled: true })
   const handover = button(t('批量交接'), chooseOwner, { disabled: true })
   const selection = e('span', { 'aria-live': 'polite' })
-  const toolbar = e('div', { class: 'handover-tools', hidden: true }, handover, selection)
+  const toolbar = e('div', { class: 'handover-tools', hidden: true }, handover, batchTags, selection)
   const listing = e('div', {}, filters, status, toolbar, rows, more)
   const panel = e('section', { hidden: true, 'aria-label': t('批量交接') })
   const modal = dialog(t('维护中心'), [e('strong', {}, space.name), listing, panel])
@@ -68,18 +71,19 @@ export function showMaintenance(space, userId, pages, openPage) {
     return params.toString()
   }
   function updateSelection() {
-    handover.disabled = !selected.size || submit.disabled
+    batchTags.disabled = !selected.size || submit.disabled
+    handover.disabled = batchTags.disabled || [...selected].some(id => unowned.has(id))
     selection.textContent = t`已选 ${selected.size} / 100 页`
   }
   function selectPage(item) {
-    if (item.reasons.includes('missing')) return null
+    if (item.reasons.includes('missing')) unowned.add(item.id)
     toolbar.hidden = false
     const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${item.title}」` + ' #' + item.id })
     box.checked = selected.has(item.id)
     box.addEventListener('change', () => {
       if (box.checked && selected.size >= 100) {
         box.checked = false
-        selection.textContent = t('每批最多交接 100 页，请分批操作。')
+        selection.textContent = t('每批最多选择 100 页，请分批操作。')
         return
       }
       if (box.checked) selected.add(item.id)
@@ -93,13 +97,28 @@ export function showMaintenance(space, userId, pages, openPage) {
     panel.hidden = true
     listing.hidden = false
     if (message) status.textContent = message
-    handover.focus()
+    if (handover.disabled) batchTags.focus()
+    else handover.focus()
   }
   function refreshSelection(message, eligible = item => !item.reasons.includes('missing')) {
     showList()
     return load(false, message, eligible)
   }
+  function changeTags() {
+    panel.setAttribute('aria-label', t('批量标签'))
+    listing.hidden = true
+    panel.hidden = false
+    editBatchTags({
+      panel, space, userId, pageIds: [...selected], signal: events.signal, back: () => showList(),
+      refresh: message => refreshSelection(message, () => true),
+      done(message) {
+        showList()
+        void load(false, message)
+      },
+    })
+  }
   function chooseOwner() {
+    panel.setAttribute('aria-label', t('批量交接'))
     const pageIds = [...selected]
     const request = { userId, pageIds }
     const endpoint = '/api/spaces/' + space.id + '/handover'
@@ -190,6 +209,7 @@ export function showMaintenance(space, userId, pages, openPage) {
       filtersAtSearch = params
       results.clear()
       selected.clear()
+      unowned.clear()
       toolbar.hidden = true
       matches = 0
       unavailable = 0
@@ -216,7 +236,7 @@ export function showMaintenance(space, userId, pages, openPage) {
       for (const item of data.items) {
         if (results.has(item.id)) continue
         results.add(item.id)
-        if (keep.has(item.id) && (retain ? retain(item) : !item.reasons.includes('missing'))) selected.add(item.id)
+        if (keep.has(item.id) && (!retain || retain(item))) selected.add(item.id)
         const unknown = item.reasons.includes('unavailable')
         if (unknown) unavailable++
         if (!unknown || (dataReason === 'all' && item.reasons.length > 1)) matches++
@@ -239,7 +259,7 @@ export function showMaintenance(space, userId, pages, openPage) {
         submit.disabled = false
         updateSelection()
         if (receipt) status.textContent = receipt + ' · ' + status.textContent
-        if (retain && alive()) (selected.size ? handover : submit).focus()
+        if (retain && alive()) (selected.size ? (handover.disabled ? batchTags : handover) : submit).focus()
       }
     }
   }

@@ -1,9 +1,19 @@
 export default {
+  "批量标签": "Bulk tagging",
+  "预览添加": "Preview addition",
+  "预览移除": "Preview removal",
+  "确认添加标签": "Confirm adding tag",
+  "确认移除标签": "Confirm removing tag",
+  "批量添加标签": "Add tag to pages",
+  "批量移除标签": "Remove tag from selected pages",
+  "无需修改": "No change",
+  "已更新 {0} 页的标签": "Updated tags on {0} pages",
+  "只修改勾选页面的标签，保留子页、正文和权限。预览 5 分钟内有效。": "Only selected pages change. This leaves unselected children, content and permissions intact. The preview expires in 5 minutes.",
   "批量交接": "Transfer ownership",
   "已启用复核": "All pages with verification enabled",
   "已选 {0} / 100 页": "Pages selected · {0} / 100",
   "选择「{0}」": "Select “{0}”",
-  "每批最多交接 100 页，请分批操作。": "Transfer up to 100 pages at a time. Split this selection into batches.",
+  "每批最多选择 100 页，请分批操作。": "Select up to 100 pages at a time. Split this selection into batches.",
   "确认交接": "Confirm transfer",
   "已交接 {0} 页": "Transferred {0} pages",
   "将 {0} 页交接给 {1}": "Transfer {0} pages to {1}",
@@ -1812,6 +1822,7 @@ export default {
 }
 
 export const singular = {
+  "已更新 {0} 页的标签": "Updated tags on {0} page",
   "已交接 {0} 页": "Transferred {0} page",
   "将 {0} 页交接给 {1}": "Transfer {0} page to {1}",
   "你已接手 {0} 页": "You now own {0} page",

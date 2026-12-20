@@ -564,6 +564,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("GET /api/spaces/{id}/maintenance", true, s.maintenance)
 	s.route("GET /api/spaces/{id}/link-check", true, s.linkCheck)
+	s.route("POST /api/spaces/{id}/batch-tags/preview", true, s.previewBatchTags)
+	s.route("POST /api/spaces/{id}/batch-tags", true, s.confirmBatchTags)
 	s.route("POST /api/spaces/{id}/handover/candidates", true, s.handoverCandidates)
 	s.route("POST /api/spaces/{id}/handover/preview", true, s.previewHandover)
 	s.route("POST /api/spaces/{id}/handover", true, s.confirmHandover)

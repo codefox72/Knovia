@@ -13,6 +13,7 @@ const spaceActions = {
   'space.shortcuts.update': t('修改快捷入口'), 'template.create': t('从模板创建'),
   'space.tags.update': t('管理标签'), 'space.tags.rename': t('重命名标签'),
   'space.tags.merge': t('合并标签'), 'space.tags.remove': t('移除标签关联'),
+  'page.tags.add': t('批量添加标签'), 'page.tags.remove': t('批量移除标签'),
   'verification.handover': t('批量交接'),
   'verification.assign': t('设置复核'), 'verification.disable': t('停用复核'), 'verification.confirm': t('确认内容有效'),
   'history.label.update': t('修改版本信息'),

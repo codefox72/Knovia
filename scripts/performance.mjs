@@ -6,7 +6,11 @@ import { testWorkspace } from '../tests/test-workspace.js'
 
 const rounds = Number(process.env.KNOVIA_PERF_ROUNDS || 30)
 const limits = { cold: 1300, warm: 800, navigate: 400, edit: 400 }
-const viewport = { width: 1440, height: 900 }
+const profile = process.env.KNOVIA_PERF_PROFILE || 'desktop'
+assert.ok(['desktop', 'mobile', 'long'].includes(profile), 'Choose desktop, mobile or long')
+const mobile = profile === 'mobile'
+const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }
+const paragraphsPerPage = profile === 'long' ? 1200 : 40
 
 async function ready(page, id, action = '') {
   return page.evaluate(({ id, action }) => {
@@ -28,11 +32,43 @@ async function ready(page, id, action = '') {
   }, { id, action })
 }
 
-async function measure(browser, baseURL, storageState, first, second) {
-  const context = await browser.newContext({ baseURL, storageState, viewport })
+// A synthetic text insertion on an isolated offline client. Check both
+// visible text and the local draft before counting the next two frames.
+// The edits must not change the server fixture for subsequent rounds.
+async function firstInput(context, page, id, epoch) {
+  await context.setOffline(true)
+  const editor = page.locator('article .tiptap[contenteditable=true]')
+  assert.equal(await editor.locator(':scope > p').count(), paragraphsPerPage)
+  await editor.focus()
+  await editor.evaluate((node, key) => {
+    const probe = '输入样本'
+    window.probeReady = new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error('Input or draft was not observed')), 10000)
+      node.addEventListener('beforeinput', () => {
+        const start = performance.now()
+        const check = () => {
+          if (!node.textContent.includes(probe) || !JSON.parse(localStorage.getItem(key))?.text.includes(probe)) {
+            return requestAnimationFrame(check)
+          }
+          requestAnimationFrame(() => {
+            clearTimeout(timeout)
+            resolve(Math.round(performance.now() - start))
+          })
+        }
+        requestAnimationFrame(check)
+      }, { once: true })
+    })
+  }, `knovia-draft:1:${id}:${epoch}`)
+  await page.keyboard.insertText('输入样本')
+  return page.evaluate(() => window.probeReady)
+}
+
+async function measure(browser, baseURL, storageState, first, { id: second, epoch }) {
+  const context = await browser.newContext({ baseURL, storageState, viewport, isMobile: mobile, hasTouch: mobile })
   try {
     const page = await context.newPage()
     const cdp = await context.newCDPSession(page)
+    if (mobile) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
     await cdp.send('Network.enable')
     await cdp.send('Network.emulateNetworkConditions', {
       offline: false, latency: 80, downloadThroughput: 1250000, uploadThroughput: 625000,
@@ -55,36 +91,43 @@ async function measure(browser, baseURL, storageState, first, second) {
     const cached = await assets()
     assert.deepEqual(cached.map(file => file.name).sort(), files.map(file => file.name).sort())
     assert.ok(cached.every(file => file.transferred === 0), 'workspace assets re-downloaded')
+    if (mobile) {
+      await page.getByRole('button', { name: '导航', exact: true }).tap()
+      await page.locator('.tree-link[title="操作手册2"]').waitFor({ state: 'visible' })
+    }
     const navigate = await ready(page, second, '.tree-link[title="操作手册2"]')
     await delay(240)
     const edit = await ready(page, second, '.mode-switch')
-    return { cold, warm, navigate, edit, bytes }
+    const result = { cold, warm, navigate, edit, bytes }
+    if (profile !== 'desktop') result.input = await firstInput(context, page, second, epoch)
+    return result
   } finally {
     await context.close()
   }
 }
 
-test('authenticated desktop, 80 ms delay, 10/5 Mbps', async t => {
+test(`authenticated ${profile} ${viewport.width}×${viewport.height}, ${paragraphsPerPage} paragraphs, 80 ms delay, 10/5 Mbps`, async t => {
   assert.ok(Number.isSafeInteger(rounds) && rounds > 0)
   const { browser, baseURL, context, request, create } = await testWorkspace(t)
   const pages = []
   for (let i = 1; i <= 20; i++) {
     const doc = await create('/api/pages', { title: '操作手册' + i, space: 1 })
-    pages.push(doc.id)
     if (i > 3) continue
-    const paragraphs = Array.from({ length: i === 3 ? 1200 : 40 }, (_, j) =>
+    const paragraphs = Array.from({ length: i === 3 ? 1200 : paragraphsPerPage }, (_, j) =>
       `文档${i} 第${j + 1}段 在本地创建的性能测试样本，用于比较首屏和页面切换。`)
     const saved = await request.put('/api/pages/' + doc.id, {
       data: { title: doc.title, html: paragraphs.map(p => '<p>' + p + '</p>').join(''), body: paragraphs.join('\n') },
     })
     assert.ok(saved.ok(), await saved.text())
+    const { id, epoch } = await saved.json()
+    pages.push({ id, epoch })
   }
   const session = await context.storageState()
   const samples = []
   const failed = []
   for (let i = 1; i <= rounds; i++) {
     try {
-      const result = await measure(browser, baseURL, session, pages[0], pages[1])
+      const result = await measure(browser, baseURL, session, pages[0].id, pages[1])
       console.log('round', i, result)
       samples.push(result)
     } catch (error) {
@@ -93,13 +136,17 @@ test('authenticated desktop, 80 ms delay, 10/5 Mbps', async t => {
       if (failed.length === 3) break
     }
   }
-  const report = Object.entries(limits).map(([action, limit]) => {
+  const actions = Object.keys(limits)
+  if (profile !== 'desktop') actions.push('input')
+  const report = actions.map(action => {
     const ms = samples.map(s => s[action]).sort((a, b) => a - b)
     const median = (ms[Math.floor((ms.length - 1) / 2)] + ms[Math.floor(ms.length / 2)]) / 2
-    return { action, median, p95: ms[Math.ceil(ms.length * 0.95) - 1], limit }
+    const item = { action, median, p95: ms[Math.ceil(ms.length * 0.95) - 1] }
+    if (profile === 'desktop') item.limit = limits[action]
+    return item
   })
   console.log('Chromium', browser.version(), 'ms, successes', samples.length, 'failures', failed.length)
   console.table(report)
   assert.deepEqual(failed, [])
-  assert.deepEqual(report.filter(({ median, limit }) => median > limit), [])
+  assert.deepEqual(report.filter(({ median, limit }) => limit != null && median > limit), [])
 })

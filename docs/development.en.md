@@ -76,6 +76,15 @@ Local run on December 20, 2026 with Chromium 159 at 1440 × 900. The workspace c
 
 The PDF preview integration test requires a browser with a built-in PDF viewer. Set `KNOVIA_CHROME` to the full Chrome executable if the headless browser lacks one. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
 
+### Mobile viewport and long articles
+
+```sh
+KNOVIA_PERF_PROFILE=mobile npm run test:performance
+KNOVIA_PERF_PROFILE=long npm run test:performance
+```
+
+Both profiles retain the 80 ms, 10/5 Mbps simulation and the asset size and cache checks. Mobile uses a 390 × 844 touch viewport, Chromium's 4× CPU slowdown and 40 paragraphs per article. Navigation timing starts after the drawer opens. Long uses a desktop viewport with 1,200 paragraphs in each of the first two articles. The extra `input` measurement starts at the synthetic insertion's `beforeinput` and checks the editor and local draft over two animation frames. The client goes offline before typing to preserve the server fixtures. This excludes upload, server save and input method composition. Both profiles report medians and P95 independently. Timing limits apply to the short desktop scenario.
+
 ### Concurrent reads, saves and online backup
 
 Build the frontend first. By default the opt-in test creates 10,000 pages and 20,000 small files in temporary storage and can take over ten minutes. Prefix the first command with `KNOVIA_LOAD_PAGES=100` for a smoke test.

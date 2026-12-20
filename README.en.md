@@ -60,6 +60,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 | [Registration and notifications](docs/notifications.en.md) | Approval, allowed domains, in-app events and email subscriptions |
 | [Deployment and maintenance](docs/deployment.en.md) | Linux installation, systemd, HTTPS proxy, upgrades and recovery |
 | [Third-party sign-in](docs/deployment.en.md#third-party-sign-in) | Configuration examples, callback URLs, tests, activation, account linking and deactivation |
+| [API access](docs/api.en.md) | Manage credentials, select spaces and operations, and read published content |
 | [Migration from Docmost](docs/docmost-migration.en.md) | Backup conversion, permission checks and cutover |
 | [Storage and collaboration](docs/architecture.en.md) | Version files, concurrency, synchronization and search |
 | [Development and testing](docs/development.en.md) | Source tree, builds, browser tests and dependency inventory |

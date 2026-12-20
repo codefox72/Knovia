@@ -1,0 +1,48 @@
+# 用开放 API 读取空间内容
+
+[English](api.en.md) · [部署指南](deployment.md) · [接口定义](../public/assets/openapi.json)
+
+适合希望把已发布的文档接入内部检索、值班机器人等只读用途的团队。一个凭证属于签发它的成员。先挑选所需空间，再选择允许的操作。成员本人失去页面资格时，同一凭证也会失去这部分访问权。
+
+## 启用和签发
+
+1. 工作区管理员打开「设置 → 系统 → 开放 API」。默认关闭。确认使用范围后启用。可参阅[工作区开关](images/api-settings.png)。
+2. 成员打开[「设置 → 账号 → API 凭证」](images/api-issue.png)。例如，为值班机器人填入用途“值班手册目录”，只选值班空间，保持默认的只读权限。需要搜索附件名、搜索附件正文或下载文件时，勾选「搜索与下载附件」。
+3. 选择本地到期时间，默认 30 天。每人最多持有 10 个有效凭证，每个凭证最多选 30 个空间。最长有效期 365 天。
+4. 确认后只显示一次完整值。将它保存到调用程序的密钥管理工具。请勿写入文档、源代码、网址和日志。离开当前页或切到其他标签页后，完整值会隐藏。此后可查看辨识前缀、用途、到期及上次使用时间。
+
+## 调用
+
+使用部署的完整根网址，包括反向代理路径前缀。例如，站点位于 `https://docs.example.org/wiki/` 时，接口根路径为 `https://docs.example.org/wiki/api/v1/`。程序通过 HTTPS 在请求头中发送 `Authorization: Bearer <凭证>`。接口独立于浏览器登录和第三方登录。
+
+下面的 Node.js 示例读取空间列表。预先由运行环境注入 `KNOVIA_SITE` 和 `KNOVIA_TOKEN`。示例禁用重定向，错误只输出状态码和请求编号。
+
+```js
+const base = new URL(process.env.KNOVIA_SITE)
+if (base.protocol !== 'https:' || !process.env.KNOVIA_TOKEN) throw Error('请配置 HTTPS 站点和 API 凭证')
+if (!base.pathname.endsWith('/')) base.pathname += '/'
+const response = await fetch(new URL('api/v1/spaces', base), {
+  headers: { Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN },
+  redirect: 'error'
+})
+if (!response.ok) throw Error([response.status, response.headers.get('x-request-id')].join(' '))
+const { spaces } = await response.json()
+for (const space of spaces) console.log(space.id, space.name)
+```
+
+| GET 路径 | 结果 | 使用条件 |
+| --- | --- | --- |
+| `spaces` | 空间编号与名称 | 仅返回授权且当前仍属于的空间 |
+| `search?space=1&q=交接` | 命中列表和下一页游标 | 支持按目录、类型、时间筛选。附件名及文本还须下载权 |
+| `pages/42` | 正式页标题、版本、更新时间和正文 | 凭证与持有人均须能阅读。审阅中的改动待正式发布后出现 |
+| `pages/42?format=markdown` | Markdown 导出 | 响应的 `body` 为 Markdown，需要导出权 |
+| `files/<文件编号>` | 原始文件 | 额外要求下载权，按文件及当前可用来源复核 |
+
+用实际编号替换表中的示例。搜索时每页最多 30 项。响应中如有 `nextCursor`，下一次保留查询和筛选条件，增加 `cursor` 参数。每一页都会重新检查可见范围。可传多个 `space` 限定空间。未指定时查询凭证所选的可访问空间。上述接口仅提供读取。服务的 `assets/openapi.json` 随版本发布。
+
+## 轮换和故障处理
+
+- 在「API 凭证」轮换后，旧值立即失效。要减少调用中断，可新建一个同样或更小范围的凭证，切换程序后撤销旧凭证。
+- 管理员停用开放 API 会撤销现有凭证。再次启用后须重新签发。恢复备份后集成默认关闭，管理员应先核对成员、空间及授权范围。
+- 发生错误时保留 HTTP 状态码、响应中的 `code` 和 `requestId`。401 表示需要有效凭证。400 表示参数无效。404 可能对应无权查看或已不存在的对象。每个凭证每分钟最多 60 次调用。服务还按请求来源限流。收到 429 时，请按 `Retry-After` 等待。
+- [站内通知](notifications.md)会告知本人凭证变更及部分失败情况。排查时请提供请求编号，省略凭证值及文档内容。

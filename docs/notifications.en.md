@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **38 in-app notification types**. Under **Settings → Account → Email notifications**, members have **14 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **42 in-app notification types**. Under **Settings → Account → Email notifications**, members have **14 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 
@@ -83,6 +83,10 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Administration | Space deletion `spaceDeletion` | Active workspace administrators other than the requester. The task clears after a decision. | Space deletion requests awaiting approval |
 | Account | Identity linked `identityLinked` | The member after explicitly confirming a link. Open Sign-in methods to review it. | Security email |
 | Account | Identity unlinked `identityUnlinked` | The member after unlinking. The notice includes the provider name and the time. | Security email |
+| Account | API credential created `apiCreated` | The owner gets the credential number and expiry. Open **API credentials** to review it. | No email |
+| Account | API credential rotated `apiRotated` | The owner receives a notice. The previous value stops working immediately. | No email |
+| Account | API credential revoked `apiRevoked` | The owner revokes the credential or a workspace administrator disables the integration and revokes active credentials. | No email |
+| Account | API request failed `apiFailure` | The owner sees the operation and status of a denied or rate-limited request for a recognized credential. Repeated failures for that credential are grouped over five minutes. | No email |
 | Account | Provider disabled `providerDisabled` | Active members linked to that provider. Use local sign-in or password recovery. | Security email |
 | Administration | Provider failure `providerFailure` | Active workspace administrators after two consecutive failures within ten minutes. Alerts for one provider are combined and clear on recovery or deactivation. | No email |
 | Administration | Mattermost connection disabled `mattermostFailure` | Active workspace administrators when the receiver rejects the connection. The alert clears after successful verification. | No email |

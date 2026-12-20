@@ -220,4 +220,33 @@ test('editor drafts and autosave', { timeout: 60000 }, async t => {
     assert.equal((await draft()).title, '其他窗口的标题')
     assert.equal(await page.locator('.tiptap').innerText(), '尚未提交')
   })
+
+  for (const status of [404, 409]) {
+    await t.test('a quota retry after ' + status + ' preserves both windows and blocks navigation', async t => {
+      const { page, editor, path, key, draft } = await open(t)
+      const latest = await (await request.get(path)).json()
+      await page.route('**' + path, route => route.fulfill({
+        status, json: status === 404 ? { error: '不可访问' } : { ...latest, epoch: latest.epoch + 1 },
+      }))
+      await editor.evaluate(({ editor }, key) => {
+        editor.commands.insertContent('本页')
+        const original = localStorage.getItem(key)
+        const store = Storage.prototype.setItem
+        Storage.prototype.setItem = function (name, value) {
+          if (name === key) throw new DOMException('full', 'QuotaExceededError')
+          store.call(this, name, value)
+        }
+        editor.commands.insertContent('新增内容')
+        Storage.prototype.setItem = store
+        localStorage.setItem(key, JSON.stringify({ ...JSON.parse(original), title: '另一窗口', titleDirty: true }))
+      }, key)
+      const response = page.waitForResponse(res => res.status() === status && res.url().endsWith(path))
+      await page.locator('.tree-link[title="下一页"]').click()
+      await response
+      await page.getByText('草稿尚未保存，请等待同步后重试。', { exact: true }).waitFor({ timeout: 2000 })
+      assert.equal((await draft()).title, '另一窗口')
+      assert.equal(await page.locator('.tiptap').innerText(), '本页新增内容')
+      assert.equal(await page.locator('.tiptap').getAttribute('contenteditable'), 'false')
+    })
+  }
 })

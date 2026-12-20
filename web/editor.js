@@ -270,13 +270,22 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   function keepDraft() {
-    if (!dirty || !editable()) return
+    if (!dirty) return
     try {
       const { state, text } = draftContent()
       const value = JSON.stringify({ state, epoch, title: title.value, titleDirty, text })
       const key = draftKey()
-      // A retry of an unchanged draft must not overwrite another tab's work.
-      if (value !== storedDraft || !localStorage.getItem(key)) localStorage.setItem(key, value)
+      // Only replace a copy we loaded or wrote. A failed quota write can be
+      // retried after another tab has already put newer work in this slot.
+      const current = localStorage.getItem(key)
+      if (current !== value) {
+        if (current !== null && current !== storedDraft) {
+          draftWriteFailed = true
+          status(t('浏览器无法保存离线草稿'))
+          return
+        }
+        localStorage.setItem(key, value)
+      }
       storedDraft = value
       draftWriteFailed = false
     } catch {
@@ -311,6 +320,14 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       return draft?.epoch === epoch && typeof draft.state === 'string'
     } catch { return false }
   }
+
+  function protectUnsaved(event) {
+    if (!closed && dirty && !hasLocalDraft()) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+  }
+  window.addEventListener('beforeunload', protectUnsaved)
 
   const editor = new Editor({
     element: host,
@@ -390,6 +407,16 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       return false
     }
     if (remote.epoch !== epoch) {
+      if (dirty) keepDraft()
+      if (dirty && !hasLocalDraft()) {
+        // Retain a selectable copy and stop PUTs against a replaced version.
+        // A later read may succeed once space becomes available again.
+        page = { ...page, writable: false }
+        editor.setEditable(false)
+        title.readOnly = true
+        status(t('浏览器无法保存离线草稿'))
+        return false
+      }
       if (dirty) notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
       closed = true
       onRestore(remote)
@@ -807,6 +834,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       return true
     },
     close() {
+      window.removeEventListener('beforeunload', protectUnsaved)
       keepDraft()
       cachedContent = undefined
       storedDraft = undefined

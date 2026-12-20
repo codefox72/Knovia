@@ -135,6 +135,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
 
   async function refresh() {
     if (!panel.isConnected) return
+    review.cancelCandidates()
     refreshRequest?.abort()
     const request = new AbortController()
     refreshRequest = request

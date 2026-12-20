@@ -97,3 +97,58 @@ test('an enabled page header drops a stale verification on focus without opening
   await page.evaluate(() => window.dispatchEvent(new Event('focus')))
   await badge.waitFor({ state: 'hidden' })
 })
+
+test('a delayed member list cannot reopen settings after a newer details check', async t => {
+  const { create, context } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '管理权限变化' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/?page=' + doc.id)
+  await page.getByRole('button', { name: '页面详情', exact: true }).click()
+  const open = page.getByRole('button', { name: '设置复核' })
+  await open.waitFor()
+  const ready = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const returned = Promise.withResolvers()
+  await page.route('**/verification?candidates=*', async route => {
+    const response = await route.fetch()
+    ready.resolve(response.status())
+    await release.promise
+    await route.fulfill({ response })
+    returned.resolve()
+  })
+  await open.click()
+  try {
+    assert.equal(await ready.promise, 200)
+    await page.route('**/api/pages/' + doc.id + '/details', route => route.fulfill({ status: 404, json: { error: '已失权' } }))
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await page.getByText('已失权', { exact: false }).waitFor()
+    assert.equal(await open.count(), 0)
+  } finally {
+    release.resolve()
+  }
+  await returned.promise
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  assert.equal(await page.getByRole('dialog', { name: '设置复核' }).count(), 0)
+  assert.equal(await open.count(), 0)
+})
+
+test('a disabled header learns about a new assignment on focus without a request at page opening', async t => {
+  const { create, context, request } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '未启用复核' })
+  const path = '/api/pages/' + doc.id + '/verification'
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  let reads = 0
+  page.on('request', req => {
+    if (new URL(req.url()).pathname === path && req.method() === 'GET') reads++
+  })
+  await page.goto('/?page=' + doc.id)
+  await page.locator('.page-byline').waitFor()
+  assert.equal(reads, 0)
+  const result = await request.put(path, { data: { userId: 1, ownerId: 1, action: 'assign', revision: 0 } })
+  assert.ok(result.ok(), await result.text())
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.locator('.page-byline').getByText(/内容复核.*待确认/).waitFor()
+  assert.equal(reads, 1)
+})

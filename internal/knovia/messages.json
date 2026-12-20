@@ -1,4 +1,5 @@
 {
+  "本版本已确认，指定日期不会自动顺延": {"en":"This version is already verified. Verification does not extend a fixed date.","zh-TW":"本版本已確認，指定日期不會自動順延"},
   "你已成为文档负责人": {"en":"You are now the document owner","zh-TW":"你已成為文件負責人"},
   "正式内容已更新，请重新确认": {"en":"Published content changed. Verify it again.","zh-TW":"正式內容已更新，請重新確認"},
   "文档负责人已失去资格，请改派": {"en":"The document owner is no longer eligible. Assign a new owner.","zh-TW":"文件負責人已失去資格，請改派"},

@@ -35,12 +35,21 @@ CREATE INDEX IF NOT EXISTS verification_history ON verification_log(history_id) 
 CREATE TRIGGER IF NOT EXISTS cancel_verification_mail AFTER DELETE ON activity_alerts WHEN OLD.kind='pageVerification' BEGIN
  DELETE FROM notification_outbox WHERE user_id=OLD.user_id AND kind=OLD.kind AND alert_id=OLD.id;
 END;
-CREATE TRIGGER IF NOT EXISTS trash_verifications AFTER UPDATE OF deleted ON pages WHEN NEW.deleted=1 BEGIN
- DELETE FROM activity_alerts WHERE page_id=NEW.id AND kind='pageVerification';
+-- Keep the timed alert itself as a receipt while the page is hidden.
+-- Deleting and recreating it would send mail again and clear the seen flag.
+DROP TRIGGER IF EXISTS trash_verifications;
+CREATE TRIGGER IF NOT EXISTS pause_page_verifications AFTER UPDATE OF deleted ON pages WHEN NEW.deleted=1 BEGIN
+ DELETE FROM notification_outbox WHERE (user_id,kind,alert_id) IN
+  (SELECT user_id,kind,id FROM activity_alerts WHERE page_id=NEW.id AND kind='pageVerification');
+ DELETE FROM activity_alerts WHERE page_id=NEW.id AND kind='pageVerification' AND detail NOT IN ('soon','expired');
  UPDATE page_owners SET remind_at=0 WHERE page_id=NEW.id;
 END;
-CREATE TRIGGER IF NOT EXISTS trash_space_verifications AFTER INSERT ON space_trash BEGIN
- DELETE FROM activity_alerts WHERE kind='pageVerification' AND page_id IN (SELECT id FROM pages WHERE space_id=NEW.space_id);
+DROP TRIGGER IF EXISTS trash_space_verifications;
+CREATE TRIGGER IF NOT EXISTS pause_space_verifications AFTER INSERT ON space_trash BEGIN
+ DELETE FROM notification_outbox WHERE (user_id,kind,alert_id) IN
+  (SELECT user_id,kind,id FROM activity_alerts WHERE kind='pageVerification' AND page_id IN (SELECT id FROM pages WHERE space_id=NEW.space_id));
+ DELETE FROM activity_alerts WHERE kind='pageVerification' AND detail NOT IN ('soon','expired')
+  AND page_id IN (SELECT id FROM pages WHERE space_id=NEW.space_id);
  UPDATE page_owners SET remind_at=0 WHERE page_id IN (SELECT id FROM pages WHERE space_id=NEW.space_id);
 END;
 `
@@ -68,11 +77,19 @@ type pageVerification struct {
 
 const verificationWarning = 7 * 86400
 
+// Legacy fingerprints omitted Yjs and sometimes the search text. Trust
+// those confirmations only while the exact pinned document is still live.
 func readVerification(q reader, p Page, user int64, now int64) (pageVerification, error) {
 	v := pageVerification{Status: "off", Current: p.Revision, CanManage: p.ManagePermissions}
 	var enabled bool
 	err := q.QueryRow(`SELECT o.enabled,o.revision,coalesce(o.owner_id,0),coalesce(u.name,''),o.days,o.fixed_date,o.due_at,
- o.confirmed,o.matches,o.renewal_required,coalesce(l.created,0),coalesce(a.name,''),coalesce(l.revision,0),coalesce(l.history_id,0)
+ o.confirmed,
+ CASE WHEN length(l.identity)=33 THEN o.matches
+      WHEN length(l.identity)=32 AND o.matches THEN EXISTS(
+        SELECT 1 FROM history_documents hd JOIN page_documents pd ON pd.version=hd.version
+        WHERE hd.history_id=l.history_id AND pd.page_id=o.page_id)
+      ELSE 0 END,
+ o.renewal_required,coalesce(l.created,0),coalesce(a.name,''),coalesce(l.revision,0),coalesce(l.history_id,0)
  FROM page_owners o LEFT JOIN users u ON u.id=o.owner_id
  LEFT JOIN verification_log l ON l.page_id=o.page_id AND l.sequence=o.confirmed LEFT JOIN users a ON a.id=l.actor_id
  WHERE o.page_id=?`, p.ID).Scan(&enabled, &v.Revision, &v.OwnerID, &v.OwnerName, &v.Days, &v.Date, &v.DueAt,
@@ -94,7 +111,6 @@ func readVerification(q reader, p Page, user int64, now int64) (pageVerification
 		v.Status = "handover"
 		return v, nil
 	}
-	v.CanConfirm = user == v.OwnerID && (v.Date == "" || v.DueAt > now)
 	switch {
 	case !v.matches || v.renewalRequired:
 		v.Status = "pending"
@@ -105,22 +121,21 @@ func readVerification(q reader, p Page, user int64, now int64) (pageVerification
 	default:
 		v.Status = "valid"
 	}
+	// A fixed date cannot be extended by verifying identical content again.
+	v.CanConfirm = user == v.OwnerID && (v.Date == "" || v.Status == "pending" && v.DueAt > now)
 	return v, nil
 }
 
-// Publications and state-only saves can have different revision numbers
-// while rendering identical content. The sanitized HTML embeds immutable
-// attachment IDs. Plain text is authoritative only for pages without HTML.
-func verificationIdentity(title, html, body string) []byte {
+// Readers consume Yjs, HTML (including immutable attachment identifiers)
+// and the searchable plaintext independently. Even a state-only change
+// needs review because the server cannot prove the same rendered result.
+func verificationIdentity(p Page) []byte {
 	h := sha256.New()
-	fmt.Fprintf(h, "%d:%t:", len(title), html != "")
-	io.WriteString(h, title)
-	if html != "" {
-		io.WriteString(h, html)
-	} else {
-		io.WriteString(h, body)
+	for _, value := range []string{p.Title, p.HTML, p.Body, p.State} {
+		fmt.Fprintf(h, "%d:", len(value))
+		io.WriteString(h, value)
 	}
-	return h.Sum(nil)
+	return h.Sum([]byte{2})
 }
 
 func loadPageVerification(q reader, p *Page, user int64) error {
@@ -248,7 +263,7 @@ func (s *Server) verificationSnapshot(r *http.Request, u User, in verificationCh
 	if !owner {
 		return p, sql.ErrNoRows
 	}
-	if in.Current == nil || *in.Current != p.Revision {
+	if in.Current == nil || *in.Current != p.Revision || !documentVersion.MatchString(p.document) {
 		return p, problem{409, verificationConflict}
 	}
 	if err = tx.Commit(); err != nil {
@@ -277,7 +292,7 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 		if err != nil {
 			return err
 		}
-		identity = verificationIdentity(snapshot.Title, snapshot.HTML, snapshot.Body)
+		identity = verificationIdentity(snapshot)
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -302,17 +317,31 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 	if in.Revision == nil || *in.Revision != v.Revision {
 		return problem{409, verificationConflict}
 	}
-	v.Revision++
+	previousOwner, previousDue := v.OwnerID, v.DueAt
 	var history int64
 	switch in.Action {
 	case "assign":
+		unchanged := v.OwnerID == in.OwnerID && v.Date == in.Date && v.Days == in.Days
 		if err = v.assign(tx, p, in, now); err != nil {
 			return err
+		}
+		if unchanged {
+			if err = tx.Commit(); err != nil {
+				return err
+			}
+			write(w, 200, v)
+			return nil
 		}
 	case "disable":
 		v = pageVerification{Revision: v.Revision}
 	case "confirm":
-		if !v.CanConfirm || p.Revision != snapshot.Revision || p.document != snapshot.document || p.Title != snapshot.Title {
+		if p.Revision != snapshot.Revision || p.document != snapshot.document || p.Title != snapshot.Title || p.Body != snapshot.Body {
+			return problem{409, verificationConflict}
+		}
+		if !v.CanConfirm {
+			if v.Date != "" && v.DueAt > now {
+				return problem{409, "本版本已确认，指定日期不会自动顺延"}
+			}
 			return problem{409, verificationConflict}
 		}
 		if err = s.pinHistorySnapshot(tx, snapshot, u.ID); err != nil {
@@ -321,12 +350,21 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 		if err = tx.QueryRow("SELECT ("+officialHistoryID+") FROM pages WHERE id=?", p.ID).Scan(&history); err != nil {
 			return err
 		}
-		v.confirmed, v.matches, v.renewalRequired = v.Revision, true, false
+		v.confirmed, v.matches, v.renewalRequired = v.Revision+1, true, false
 		if v.Days > 0 {
 			v.DueAt = now + v.Days*86400
 		}
 	default:
 		return problem{400, "请求格式无效"}
+	}
+	v.Revision++
+	if v.OwnerID == previousOwner && v.DueAt != 0 && v.DueAt == previousDue {
+		// Retain the same reminder ID, read state and delivery reference for
+		// another confirmation by this owner with the same actual deadline.
+		if _, err = tx.Exec(`UPDATE activity_alerts SET request_id=? WHERE page_id=? AND user_id=?
+   AND kind='pageVerification' AND detail IN ('soon','expired') AND request_id=?`, v.Revision, p.ID, v.OwnerID, v.Revision-1); err != nil {
+			return err
+		}
 	}
 	if in.Action != "assign" {
 		if _, err = tx.Exec("DELETE FROM history_holds WHERE history_id IN (SELECT id FROM history WHERE page_id=?) AND kind='verification' AND reference_id=?", p.ID, p.ID); err != nil {
@@ -359,7 +397,7 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 	if err != nil {
 		return err
 	}
-	if err = refreshVerificationNotice(tx, p, v, in.Action == "assign"); err != nil {
+	if err = refreshVerificationNotice(tx, p, v, in.Action == "assign" && previousOwner != v.OwnerID); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

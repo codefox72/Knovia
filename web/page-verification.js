@@ -29,6 +29,13 @@ watchStatus(async () => {
   return document.querySelector('.workspace-main .verification-label:not([hidden])')?.checkAccess()
 }, 30000)
 
+// A different tab may enable an unconfigured page. Check on return only,
+// never on initial render, page navigation or the periodic timer.
+window.addEventListener('focus', () => {
+  if (document.hidden || document.querySelector('.workspace-main .page-verification')) return
+  void document.querySelector('.workspace-main .verification-label[hidden]')?.checkAccess()
+})
+
 export function verificationBadge(page, userId, toggleDetails) {
   const node = button('', toggleDetails, { class: 'verification-label', hidden: true })
   let generation = 0
@@ -58,15 +65,22 @@ export function verificationSection({ path, userId, row, refresh, onStatus, befo
   const error = e('div', { role: 'alert', class: 'page-details-status', hidden: true })
   const panel = e('section', { class: 'page-details-section page-verification', 'aria-label': heading, hidden: true },
     e('h3', {}, heading), details, actions, error)
-  let modal, active, busy = false
+  let modal, active, candidatesRequest, busy = false
   const endpoint = path + '/verification'
   panel.checkAccess = refresh
 
+  function cancelCandidates() {
+    candidatesRequest?.abort()
+    candidatesRequest = undefined
+  }
+
   function close() {
+    cancelCandidates()
     if (modal?.open) modal.close()
   }
 
   function render(v) {
+    cancelCandidates()
     if (modal?.open && (!v?.canManage || active?.revision !== v.revision)) close()
     if (JSON.stringify(active) === JSON.stringify(v)) return
     active = v
@@ -118,19 +132,25 @@ export function verificationSection({ path, userId, row, refresh, onStatus, befo
   }
 
   async function configure() {
+    if (!active?.canManage || busy) return
     error.hidden = true
-    let v
+    cancelCandidates()
+    const request = candidatesRequest = new AbortController()
+    let result
     try {
-      v = await api(endpoint + '?candidates=1&userId=' + userId)
+      result = await api(endpoint + '?candidates=1&userId=' + userId, { signal: request.signal })
     } catch (failure) {
+      if (request.signal.aborted) return
       await refresh()
       throw failure
     }
-    if (!panel.isConnected || modal?.open || !v.canManage) return
+    if (request.signal.aborted || !panel.isConnected || modal?.open || !result.canManage || !active?.canManage) return
+    candidatesRequest = undefined
+    const { candidates, ...v } = result
     render(v)
-    const owner = select('ownerId', [['', t('选择负责人')], ...v.candidates.map(person => [person.id, `${person.name} (#${person.id})`])],
+    const owner = select('ownerId', [['', t('选择负责人')], ...candidates.map(person => [person.id, `${person.name} (#${person.id})`])],
       { 'aria-label': t('文档负责人') })
-    if (v.candidates.some(person => person.id === v.ownerId)) owner.value = v.ownerId
+    if (candidates.some(person => person.id === v.ownerId)) owner.value = v.ownerId
     const cycle = select('days', [...[0, 30, 90, 180, 365].map(days => [days, period(days)]), ['date', t('指定日期')]],
       { 'aria-label': t('复核周期') })
     cycle.value = v.date ? 'date' : v.days
@@ -158,5 +178,5 @@ export function verificationSection({ path, userId, row, refresh, onStatus, befo
     modal = dialog(t('设置复核'), edit)
     modal.classList.add('verification-dialog')
   }
-  return { panel, render, close }
+  return { panel, render, close, cancelCandidates }
 }

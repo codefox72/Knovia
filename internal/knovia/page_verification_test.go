@@ -132,7 +132,7 @@ func TestPageVerificationOfficialIdentityAndConflict(t *testing.T) {
 	f.request(f.admin, "PUT", path, 200, confirm, nil)
 	original := f.verificationAs(f.admin, p, "valid")
 	f.request(f.admin, "PATCH", p.api()+"/tags", 200, map[string]any{"name": "说明"}, nil)
-	save(p.HTML, "AQ==")
+	f.request(f.admin, "POST", p.api()+"/comments", 200, Comment{Body: "不改变正式内容"}, nil)
 	if got := f.verificationAs(f.admin, p, "valid"); got.ConfirmedRevision != original.ConfirmedRevision || got.ConfirmedAt != original.ConfirmedAt || got.DueAt != 0 {
 		t.Fatal(got)
 	}
@@ -255,7 +255,7 @@ func TestPageVerificationSaveResponseReflectsPublishedState(t *testing.T) {
 	f.request(f.admin, "PUT", path, 200, map[string]any{"userId": 1, "action": "confirm", "revision": 1, "current": 0}, nil)
 	for _, step := range []struct{ html, state, status string }{
 		{"", "", "valid"},
-		{"", "AQ==", "valid"},
+		{"", "AQ==", "pending"},
 		{"<p>第二版</p>", "AQ==", "pending"},
 		{"<p>第三版</p>", "AQ==", "pending"},
 	} {
@@ -353,4 +353,185 @@ func TestPageVerificationDeliveryRechecksAccessAndLanguage(t *testing.T) {
 	if ids, _, notices, err := f.app.deliveryBatch(t.Context(), d); err != nil || len(ids) != 1 || len(notices) != 0 {
 		t.Fatal(ids, notices, err)
 	}
+}
+
+// Distinct Y.encodeStateAsUpdate results for the editor's "content" XML
+// fragment. The documents contain "old page" and "other page" respectively.
+const originalVerificationState = "AQMBAAcBB2NvbnRlbnQDCXBhcmFncmFwaAcAAQAGBAABAQhvbGQgcGFnZQA="
+const changedVerificationState = "AQMCAAcBB2NvbnRlbnQDCXBhcmFncmFwaAcAAgAGBAACAQpvdGhlciBwYWdlAA=="
+
+func verifiedRepresentations(t *testing.T) (*fixture, Page, verificationResponse) {
+	t.Helper()
+	f := setupFixture(t)
+	p := f.page(1, 0, "内容表示")
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: "<p>old page</p>", Body: "old page", State: originalVerificationState}, &p)
+	path := p.api() + "/verification"
+	f.request(f.admin, "PUT", path, 200, map[string]any{"userId": 1, "action": "assign", "ownerId": 1, "revision": 0}, nil)
+	f.request(f.admin, "PUT", path, 200, map[string]any{"userId": 1, "action": "confirm", "revision": 1, "current": p.Revision}, nil)
+	return f, p, f.verificationAs(f.admin, p, "valid")
+}
+
+func TestPageVerificationBindsEveryReadRepresentation(t *testing.T) {
+	for _, step := range []struct{ name, body, state string }{
+		{"search body only", "other page", originalVerificationState},
+		{"collaboration state only", "old page", changedVerificationState},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			f, p, verified := verifiedRepresentations(t)
+			var changed Page
+			f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Revision: p.Revision, HTML: p.HTML, Body: step.body, State: step.state}, &changed)
+			if changed.Verification == nil || changed.Verification.Status != "pending" {
+				t.Fatalf("new representation kept confirmation: %+v", changed.Verification)
+			}
+			var hits []struct{ Verification verificationResponse }
+			f.request(f.admin, "GET", "/api/search?q=内容表示", 200, nil, &hits)
+			if len(hits) != 1 || hits[0].Verification.Status != "pending" {
+				t.Fatal(hits)
+			}
+			f.verificationNotices(f.admin, p, "changed")
+			// HTML is identical. History comparisons may coalesce such changes,
+			// verification must still compare the exact restored body and Yjs state.
+			f.request(f.admin, "POST", p.api()+"/restore", 200, map[string]int64{"id": verified.HistoryID}, nil)
+			f.verificationAs(f.admin, p, "valid")
+			f.request(f.admin, "PATCH", p.api(), 200, map[string]string{"title": "临时名"}, nil)
+			f.request(f.admin, "PATCH", p.api(), 200, map[string]string{"title": p.Title}, nil)
+			f.verificationAs(f.admin, p, "valid")
+		})
+	}
+}
+
+func TestPageVerificationRejectsMissingOrInconsistentPointer(t *testing.T) {
+	for _, step := range []struct{ name, query string }{
+		{"missing", "DELETE FROM page_documents WHERE page_id=?"},
+		{"search mismatch", "UPDATE pages SET body='not the stored body' WHERE id=?"},
+	} {
+		t.Run(step.name, func(t *testing.T) {
+			f, p, v := verifiedRepresentations(t)
+			if _, err := f.app.db.Exec(step.query, p.ID); err != nil {
+				t.Fatal(err)
+			}
+			f.request(f.admin, "PUT", p.api()+"/verification", 409, map[string]any{"userId": 1, "action": "confirm", "revision": v.Revision, "current": p.Revision}, nil)
+		})
+	}
+}
+
+func TestPageVerificationFixedDateDoesNotReissueReminder(t *testing.T) {
+	for _, action := range []string{"repeat confirm", "unchanged schedule", "changed content", "access recovered", "trash restored", "automatic job"} {
+		t.Run(action, func(t *testing.T) {
+			f := setupFixture(t)
+			space := permissionScenarioSpace(f, "edit")
+			owner := addPermissionAccount(f, "owner", space.ID)
+			p := f.page(space.ID, 0, "固定日期")
+			path := p.api() + "/verification"
+			f.request(owner.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
+			date := time.Now().AddDate(0, 0, 3).Format(time.DateOnly)
+			assign := map[string]any{"userId": 1, "action": "assign", "ownerId": owner.id, "revision": 0, "date": date}
+			f.request(f.admin, "PUT", path, 200, assign, nil)
+			confirm := map[string]any{"userId": owner.id, "action": "confirm", "revision": 1, "current": 0}
+			f.request(owner.client, "PUT", path, 200, confirm, nil)
+			var originalID int64
+			if err := f.app.db.QueryRow("SELECT id FROM activity_alerts WHERE page_id=? AND kind='pageVerification' AND detail='soon'", p.ID).Scan(&originalID); err != nil {
+				t.Fatal(err)
+			}
+			f.request(owner.client, "POST", fmt.Sprintf("/api/notifications/pageVerification/%d/read", originalID), 200, nil, nil)
+			// Simulate consumption by the delivery worker. No later refresh should
+			// recreate the same delivery or lose the recipient's read state.
+			if _, err := f.app.db.Exec("DELETE FROM notification_outbox WHERE kind='pageVerification'"); err != nil {
+				t.Fatal(err)
+			}
+			assign["revision"], confirm["revision"] = 2, 2
+			switch action {
+			case "repeat confirm":
+				f.request(owner.client, "PUT", path, 409, confirm, nil)
+			case "unchanged schedule":
+				f.request(f.admin, "PUT", path, 200, assign, nil)
+			case "changed content":
+				f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Body: "第二版"}, nil)
+				f.verificationNotices(owner.client, p, "changed")
+				confirm["current"] = 1
+				f.request(owner.client, "PUT", path, 200, confirm, nil)
+			case "access recovered":
+				setPermissionRows(f, p, "view")
+				f.verificationNotices(owner.client, p, "")
+				setPermissionRows(f, p, "edit")
+			case "trash restored":
+				f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"deleted": true}, nil)
+				f.verificationNotices(owner.client, p, "")
+				f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"deleted": false}, nil)
+			case "automatic job":
+				for range 2 {
+					if _, err := f.app.db.Exec("UPDATE page_owners SET remind_at=unixepoch()-1 WHERE page_id=?", p.ID); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := f.app.processVerificationReminders(t.Context(), time.Now().Unix()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			var notices []notification
+			f.request(owner.client, "GET", "/api/notifications", 200, nil, &notices)
+			var count int
+			for _, n := range notices {
+				if n.Kind != "pageVerification" {
+					continue
+				}
+				count++
+				if n.ID != originalID || !n.Seen || n.Detail != "soon" {
+					t.Fatalf("reminder replaced: %+v", n)
+				}
+			}
+			var mail int
+			if err := f.app.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE kind='pageVerification'").Scan(&mail); err != nil || mail != 0 || count != 1 {
+				t.Fatal(mail, count, err)
+			}
+			v := f.verificationAs(owner.client, p, "soon")
+			if v.CanConfirm {
+				t.Fatal("repeat confirmation offered despite unchanged fixed date")
+			}
+			if action != "changed content" && v.Revision != 2 {
+				t.Fatalf("no-op created a revision: %+v", v)
+			}
+			// A real reassignment starts a distinct reminder, even for this date.
+			assign["ownerId"], assign["revision"] = 1, v.Revision
+			f.request(f.admin, "PUT", path, 200, assign, nil)
+			f.verificationNotices(owner.client, p, "")
+			f.verificationNotices(f.admin, p, "soon")
+		})
+	}
+}
+
+func TestPageVerificationUpgradeRequiresProofOfMatchingSnapshot(t *testing.T) {
+	f, p, _ := verifiedRepresentations(t)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Revision: p.Revision, HTML: p.HTML, Body: p.Body, State: changedVerificationState}, nil)
+	// The old 32-byte fingerprint never covered Yjs. The original snapshot
+	// still exists, but an older server left matches set after a state-only save.
+	if _, err := f.app.db.Exec("UPDATE verification_log SET identity=zeroblob(32) WHERE action='confirm'; UPDATE page_owners SET matches=1"); err != nil {
+		t.Fatal(err)
+	}
+	f.app.Close()
+	f.start()
+	f.verificationAs(f.admin, p, "pending")
+}
+
+func TestPageVerificationReviewPublicationClearsConfirmedState(t *testing.T) {
+	f, p, _ := verifiedRepresentations(t)
+	reviewer := addPermissionAccount(f, "reviewer", p.Space)
+	f.request(f.admin, "POST", "/api/spaces/1/settings", 200, map[string]any{"action": "space", "name": "知识库", "defaultRole": "edit"}, nil)
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": reviewer.id}, nil)
+	var draft struct {
+		Page
+		DraftID int64
+	}
+	f.request(f.admin, "POST", review+"/draft", 201, nil, nil)
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	f.request(f.admin, "POST", review+"/actions", 200, map[string]any{"action": "submit", "draftId": draft.DraftID, "revision": draft.Revision, "user": reviewer.id}, nil)
+	f.request(reviewer.client, "GET", review+"/draft", 200, nil, &draft)
+	f.request(reviewer.client, "POST", review+"/actions", 200, map[string]any{"action": "publish", "draftId": draft.DraftID, "revision": draft.Revision}, nil)
+	var published Page
+	f.request(f.admin, "GET", p.api(), 200, nil, &published)
+	if published.HTML != p.HTML || published.Body != p.Body || published.State != "" {
+		t.Fatalf("expected only Yjs cleared: %+v", published)
+	}
+	f.verificationAs(f.admin, p, "pending")
 }

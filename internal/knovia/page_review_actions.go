@@ -395,7 +395,7 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	if err = stagePageWatchEdit(tx, page, false); err != nil {
 		return page, nil, err
 	}
-	if err = publishVerification(tx, page, page.Title, page.HTML, page.Body); err != nil {
+	if err = publishVerification(tx, page, nil); err != nil {
 		return page, nil, err
 	}
 	if err = captureReviewPublication(tx, page.ID, draft.ID, u.ID); err != nil {

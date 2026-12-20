@@ -10,7 +10,7 @@ import (
 
 // The normal save path probes one primary key. Only confirmed pages need
 // a digest. No attachment bytes or history files are read on publication.
-func publishVerification(tx *sql.Tx, p Page, title, html, body string) error {
+func publishVerification(tx *sql.Tx, p Page, prepared []byte) error {
 	var identity []byte
 	var matches bool
 	err := tx.QueryRow(`SELECT l.identity,o.matches FROM page_owners o JOIN verification_log l ON l.page_id=o.page_id AND l.sequence=o.confirmed
@@ -21,7 +21,10 @@ func publishVerification(tx *sql.Tx, p Page, title, html, body string) error {
 	if err != nil {
 		return err
 	}
-	same := bytes.Equal(identity, verificationIdentity(title, html, body))
+	if prepared == nil {
+		prepared = verificationIdentity(p)
+	}
+	same := bytes.Equal(identity, prepared)
 	if same == matches {
 		return nil
 	}
@@ -86,9 +89,20 @@ func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned 
 	if _, err := tx.Exec("UPDATE page_owners SET remind_at=? WHERE page_id=? AND remind_at<>?", next, p.ID, next); err != nil {
 		return err
 	}
+	// A content change or temporary loss of eligibility pauses the deadline
+	// notice. Keep it hidden for this assignment so a later recheck cannot
+	// turn a previously read reminder into a new notification or email.
+	paused := v.Status == "pending" || v.Status == "handover"
+	if paused && v.DueAt != 0 && v.confirmed != 0 {
+		if _, err := tx.Exec(`DELETE FROM notification_outbox WHERE (user_id,kind,alert_id) IN
+   (SELECT user_id,kind,id FROM activity_alerts WHERE page_id=? AND kind='pageVerification' AND detail IN ('soon','expired'))`, p.ID); err != nil {
+			return err
+		}
+	}
 	if detail == "handover" {
 		if _, err := tx.Exec(`DELETE FROM activity_alerts WHERE page_id=? AND kind='pageVerification'
-   AND (detail<>'handover' OR request_id<>? OR user_id NOT IN (SELECT user_id FROM active_managers WHERE space_id=?))`, p.ID, v.Revision, p.Space); err != nil {
+   AND (request_id<>? OR NOT ((detail='handover' AND user_id IN (SELECT user_id FROM active_managers WHERE space_id=?))
+    OR (detail IN ('soon','expired') AND user_id=?)))`, p.ID, v.Revision, p.Space, v.OwnerID); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO activity_alerts(user_id,page_id,kind,request_id,detail)
@@ -103,11 +117,11 @@ func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned 
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM activity_alerts WHERE page_id=? AND kind='pageVerification'
-  AND (detail<>? OR request_id<>? OR user_id<>?)`, p.ID, detail, v.Revision, v.OwnerID); err != nil {
+  AND (request_id<>? OR user_id<>? OR (detail<>? AND NOT (? AND detail IN ('soon','expired'))))`, p.ID, v.Revision, v.OwnerID, detail, paused); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO activity_alerts(user_id,page_id,kind,request_id,detail)
- SELECT ?,?,'pageVerification',?,? WHERE NOT EXISTS(SELECT 1 FROM activity_alerts WHERE page_id=? AND kind='pageVerification')`, v.OwnerID, p.ID, v.Revision, detail, p.ID)
+ SELECT ?,?,'pageVerification',?,? WHERE NOT EXISTS(SELECT 1 FROM activity_alerts WHERE page_id=? AND kind='pageVerification' AND detail=?)`, v.OwnerID, p.ID, v.Revision, detail, p.ID, detail)
 	return err
 }
 

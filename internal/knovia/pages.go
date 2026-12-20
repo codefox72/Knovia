@@ -672,7 +672,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = s.loadPage(&p); err != nil {
 			return err
 		}
-		if err = publishVerification(tx, p, *change.Title, p.HTML, p.Body); err != nil {
+		next := p
+		next.Title = *change.Title
+		if err = publishVerification(tx, next, nil); err != nil {
 			return err
 		}
 		if err = s.storePage(tx, p.ID, *change.Title, p.HTML, p.Body, p.State); err != nil {
@@ -878,6 +880,12 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}()
 	refs := attachmentIDs(in.HTML)
+	// Hash large editor states before taking the writer. A confirmation
+	// created concurrently is detected by the transaction and hashed there.
+	var prepared []byte
+	if p.Verification != nil && p.Verification.ConfirmedAt != 0 {
+		prepared = verificationIdentity(Page{Title: in.Title, HTML: in.HTML, Body: in.Body, State: in.State})
+	}
 	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
@@ -927,11 +935,6 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if contentChanged {
-		if verifying {
-			if err = publishVerification(tx, p, in.Title, in.HTML, in.Body); err != nil {
-				return err
-			}
-		}
 		if err = s.recordHistoryEdit(tx, p, u.ID); err != nil {
 			return err
 		}
@@ -940,6 +943,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	p.BlockSeed = legacyBlockSeed(p)
 	p.Revision++
 	if verifying {
+		if err = publishVerification(tx, p, prepared); err != nil {
+			return err
+		}
 		if err = loadPageVerification(tx, &p, u.ID); err != nil {
 			return err
 		}
@@ -1049,10 +1055,12 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = updateLinks(tx, p.ID, content.HTML); err != nil {
 		return err
 	}
+	next := p
+	next.Title, next.HTML, next.Body, next.State = title, content.HTML, content.Body, content.State
+	if err = publishVerification(tx, next, nil); err != nil {
+		return err
+	}
 	if !same {
-		if err = publishVerification(tx, p, title, content.HTML, content.Body); err != nil {
-			return err
-		}
 		if err = s.recordHistoryEdit(tx, p, u.ID); err != nil {
 			return err
 		}

@@ -281,6 +281,42 @@ func invitationPageInScope(q reader, item shareRecord, page int64, needSharerRea
 	return inScope, rows.Err()
 }
 
+// Check only records prefiltered by the management query. A raw pending
+// decision can survive a temporary access loss or a move out of the branch.
+// Keep that decision for extension checks, but show it only if actionable.
+func (item shareRecord) hasPendingInvitation(q reader) (bool, error) {
+	if !item.Descendants || item.Paused || item.PageID == 0 || shareDeadlinePassed(item.ExpiresAt) {
+		return false, nil
+	}
+	rows, err := q.Query(`SELECT p.id,c.author_id FROM share_page_consents c
+        JOIN pages p ON p.id=c.page_id
+        JOIN page_creation pc ON pc.page_id=p.id AND pc.creator_id=c.author_id
+        JOIN share_invite_alerts a ON a.share_id=c.share_id AND a.user_id=c.author_id
+        WHERE c.share_id=? AND c.state='pending' AND p.space_id=? AND p.id<>? AND p.deleted=0`, item.ID, item.space, item.PageID)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var page, author int64
+		if err := rows.Scan(&page, &author); err != nil {
+			return false, err
+		}
+		read, _, err := checkedPageRights(q, User{ID: author}, page, item.space)
+		if err != nil {
+			return false, err
+		}
+		if !read {
+			continue
+		}
+		live, err := invitationPageInScope(q, item, page, true)
+		if err != nil || live {
+			return live, err
+		}
+	}
+	return false, rows.Err()
+}
+
 func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bool) (shareInvitationView, error) {
 	view := shareInvitationView{ExpiresAt: item.ExpiresAt, ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
 	if !item.Descendants || shareDeadlinePassed(item.ExpiresAt) {

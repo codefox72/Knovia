@@ -36,6 +36,9 @@ type shareRenderer struct {
 	site        pageLinkSite
 	files       map[string]attachment
 	blocks      map[int64]map[string]string
+	documents   map[int64]publishedVersion
+	downloads   map[int64]bool
+	fileOwners  map[string]int64
 }
 
 func (s *Server) publishedPage(q reader, id int64) (Page, error) {
@@ -63,6 +66,8 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 	render := &shareRenderer{
 		server: s, q: q, shareScope: scope, site: site, wantedFile: r.PathValue("file"),
 		files: map[string]attachment{}, blocks: map[int64]map[string]string{},
+		documents: map[int64]publishedVersion{doc.ID: versionOfPublishedPage(doc)},
+		downloads: map[int64]bool{}, fileOwners: map[string]int64{},
 	}
 	// Resolve language on this snapshot without acquiring a second reader.
 	var uid int64
@@ -126,7 +131,7 @@ func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err != nil {
 		return publicError(err)
 	}
-	if err := s.recheckShareDeadline(r.Context(), render.Token); err != nil {
+	if err := render.recheckOutput(r); err != nil {
 		return publicError(err)
 	}
 	write(w, 200, map[string]any{"page": page, "rootId": render.PageID, "creatorName": render.CreatorName, "descendants": render.Descendants, "chapters": render.chapters})
@@ -151,7 +156,7 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) erro
 	query := r.URL.Query()
 	query.Del("preview")
 	r.URL.RawQuery = query.Encode()
-	return publicError(s.serveAttachment(w, r, file, render.Token))
+	return publicError(s.serveAttachment(w, r, file, render))
 }
 
 func shareAttr(n *html.Node, key string) string {
@@ -177,7 +182,17 @@ func (r *shareRenderer) fileURL(id string) (string, error) {
 			return "", err
 		}
 		if _, inside := r.byID[owner]; err == nil && inside {
-			file.id = id
+			// Sharing does not imply the ability to download. Cache the
+			// decision only inside this snapshot, by owner page, not by link.
+			permitted, checked := r.downloads[owner]
+			if !checked {
+				permitted = allowed(r.q, User{ID: r.CreatorID}, owner, r.space, "download")
+				r.downloads[owner] = permitted
+			}
+			if permitted {
+				file.id = id
+				r.fileOwners[id] = owner
+			}
 		}
 		r.files[id] = file
 	}
@@ -197,6 +212,7 @@ func (r *shareRenderer) blockText(page int64, key string) (string, bool, error) 
 		if err != nil {
 			return "", false, err
 		}
+		r.documents[doc.ID] = versionOfPublishedPage(doc)
 		blocks = syncBlockTexts(doc.HTML)
 		r.blocks[page] = blocks
 	}

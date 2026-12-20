@@ -265,6 +265,12 @@ func TestShareExpiryEndsPendingMailAndPublicationAlerts(t *testing.T) {
 		defer tx.Rollback()
 		return mailStillRelevant(tx, User{ID: writer.id}, alert)
 	}
+	req := httptest.NewRequest("GET", "/api/public/"+result.Share.Token, nil)
+	req.SetPathValue("token", result.Share.Token)
+	projection, _, err := f.app.readPublicContent(req)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var mails []notification
 	for _, kind := range []string{"shareInvite", "pageShared"} {
 		items := shareActivity(f, writer.client, kind)
@@ -281,7 +287,7 @@ func TestShareExpiryEndsPendingMailAndPublicationAlerts(t *testing.T) {
 			t.Fatalf("expired %s still visible", mail.Kind)
 		}
 	}
-	if err := f.app.recheckShareDeadline(t.Context(), result.Share.Token); err != sql.ErrNoRows {
+	if err := projection.recheckOutput(req); err != sql.ErrNoRows {
 		t.Fatalf("stale deadline during transfer: %v", err)
 	}
 }

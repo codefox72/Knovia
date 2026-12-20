@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const shareUnavailable = "此分享链接已失效或页面不可访问"
@@ -258,6 +259,7 @@ type shareChange struct {
 }
 
 func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
+	started := time.Now().UnixMilli()
 	var options shareChange
 	var created, previous int64
 	var deadline *int64
@@ -304,11 +306,13 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	}
 	var result struct {
 		pageShareSources
-		Share    *shareRecord     `json:"share"`
-		CanShare bool             `json:"canShare"`
-		Direct   bool             `json:"canAddChapters"`
-		Pages    []shareCandidate `json:"pages,omitempty"`
+		ServerTimeMs int64            `json:"serverTimeMs"`
+		Share        *shareRecord     `json:"share"`
+		CanShare     bool             `json:"canShare"`
+		Direct       bool             `json:"canAddChapters"`
+		Pages        []shareCandidate `json:"pages,omitempty"`
 	}
+	result.ServerTimeMs = started
 	result.CanShare = allowed
 	result.Direct = allowed && page.ManagePermissions
 	if allowed {
@@ -507,8 +511,9 @@ func visibleShareSourceTrail(q reader, u User, page, space int64, items []shareR
 }
 
 type ancestorShare struct {
-	Title string `json:"title,omitempty"`
-	Token string `json:"token,omitempty"`
+	ExpiresAt int64  `json:"expiresAt,omitempty"`
+	Title     string `json:"title,omitempty"`
+	Token     string `json:"token,omitempty"`
 }
 
 type pageShareSources struct {
@@ -540,6 +545,7 @@ func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSo
 			source.Title = item.Title
 			if item.CreatorID == viewer.ID {
 				source.Token = item.Token
+				source.ExpiresAt = item.ExpiresAt
 			}
 		} else {
 			// Report coverage without revealing inaccessible ancestors or their count.
@@ -549,7 +555,7 @@ func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSo
 			byRoot[key] = len(result.AncestorShares)
 			result.AncestorShares = append(result.AncestorShares, source)
 		} else if source.Token != "" {
-			result.AncestorShares[index].Token = source.Token
+			result.AncestorShares[index] = source
 		}
 	}
 	return result, nil
@@ -668,6 +674,7 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 }
 
 func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u User) error {
+	started := time.Now().UnixMilli()
 	db := s.readers
 	if r.Method == http.MethodDelete {
 		db = s.db
@@ -717,14 +724,17 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 	}
 	for i := range items {
 		items[i] = items[i].forManager(tx, u)
-		if items[i].Paused || items[i].PageID == 0 {
-			items[i].Pending = false
+		if items[i].Pending {
+			items[i].Pending, err = items[i].hasPendingInvitation(tx)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"shares": items})
+	write(w, 200, map[string]any{"shares": items, "serverTimeMs": started})
 	return nil
 }
 

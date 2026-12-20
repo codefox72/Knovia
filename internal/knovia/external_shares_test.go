@@ -99,10 +99,10 @@ func TestPageShareSourcesMatchActiveScopeAndHideForeignLinks(t *testing.T) {
 			t.Fatalf("unexpected coverage: got %+v, want %+v", result.AncestorShares, want)
 		}
 	}
-	check(f.admin, ancestorShare{part.Title, managerPart.Token}, ancestorShare{Title: book.Title})
+	check(f.admin, ancestorShare{Title: part.Title, Token: managerPart.Token}, ancestorShare{Title: book.Title})
 	selectShareChapters(f, f.admin, managerBook.ID, part.ID, leaf.ID)
-	check(f.admin, ancestorShare{part.Title, managerPart.Token}, ancestorShare{book.Title, managerBook.Token})
-	check(owner.client, ancestorShare{Title: part.Title}, ancestorShare{book.Title, memberBook.Token})
+	check(f.admin, ancestorShare{Title: part.Title, Token: managerPart.Token}, ancestorShare{Title: book.Title, Token: managerBook.Token})
+	check(owner.client, ancestorShare{Title: part.Title}, ancestorShare{Title: book.Title, Token: memberBook.Token})
 	check(reader.client, ancestorShare{Title: part.Title}, ancestorShare{Title: book.Title})
 	list := f.request(f.admin, "GET", fmt.Sprintf("/api/spaces/%d/shares", space.ID), 200, nil, nil)
 	if strings.Contains(string(list), memberBook.Token) || !strings.Contains(string(list), managerBook.Token) {

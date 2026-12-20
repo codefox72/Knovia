@@ -116,7 +116,7 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
-	return s.serveAttachment(w, r, metadata, "")
+	return s.serveAttachment(w, r, metadata, nil)
 }
 
 // Preview eligibility comes from the bytes, including for imports with legacy MIME metadata.
@@ -285,14 +285,14 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 	return nil
 }
 
-func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment, publicToken string) error {
+func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment, public *shareRenderer) error {
 	file, info, item, err := s.openAttachment(metadata)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if publicToken != "" {
-		if err := s.recheckShareDeadline(r.Context(), publicToken); err != nil {
+	if public != nil {
+		if err := public.recheckOutput(r); err != nil {
 			return err
 		}
 	}

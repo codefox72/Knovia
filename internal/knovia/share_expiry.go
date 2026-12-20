@@ -1,7 +1,6 @@
 package knovia
 
 import (
-	"context"
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
@@ -17,20 +16,6 @@ const invalidShareExpiry = "请选择有效的分享期限或未来的截止时�
 // including links created before expiry settings were introduced.
 func shareDeadlinePassed(expiresAt int64) bool {
 	return expiresAt != 0 && time.Now().Unix() >= expiresAt
-}
-
-// Rendering and opening a file can outlive the snapshot that authorized
-// it. Check the indexed token again so concurrent shortening or replacement
-// also takes effect before sending the document or starting a range response.
-func (s *Server) recheckShareDeadline(ctx context.Context, token string) error {
-	var expiresAt int64
-	if err := s.readers.QueryRowContext(ctx, "SELECT expires_at FROM external_shares WHERE token=?", token).Scan(&expiresAt); err != nil {
-		return err
-	}
-	if shareDeadlinePassed(expiresAt) {
-		return sql.ErrNoRows
-	}
-	return nil
 }
 
 type shareExpiryChange struct {

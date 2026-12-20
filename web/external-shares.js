@@ -5,7 +5,7 @@ import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
 import { mountBlockLinks, sharedBlocks } from './block-links.js'
 import { mountShareNavigation } from './share-navigation.js'
-import { atExpiry, expiryLabel, expiryPicker, expiryTime, shareStatuses, shareStatusFilter } from './share-expiry.js'
+import { atExpiry, expired, expiryLabel, expiryPicker, expiryTime, shareSnapshot, shareStatuses, shareStatusFilter } from './share-expiry.js'
 import './external-shares.css'
 
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
@@ -54,7 +54,7 @@ async function confirmRevoke(space, original, after) {
   async function refresh() {
     void refreshShareBadge()
     const id = (record || original).pageId
-    const settings = id ? await api(`/api/pages/${id}/share`).catch(() => null) : null
+    const settings = id ? await shareSnapshot(`/api/pages/${id}/share`).catch(() => null) : null
     const message = revocationMessage(settings)
     await after(settings, message)
     notice(message)
@@ -78,12 +78,18 @@ async function confirmRevoke(space, original, after) {
   ])
 }
 
-function ancestorShareSection(sources, pageId) {
+function ancestorShareSection(sources, pageId, now, timers) {
+  function copyChapter(source) {
+    if (!source.token || expired(source, now)) return null
+    const copy = button(t('复制本页的章节链接'), () => expired(source, now) ? copy.remove() : copyLink(source.token, pageId))
+    if (source.expiresAt) timers.push(atExpiry(source.expiresAt, now, () => copy.remove()))
+    return copy
+  }
   return e('section', { class: 'share-sources', 'aria-label': t('上级页面分享') },
     e('h3', {}, t('上级页面分享')),
     e('ul', {}, sources.map(source => e('li', {},
       e('span', {}, source.title ? t`本页已包含在《${source.title}》的站外分享中。` : t('本页已通过上级页面对外公开。')),
-      source.token ? button(t('复制本页的章节链接'), () => copyLink(source.token, pageId)) : null))),
+      copyChapter(source)))),
     sources.some(source => source.token) ? e('p', { class: 'share-help' },
       t('章节链接会直接打开本页。持有链接的人也能浏览这份上级分享中的其他章节。')) : null)
 }
@@ -232,22 +238,32 @@ export async function managePageShare(page) {
   const close = modal.querySelector('header button')
   close.prepend(e('span', { class: 'share-mobile-back', 'aria-hidden': true }, t('‹ 关闭')))
   const path = `/api/pages/${page.id}/share`
-  let cancelExpiry
-  modal.addEventListener('close', () => cancelExpiry?.())
+  const timers = []
+  function clearTimers() {
+    for (const cancel of timers.splice(0)) cancel()
+  }
+  modal.addEventListener('close', clearTimers)
   async function load() {
-    try { show(await api(path)) } catch (error) { loadError(box, error, load) }
+    try { show(await shareSnapshot(path)) } catch (error) { loadError(box, error, load) }
   }
   function show(settings, configuring = false, feedback = '') {
     if (!modal.open) return
     const { share: current, canShare, canAddChapters: direct, pages, ancestorShares = [], otherDirectShare } = settings
-    cancelExpiry?.()
-    const replacing = current?.expired
+    clearTimers()
+    const { now } = settings
+    const replacing = expired(current, now)
+    function onExpiry() {
+      if (!modal.open) return
+      show(settings, configuring)
+      void refreshShareBadge()
+    }
+    if (current?.expiresAt && !replacing) timers.push(atExpiry(current.expiresAt, now, onExpiry))
     const record = replacing ? null : current
     const inherited = ancestorShares.length > 0
     modal.querySelector('header .share-link-section')?.remove()
     const body = e('div', { class: 'share-form-body' })
     if (feedback) body.append(e('p', { class: 'share-help', role: 'status' }, feedback))
-    if (inherited) body.append(ancestorShareSection(ancestorShares, page.id))
+    if (inherited) body.append(ancestorShareSection(ancestorShares, page.id, now, timers))
     if (otherDirectShare) body.append(e('p', { class: 'share-help' }, t('其他分享者也创建了本页的独立链接。')))
     if (!canShare || (inherited && !current && !configuring)) {
       if (canShare) {
@@ -269,16 +285,10 @@ export async function managePageShare(page) {
       body.append(e('p', { class: 'share-reset', role: 'status' },
         t`链接已到期（${expiryTime(current.expiresAt)}）。新链接仅分享当前页面，旧地址和子页面授权不会恢复。`))
     } else if (record?.token && !record.paused) {
-      cancelExpiry = atExpiry(record.expiresAt, () => {
-        if (!modal.open) return
-        modal.querySelector('header .share-link-section')?.remove()
-        void refreshShareBadge()
-        void load()
-      })
       const url = shareURL(record.token)
       close.before(e('div', { class: 'share-link-section' }, e('h3', {}, inherited ? t('本页的独立分享') : t('公开链接')),
         e('div', { class: 'share-link-bar' }, icon('link'), input('address', { readonly: true, value: url, 'aria-label': t('分享地址') }),
-          button(t('复制链接'), () => copyLink(record.token)),
+          button(t('复制链接'), () => expired(record, now) ? onExpiry() : copyLink(record.token)),
           e('a', { href: url, target: '_blank', rel: 'noopener', 'aria-label': t('打开公开页') }, t('打开 ↗')))))
     } else {
       if (inherited) body.append(e('h3', {}, t('本页的独立分享')))
@@ -302,7 +312,7 @@ export async function managePageShare(page) {
     const warning = e('p', { class: 'share-reset', role: 'status', hidden: true },
       t('保存后，这条链接将只分享当前页，现有子页面邀请和授权都会清除，已选择的子页也会移除。'))
     const errorBox = e('div', { class: 'share-error', role: 'alert', hidden: true })
-    const expiry = expiryPicker(record)
+    const expiry = expiryPicker(record, now)
     body.append(children, warning, expiry.node, errorBox)
     const submit = e('button', { type: 'submit', class: 'primary' })
     const cancel = current ? button(inherited ? t('取消独立分享') : t('取消分享'), () => confirmRevoke(page.space, current,
@@ -374,7 +384,7 @@ export async function managePageShare(page) {
       errorBox.hidden = true
       update()
       try {
-        const result = await api(path, { method: 'PUT', body: options })
+        const result = await shareSnapshot(path, { method: 'PUT', body: options })
         show(result)
         void refreshShareBadge()
         notice(selected.length && !direct && include.checked ? t('分享邀请已发送') : record ? t('分享设置已保存') : t('分享链接已生成'))
@@ -448,33 +458,34 @@ export function spaceShares(space) {
   const filter = shareStatusFilter()
   const rows = e('div')
   let cancelExpiry
-  let shares = []
+  let snapshot
   function display() {
     rows.replaceChildren()
     cancelExpiry?.()
+    const { shares, now } = snapshot
     let nextChange = Infinity
     for (const record of shares) {
-      const statuses = shareStatuses(record)
-      if (statuses.active && record.expiresAt) {
-        nextChange = Math.min(nextChange, record.expiresAt - (statuses.soon ? 0 : 86400))
+      const statuses = shareStatuses(record, now)
+      if (!statuses.expired && record.expiresAt) {
+        nextChange = Math.min(nextChange, record.expiresAt - (statuses.active && !statuses.soon ? 86400 : 0))
       }
       if (filter.value !== 'all' && !statuses[filter.value]) continue
       const details = [record.creatorName, record.descendants ? (record.selectedOnly ? t('包含选定的子页面') : t('包含分享者创建及获授权的子页面')) : t('仅本页'),
         new Date(record.created * 1000).toLocaleString(locale), ...Object.values(statuses), expiryLabel(record.expiresAt)]
       const row = e('article', { class: 'space-share-row' }, e('div', {},
         e('strong', {}, record.title), e('small', {}, details.join(' · '))))
-      if (record.token && statuses.active) row.append(button(t('复制链接'), () => shareStatuses(record).active ? copyLink(record.token) : display()))
+      if (record.token && statuses.active) row.append(button(t('复制链接'), () => shareStatuses(record, now).active ? copyLink(record.token) : display()))
       row.append(button(t('取消分享'), () => confirmRevoke(space.id, record, refresh)))
       rows.append(row)
     }
-    if (Number.isFinite(nextChange)) cancelExpiry = atExpiry(nextChange, display)
+    if (Number.isFinite(nextChange)) cancelExpiry = atExpiry(nextChange, now, display)
     if (!rows.childElementCount) rows.append(e('p', {}, t('暂无站外分享')))
   }
   queueMicrotask(() => list.closest('dialog')?.addEventListener('close', () => cancelExpiry?.()))
   filter.addEventListener('change', display)
   async function refresh() {
     try {
-      shares = (await api(`/api/spaces/${space.id}/shares`)).shares
+      snapshot = await shareSnapshot(`/api/spaces/${space.id}/shares`)
       if (!list.isConnected) return
       list.replaceChildren(filter, rows)
       display()

@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { element as e, input } from './dom.js'
+import { api, element as e, input } from './dom.js'
 import { select } from './select.js'
 
 const stamp = new Intl.DateTimeFormat(locale, {
@@ -10,22 +10,36 @@ const stamp = new Intl.DateTimeFormat(locale, {
 export const expiryTime = seconds => stamp.format(seconds * 1000)
 export const expiryLabel = seconds => seconds ? t`${expiryTime(seconds)} 到期` : t('永久有效')
 
+// The timestamp is sampled when the server starts the request. Include
+// elapsed time in transit and while rendering, even if this tab's wall
+// clock is wrong. A resumed tab must also account for time spent asleep.
+export async function shareSnapshot(path, options) {
+  const start = performance.now()
+  const wall = Date.now()
+  const snapshot = await api(path, options)
+  const now = Number.isFinite(snapshot.serverTimeMs)
+    ? () => snapshot.serverTimeMs + Math.max(performance.now() - start, Date.now() - wall)
+    : Date.now
+  return { ...snapshot, now }
+}
+
+export const expired = (record, now) => !!record?.expired || !!record?.expiresAt && record.expiresAt * 1000 <= now()
+
 // Deadlines can exceed the signed 32-bit timeout limit. Only wake a mounted
 // panel when its status can change, with no periodic network requests.
-export function atExpiry(seconds, refresh) {
+export function atExpiry(seconds, now, refresh) {
   let timer
   function schedule() {
-    const left = seconds * 1000 - Date.now()
-    if (left > 0) timer = setTimeout(schedule, Math.min(left, 2147483647))
-    else refresh()
+    const left = seconds * 1000 - now()
+    timer = left > 0 ? setTimeout(schedule, Math.min(Math.ceil(left), 2147483647)) : setTimeout(refresh, 0)
   }
-  if (seconds && seconds * 1000 > Date.now()) schedule()
+  if (seconds) schedule()
   return () => clearTimeout(timer)
 }
 
 // The server resolves relative durations when saving. Show an estimate here
 // and the exact absolute deadline returned by the server after the save.
-export function expiryPicker(record) {
+export function expiryPicker(record, now) {
   const choices = [['1', t('1 天')], ['7', t('7 天')], ['30', t('30 天')],
     ['custom', t('指定日期时间')], ['permanent', t('永久有效')]]
   if (record?.expiresAt) choices.unshift(['keep', t('保持当前期限')])
@@ -42,7 +56,7 @@ export function expiryPicker(record) {
     let options = {}
     const relative = Number(mode.value)
     if (relative) {
-      at = Math.floor(Date.now() / 1000) + relative * 86400
+      at = Math.floor(now() / 1000) + relative * 86400
       options = { expiresInDays: relative }
     } else if (mode.value === 'permanent') {
       at = 0
@@ -50,7 +64,7 @@ export function expiryPicker(record) {
     } else if (custom) {
       const date = new Date(local.value)
       // Reject a missing local hour at the start of daylight saving time.
-      if (!Number.isFinite(date.valueOf()) || date <= Date.now() ||
+      if (!Number.isFinite(date.valueOf()) || date <= now() ||
           new Date(date - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16) !== local.value) {
         summary.textContent = t`请选择未来时间（${stamp.resolvedOptions().timeZone}）`
         return { valid: false }
@@ -69,11 +83,11 @@ export function shareStatusFilter() {
     ['soon', t('24 小时内到期')], ['expired', t('已到期')], ['paused', t('已暂停')]], { 'aria-label': t('分享状态') })
 }
 
-export function shareStatuses(record) {
-  if (record.expired || (record.expiresAt && record.expiresAt * 1000 <= Date.now())) return { expired: t('已到期') }
+export function shareStatuses(record, now) {
+  if (expired(record, now)) return { expired: t('已到期') }
   if (record.paused) return { paused: t('已暂停') }
   const statuses = { active: t('生效中') }
   if (record.pending) statuses.pending = t('待授权')
-  if (record.expiresAt && record.expiresAt * 1000 <= Date.now() + 86400000) statuses.soon = t('24 小时内到期')
+  if (record.expiresAt && record.expiresAt * 1000 <= now() + 86400000) statuses.soon = t('24 小时内到期')
   return statuses
 }

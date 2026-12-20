@@ -132,10 +132,17 @@ func (a archiveShare) apply(tx *sql.Tx, actor int64, batch string) error {
 	return recordWebAudit(tx, actor, a.link.space, a.ID, "share", "share.trim", "chapters", batch)
 }
 
+// Used by both unarchiving and relocating a detached trash branch. Only
+// the number of affected links is public. The pairs remain server-side.
+type implicitSharePlan struct {
+	ImplicitShares int `json:"implicitShares"`
+	exclusions     [][2]int64
+}
+
 // Old personal links have no stored chapter list or move history. Protect
 // the restored pages themselves on every existing implicit same-author link,
 // even if they are currently outside its tree. New links remain independent.
-func (out *archivePlan) planExclusions(tx *sql.Tx, space int64, ids []int64, enc *json.Encoder) error {
+func (out *implicitSharePlan) planExclusions(tx *sql.Tx, space int64, ids []int64, enc *json.Encoder) error {
 	data, err := json.Marshal(ids)
 	if err != nil {
 		return err
@@ -165,10 +172,28 @@ func (out *archivePlan) planExclusions(tx *sql.Tx, space int64, ids []int64, enc
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	// A replacement may reuse the deleted link's numeric ID. Bind its
+	// identity, settings and effective scope without exposing link tokens.
+	for i, pair := range out.exclusions {
+		if i > 0 && out.exclusions[i-1][0] == pair[0] {
+			continue
+		}
+		link, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", pair[0]))
+		if err != nil {
+			return err
+		}
+		ops := link.creatorAbilities(tx)
+		if err = enc.Encode([]any{link, link.manager, link.eligible, ops, link.active(tx)}); err != nil {
+			return err
+		}
+		if err = link.signPolicyScope(tx, enc, ops.Has("download")); err != nil {
+			return err
+		}
+	}
 	return enc.Encode(out.exclusions)
 }
 
-func (out archivePlan) excludeImplicitChapters(tx *sql.Tx, actor, space int64, batch string) error {
+func (out implicitSharePlan) excludeImplicitChapters(tx *sql.Tx, actor, space int64, batch string) error {
 	if len(out.exclusions) == 0 {
 		return nil
 	}

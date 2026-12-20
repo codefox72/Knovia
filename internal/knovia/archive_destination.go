@@ -30,6 +30,7 @@ type restoreDestinationGrant struct {
 }
 
 type restoreDestinationPlan struct {
+	implicitSharePlan
 	Parent      int64                     `json:"parent"`
 	Title       string                    `json:"title"`
 	Items       []restoreDestinationPage  `json:"items"`
@@ -148,7 +149,9 @@ func previewRestoreAt(tx *sql.Tx, actor User, p Page, parent, expires int64) (re
 		}
 		active = append(active, user)
 	}
+	ids := make([]int64, 0, len(out.Items))
 	for _, item := range out.Items {
+		ids = append(ids, item.ID)
 		state, err := readBatchPageState(tx, p.Space, item.ID, actor.ID, true)
 		if err != nil {
 			return out, err
@@ -177,6 +180,11 @@ func previewRestoreAt(tx *sql.Tx, actor User, p Page, parent, expires int64) (re
 			out.Permissions = append(out.Permissions, grant)
 		}
 	}
+	// All pages in this exact trash batch can regain a path under a
+	// personal link, including active children restored on their own.
+	if err = out.planExclusions(tx, p.Space, ids, enc); err != nil {
+		return out, err
+	}
 	if err = enc.Encode(out); err != nil {
 		return out, err
 	}
@@ -188,5 +196,9 @@ func (plan restoreDestinationPlan) confirm(tx *sql.Tx, actor User, p Page, token
 	if !hmac.Equal([]byte(token), []byte(plan.Preview)) || plan.Expires <= time.Now().Unix() {
 		return restoreDestinationConflict
 	}
-	return recordWebAudit(tx, actor.ID, p.Space, p.ID, "page", "page.archive.relocate", "parent,deleted", rand.Text())
+	request := rand.Text()
+	if err := plan.excludeImplicitChapters(tx, actor.ID, p.Space, request); err != nil {
+		return err
+	}
+	return recordWebAudit(tx, actor.ID, p.Space, p.ID, "page", "page.archive.relocate", "parent,deleted", request)
 }

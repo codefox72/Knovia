@@ -739,3 +739,103 @@ func TestPageArchiveV1OrphanBackup(t *testing.T) {
 		t.Fatal(err, n)
 	}
 }
+
+func TestPageArchiveOrphanPersonalScope(t *testing.T) {
+	for _, scenario := range []string{"branch", "child", "late", "replace", "settings"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := setupFixture(t)
+			id := f.addAccountTestMember()
+			f.allowDefaultPages(id, "edit")
+			old := f.page(1, 0, "old")
+			page := func(parent int64, title string) Page { return shareTestPage(f, f.member, 1, parent, title) }
+			p := page(old.ID, "active")
+			c := page(p.ID, "archived")
+			g := page(p.ID, "active child")
+			d := page(0, "destination")
+			s := page(d.ID, "unaffected")
+			standalone := testShare(f, f.member, s, false, false)
+			files := map[int64]string{}
+			for _, chapter := range []Page{p, g} {
+				var file map[string]string
+				f.request(f.member, "POST", chapter.api()+"/files", 201, uploadBody(t, "orphan.txt", []byte(chapter.Title)), &file)
+				files[chapter.ID] = file["url"]
+				f.request(f.member, "PUT", chapter.api(), 200, saveInput{Title: chapter.Title, HTML: `<a href="` + file["url"] + `">file</a>`}, nil)
+			}
+			archivePages(f, c, false, false, 1)
+			f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"deleted": true}, nil)
+			var purge struct{ Preview string }
+			f.request(f.admin, "GET", old.api()+"/permanent", 200, nil, &purge)
+			f.request(f.admin, "DELETE", old.api()+"/permanent", 200, purge, nil)
+			guest := browser(t)
+			var link shareRecord
+			if scenario != "late" {
+				link = testShare(f, f.member, d, true, false)
+			}
+			preview := func(root Page, want int) map[string]any {
+				t.Helper()
+				var plan struct {
+					Preview        string
+					Expires        int64
+					ImplicitShares int
+				}
+				in := map[string]any{"userId": 1, "parent": d.ID}
+				body := f.request(f.admin, "POST", root.api()+"/restore/preview", 200, in, &plan)
+				if plan.ImplicitShares != want || link.Token != "" && strings.Contains(string(body), link.Token) {
+					t.Errorf("unexpected implicit count or leaked token, count=%d, want=%d", plan.ImplicitShares, want)
+				}
+				in["preview"], in["expires"], in["deleted"] = plan.Preview, plan.Expires, false
+				return in
+			}
+			if scenario == "late" || scenario == "replace" || scenario == "settings" {
+				want := 1
+				if scenario == "late" {
+					want = 0
+				}
+				stale := preview(p, want)
+				if scenario == "replace" {
+					f.request(f.member, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", link.ID), 200, nil, nil)
+				}
+				if scenario == "settings" {
+					f.request(f.member, "PUT", d.api()+"/share", 200, map[string]any{"id": link.ID, "expectedExpiresAt": link.ExpiresAt, "expiresInDays": 1}, nil)
+				} else {
+					link = testShare(f, f.member, d, true, false)
+				}
+				f.request(f.admin, "PATCH", p.api(), 409, stale, nil)
+				f.request(f.member, "GET", p.api(), 404, nil, nil)
+			}
+			check := func() {
+				t.Helper()
+				f.request(guest, "GET", publicChapterPath(link.Token, s.ID), 200, nil, nil)
+				f.request(guest, "GET", "/api/public/"+standalone.Token, 200, nil, nil)
+				for _, chapter := range []Page{p, c, g} {
+					path := publicChapterPath(link.Token, chapter.ID)
+					if url := files[chapter.ID]; url != "" {
+						f.request(guest, "GET", path+url, 404, nil, nil)
+					}
+					f.request(guest, "GET", path, 404, nil, nil)
+				}
+			}
+			check()
+			batches := 1
+			if scenario == "child" {
+				f.request(f.admin, "PATCH", g.api(), 200, preview(g, 1), nil)
+				check()
+				batches++
+			}
+			f.request(f.admin, "PATCH", p.api(), 200, preview(p, 1), nil)
+			check()
+			archivePages(f, c, false, true, 1)
+			check()
+			for _, chapter := range []Page{p, g} {
+				if got := string(f.request(f.member, "GET", files[chapter.ID], 200, nil, nil)); got != chapter.Title {
+					t.Fatal(got)
+				}
+			}
+			var n int
+			if err := f.app.db.QueryRow(`SELECT count(*) FROM audit_events e JOIN audit_events r USING(request_id)
+ WHERE e.action='share.exclude' AND e.object_id=? AND r.action='page.archive.relocate'`, link.ID).Scan(&n); err != nil || n != batches {
+				t.Fatal(err, n, batches)
+			}
+		})
+	}
+}

@@ -126,15 +126,14 @@ type archiveItem struct {
 }
 
 type archivePlan struct {
-	Items          []archiveItem  `json:"items"`
-	Count          int            `json:"count"`
-	Tasks          int            `json:"tasks"`
-	Drafts         int            `json:"drafts"`
-	Shares         []archiveShare `json:"shares"`
-	ImplicitShares int            `json:"implicitShares"`
-	exclusions     [][2]int64
-	Preview        string `json:"preview"`
-	Expires        int64  `json:"expires"`
+	Items  []archiveItem  `json:"items"`
+	Count  int            `json:"count"`
+	Tasks  int            `json:"tasks"`
+	Drafts int            `json:"drafts"`
+	Shares []archiveShare `json:"shares"`
+	implicitSharePlan
+	Preview string `json:"preview"`
+	Expires int64  `json:"expires"`
 }
 
 var archiveConflict = problem{409, "页面、权限或分享范围已变化，请重新预览归档操作"}

@@ -22,6 +22,10 @@ function watchArchiveAccess(modal, page, userId, stop) {
   }, { once: true })
 }
 
+function implicitShareNotice(count) {
+  return e('p', {}, t`恢复的页面及其附件不会自动加入已有的 ${count} 个个人分享链接，即使以后移入其目录。`)
+}
+
 export function showArchive(page, userId, refresh) {
   const restore = Boolean(page.archivedAt)
   const path = '/api/spaces/' + page.space + '/archive'
@@ -83,7 +87,7 @@ export function showArchive(page, userId, refresh) {
         return
       }
       if (!restore) details.append(e('p', {}, t('归档期间暂停任务、关注摘要、复核提醒和新反馈。')))
-      if (plan.implicitShares) details.append(e('p', {}, t`恢复的页面不会自动加入已有的 ${plan.implicitShares} 个个人分享链接，即使以后移入其目录。`))
+      if (plan.implicitShares) details.append(implicitShareNotice(plan.implicitShares))
       if (plan.shares.length) {
         details.append(e('strong', {}, t`受影响的分享 ${plan.shares.length} 个`),
           e('ul', {}, plan.shares.map(link => e('li', {},
@@ -179,6 +183,7 @@ export function showArchiveDestination(page, pages, userId, refresh) {
         destination.setChoices(locations, parent)
       }
       status.textContent = t`恢复后的权限 · ${plan.title}`
+      if (plan.implicitShares) details.append(implicitShareNotice(plan.implicitShares))
       const grants = new Map(plan.items.map(p => [p.id, []]))
       for (const grant of plan.permissions) {
         const role = grant.role === 'manager' ? t('管理员') : operationNames(grant.abilities) || t('不可读')

@@ -158,7 +158,7 @@ test('a lost parent requires a reviewed destination before leaving trash', async
   assert.equal(result.writable, false)
 })
 
-test('restore previews the personal links that cannot silently read a moved chapter again', async t => {
+async function personalShareWorkspace(t) {
   const { context, browser, request, baseURL } = await testWorkspace(t)
   await enableSharing(request)
   const email = 'chapter@example.test', password = 'temporary member passphrase'
@@ -173,6 +173,11 @@ test('restore previews the personal links that cannot silently read a moved chap
     assert.equal(res.status(), 201)
     return res.json()
   }
+  return { context, request, member, create }
+}
+
+test('restore previews the personal links that cannot silently read a moved chapter again', async t => {
+  const { context, request, member, create } = await personalShareWorkspace(t)
   const book = await create('Book')
   const chapter = await create('Earlier chapter', book.id)
   const res = await member.request.put('/api/pages/' + book.id + '/share', { data: { expectedAbsent: true, descendants: true } })
@@ -195,4 +200,46 @@ test('restore previews the personal links that cannot silently read a moved chap
   await tab.locator('.archive-banner').waitFor({ state: 'detached' })
   assert.ok((await request.patch(path, { data: { parent: book.id } })).ok())
   assert.equal((await request.get(publicPath)).status(), 404)
+})
+
+test('a new personal link invalidates the destination preview and cannot expose an active branch', async t => {
+  const { context, request, member, create } = await personalShareWorkspace(t)
+  const old = await (await request.post('/api/pages', { data: { space: 1, title: 'Original parent' } })).json()
+  const p = await create('Active branch', old.id)
+  const c = await create('Archived child', p.id)
+  const g = await create('Active child', p.id)
+  const d = await create('Book')
+  const s = await create('Already public', d.id)
+  const path = '/api/spaces/1/archive'
+  const data = { userId: 1, pageId: c.id }
+  const { preview, expires } = await (await request.post(path + '/preview', { data })).json()
+  assert.ok((await request.post(path, { data: { ...data, preview, expires, confirm: true } })).ok())
+  assert.ok((await request.patch('/api/pages/' + p.id, { data: { deleted: true } })).ok())
+  const purge = '/api/pages/' + old.id + '/permanent'
+  const plan = await (await request.get(purge)).json()
+  assert.ok((await request.delete(purge, { data: { preview: plan.preview } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.goto('/?page=' + p.id + '&trash=1')
+  await click(tab, '恢复页面')
+  const dialog = tab.getByRole('dialog', { name: '选择恢复位置' })
+  await chooseOption(dialog.getByRole('combobox', { name: '上级页面' }), d.id)
+  await dialog.getByText(/恢复后的权限.*Book/).waitFor()
+  const response = await member.request.put('/api/pages/' + d.id + '/share', { data: { expectedAbsent: true, descendants: true } })
+  assert.equal(response.status(), 200)
+  const { share } = await response.json()
+  async function checkScope() {
+    const prefix = '/api/public/' + share.token + '/'
+    assert.equal((await request.get(prefix + s.id)).status(), 200)
+    for (const chapter of [p, c, g]) assert.equal((await request.get(prefix + chapter.id)).status(), 404)
+  }
+  await checkScope()
+  await click(dialog, '确认恢复')
+  await click(dialog, '重新预览')
+  await dialog.getByText(/不会自动加入已有的 1 个个人分享链接/).waitFor()
+  assert.equal((await member.request.get('/api/pages/' + p.id)).status(), 404)
+  await click(dialog, '确认恢复')
+  await dialog.waitFor({ state: 'detached' })
+  assert.equal((await member.request.get('/api/pages/' + g.id)).status(), 200)
+  await checkScope()
 })

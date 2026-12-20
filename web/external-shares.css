@@ -27,6 +27,11 @@ dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-
 .share-form-body { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 6px; padding: 10px 20px; overflow: auto; overscroll-behavior: contain; }
 .share-form-body > * { flex: none; }
 .share-mobile-back { display: none; }
+.share-expiry { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 14px; min-width: 0; }
+.share-expiry .custom-select { min-width: 9em; }
+.share-expiry input { min-width: 0; max-width: 100%; }
+.share-expiry .share-help { overflow-wrap: anywhere; }
+.share-form-body > .share-children-settings:not([hidden]) { min-height: 190px; }
 .share-help, .share-selection-count { font-size: 13px; color: var(--muted); }
 .share-form-body h3, .share-scope legend, .share-auto-setting label { margin: 0; font-size: 14px; font-weight: 650; }
 .share-sources { padding: 12px 14px; border: 1px solid var(--rule); border-radius: 6px; background: var(--wash); }

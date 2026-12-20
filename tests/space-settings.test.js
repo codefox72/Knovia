@@ -1711,3 +1711,73 @@ test('large inventories scroll continuously and preview one bounded image in pla
   await modal.getByRole('button', { name: '收起预览' }).click()
   assert.equal(await image.count(), 0)
 })
+
+test('share expiry on mobile protects a previously opened guest link and allows explicit replacement', { timeout: 60000 }, async t => {
+  const { workspace, manager: guest } = await openWorkspace(t)
+  const request = workspace.request
+  assert.equal((await request.post('/api/setup', { data: {
+    defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'initial-password',
+  } })).status(), 201)
+  await enableSharing(request)
+  const page = await (await request.post('/api/pages', { data: { space: 1, title: '内部发布清单' } })).json()
+  await workspace.setViewportSize({ width: 360, height: 640 })
+  await workspace.goto('/?page=' + page.id)
+  const share = workspace.getByRole('button', { name: '分享', exact: true })
+  const panel = workspace.getByRole('dialog', { name: '页面分享' })
+  const duration = panel.getByRole('combobox', { name: '链接有效期' })
+  const current = async () => (await (await request.get(`/api/pages/${page.id}/share`)).json()).share
+  const save = async name => {
+    const [response] = await Promise.all([
+      workspace.waitForResponse(r => r.url().endsWith('/share') && r.request().method() === 'PUT'),
+      panel.getByRole('button', { name, exact: true }).click(),
+    ])
+    assert.equal(response.status(), 200, await response.text())
+    await panel.getByRole('link', { name: '打开公开页' }).waitFor()
+  }
+  await share.click()
+  assert.equal(await duration.textContent(), '7 天')
+  await save('创建分享链接')
+  const initial = await current()
+  assert.ok(initial.expiresAt > Math.floor(Date.now() / 1000) + 6 * 86400)
+  await chooseOption(duration, 'custom')
+  const input = panel.locator('input[type=datetime-local]')
+  await input.fill('2020-04-30T09:30')
+  assert.ok(await panel.getByRole('button', { name: '保存更改' }).isDisabled())
+  await input.fill(`${new Date().getFullYear() + 1}-04-30T09:30`)
+  assert.ok(await panel.evaluate(node => node.querySelector('.share-form-body').scrollWidth <= node.clientWidth))
+  await panel.getByText(/GMT|UTC/).first().waitFor()
+  const expected = await input.evaluate(el => Date.parse(el.value) / 1000)
+  await save('保存更改')
+  assert.equal((await current()).expiresAt, expected)
+  await chooseOption(duration, 'permanent')
+  await save('保存更改')
+  assert.equal((await current()).expiresAt, 0)
+  assert.equal((await current()).token, initial.token)
+  const link = await panel.getByRole('link', { name: '打开公开页' }).getAttribute('href')
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  assert.equal((await guest.goto(link)).status(), 200)
+  await guest.getByRole('heading', { name: page.title }).waitFor()
+  const deadline = Math.floor(Date.now() / 1000) + 3
+  const shortened = await request.put(`/api/pages/${page.id}/share`, { data: {
+    id: initial.id, expectedExpiresAt: 0, expiresAt: deadline,
+  } })
+  assert.equal(shortened.status(), 200)
+  await share.click()
+  await panel.getByRole('link', { name: '打开公开页' }).waitFor()
+  await delay(Math.max(0, deadline * 1000 - Date.now()) + 50)
+  assert.equal((await guest.reload()).status(), 404)
+  await guest.getByRole('heading', { name: '分享链接不可用' }).waitFor()
+  await panel.getByText(/链接已到期/).first().waitFor()
+  assert.equal(await panel.getByRole('link').count(), 0)
+  await save('生成新链接')
+  const replacement = await current()
+  assert.notEqual(replacement.token, initial.token)
+  assert.equal((await guest.goto(link)).status(), 404)
+  await workspace.goto('/?space=1')
+  await workspace.getByRole('button', { name: '站外分享', exact: true }).click()
+  const list = workspace.getByRole('dialog', { name: '站外分享' })
+  await chooseOption(list.getByRole('combobox', { name: '分享状态' }), 'expired')
+  assert.equal(await list.getByRole('article').count(), 0)
+  await chooseOption(list.getByRole('combobox', { name: '分享状态' }), 'active')
+  await list.getByRole('article').getByText(page.title).waitFor()
+})

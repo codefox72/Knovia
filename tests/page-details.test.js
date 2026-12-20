@@ -160,7 +160,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   await share.click()
   await settings.getByRole('button', { name: '创建分享链接' }).click()
   assert.equal(await settings.getByRole('link', { name: '打开公开页' }).getAttribute('target'), '_blank')
-  assert.deepEqual(shareWrites[0], { expectedAbsent: true, descendants: false })
+  assert.deepEqual(shareWrites[0], { expectedAbsent: true, expiresInDays: 7, descendants: false })
   await settings.getByRole('button', { name: '关闭' }).click()
   await checkShareAppearance()
   await shareBadge.waitFor()

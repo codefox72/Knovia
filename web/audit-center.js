@@ -9,6 +9,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'share.create': t('创建分享链接'), 'share.expiry': t('修改链接有效期'), 'share.replace': t('换发分享链接'), 'share.revoke': t('取消分享'),
   'space.templates.draft': t('保存模板草稿'), 'space.templates.publish': t('发布页面模板'), 'space.templates.disable': t('停用页面模板'),
   'space.shortcuts.update': t('修改快捷入口'), 'template.create': t('从模板创建'),
   'space.tags.update': t('管理标签'), 'space.tags.rename': t('重命名标签'),
@@ -19,7 +20,7 @@ const spaceActions = {
   'history.label.update': t('修改版本信息'),
 }
 const results = { success: t('成功'), rejected: t('已拒绝'), failed: t('失败') }
-const objects = { workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面'), template: t('页面模板') }
+const objects = { share: t('站外分享'), workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面'), template: t('页面模板') }
 const backupStates = {
   verified: t('校验通过'), failed: t('备份失败，请检查存储空间和数据完整性'),
   rotation: t('校验通过，清理旧备份失败'), destination: t('备份目录不可用，请检查路径、权限和剩余空间'),
@@ -58,7 +59,7 @@ export function showAuditCenter(host, userId, spaces, current) {
   const action = select('action', options(actions))
   const result = select('result', options(results))
   const object = select('objectType', options(scope
-    ? { space: objects.space, page: objects.page, history: objects.history, template: objects.template }
+    ? { space: objects.space, share: objects.share, page: objects.page, history: objects.history, template: objects.template }
     : { workspace: objects.workspace, backup: objects.backup }))
   const actor = input('actorId', { type: 'number', min: 0 })
   const target = input('objectId', { type: 'number', min: 0 })

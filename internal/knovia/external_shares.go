@@ -92,6 +92,14 @@ func upgradeExternalShares(db *sql.DB) error {
 			return err
 		}
 	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('external_shares') WHERE name='expires_at')").Scan(&installed); err != nil {
+		return err
+	}
+	if !installed {
+		if _, err = tx.Exec("ALTER TABLE external_shares ADD COLUMN expires_at INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS share_selected_chapters (
 		share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
 		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -130,6 +138,9 @@ type shareRecord struct {
 	CreatorID                       int64  `json:"creatorId"`
 	CreatorName                     string `json:"creatorName"`
 	Created                         int64  `json:"created"`
+	ExpiresAt                       int64  `json:"expiresAt"`
+	Expired                         bool   `json:"expired"`
+	Pending                         bool   `json:"pending,omitempty"`
 	Descendants                     bool   `json:"descendants"`
 	AutoNewChildren                 bool   `json:"autoNewChildren"`
 	Indexable                       bool   `json:"indexable"`
@@ -150,25 +161,31 @@ const shareableRoot = `EXISTS(SELECT 1 FROM space_profiles WHERE space_id=p.spac
 	AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
 	AND NOT EXISTS(` + invalidShareAncestor + `)`
 
-const selectShare = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
-	p.space_id=x.space_id AND ` + shareableRoot + `
-	FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id `
+const shareColumns = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.expires_at,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
+	p.space_id=x.space_id AND ` + shareableRoot
+const shareTables = ` FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id `
+
+// Only the management list needs a pending-consent lookup.
+const selectShare = shareColumns + ",0" + shareTables
+const selectManagedShare = shareColumns + `,EXISTS(SELECT 1 FROM share_page_consents c WHERE c.share_id=x.id AND c.state='pending')` + shareTables
 
 func scanShare(row scanner) (shareRecord, error) {
 	var item shareRecord
-	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible)
+	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.ExpiresAt, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible, &item.Pending)
 	return item, err
 }
 
 func (item shareRecord) active(q reader) bool {
-	if !item.eligible {
-		return false
-	}
-	return allowed(q, User{ID: item.CreatorID}, item.PageID, item.space, "share")
+	return !shareDeadlinePassed(item.ExpiresAt) && item.creatorCanShare(q)
+}
+
+func (item shareRecord) creatorCanShare(q reader) bool {
+	return item.eligible && allowed(q, User{ID: item.CreatorID}, item.PageID, item.space, "share")
 }
 
 func (item shareRecord) forManager(q reader, u User) shareRecord {
-	item.Paused = !item.active(q)
+	item.Expired = shareDeadlinePassed(item.ExpiresAt)
+	item.Paused = item.Expired || !item.creatorCanShare(q)
 	if item.Paused || item.CreatorID != u.ID {
 		item.Token = ""
 	}
@@ -188,7 +205,10 @@ func canCreateShare(q reader, page, user int64) (bool, error) {
 }
 
 func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
-	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create)
+	if _, err := (shareChange{}).checkCurrent(tx, p.ID, u.ID, nil); err != nil {
+		return err
+	}
+	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create, nil)
 	if err != nil || id == 0 || !p.ManagePermissions {
 		return err
 	}
@@ -198,7 +218,7 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool
 
 // Return the new link ID only on insertion, so the form can combine a newly
 // public root and its selected chapters into a single batch.
-func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) (int64, error) {
+func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool, deadline *int64) (int64, error) {
 	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
 		return 0, problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
 	}
@@ -219,8 +239,8 @@ func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren
 	}
 	_, err := tx.Exec(`UPDATE external_shares SET selected_only=CASE WHEN descendants=0 AND ?=1 THEN ? ELSE selected_only END,
 		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
-		descendants=coalesce(?,descendants) WHERE page_id=? AND user_id=?`,
-		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, p.ID, u.ID)
+		descendants=coalesce(?,descendants),expires_at=coalesce(?,expires_at) WHERE page_id=? AND user_id=?`,
+		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, deadline, p.ID, u.ID)
 	return id, err
 }
 
@@ -229,6 +249,7 @@ type shareSettings struct {
 }
 
 type shareChange struct {
+	shareExpiryChange
 	shareSelection
 	ID                           *int64
 	Descendants, AutoNewChildren *bool
@@ -236,30 +257,10 @@ type shareChange struct {
 	ExpectedAbsent               bool
 }
 
-func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64) error {
-	if change.ID == nil && change.Expected == nil && !change.ExpectedAbsent {
-		return nil
-	}
-	var id int64
-	var saved shareSettings
-	err := tx.QueryRow("SELECT id,descendants,indexable,auto_new_children FROM external_shares WHERE page_id=? AND user_id=?", page, user).
-		Scan(&id, &saved.Descendants, &saved.Indexable, &saved.AutoNewChildren)
-	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		if change.ExpectedAbsent && change.ID == nil && change.Expected == nil {
-			return nil
-		}
-	case err != nil:
-		return err
-	case !change.ExpectedAbsent && change.ID != nil && *change.ID == id && (change.Expected == nil || *change.Expected == saved):
-		return nil
-	}
-	return problem{409, "分享设置已变化，请刷新后重新确认"}
-}
-
 func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
 	var options shareChange
-	var created int64
+	var created, previous int64
+	var deadline *int64
 	db := s.readers
 	if r.Method == http.MethodPut {
 		db = s.db
@@ -288,10 +289,15 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if !allowed {
 			return problem{403, "站外分享未开启或你没有分享权限"}
 		}
-		if err := options.checkCurrent(tx, id, u.ID); err != nil {
+		deadline, err = options.deadline()
+		if err != nil {
 			return err
 		}
-		created, err = writeShareSettings(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil)
+		previous, err = options.checkCurrent(tx, id, u.ID, deadline)
+		if err != nil {
+			return err
+		}
+		created, err = writeShareSettings(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil || options.ReplaceExpired, deadline)
 		if err != nil {
 			return err
 		}
@@ -343,6 +349,17 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if created != 0 && item.manager {
 			published = append([]int64{id}, published...)
 		}
+		if r.Method == http.MethodPut && (created != 0 || deadline != nil && *deadline != previous) {
+			action := "share.expiry"
+			if options.ReplaceExpired {
+				action = "share.replace"
+			} else if created != 0 {
+				action = "share.create"
+			}
+			if err := auditShareChange(tx, page.Space, u.ID, item.ID, action, "expiresAt"); err != nil {
+				return err
+			}
+		}
 		if err := item.notifyPublished(tx, published); err != nil {
 			return err
 		}
@@ -350,6 +367,10 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	result.pageShareSources, err = readPageShareSources(tx, id, page.Space, u)
 	if err != nil {
 		return err
+	}
+	// A large chapter selection may have crossed the original deadline.
+	if r.Method == http.MethodPut && (result.Share == nil || shareDeadlinePassed(previous) || shareDeadlinePassed(result.Share.ExpiresAt)) {
+		return problem{409, shareExpired}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -554,7 +575,11 @@ func (item shareRecord) includesChapter(q reader, page int64, path string) (bool
 }
 
 func listShares(q reader, where string, args ...any) ([]shareRecord, error) {
-	rows, err := q.Query(selectShare+where, args...)
+	return queryShares(q, selectShare+where, args...)
+}
+
+func queryShares(q reader, query string, args ...any) ([]shareRecord, error) {
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -640,7 +665,11 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 }
 
 func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u User) error {
-	tx, err := s.db.BeginTx(r.Context(), nil)
+	db := s.readers
+	if r.Method == http.MethodDelete {
+		db = s.db
+	}
+	tx, err := db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
 	}
@@ -661,6 +690,9 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 		if _, err := tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 			return err
 		}
+		if err := auditShareChange(tx, space, u.ID, item.ID, "share.revoke", "token"); err != nil {
+			return err
+		}
 		if item.CreatorID != u.ID {
 			kind := "shareResult"
 			if item.active(tx) {
@@ -676,12 +708,15 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 		write(w, 200, nil)
 		return nil
 	}
-	items, err := listShares(tx, "WHERE x.space_id=? AND (x.user_id=? OR ?) ORDER BY x.created DESC,x.id DESC", space, u.ID, manager)
+	items, err := queryShares(tx, selectManagedShare+"WHERE x.space_id=? AND (x.user_id=? OR ?) ORDER BY x.created DESC,x.id DESC", space, u.ID, manager)
 	if err != nil {
 		return err
 	}
 	for i := range items {
 		items[i] = items[i].forManager(tx, u)
+		if items[i].Paused || items[i].PageID == 0 {
+			items[i].Pending = false
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
@@ -831,7 +866,7 @@ func readShareScope(q reader, token, chapter string) (shareScope, error) {
 	for _, page := range scope.chapters {
 		scope.byID[page.ID] = page
 	}
-	if page, ok := scope.byID[id]; ok {
+	if page, ok := scope.byID[id]; ok && !shareDeadlinePassed(item.ExpiresAt) {
 		scope.current = page
 		return scope, nil
 	}
@@ -926,6 +961,9 @@ func previewShareScopes(q reader, scope permissionScope, region sharePreviewRegi
 	}
 	snapshot := make(map[int64]previewShare, len(items))
 	for _, item := range items {
+		if shareDeadlinePassed(item.ExpiresAt) {
+			continue
+		}
 		if region.subtree != nil && !region.subtree[item.PageID] && !item.Descendants {
 			continue
 		}

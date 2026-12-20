@@ -126,6 +126,9 @@ func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) erro
 	if err != nil {
 		return publicError(err)
 	}
+	if err := s.recheckShareDeadline(r.Context(), render.Token); err != nil {
+		return publicError(err)
+	}
 	write(w, 200, map[string]any{"page": page, "rootId": render.PageID, "creatorName": render.CreatorName, "descendants": render.Descendants, "chapters": render.chapters})
 	return nil
 }
@@ -148,7 +151,7 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) erro
 	query := r.URL.Query()
 	query.Del("preview")
 	r.URL.RawQuery = query.Encode()
-	return publicError(s.serveAttachment(w, r, file))
+	return publicError(s.serveAttachment(w, r, file, render.Token))
 }
 
 func shareAttr(n *html.Node, key string) string {

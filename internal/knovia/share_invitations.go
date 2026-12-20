@@ -225,6 +225,9 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 			return err
 		}
 	}
+	if shareDeadlinePassed(item.ExpiresAt) {
+		return sql.ErrNoRows
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
@@ -240,6 +243,7 @@ type shareInvitationPage struct {
 }
 
 type shareInvitationView struct {
+	ExpiresAt    int64                 `json:"expiresAt"`
 	ShareID      int64                 `json:"shareId"`
 	InvitationID int64                 `json:"invitationId"`
 	Title        string                `json:"title"`
@@ -278,8 +282,8 @@ func invitationPageInScope(q reader, item shareRecord, page int64, needSharerRea
 }
 
 func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bool) (shareInvitationView, error) {
-	view := shareInvitationView{ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
-	if !item.Descendants {
+	view := shareInvitationView{ExpiresAt: item.ExpiresAt, ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
+	if !item.Descendants || shareDeadlinePassed(item.ExpiresAt) {
 		return view, sql.ErrNoRows
 	}
 	if err := q.QueryRow("SELECT id FROM share_invite_alerts WHERE share_id=? AND user_id=?", item.ID, user.ID).Scan(&view.InvitationID); err != nil {
@@ -428,6 +432,9 @@ func (s *Server) shareInvitation(w http.ResponseWriter, r *http.Request, user Us
 		if err := decideShareConsents(tx, item, &view, user.ID, in.Decisions); err != nil {
 			return err
 		}
+	}
+	if shareDeadlinePassed(item.ExpiresAt) {
+		return sql.ErrNoRows
 	}
 	if err := tx.Commit(); err != nil {
 		return err

@@ -65,7 +65,7 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		UNION ALL
 		SELECT n.id,0,0,x.id,n.created,'',u.name,u.id IN (SELECT user_id FROM suspended_users),'shareInvite',n.seen,0,0,'',0,0,''
 		FROM share_invite_alerts n JOIN external_shares x ON x.id=n.share_id JOIN users u ON u.id=x.user_id
-		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0)
+		WHERE (x.expires_at=0 OR x.expires_at>unixepoch()) AND n.user_id=?1 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
 		SELECT n.id,coalesce(p.id,0),coalesce(p.space_id,n.space_id),n.request_id,n.created,
 			coalesce(p.title,s.name,n.title),coalesce(a.name,''),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=a.id),n.kind,n.seen,0,0,'',n.draft_id,0,n.detail
@@ -73,6 +73,8 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		LEFT JOIN users a ON a.id=n.actor_id
 		LEFT JOIN active_spaces s ON s.id=n.space_id AND n.kind='spaceMember'
 		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0) AND (n.page_id IS NULL OR p.deleted=0)
+        AND (n.kind<>'pageShared' OR EXISTS (SELECT 1 FROM external_shares x WHERE x.id=n.request_id
+            AND (x.expires_at=0 OR x.expires_at>unixepoch())))
 	) SELECT * FROM inbox`
 
 func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, detail bool, limit int, suffix string, args ...any) ([]notification, error) {

@@ -234,7 +234,8 @@ func revokeInvalidShares(tx *sql.Tx, space int64) error {
 		return err
 	}
 	for _, item := range shares {
-		if !item.active(tx) {
+		// Expiry alone keeps the record available for explicit replacement.
+		if !item.creatorCanShare(tx) {
 			if _, err = tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 				return err
 			}

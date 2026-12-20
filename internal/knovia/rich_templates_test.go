@@ -453,3 +453,27 @@ func TestRichTemplateManagerRevisionCheck(t *testing.T) {
 		f.request(f.admin, "HEAD", lib+"?userId=1&edit=1&revision=1", 404, nil, nil)
 	}
 }
+
+func TestRichTemplateSelectionSkipsOptionalFileDescendants(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	if _, err := f.app.db.Exec(`INSERT INTO permission_sets VALUES(99,1,'Limited','','["read","create","download","copy"]')`); err != nil {
+		t.Fatal(err)
+	}
+	f.allowDefaultPages(member, "set:99")
+	p, _ := f.richSource()
+	live := f.publishRich(p)
+	draft := f.changeTree(directoryLibrary, "draft", treeRecord{}, map[string]any{"name": "Folder", "nodes": []any{
+		map[string]any{"title": "Root"}, map[string]any{"title": "Optional", "depth": 1, "optional": true}, map[string]any{"depth": 2, "pageId": live.ID, "version": live.Version, "tags": "files"},
+	}}, 200)
+	folder := f.changeTree(directoryLibrary, "publish", draft, nil, 200)
+	path := fmt.Sprintf("%s?userId=%d&selection=%d&version=%d", directoryLibrary, member, folder.ID, folder.Version)
+	f.request(f.member, "HEAD", path, 404, nil, nil)
+	f.request(f.member, "HEAD", path+"&skip=1", 200, nil, nil)
+	f.request(f.member, "HEAD", path+"&skip=2", 404, nil, nil)
+	if _, err := f.app.db.Exec(`UPDATE permission_sets SET abilities='["read","create","download","upload","copy"]' WHERE id=99`); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.member, "HEAD", path, 404, nil, nil)
+	f.request(f.member, "HEAD", path+"&skip=1", 200, nil, nil)
+}

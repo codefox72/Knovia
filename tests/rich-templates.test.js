@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { testWorkspace } from './test-workspace.js'
+import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
 
 const button = (root, name) => root.getByRole('button', { name, exact: true })
 const click = (root, name) => button(root, name).click()
@@ -346,4 +348,43 @@ test('a manager that stayed in the directory list opens a draft with fresh bindi
   await manager.getByText('Private folder').waitFor({ state: 'detached' })
   await click(manager, '新建目录模板')
   assert.doesNotMatch(await manager.innerHTML(), /Private template/)
+})
+
+test('a creator without upload keeps the form on focus after excluding an optional file branch', async t => {
+  const workspace = await testWorkspace(t)
+  const { request, browser, baseURL } = workspace
+  const source = await formalPage(workspace)
+  const captured = await (await request.get(pageLibrary + '?userId=1&rich=1&source=' + source.id)).json()
+  const page = await publishTemplate(request, pageLibrary, captured.draft)
+  await publishTemplate(request, treeLibrary, { name: 'Optional files', nodes: [
+    { title: 'Root' }, { title: 'Files', depth: 1, optional: true },
+    { title: 'Record', pageId: page.id, version: page.version, depth: 2, tags: 'files' },
+  ] })
+  const inviter = await memberInviter(t, request, baseURL)
+  const account = { email: 'optional-files@example.test', password: 'optional file coverage' }
+  const { users } = await inviter.add({ ...account, name: 'Creator' })
+  const settings = async data => {
+    const response = await request.post('/api/spaces/1/settings', { data })
+    assert.ok(response.ok(), await response.text())
+    return response.json()
+  }
+  const { sets } = await settings({ action: 'set', name: 'No uploads', abilities: ['create', 'copy', 'download'] })
+  await settings({ action: 'space', name: '知识库', defaultRole: 'set:' + sets[0].id })
+  const member = await browser.newContext({ baseURL })
+  assert.ok((await member.request.post('/api/login', { data: account })).ok())
+  await inviteSpace(request, member.request, 1, users.find(u => u.email === account.email).id)
+  const tab = await member.newPage()
+  tab.setDefaultTimeout(4900)
+  await tab.goto('/?space=1')
+  await click(tab, '从模板创建')
+  const picker = tab.getByRole('dialog', { name: '从模板创建' })
+  await click(picker, 'Optional files')
+  await picker.locator('input[name=name]').fill('Typed')
+  await picker.getByLabel('Files', { exact: true }).uncheck()
+  const checked = tab.waitForResponse(res => res.url().includes(treeLibrary) && res.request().method() === 'HEAD')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  assert.equal((await checked).status(), 200)
+  assert.equal(await picker.locator('input[name=name]').inputValue(), 'Typed')
+  await click(picker, '预览创建内容')
+  await picker.getByText('将创建 1 个页面').waitFor()
 })

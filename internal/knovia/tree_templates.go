@@ -41,6 +41,7 @@ type treeTemplateRecord struct {
 }
 
 type treeBranch struct {
+	tagged    bool
 	FileCount int    `json:"fileCount,omitempty"`
 	FileBytes int64  `json:"fileBytes,omitempty"`
 	Requires  []int  `json:"requires,omitempty"`
@@ -115,9 +116,52 @@ func (s *Server) listTreeTemplates(tx *sql.Tx, u User, space int64, manage bool)
 		} else if err != nil {
 			return nil, err
 		}
+		for i := range item.Branches {
+			if i < len(tree.Nodes) {
+				item.Branches[i].tagged = tree.Nodes[i].Tags != ""
+			}
+		}
 		out = append(out, item)
 	}
 	return out, rows.Err()
+}
+
+// HEAD should revalidate only the target operations needed by the
+// selection. Source visibility is checked for all entries before listing.
+func (item treeSummary) selectionAllowed(tx *sql.Tx, r *http.Request, u User, space int64) bool {
+	q := r.URL.Query()
+	if q.Get("selection") != strconv.FormatInt(item.ID, 10) {
+		return false
+	}
+	skipped := map[int]bool{}
+	for _, value := range q["skip"] {
+		i, err := strconv.Atoi(value)
+		if err != nil || i < 0 || i >= len(item.Branches) || !item.Branches[i].Optional || skipped[i] {
+			return false
+		}
+		skipped[i] = true
+	}
+	files, tags := false, false
+	skipDepth := -1
+	for i, n := range item.Branches {
+		if skipDepth >= 0 && n.Depth > skipDepth {
+			continue
+		}
+		skipDepth = -1
+		if skipped[i] {
+			skipDepth = n.Depth
+			continue
+		}
+		files = files || n.FileCount > 0
+		tags = tags || n.tagged
+	}
+	if !checkTemplateSelection(tx, r, u, space, item.ID, item.Version, files) {
+		return false
+	}
+	if q.Has("forSpace") {
+		space = parseID(q.Get("forSpace"))
+	}
+	return !tags || space == 0 || allowed(tx, u, parseID(q.Get("parent")), space, "properties")
 }
 
 func readTreeTemplate(tx *sql.Tx, space, id int64) (treeTemplateRecord, error) {
@@ -226,7 +270,7 @@ func (s *Server) getTreeTemplates(w http.ResponseWriter, r *http.Request, u User
 	}
 	if q.Has("selection") {
 		for _, item := range list {
-			if checkTemplateSelection(tx, r, u, space, item.ID, item.Version, slices.ContainsFunc(item.Branches, func(n treeBranch) bool { return n.FileCount > 0 })) {
+			if item.selectionAllowed(tx, r, u, space) {
 				write(w, 200, nil)
 				return nil
 			}

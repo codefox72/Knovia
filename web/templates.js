@@ -158,8 +158,9 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
     const tree = customPage?.branches
     modal.refreshTemplate = null
     modal.templateCheck = null
-    modal.templateAccessPath = (newSpace || tree ? treePath : pagePath) +
+    const selectionPath = (newSpace || tree ? treePath : pagePath) +
       (customPage ? '&selection=' + customPage.id + '&version=' + customPage.version : '')
+    modal.templateAccessPath = selectionPath
     let revoked = false
     const values = entered.get(template) || new Map()
     if (customPage) entered.set(template, values)
@@ -189,6 +190,7 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
         else omitted.add(i)
       })
     })
+    const skippedBranches = () => sections.map(row => row.firstChild).filter(c => !c.disabled && !c.checked).map(c => c.name)
     function recount() {
       const sizes = [3, 4, 3, 3, 3, 3]
       const selected = []
@@ -207,6 +209,11 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
       }, tree ? 0 : 2)
       count.textContent = t`预计 ${total} 个页面`
       if (!tree) return
+      const path = selectionPath + skippedBranches().map(index => '&skip=' + index).join('')
+      if (modal.templateAccessPath !== path) {
+        modal.templateAccessPath = path
+        modal.templateCheck = null
+      }
       const selectedBranch = i => sections[i].firstChild.checked
       const included = tree.filter((_, i) => selectedBranch(i))
       const fileCount = included.reduce((sum, node) => sum + (node.fileCount || 0), 0)
@@ -308,7 +315,7 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
         command.version = customPage.version
         command.values = Object.fromEntries(variables.map(({ label, control }) => [label, control.value.trim()]))
       } else if (!newSpace) command.name = name.value.trim()
-      if (tree || template === 'project') command.skip = sections.map(row => row.firstChild).filter(c => !c.disabled && !c.checked).map(c => c.name)
+      if (tree || template === 'project') command.skip = skippedBranches()
       try {
         const result = await api('/api/templates/preview', { method: 'POST', body: command })
         if (current !== generation || !modal.open) return

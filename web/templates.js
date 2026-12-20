@@ -37,11 +37,24 @@ export function templates(target, done, manageable = false) {
   const list = e('div')
   let generation = 0
   let pending = false
+  let manager
   modal.addEventListener('cancel', event => { if (pending) event.preventDefault() })
-  modal.addEventListener('close', () => { generation++ })
+  modal.addEventListener('close', () => {
+    generation++
+    manager?.close()
+  })
   let custom = []
   let trees = []
   const entered = new Map()
+  const denied = reason => [401, 403, 404].includes(reason.status)
+  function currentFailure(current, reason) {
+    if (!modal.open) return false
+    if (current === generation) return true
+    // An edit makes the response obsolete, but a denial can still affect
+    // the active form. Recheck its destination without applying stale data.
+    if (denied(reason)) void recheckTemplateAccess(modal)
+    return false
+  }
   function library() {
     const current = ++generation
     custom = []
@@ -50,9 +63,13 @@ export function templates(target, done, manageable = false) {
     body.replaceChildren(search, list)
     async function manage(tree) {
       const module = tree ? await import('./tree-templates.js') : await import('./page-templates.js')
-      const published = tree && !newSpace ? await api(pagePath) : []
       if (!modal.open || current !== generation) return
-      const manager = tree ? module.manageTreeTemplates(target, published) : module.managePageTemplates(target)
+      let published = []
+      if (tree && !newSpace) {
+        try { published = await api(pagePath) } catch (reason) { return libraryFailure(reason) }
+      }
+      if (!modal.open || current !== generation || manager?.open) return
+      manager = tree ? module.manageTreeTemplates(target, published) : module.managePageTemplates(target)
       manager.addEventListener('close', () => { if (modal.open && current === generation) library() })
     }
     const actions = e('div', { class: 'template-choices' },
@@ -64,11 +81,17 @@ export function templates(target, done, manageable = false) {
     modal.invalidateTemplate = () => recheckTemplateAccess(modal)
     modal.revokeTemplate = () => {
       generation++
+      manager?.close()
       custom = []
       trees = []
       entered.clear()
       actions.remove()
       filter()
+    }
+    function libraryFailure(reason) {
+      if (!currentFailure(current, reason)) return
+      if (denied(reason)) modal.revokeTemplate()
+      body.append(e('p', { role: 'alert' }, reason.message))
     }
     // One slow or unavailable library should not delay the others. A
     // destination denial still revokes the entire generation, including
@@ -82,9 +105,7 @@ export function templates(target, done, manageable = false) {
         else trees = entries
         filter()
       } catch (error) {
-        if (current !== generation || !modal.open) return
-        if ([401, 403, 404].includes(error.status)) modal.revokeTemplate()
-        body.append(e('p', { role: 'alert' }, error.message))
+        libraryFailure(error)
       }
     }
     if (!newSpace) load(pagePath, 'custom')
@@ -221,7 +242,7 @@ export function templates(target, done, manageable = false) {
     }
     function failure(reason) {
       if (!modal.open) return
-      if (customPage && [401, 403, 404].includes(reason.status)) return modal.revokeTemplate()
+      if (customPage && denied(reason)) return modal.revokeTemplate()
       error.hidden = false
       error.textContent = reason.message
       error.scrollIntoView({ block: 'nearest' })
@@ -280,7 +301,7 @@ export function templates(target, done, manageable = false) {
           treePreview(result, !!customPage), confirm].filter(Boolean))
         message.scrollIntoView({ block: 'nearest' })
       } catch (reason) {
-        if (current === generation) failure(reason)
+        if (currentFailure(current, reason)) failure(reason)
       }
     }
   }

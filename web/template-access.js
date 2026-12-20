@@ -13,5 +13,9 @@ export async function recheckTemplateAccess(modal) {
   } catch { /* Retry when the connection recovers. */ }
 }
 
-watchStatus(() => recheckTemplateAccess(document.querySelector('dialog[open].template-manager') ||
-  document.querySelector('dialog[open].template-catalog')), 30000)
+// An open manager has a separate scope. Its own access check does not
+// replace the one for the destination underneath it.
+watchStatus(() => Promise.all(Array.from(
+  document.querySelectorAll('dialog[open].template-catalog, dialog[open].template-manager'),
+  recheckTemplateAccess,
+)), 30000)

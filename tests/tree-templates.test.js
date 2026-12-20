@@ -302,20 +302,135 @@ test('sibling drag preserves descendant order and depth in the saved directory d
   ])
 })
 
-test('a pending directory request does not delay the page library and a destination denial clears both', async t => {
+async function pendingLibrary(t) {
   const { context, request } = await testWorkspace(t)
-  await updateLibrary(request, pageLibrary, { name: '受限记录', title: '记录标题' })
+  await updateLibrary(request, pageLibrary, {
+    name: '受限记录', title: '内部标题', body: '{{编号}} {{部门}}',
+    fields: [{ label: '编号', limit: 30, default: '内部编号' }, { label: '部门', limit: 30, default: '内部部门' }],
+  })
   const release = Promise.withResolvers()
   await context.route('**/api/spaces/1/directory-templates?*', async route => {
     await release.promise
     await route.fulfill({ status: 403, json: { error: '访问已撤销' } })
   })
   const picker = await openTemplates(context)
+  await picker.getByRole('button', { name: '受限记录' }).waitFor()
+  return { picker, tab: picker.page(), release: release.resolve }
+}
+
+const denyActiveDestination = tab => tab.route('**/api/spaces/1/templates?*', route =>
+  route.request().method() === 'HEAD' ? route.fulfill({ status: 403 }) : route.continue())
+
+test('a delayed directory denial after page template selection clears protected defaults and blocks a late preview', async t => {
+  const { picker, tab, release } = await pendingLibrary(t)
+  const previewReady = Promise.withResolvers()
+  const resume = Promise.withResolvers()
+  await tab.route('**/api/templates/preview', async route => {
+    const response = await route.fetch()
+    previewReady.resolve(response.status())
+    await resume.promise
+    await route.fulfill({ response })
+  })
   try {
-    await picker.getByRole('button', { name: '受限记录' }).waitFor()
+    await click(picker, '受限记录')
+    await input(picker, '编号').fill('手填值')
+    await click(picker, '预览创建内容')
+    assert.equal(await previewReady.promise, 200)
+    await denyActiveDestination(tab)
+    release()
+    await picker.getByRole('alert').waitFor()
+    assert.equal(await picker.locator('.template-preview').count(), 0)
+    const returned = tab.waitForResponse('**/api/templates/preview')
+    resume.resolve()
+    await returned
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.doesNotMatch(await picker.innerHTML(), /受限记录|内部标题|内部编号|内部部门|确认创建/)
+    assert.deepEqual(await picker.locator('input').evaluateAll(nodes => nodes.map(node => [node.value, node.defaultValue])), [['手填值', '']])
   } finally {
-    release.resolve()
+    release()
+    resume.resolve()
   }
+})
+
+test('a delayed denial checks the active destination and preserves an authorized form', async t => {
+  const { picker, tab, release } = await pendingLibrary(t)
+  await click(picker, '受限记录')
+  await input(picker, '编号').fill('手填值')
+  const checked = tab.waitForResponse(res => res.url().includes(pageLibrary) && res.request().method() === 'HEAD')
+  release()
+  assert.equal((await checked).status(), 200)
+  assert.equal(await input(picker, '编号').inputValue(), '手填值')
+  assert.equal(await input(picker, '部门').inputValue(), '内部部门')
+  await click(picker, '预览创建内容')
+  await picker.getByText('手填值 内部部门', { exact: true }).waitFor()
+  const errors = []
+  tab.on('pageerror', err => errors.push(err.message))
+  const next = Promise.withResolvers()
+  await tab.route('**/api/spaces/1/directory-templates?*', async route => {
+    await next.promise
+    await route.fulfill({ status: 403, json: { error: '撤销' } })
+  })
+  await click(picker, '重新选择模板')
+  await click(picker, '受限记录')
+  await click(picker, '关闭')
+  await picker.waitFor({ state: 'detached' })
+  const returned = tab.waitForResponse(res => res.url().includes(directoryLibrary))
+  next.resolve()
+  await returned
+  assert.equal(await tab.getByRole('dialog').count(), 0)
+  assert.deepEqual(errors, [])
+})
+
+test('denial for the active picker closes an open template manager without reloading the library', async t => {
+  const { picker, tab, release } = await pendingLibrary(t)
+  await click(picker, '管理页面模板')
+  const editor = modal(tab, '管理页面模板')
+  await click(editor, '受限记录')
+  await editor.getByRole('textbox', { name: '模板正文' }).waitFor()
+  await denyActiveDestination(tab)
+  release()
+  await editor.waitFor({ state: 'detached' })
   await picker.getByRole('alert').waitFor()
   assert.doesNotMatch(await picker.textContent(), /受限记录|管理页面模板|管理目录模板/)
+})
+
+test('a focus check covers the current destination even under a still-authorized manager', async t => {
+  const { context, request } = await testWorkspace(t)
+  await updateLibrary(request, pageLibrary, { name: '受限记录', title: '敏感标题' })
+  const picker = await openTemplates(context)
+  await click(picker, '管理页面模板')
+  const tab = picker.page()
+  const editor = modal(tab, '管理页面模板')
+  await click(editor, '受限记录')
+  await editor.getByRole('textbox', { name: '模板正文' }).waitFor()
+  await tab.route('**/api/spaces/1/templates?*', route =>
+    route.request().method() === 'HEAD' && route.request().url().includes('parent=0')
+      ? route.fulfill({ status: 403 }) : route.continue())
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await editor.waitFor({ state: 'detached' })
+  assert.doesNotMatch(await picker.textContent(), /受限记录|管理页面模板|管理目录模板/)
+})
+
+test('a denied preview rechecks access even when the field was edited during the request', async t => {
+  const { context, request } = await testWorkspace(t)
+  await updateLibrary(request, pageLibrary, {
+    name: '受限记录', title: '内部标题', fields: [{ label: '编号', limit: 30, default: '内部编号' }],
+  })
+  const picker = await openTemplates(context)
+  await click(picker, '受限记录')
+  const tab = picker.page()
+  const release = Promise.withResolvers()
+  await tab.route('**/api/templates/preview', async route => {
+    await release.promise
+    await route.fulfill({ status: 403, json: { error: '无权访问' } })
+  })
+  const submitted = tab.waitForRequest('**/api/templates/preview')
+  await click(picker, '预览创建内容')
+  await submitted
+  await input(picker, '编号').fill('最后的输入')
+  await denyActiveDestination(tab)
+  release.resolve()
+  await picker.getByRole('alert').waitFor()
+  assert.doesNotMatch(await picker.innerHTML(), /受限记录|内部编号/)
+  assert.equal(await picker.locator('input').inputValue(), '最后的输入')
 })

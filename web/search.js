@@ -57,7 +57,7 @@ function visitTime(entry) {
 }
 
 export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces, pages, openPage,
-  recent, user, continueReading, updateContinueReading, showRecent = false }) {
+  recent, user, continueReading, updateContinueReading, showRecent = false, restore }) {
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
@@ -72,7 +72,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   }, { class: 'icon-button document-search-clear', hidden: !query })
   const scope = select('space', [[0, t('全部空间')], ...spaceNames])
   scope.value = String(!showRecent && spaceNames.has(activeSpace) ? activeSpace : 0)
-  const tag = input('tag', { value: initialTag, placeholder: t('任意标签'), autocomplete: 'off' })
+  const tag = input('tag', { value: restore?.tag ?? initialTag, placeholder: t('任意标签'), autocomplete: 'off' })
   const searchBox = e('div', { class: 'document-search-input' }, icon('search'), term, clear)
   const filters = e('div', { class: 'document-search-filters' }, filter(t('空间'), scope), filter(t('标签'), tag))
   const description = e('h3')
@@ -147,10 +147,11 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     message.hidden = false
     message.textContent = ''
     if (delay) timer = setTimeout(find, delay)
-    else void find()
+    else void find(restore)
+    restore = null
   }
 
-  async function find() {
+  async function find(position) {
     if (!modal.open) return
     const request = new AbortController()
     pending = request
@@ -214,8 +215,14 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       ]
       const attrs = { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null }
       const visit = () => {
+        const target = !file && !hit.entry && (keyword || values.get('tag')) ? {
+          query: term.value, tag: tag.value, space: Number(scope.value), initialTag,
+          scrollTop: viewport.scrollTop, focusID: document.activeElement === term ? null : hit.id,
+          pattern, revision: hit.revision,
+          source: !initialTag && pattern?.test(hit.body || '') ? 'body' : hit.match?.source,
+        } : null
         modal.close()
-        return hit.entry ? continueReading(hit.id) : openPage(hit.id)
+        return hit.entry ? continueReading(hit.id) : openPage(hit.id, target)
       }
       return file ? attachments.fileButton(file, { label, attrs, openPage: visit }) : button(label, visit, attrs)
     })
@@ -236,6 +243,14 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       e('strong', {}, showRecent ? t('暂无访问记录') : keyword || values.get('tag') ? t('没有找到匹配的文档') : t('这里还没有可搜索的文档')),
       keyword || values.get('tag') ? e('p', {}, t('试试更短的关键词，或调整搜索范围。')) : null,
     ].filter(Boolean)))
+    if (position && document.activeElement === term) {
+      viewport.scrollTop = position.scrollTop
+      const row = rows[hits.findIndex(hit => hit.id === position.focusID && !hit.attachment)]
+      if (row) {
+        row.focus({ preventScroll: true })
+        row.scrollIntoView({ block: 'nearest' })
+      }
+    }
   }
 
   for (const control of [term, tag]) {

@@ -21,6 +21,7 @@ import { mountSource } from './source.js'
 import { requestSpaceDeletion, retentionNotice, spaceDeletionPolicy, trashDeadline } from './trash.js'
 import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
+import { showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
@@ -1796,9 +1797,22 @@ function importDialog(spaceID) {
   }, [field(t('Markdown、HTML 或 ZIP'), input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], t('导入')))
 }
 
-function showSearch(query, initialTag = '', showRecent = false) {
-  return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages,
-    openPage: visit, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent })
+function showSearch(query, initialTag = '', showRecent = false, restore) {
+  const activeSpace = restore?.space ?? (initialTag ? 0 : state.space)
+  return showDocumentSearch({ query, initialTag, activeSpace, spaces: state.spaces, pages: state.pages,
+    openPage: openSearchResult, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent, restore })
+}
+
+async function openSearchResult(id, target) {
+  if (!target) return visit(id)
+  const reopen = () => showSearch(target.query, target.initialTag, false, target)
+  try {
+    if (!await visit(id) || state.page?.id !== id || !state.controller) return
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) return reopen()
+    throw error
+  }
+  showSearchLocation(state.controller.editor, target, state.page.revision, reopen)
 }
 
 async function showHistory(page, range = {}) {

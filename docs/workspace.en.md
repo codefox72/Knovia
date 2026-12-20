@@ -268,6 +268,8 @@ An operations team can offer a private release drill checklist as a starter for 
 
 The workspace stores the snapshot you confirmed. Editing or disabling the original does not withdraw it. If the original changes, your role changes or a source page becomes restricted before submission, check the version and permissions again.
 
+Some titles depend on default values. For example, both variables in `{{Client}} {{Project}}` might be optional in the source. If removing their defaults could leave the title blank, the copy will require a value for one of them. Review the required fields in the preview. Defaults and required fields in the source stay unchanged.
+
 ## Editing and review
 
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.

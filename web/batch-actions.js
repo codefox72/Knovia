@@ -3,6 +3,7 @@ import { t, locale } from './i18n.js'
 import { select } from './select.js'
 import { bytes } from './storage.js'
 import { archiveDetails } from './page-archive.js'
+import { moveSelection } from './batch-move.js'
 import { editBatchTags } from './batch-tags.js'
 import './maintenance.css'
 
@@ -16,14 +17,19 @@ export function batchActions({ space, userId, selected, listing, signal, refresh
   const receipts = e('div', { class: 'batch-receipts', 'aria-live': 'polite' })
   const count = e('span', { 'aria-live': 'polite' })
   const tags = button(t('批量标签'), () => open('batch-tags', tags))
+  const move = button(t('批量移动'), () => open('batch-move', move))
   const owner = button(t('批量交接'), () => open('handover', owner))
   const archive = button(t('批量归档'), () => open('archive', archive))
-  const toolbar = e('div', { class: 'handover-tools' }, count, space.manageable ? owner : null, tags,
+  const toolbar = e('div', { class: 'handover-tools' }, count, space.manageable ? owner : null, tags, move,
     space.manageable ? archive : null)
 
-  function update({ archived = false, unowned = false, busy = false } = {}) {
-    tags.hidden = owner.hidden = archived
-    tags.disabled = archive.disabled = busy || !selected.size
+  let archivedSelection = false
+  function update({ archived = false, unowned = false, busy = false, mayTag = true, mayMove = true } = {}) {
+    archivedSelection = archived
+    tags.hidden = archived || !mayTag
+    move.hidden = archived || !mayMove
+    owner.hidden = archived
+    tags.disabled = move.disabled = archive.disabled = busy || !selected.size
     owner.disabled = tags.disabled || unowned
     archive.textContent = archived ? t('批量恢复') : t('批量归档')
     count.textContent = t`已选 ${selected.size} 页`
@@ -31,10 +37,10 @@ export function batchActions({ space, userId, selected, listing, signal, refresh
 
   function open(action, trigger) {
     const ids = [...selected]
-    if (trigger.disabled || !ids.length || !panel.hidden) return
+    if (trigger.hidden || trigger.disabled || !ids.length || !panel.hidden) return
     const endpoint = '/api/spaces/' + space.id + '/' + action
     const message = e('p', { role: 'status' })
-    const restore = tags.hidden
+    const restore = archivedSelection
     let parts = []
     let completed = 0
     for (let i = 0; i < ids.length; i += 100) parts.push({ pageIds: ids.slice(i, i + 100) })
@@ -103,20 +109,24 @@ export function batchActions({ space, userId, selected, listing, signal, refresh
           }
           const confirm = () => send(() => post('', { ...request, preview: data.preview, expires: data.expires, confirm: true }), finish)
           display(data, confirm)
-          if (action === 'batch-tags' && !data.count && parts.length > 1) {
+          if ((action === 'batch-tags' || action === 'batch-move') && !data.count && parts.length > 1) {
             panel.lastElementChild.append(button(t('跳过此批'), () => finish(null)))
           }
         })
       }
       // Only the server can count branches, deduplicate overlapping roots
-      // and determine where each independent archive operation ends.
-      if (action === 'archive') return preview({ pageIds: ids })
+      // and determine where each independent operation ends.
+      if (action === 'archive' || action === 'batch-move') return preview({ pageIds: ids })
       if (parts.length === 1) return preview(parts[0])
       choose()
     }
     if (action === 'batch-tags') return editBatchTags({ panel, selected, message, tools, start })
     if (action === 'archive') return archiveSelection({ panel, restore, message, tools, start })
     panel.replaceChildren(message, cancel)
+    if (action === 'batch-move') {
+      return send(() => api('/api/pages?space=' + space.id + '&trash=0&batch=1', { signal }),
+        pages => moveSelection({ space, pages, panel, selected, message, tools, start }))
+    }
     return send(async () => {
       let people
       for (const part of parts) {

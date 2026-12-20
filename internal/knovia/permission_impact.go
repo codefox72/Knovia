@@ -40,9 +40,11 @@ type permissionImpact struct {
 
 type permissionScope struct {
 	Page, Space, Destination, DestinationParent int64
+	Roots                                       []int64 `json:",omitempty"`
 }
 
 type permissionPreviewPage struct {
+	branch            int64
 	ID, Space, Parent int64
 	Title, Rules      string
 	Roles             map[int64]string
@@ -86,6 +88,22 @@ func previewMembers(q reader, scope permissionScope) ([]permissionPreviewMember,
 }
 
 func permissionPreviewPages(q reader, scope permissionScope, users []permissionPreviewMember, membership map[int64]map[int64]bool) ([]permissionPreviewPage, error) {
+	// Simulate all disjoint branches together. Keep each root for the
+	// comparison of inherited rules and retained child exceptions.
+	if len(scope.Roots) != 0 {
+		var pages []permissionPreviewPage
+		branch := scope
+		branch.Roots = nil
+		for _, id := range scope.Roots {
+			branch.Page = id
+			part, err := permissionPreviewPages(q, branch, users, membership)
+			if err != nil {
+				return nil, err
+			}
+			pages = append(pages, part...)
+		}
+		return pages, nil
+	}
 	fields := `SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,
 	coalesce((SELECT group_concat(user_id||':'||role) FROM
 	  (SELECT user_id,role FROM page_user_grants WHERE page_id=p.id ORDER BY user_id)), '')||'/'||
@@ -121,6 +139,7 @@ func permissionPreviewPages(q reader, scope permissionScope, users []permissionP
 	sets := map[string]abilities{}
 	for i := range pages {
 		page := &pages[i]
+		page.branch = scope.Page
 		page.Roles = make(map[int64]string)
 
 		for _, user := range users {
@@ -174,23 +193,22 @@ func previewRole(roles map[int64]string, user int64) string {
 	return "none"
 }
 
-func comparePermissions(scope permissionScope, users []permissionPreviewMember, before, after []permissionPreviewPage, defaults permissionDefaultChange) permissionImpact {
+func comparePermissions(users []permissionPreviewMember, before, after []permissionPreviewPage, defaults permissionDefaultChange) permissionImpact {
 	var impact permissionImpact
 	previous := make(map[int64]permissionPreviewPage, len(before))
 	for _, page := range before {
 		previous[page.ID] = page
 	}
-	rootAfter := make(map[int64]string)
+	roots := make(map[int64]map[int64]string)
 	for _, page := range after {
-		if page.ID == scope.Page {
-			rootAfter = page.Roles
-			break
+		if page.ID == page.branch {
+			roots[page.ID] = page.Roles
 		}
 	}
 	// Only list surviving exceptions when the root permission being revoked
 	// would otherwise suggest the person lost access to its entire branch.
-	rootBefore := previous[scope.Page].Roles
 	for _, page := range after {
+		rootBefore, rootAfter := previous[page.branch].Roles, roots[page.branch]
 		prior := previous[page.ID]
 		for _, user := range users {
 			change := permissionChange{
@@ -203,7 +221,7 @@ func comparePermissions(scope permissionScope, users []permissionPreviewMember, 
 				impact.Changes = append(impact.Changes, change)
 				continue
 			}
-			keepsPageAccess := scope.Page != 0 && page.ID != scope.Page && keepsHigherPermission(previewRole(rootBefore, user.ID), previewRole(rootAfter, user.ID), change.After)
+			keepsPageAccess := page.branch != 0 && page.ID != page.branch && keepsHigherPermission(previewRole(rootBefore, user.ID), previewRole(rootAfter, user.ID), change.After)
 			keepsSpaceAccess := defaults.before != "" && !user.Manager && keepsHigherPermission(defaults.before, defaults.after, change.After)
 			if keepsPageAccess || keepsSpaceAccess {
 				impact.Kept = append(impact.Kept, change)
@@ -274,7 +292,7 @@ func permissionImpactPreview(tx *sql.Tx, actor User, kind string, scope permissi
 	if err != nil {
 		return permissionImpact{}, err
 	}
-	impact := comparePermissions(scope, users, before, after, defaults)
+	impact := comparePermissions(users, before, after, defaults)
 	impact.shareImpact = compareShareScopes(sharesBefore, sharesAfter)
 	impact.Changed = impact.Changed || impact.shareImpact != (shareImpact{})
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
@@ -406,9 +424,15 @@ func (s *Server) previewMovePermissions(w http.ResponseWriter, r *http.Request, 
 	if err := verifyAccountSession(tx, r, actor.ID, actor.Admin); err != nil {
 		return err
 	}
-	page, err := s.access(tx, actor, pageID(r), true)
+	page, err := s.live(tx, actor, pageID(r), false)
 	if err != nil {
 		return err
+	}
+	// Match PATCH: body editing is independent of moving and sorting.
+	// A no-op destination must not grant a reader an impact preview.
+	reordering := change.Sort != nil || change.Before != 0 || change.After != 0
+	if !page.Abilities.Has("move") && !(reordering && page.Abilities.Has("sort")) {
+		return sql.ErrNoRows
 	}
 	space, parent, err := s.pageMoveDestination(tx, actor, page, change)
 	if err != nil {

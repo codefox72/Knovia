@@ -170,13 +170,7 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 		}
 		return out, nil
 	}
-	var members string
-	err = tx.QueryRow(`SELECT json_group_array(json_array(m.user_id,s.user_id IS NULL,g.user_id IS NOT NULL,
-   EXISTS(SELECT 1 FROM space_bans WHERE space_id=m.space_id AND user_id=m.user_id),
-   (SELECT json_group_array(group_id ORDER BY group_id) FROM group_users WHERE user_id=m.user_id))
-   ORDER BY m.user_id) FROM space_memberships m
-   LEFT JOIN suspended_users s ON s.user_id=m.user_id LEFT JOIN active_managers g USING(space_id,user_id)
-   WHERE m.space_id=?1`, space).Scan(&members)
+	members, err := batchMembers(tx, space)
 	if err != nil {
 		return out, err
 	}

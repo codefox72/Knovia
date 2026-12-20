@@ -17,6 +17,7 @@ type Page struct {
 	tasks                      taskPlans
 	ArchivedAt                 int64     `json:"archivedAt,omitempty"`
 	Abilities                  abilities `json:"abilities,omitempty"`
+	CanMove                    bool      `json:"canMove,omitempty"`
 	CanDelete                  bool      `json:"canDelete,omitempty"`
 	CanPurgeDirectly           bool      `json:"canPurgeDirectly,omitempty"`
 	ID                         int64     `json:"id"`
@@ -421,6 +422,11 @@ func (s *Server) pages(w http.ResponseWriter, r *http.Request, u User) error {
 		if err != nil {
 			return err
 		}
+		if r.URL.Query().Get("batch") == "1" {
+			if err = projectBatchMoves(tx, u.ID, space, pages); err != nil {
+				return err
+			}
+		}
 	}
 	// Revalidate only the fully authorized projection, including abilities.
 	// The caller serializes it after releasing this read transaction.
@@ -761,6 +767,12 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 }
 
 func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChange) (int64, int64, error) {
+	return s.checkMoveDestination(tx, u, p, change, false)
+}
+
+// A bulk selection must be authorized in full, even for a root already
+// at the destination. Ordinary metadata changes retain their own checks.
+func (s *Server) checkMoveDestination(tx *sql.Tx, u User, p Page, change pageChange, requireMove bool) (int64, int64, error) {
 	space, parent := p.Space, p.Parent
 	if change.Space != nil && *change.Space != space {
 		space = *change.Space
@@ -769,7 +781,7 @@ func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChan
 	if change.Parent != nil {
 		parent = *change.Parent
 	}
-	moving := space != p.Space || parent != p.Parent
+	moving := requireMove || space != p.Space || parent != p.Parent
 	reordering := change.Sort != nil || change.Before != 0 || change.After != 0
 	if moving && space != p.Space {
 		return 0, 0, problem{409, "不支持跨空间移动"}

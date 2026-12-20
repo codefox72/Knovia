@@ -38,6 +38,7 @@ const spaceActions = {
   'page.archive.relocate': t('选择归档恢复位置'), 'share.exclude': t('阻止自动加入个人分享'),
   'page.archive.purge': t('永久删除归档页面'),
   'page.archive': t('归档页面'), 'page.unarchive': t('恢复归档'), 'share.trim': t('移除分享章节'),
+  'page.move': t('批量移动'),
   'page.tags.add': t('批量添加标签'), 'page.tags.remove': t('批量移除标签'),
   'access.request': t('提交访问申请'), 'access.withdraw': t('撤回访问申请'),
   'access.approve': t('同意访问申请'), 'access.decline': t('拒绝访问申请'),

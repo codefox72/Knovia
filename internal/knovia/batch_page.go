@@ -69,3 +69,15 @@ func readBatchPageState(q reader, space, id, subject int64, deleted bool) (batch
 		Scan(&state.Title, &state.Tags, &state.Revision, &state.Epoch, &state.Version, &state.Draft, &state.Rules)
 	return state, err
 }
+
+// Include group changes even when another grant masks their current effect.
+func batchMembers(tx *sql.Tx, space int64) (string, error) {
+	var members string
+	err := tx.QueryRow(`SELECT json_group_array(json_array(m.user_id,s.user_id IS NULL,g.user_id IS NOT NULL,
+   EXISTS(SELECT 1 FROM space_bans WHERE space_id=m.space_id AND user_id=m.user_id),
+   (SELECT json_group_array(group_id ORDER BY group_id) FROM group_users WHERE user_id=m.user_id))
+   ORDER BY m.user_id) FROM space_memberships m
+   LEFT JOIN suspended_users s ON s.user_id=m.user_id LEFT JOIN active_managers g USING(space_id,user_id)
+   WHERE m.space_id=?1`, space).Scan(&members)
+	return members, err
+}

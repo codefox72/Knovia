@@ -1,4 +1,11 @@
 export default {
+  "批量移动": "Bulk move",
+  "预览移动": "Preview move",
+  "已移动 {0} 页": "Pages moved ({0})",
+  "随分支 #{0} 移动": "Moves with branch #{0}",
+  "权限和分享范围不变。": "Permissions and sharing stay the same.",
+  "保留存储 {0}。预览 5 分钟内有效。": "Storage retained · {0}. This preview expires in 5 minutes.",
+  "仅可在当前空间内移动。子页面会随分支一起移动，重复选择只计一次。": "You can move pages only within this space. Each branch includes its subpages. Each page counts once.",
   "页面或目录已变更，请刷新后重试": "The page or folder changed. Refresh and try again.",
   "批量归档": "Archive pages",
   "批量恢复": "Restore pages",

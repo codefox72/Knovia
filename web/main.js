@@ -436,7 +436,7 @@ function archiveAction(page) {
 
 function treeBatchAction(page) {
   const space = state.spaces.find(space => space.id === page.space)
-  if (!space || !(space.manageable || can(page, 'read') && can(page, 'properties'))) return null
+  if (!space || !(space.manageable || can(page, 'read') && (can(page, 'properties') || can(page, 'move')))) return null
   return button(t('批量操作'), async () => {
     const route = state.route
     if (!await flushEditor({ route, close: false })) return

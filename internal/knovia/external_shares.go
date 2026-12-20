@@ -820,6 +820,10 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 // Before moving or removing a branch, retire only visitor sessions on
 // password-protected ancestors that currently include its first chapter.
 func retireChapterVisitors(tx *sql.Tx, page int64) error {
+	return retireBranchVisitors(tx, page, nil)
+}
+
+func retireBranchVisitors(tx *sql.Tx, page int64, retired map[int64]bool) error {
 	items, err := listShares(tx, `WHERE x.page_id IN (`+pageAncestors+`SELECT id FROM ancestors WHERE depth>0)
  AND x.descendants AND length(x.password_hash)>0`, page)
 	if err != nil || len(items) == 0 {
@@ -830,6 +834,9 @@ func retireChapterVisitors(tx *sql.Tx, page int64) error {
 		return err
 	}
 	for _, item := range items {
+		if retired[item.ID] {
+			continue
+		}
 		included, err := item.includesChapter(tx, page, path)
 		if err != nil {
 			return err
@@ -837,6 +844,9 @@ func retireChapterVisitors(tx *sql.Tx, page int64) error {
 		if included {
 			if err := retireShareVisitors(tx, item.ID); err != nil {
 				return err
+			}
+			if retired != nil {
+				retired[item.ID] = true
 			}
 		}
 	}
@@ -1070,8 +1080,10 @@ type shareImpact struct {
 }
 
 type previewShare struct {
-	Active   bool
-	Chapters map[int64]bool
+	Active     bool
+	Chapters   map[int64]bool
+	Generation int64 `json:",omitempty"`
+	Expires    int64 `json:",omitempty"`
 }
 
 type sharePreviewRegion struct {
@@ -1083,12 +1095,29 @@ type sharePreviewRegion struct {
 // the same possible roots, even when the old and new branches are disjoint.
 func selectSharePreviewRegion(q reader, scope permissionScope, pages []permissionPreviewPage) (sharePreviewRegion, error) {
 	var region sharePreviewRegion
-	if scope.Page == 0 {
+	if scope.Page == 0 && len(scope.Roots) == 0 {
 		return region, nil
 	}
 	region.subtree = make(map[int64]bool, len(pages))
 	for _, p := range pages {
 		region.subtree[p.ID] = true
+	}
+	if len(scope.Roots) != 0 {
+		// One union, so a link covering multiple moved chapters counts once.
+		ids := make([]int64, 0, len(pages)+1)
+		for _, page := range pages {
+			ids = append(ids, page.ID)
+		}
+		ids = append(ids, scope.DestinationParent)
+		data, err := json.Marshal(ids)
+		if err != nil {
+			return region, err
+		}
+		err = q.QueryRow(`WITH RECURSIVE region(id) AS (
+			SELECT value FROM json_each(?) WHERE value<>0
+			UNION SELECT parent_id FROM pages p JOIN region r ON p.id=r.id WHERE parent_id IS NOT NULL
+		) SELECT json_group_array(id) FROM region`, string(data)).Scan(&region.pages)
+		return region, err
 	}
 	err := q.QueryRow(subtree+`, ancestors(id,parent) AS (
 		SELECT id,parent_id FROM pages WHERE id IN (?,?)
@@ -1120,6 +1149,12 @@ func previewShareScopes(q reader, scope permissionScope, region sharePreviewRegi
 			continue
 		}
 		state := previewShare{Active: item.active(q)}
+		// A destination link can lose its password or have its deadline
+		// extended without changing a single chapter ID. Bind both to the
+		// batch confirmation, including when it would add a new chapter.
+		if len(scope.Roots) != 0 {
+			state.Generation, state.Expires = item.AccessGeneration, item.ExpiresAt
+		}
 		if state.Active {
 			chapters, err := item.chaptersInScope(q, region.pages)
 			if err != nil {

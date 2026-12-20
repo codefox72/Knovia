@@ -23,6 +23,8 @@ CREATE TABLE IF NOT EXISTS link_references(
  PRIMARY KEY(page_id,position)
 );
 CREATE INDEX IF NOT EXISTS link_incoming ON link_references(target_id,page_id) WHERE target_id>0;
+CREATE INDEX IF NOT EXISTS link_unavailable_anchors ON link_references(target_id,page_id)
+ WHERE kind='anchor' AND reason='unavailable';
 CREATE INDEX IF NOT EXISTS link_problems ON link_references(page_id) WHERE reason NOT IN ('','archived');
 
 -- One constant-size enqueue per change. Fan-out to incoming links belongs
@@ -70,10 +72,15 @@ CREATE TRIGGER IF NOT EXISTS link_failure_moved AFTER UPDATE OF space_id,deleted
  WHEN old.space_id<>new.space_id OR new.deleted=1 BEGIN
  DELETE FROM link_failures WHERE page_id=new.id;
 END;
-CREATE TRIGGER IF NOT EXISTS link_recovered AFTER DELETE ON link_failures BEGIN
- UPDATE link_runs SET status='done',checked_at=unixepoch()
- WHERE space_id IN (0,old.space_id) AND status='incomplete'
- AND NOT EXISTS(SELECT 1 FROM link_failures f WHERE link_runs.space_id=0 OR f.space_id=link_runs.space_id);
+-- Only the dispatcher can confirm that all queued references have been
+-- rechecked. Older indexes acknowledged recovery as soon as the file read.
+DROP TRIGGER IF EXISTS link_recovered;
+CREATE TRIGGER IF NOT EXISTS link_resume_run AFTER DELETE ON link_failures BEGIN
+ UPDATE link_runs SET status='running',checked_at=0
+ WHERE space_id=old.space_id AND status='incomplete'
+ AND NOT EXISTS(SELECT 1 FROM link_failures WHERE space_id=old.space_id);
+ UPDATE link_runs SET status='running',checked_at=0
+ WHERE space_id=0 AND status='incomplete' AND NOT EXISTS(SELECT 1 FROM link_failures);
 END;
 -- Space zero is the one-time, resumable backfill. No synchronous page walk.
 INSERT OR IGNORE INTO link_runs(space_id,manager,status) VALUES(0,0,'queued');

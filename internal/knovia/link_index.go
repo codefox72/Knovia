@@ -6,6 +6,10 @@ import (
 	"errors"
 )
 
+// skip >= 0 scans the source, -1 leaves only ordinary incoming work,
+// and -2 resumes the bounded repair of anchors after a read failure.
+const recoveringAnchors = -2
+
 type linkWork struct {
 	Page
 	generation, after int64
@@ -109,10 +113,20 @@ func (s *Server) publishLinkBatch(ctx context.Context, job linkWork, batch linkB
 				return err
 			}
 			if n < linkReferenceLimit {
-				if _, err = tx.Exec("DELETE FROM link_failures WHERE page_id=?", job.ID); err != nil {
+				cleared, err := tx.Exec("DELETE FROM link_failures WHERE page_id=?", job.ID)
+				if err != nil {
+					return err
+				}
+				recovered, err := cleared.RowsAffected()
+				if err != nil {
 					return err
 				}
 				job.skip = -1
+				// Only a failed -> readable transition starts this work.
+				// Ordinary incoming checks must not bounce between peers.
+				if recovered > 0 && job.after < 0 {
+					job.skip, job.after = recoveringAnchors, 0
+				}
 			}
 		}
 	}
@@ -130,9 +144,15 @@ func (s *Server) publishLinkBatch(ctx context.Context, job linkWork, batch linkB
 func (job *linkWork) enqueueIncoming(tx *sql.Tx) error {
 	// A private target's edits must not change another space's pending
 	// state. Revisit a previously local target even after a move or purge.
-	rows, err := tx.Query(`SELECT l.page_id,p.space_id=? OR l.reason<>'unavailable'
+	query := `SELECT l.page_id,p.space_id=? OR l.reason<>'unavailable'
  FROM link_references l JOIN pages p ON p.id=l.page_id
- WHERE l.target_id>0 AND l.target_id=? AND l.page_id>? ORDER BY l.page_id LIMIT ?`, job.Space, job.ID, job.after, linkPageLimit)
+ WHERE l.target_id>0 AND l.target_id=? AND l.page_id>?`
+	if job.skip == recoveringAnchors {
+		// Filter before LIMIT: one source may contain many ordinary links to
+		// the same target before the first affected paragraph reference.
+		query += " AND l.kind='anchor' AND l.reason='unavailable'"
+	}
+	rows, err := tx.Query(query+" ORDER BY l.page_id LIMIT ?", job.Space, job.ID, job.after, linkPageLimit)
 	if err != nil {
 		return err
 	}

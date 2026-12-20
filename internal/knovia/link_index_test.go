@@ -441,3 +441,133 @@ func TestLinkIndexInitializationFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func linkDocumentName(f *fixture, p Page) string {
+	f.t.Helper()
+	var version string
+	if err := f.app.readers.QueryRow("SELECT version FROM page_documents WHERE page_id=?", p.ID).Scan(&version); err != nil {
+		f.t.Fatal(err)
+	}
+	return filepath.Join(f.app.documents, fmt.Sprint(p.ID), version, "state.json")
+}
+
+func TestLinkIndexRecoveryRefreshesIncomingAnchors(t *testing.T) {
+	f := setupFixture(t)
+	target := f.page(1, 0, "target")
+	source := f.page(1, 0, "referrer")
+	const anchor = "kb-11111111111111111111111111111111"
+	f.request(f.admin, "PUT", target.api(), 200, saveInput{Title: target.Title, HTML: `<p data-knovia-block="` + anchor + `">valid</p>`}, nil)
+	f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: fmt.Sprintf(`<p><a href="/?page=%d&amp;block=%s">ref</a></p>`, target.ID, anchor)}, nil)
+	path := "/api/spaces/1/link-check?userId=1"
+	maintenance := "/api/spaces/1/maintenance?userId=1"
+	waitForLinks(t, func() bool {
+		var current bool
+		err := f.app.readers.QueryRow(`SELECT EXISTS(SELECT 1 FROM link_references WHERE page_id=? AND reason='')
+   AND NOT EXISTS(SELECT 1 FROM link_queue) AND EXISTS(SELECT 1 FROM link_runs WHERE space_id=0 AND status='done')`, source.ID).Scan(&current)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return current
+	})
+	name := linkDocumentName(f, target)
+	if err := os.Rename(name, name+".hold"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", path, 202, struct{}{}, nil)
+	waitStatus := func(status string) {
+		t.Helper()
+		waitForLinks(t, func() bool {
+			var progress linkProgress
+			f.request(f.admin, "GET", path+"&status=1", 200, nil, &progress)
+			return progress.Status == status
+		})
+	}
+	waitStatus("incomplete")
+	var before maintenancePage
+	f.request(f.admin, "GET", maintenance, 200, nil, &before)
+	if len(before.Items) != 1 || before.Items[0].ID != source.ID {
+		t.Fatal(before)
+	}
+	if err := os.Rename(name+".hold", name); err != nil {
+		t.Fatal(err)
+	}
+	waitStatus("done")
+	var live linkReport
+	f.request(f.admin, "GET", path+"&source="+fmt.Sprint(source.ID), 200, nil, &live)
+	var after maintenancePage
+	f.request(f.admin, "GET", maintenance, 200, nil, &after)
+	if len(live.Items) != 0 || live.References != 1 || after.LinkPending || len(after.Items) != 0 {
+		t.Fatalf("completed run disagrees with live report: live=%+v maintenance=%+v", live, after)
+	}
+}
+
+// Drive the actual worker in single steps so the completion receipt can be
+// checked at every commit, including the gap between two fan-out batches.
+func TestLinkIndexRecoveryBoundedAndNoCycles(t *testing.T) {
+	f := setupFixture(t)
+	reader, err := f.app.readers.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close() // Keep the timer-driven worker idle.
+	a := f.page(1, 0, "A")
+	b := f.page(1, 0, "B")
+	save := func(source, target Page) {
+		t.Helper()
+		html := fmt.Sprintf(`<p data-knovia-block="kb-22222222222222222222222222222222"><a href="/?page=%d&amp;block=kb-22222222222222222222222222222222">ref</a></p>`, target.ID)
+		f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: html}, nil)
+	}
+	save(a, b)
+	save(b, a)
+	for i := range 19 {
+		save(f.page(1, 0, fmt.Sprint(i)), a)
+	}
+	drain := func(recovered bool) {
+		t.Helper()
+		for range 140 {
+			worked, err := f.app.linkStep(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if recovered {
+				var complete, stale bool
+				if err = f.app.readers.QueryRow(`SELECT EXISTS(SELECT 1 FROM link_runs WHERE space_id=1 AND status='done'),
+     EXISTS(SELECT 1 FROM link_references WHERE reason='unavailable') OR EXISTS(SELECT 1 FROM link_queue)`).Scan(&complete, &stale); err != nil {
+					t.Fatal(err)
+				}
+				if complete && stale {
+					t.Fatal("recovery completed before all incoming anchors were checked")
+				}
+				if !worked && !complete {
+					t.Fatal("run did not complete after restoring both targets")
+				}
+			}
+			if !worked {
+				return
+			}
+		}
+		t.Fatal("mutual links caused unbounded work")
+	}
+	drain(false)
+	first, second := linkDocumentName(f, a), linkDocumentName(f, b)
+	for _, name := range []string{first, second} {
+		if err = os.Rename(name, name+".hold"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.request(f.admin, "POST", "/api/spaces/1/link-check?userId=1", 202, struct{}{}, nil)
+	drain(false)
+	var count int
+	if err = f.app.readers.QueryRow("SELECT count(*) FROM link_references WHERE reason='unavailable'").Scan(&count); err != nil || count != 19 {
+		t.Fatal(count, err)
+	}
+	for i, name := range []string{first, second} {
+		if err = os.Rename(name+".hold", name); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = f.app.db.Exec("UPDATE link_failures SET retry_at=0"); err != nil {
+			t.Fatal(err)
+		}
+		drain(i == 1)
+	}
+}

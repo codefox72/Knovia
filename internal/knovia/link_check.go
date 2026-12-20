@@ -93,9 +93,14 @@ func (b *linkBatch) check(ref linkReference) (string, error) {
 }
 
 func (b *linkBatch) read(p *Page) bool {
-	err := b.s.loadPage(p)
+	if err := b.s.loadPage(p); err != nil {
+		// A decode failure can follow a full file read without returning any
+		// content to measure. Resume further documents in the next batch.
+		b.bytes = linkBatchBytes
+		return false
+	}
 	b.bytes += len(p.HTML) + len(p.Body) + len(p.State)
-	return err == nil && len(p.HTML) <= linkHTMLLimit
+	return len(p.HTML) <= linkHTMLLimit
 }
 
 func (b *linkBatch) resolve(ref linkReference) (string, error) {

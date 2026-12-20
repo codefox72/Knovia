@@ -22,6 +22,11 @@ func invalidWebAddress(raw string, u *url.URL, err error) bool {
 	if err != nil || u.Hostname() == "" || strings.ContainsAny(raw, " \t\r\n\\") {
 		return true
 	}
+	// url.Parse validates escapes in paths and fragments but leaves RawQuery
+	// untouched. Check only its escapes, not application-specific syntax.
+	if _, err := url.QueryUnescape(u.RawQuery); err != nil {
+		return true
+	}
 	if port := u.Port(); port != "" {
 		_, err = strconv.ParseUint(port, 10, 16)
 		return err != nil
@@ -41,13 +46,23 @@ func (site pageLinkSite) linkReference(raw string, href bool) linkReference {
 		return linkReference{}
 	}
 	if page := site.pageID(raw); page > 0 {
-		if anchors, ok := u.Query()["block"]; ok {
-			if len(anchors) != 1 || !blockID.MatchString(anchors[0]) {
+		ref := linkReference{kind: "page", page: page}
+		// URL.Query silently discards a pair with broken escapes, including
+		// duplicate block parameters. Keep the reference until the resolver
+		// confirms this page belongs to the caller's space.
+		for pair := range strings.SplitSeq(u.RawQuery, "&") {
+			key, value, _ := strings.Cut(pair, "=")
+			name, err := url.QueryUnescape(key)
+			if err != nil || name != "block" {
+				continue
+			}
+			anchor, err := url.QueryUnescape(value)
+			if err != nil || ref.kind == "anchor" || !blockID.MatchString(anchor) {
 				return linkReference{kind: "anchor", page: page, malformed: true}
 			}
-			return linkReference{kind: "anchor", page: page, anchor: strings.Clone(anchors[0])}
+			ref.kind, ref.anchor = "anchor", strings.Clone(anchor)
 		}
-		return linkReference{kind: "page", page: page}
+		return ref
 	}
 	lower := strings.ToLower(raw)
 	if strings.HasPrefix(lower, "http:") || strings.HasPrefix(lower, "https:") || strings.HasPrefix(raw, "//") {

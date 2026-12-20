@@ -159,6 +159,13 @@ func TestLinkCheckWebSyntaxAndDeploymentScope(t *testing.T) {
 		{"https://outside.test/files/" + strings.Repeat("a", 64), "web", false},
 		{"https://example.invalid:65536/n", "web", true},
 		{"https://example.invalid/%zz", "web", true},
+		{"https://example.invalid/?q=%zz", "web", true},
+		{"https://example.invalid/?%f=1", "web", true},
+		{"https://example.invalid/?q=50%25;v=1", "web", false},
+		{"/wiki/?page=21&block=%zz", "anchor", true},
+		{"/wiki/?page=21&%62lock=%", "anchor", true},
+		{"/wiki/?page=21&block=kb-0123456789abcdef0123456789abcdef&block=%zz", "anchor", true},
+		{"/wiki/?page=21&q=%zz", "page", false},
 		{"http:///missing", "web", true},
 		{"https://[not-ipv6]/", "web", true},
 		{"https://example.invalid/a b", "web", true},
@@ -257,5 +264,64 @@ func BenchmarkLinkCheckVersionLinks(b *testing.B) {
 				}
 			}
 		})
+	}
+}
+
+func TestLinkCheckMalformedQueryScope(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	target := f.page(space.ID, 0, "target")
+	outside := f.page(1, 0, "private target")
+	source := f.page(space.ID, 0, "source")
+	path := fmt.Sprintf("/api/spaces/%d/link-check?userId=1", space.ID)
+	html := fmt.Sprintf(`<p><a href="/?page=%d&amp;block=%%zz">first</a>
+ <a href="/?page=%d&amp;block=%%zz">other</a>
+ <a href="/?page=9999999&amp;block=%%zz">unknown</a>
+ <a href="https://example.invalid/?q=%%zz">external</a></p>`, target.ID, outside.ID)
+	f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: html}, &source)
+	var got checkedLinks
+	data := string(f.request(f.admin, "GET", path, 200, nil, &got))
+	if len(got.Items) != 4 || strings.Contains(data, "private target") || strings.Contains(data, "example.invalid") || strings.Contains(data, "9999999") {
+		t.Fatalf("%s from %s", data, source.HTML)
+	}
+	for i, reason := range []string{"missingAnchor", "unavailable", "unavailable", "invalidURL"} {
+		item := got.Items[i]
+		if item.Reason != reason || item.Kind != []string{"anchor", "anchor", "anchor", "web"}[i] {
+			t.Fatal(data)
+		}
+	}
+}
+
+func TestLinkCheckCorruptDocumentStopsBatch(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	path := fmt.Sprintf("/api/spaces/%d/link-check?userId=1", space.ID)
+	healthy := f.page(space.ID, 0, "next")
+	corrupt := f.page(space.ID, 0, "corrupt")
+	var version string
+	if err := f.app.db.QueryRow("SELECT version FROM page_documents WHERE page_id=?", corrupt.ID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	filename := filepath.Join(f.app.documents, fmt.Sprint(corrupt.ID), version, "state.json")
+	if err := os.WriteFile(filename, []byte(strings.Repeat(" ", linkBatchBytes)+"{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var first, second checkedLinks
+	f.request(f.admin, "GET", path, 200, nil, &first)
+	if first.Pages != 1 || len(first.Items) != 1 || first.Items[0].ID != corrupt.ID || first.Items[0].Reason != "unreadable" || first.Next == "" {
+		t.Fatal(first)
+	}
+	f.request(f.admin, "GET", path+"&cursor="+first.Next, 200, nil, &second)
+	if second.Pages != 1 || len(second.Items) != 0 || second.Next != "" {
+		t.Fatal(second)
+	}
+	// A decode failure while resolving a target must also stop further file reads.
+	source := f.page(space.ID, 0, "source")
+	html := fmt.Sprintf(`<p><a href="/?page=%d&amp;block=kb-0123456789abcdef0123456789abcdef">corrupt</a><a href="/?page=%d&amp;block=kb-0123456789abcdef0123456789abcdef">healthy</a></p>`, corrupt.ID, healthy.ID)
+	f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: html}, nil)
+	var partial checkedLinks
+	f.request(f.admin, "GET", path, 200, nil, &partial)
+	if partial.Pages != 0 || partial.References != 1 || len(partial.Items) != 1 || partial.Items[0].Reason != "unavailable" || partial.Next == "" {
+		t.Fatal(partial)
 	}
 }

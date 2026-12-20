@@ -64,3 +64,32 @@ test('link check advances past empty batches and retries failed batches with the
   await modal.getByRole('button', { name: '返回列表' }).click()
   await modal.getByRole('button', { name: '失效链接巡检' }).waitFor()
 })
+
+test('link check reports malformed queries on narrow screens in English and Traditional Chinese', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const source = await create('/api/pages', { space: 1, title: 'Source'.repeat(12) })
+  const html = `<p><a href="/?page=${source.id}&amp;block=%zz">anchor</a>
+    <a href="https://example.invalid/?q=%zz">external</a></p>`
+  const response = await request.put('/api/pages/' + source.id, { data: { title: source.title, html } })
+  assert.ok(response.ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6500)
+  await tab.setViewportSize({ width: 320, height: 568 })
+  for (const [language, actions, center, check, anchor, web, retry] of [
+    ['en', 'Space actions', 'Maintenance center', 'Check broken links', 'Target paragraph missing', 'Invalid web address', 'Recheck batch'],
+    ['zh-TW', '空間操作', '維護中心', '失效連結巡檢', '目標段落已移除', '網頁網址格式有誤', '複查此批次'],
+  ]) {
+    const saved = await request.put('/api/account/preferences', { data: { theme: 'system', language } })
+    assert.ok(saved.ok())
+    await tab.goto('/?space=1')
+    await tab.getByRole('button', { name: actions, exact: true }).click()
+    await tab.getByRole('menuitem', { name: center, exact: true }).click()
+    const modal = tab.getByRole('dialog', { name: center })
+    await modal.getByRole('button', { name: check }).click()
+    await modal.getByText(anchor, { exact: true }).waitFor()
+    await modal.getByRole('button', { name: retry }).click()
+    await modal.getByText(web, { exact: true }).waitFor()
+    assert.equal(await modal.getByRole('link').count(), 2)
+    assert.ok(await modal.evaluate(node => [node, node.querySelector('.link-check')].every(n => n.scrollWidth <= n.clientWidth + 1)))
+  }
+})

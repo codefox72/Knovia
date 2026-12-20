@@ -450,6 +450,8 @@ The default range covers seven local calendar days. Filter by action, result, ac
 
 The default retention period is 180 days. Workspace administrators can preview and confirm a period from 1 to 3,650 days. Confirming permanently removes expired records across the workspace and all spaces. **Existing backup archives keep their copies of audit events.** Manage archive retention separately.
 
+Submitting a [template copy](workspace.en.md#submitting-a-template-for-workspace-review) records an event in the source space. Approval and rejection are workspace events. Filter by **Template copy** in the corresponding audit log. Event details exclude the content, variable values and attachments. Workspace backups include the submitted copies. Editing or disabling the source does not withdraw them.
+
 ## Upgrades
 
 Task assignment support raises the minimum workspace reader version to 3. Existing checkboxes stay unassigned and generate no upgrade notices. A first assignment can occur in a draft, and history can retain tasks even after all current assignments are cleared. Older builds may report `unsupported Knovia workspace schema` or `Knovia data requires a task-aware version`. Keep the complete pre-upgrade copy. Start the new build twice in isolation and check tasks, review drafts, notifications and history restoration before switching the live service.

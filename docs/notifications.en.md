@@ -44,6 +44,8 @@ Temporary failures use retry intervals of 1, 5 and 30 minutes. HTTP 429 pauses a
 
 [My dashboard](workspace.en.md#plan-your-day-on-the-dashboard) counts work based on its current status. After you mark all messages as read, a draft still needs your review. Completing the review removes it from **To do**. Opening the dashboard sends no additional notifications, emails or Mattermost messages.
 
+Workspace administrators handle [template copies](workspace.en.md#submitting-a-template-for-workspace-review) in **Manage space templates → Review template copies**. Submitters can check the outcome in **My submissions** in the original library. Submission and review update the status in place without sending in-app alerts, emails or Mattermost messages.
+
 ## In-app events and email options
 
 In **Notifications** on the sidebar, mark one event or all events as read. **Share invitations** collects incoming invitations and shares read status with **All**. One email option may cover several events.

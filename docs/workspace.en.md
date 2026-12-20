@@ -257,6 +257,17 @@ You need permission to copy the source, download the referenced files, create pa
 
 If Knovia detects that you have lost access while editing or filling out a template, it clears the source and preview. Copy any of your own text still shown in the dialog before closing it. Recovery is limited to plain text you added and kept. It may omit text restored by undo or redo. Formatting and deleted text are excluded.
 
+### Submitting a template for workspace review
+
+An operations team can offer a private release drill checklist as a starter for other teams. The space administrator submits an independent copy. Workspace administrators review only what was submitted. If you manage both spaces and want to create documents once in an existing space, use [direct copying](#copying-a-handover-with-attachments).
+
+1. In the source space, open **Create from template** and manage page or folder templates. Choose **Submit a copy** next to a published version. Give it a public **Copy name**, such as “Shared drill handbook”, and select [**Preview copy**](images/template-submission.png). Unpublished changes stay in the source space.
+2. **Check every title, body and variable label.** The copy retains text, hierarchy, optional branches and variables in use. Rich text becomes plain text. Attachments, links, tags, default values, assignments and reminders are left behind. Names, project codes or internal instructions typed into the content may remain. If necessary, close the preview and publish a separate example with those details removed. Check the box and select **Confirm submission** only when the content is suitable for members who can create spaces.
+3. A workspace administrator enters an example name in **New space** and opens **Choose a space template → Manage space templates → Review template copies**. [Check all pages](images/template-moderation.png) and choose **Approve** or **Decline copy**. Submitters can track the result in **My submissions** in the original library. Repeating a confirmation creates one entry. If reviewers act at the same time, the first successful decision stands.
+4. To use an approved copy, create or edit a space template, choose **Add an approved copy**, select “Shared drill handbook” and select **Add as a starter template**. Save, preview and publish. Each new space created from that template receives a checklist it can edit independently.
+
+The workspace stores the snapshot you confirmed. Editing or disabling the original does not withdraw it. If the original changes, your role changes or a source page becomes restricted before submission, check the version and permissions again.
+
 ## Editing and review
 
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.

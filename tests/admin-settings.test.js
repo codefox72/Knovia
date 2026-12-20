@@ -1,37 +1,12 @@
 import assert from 'node:assert/strict'
 import { chooseOption } from './select-controls.js'
-import { execFileSync, spawn } from 'node:child_process'
-import { mkdtemp, rm } from 'node:fs/promises'
-import { createServer } from 'node:net'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { chromium } from 'playwright'
+import { launchWorkspace } from './test-workspace.js'
 import { memberInviter, readAccountLink } from './smtp-inbox.js'
 
 test('admins can find and manage a member across workspace settings', { timeout: 60000 }, async t => {
-  const dir = await mkdtemp(join(tmpdir(), 'knovia-admin-settings-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
-  const binary = join(dir, 'knovia')
-  execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
-  const listener = createServer()
-  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
-  const listen = `127.0.0.1:${listener.address().port}`
-  await new Promise(resolve => listener.close(resolve))
-  const base = `http://${listen}`
-  const child = spawn(binary, ['-listen', listen, '-data', dir, '-trusted-proxies', '127.0.0.1/32'])
-  t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
-    child.once('exit', resolve)
-    child.kill()
-  }))
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (await fetch(`${base}/api/session`).then(res => res.ok).catch(() => false)) break
-    await delay(100)
-  }
-
-  const browser = await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
-  t.after(() => browser.close())
+  const { browser, baseURL: base } = await launchWorkspace(t, { trustLoopbackProxy: true })
   const page = await browser.newPage({ baseURL: base, viewport: { width: 390, height: 740 } })
   page.setDefaultTimeout(5000)
   const request = page.request

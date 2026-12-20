@@ -8,7 +8,9 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 
-export async function testWorkspace(t, { backupTarget = false, identityProviders = [], basePath = '', localAnswers } = {}) {
+export async function launchWorkspace(t, {
+  backupTarget = false, identityProviders = [], basePath = '', localAnswers, trustLoopbackProxy = false,
+} = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-nav-'))
   let server
   t.after(async () => {
@@ -24,6 +26,7 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
   const destination = backupTarget ? join(await realpath(dir), 'backups') : undefined
   const args = ['-listen', address]
   if (basePath) args.push('-base-path', basePath)
+  if (trustLoopbackProxy) args.push('-trusted-proxies', '127.0.0.1/32')
   let dataDir = backupTarget ? join(dir, 'data') : dir
   if (backupTarget || identityProviders.length || localAnswers) {
     if (backupTarget) await mkdir(destination, { mode: 0o700 })
@@ -79,6 +82,11 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
     ? await webkit.launch()
     : await chromium.launch({ executablePath: process.env.KNOVIA_CHROME || undefined })
   t.after(() => browser.close())
+  return { browser, baseURL, basePath, destination, backup }
+}
+
+export async function testWorkspace(t, options) {
+  const { browser, baseURL, basePath, destination, backup } = await launchWorkspace(t, options)
   const context = await browser.newContext({ baseURL })
   const request = context.request
   const create = async (path, data) => {

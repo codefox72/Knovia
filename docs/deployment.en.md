@@ -189,14 +189,27 @@ sudo systemctl start knovia.service
 
 The archive’s `data/` directory contains the database snapshot, document versions and attachments. Open `reading/目录.md` for the offline reading copy. Keep the relative paths to `reading/pages/` and `reading/files/` intact during extraction.
 
-### Before a production restore
+### Restoring to a fresh directory
 
-The next command starts a writable service. Preserve the original data, isolate the old instance, block public access and outgoing mail, then extract the trusted archive into a new directory. **Starting from an extracted backup brings back accounts, sessions, shares and queued email from the backup date.** Reconcile subsequent suspensions, access removals and revoked shares. Review credentials and queued messages. Verify sign-in, permissions, documents and attachments before switching traffic.
+Preserve the original data, isolate the old instance and block public access and outbound delivery. Use a trusted ZIP with a complete manifest. Match the recorded build version when present. Use a new directory outside existing workspaces under an existing parent.
 
 ```sh
-unzip knovia-backup.zip -d restored
-./knovia -listen 127.0.0.1:18080 -data ./restored/data
+./knovia -restore-backup ./knovia-backup.zip -into ./restored -json
 ```
+
+After success, use `./restored/data`. The command verifies the archive, rebuilds indexes, checks storage and isolates access in private staging without starting a service. The `restore` report counts invalidated sessions, paused shares and held messages. The original ZIP stays unchanged. **Manual extraction bypasses these safeguards.**
+
+- Restoring invalidates sessions, invitations, registration codes, password resets and email change links. It pauses public sharing and rotates share tokens. Old URLs remain invalid even after sharing resumes. It also disables backup schedules and registration and clears SMTP login settings.
+- Accounts and permissions still reflect the time of backup. In isolation run `./knovia -listen 127.0.0.1:18080 -data ./restored/data`. Reconcile subsequent suspensions, password changes, permission changes and withdrawals of author consent. Check sign-in, documents, history, attachments, site URL and public access before switching traffic.
+- Restored notification emails stay on hold even after SMTP is configured. Stop the restored instance and **choose one** decision. To cancel held messages, run `./knovia -restored-mail discard -data ./restored/data`. To continue delivery after reviewing recipients and configuring SMTP, stop the instance and run `./knovia -restored-mail resume -data ./restored/data`. Neither command sends mail. The next normal startup applies current permissions and preferences to resumed deliveries.
+
+## Checking audit events
+
+Workspace administrators can open **Settings → Audit log** to inspect system events including backups, restores, held mail decisions and retention changes. Space administrators use **Space audit** to select a managed space and inspect shortcut, tag, template and version actions. System access alone does not expose other spaces’ page information. Recording begins when each feature starts producing audit events. The UI shows the earliest retained event.
+
+The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
+
+The default retention period is 180 days. Workspace administrators can preview and confirm a period from 1 to 3,650 days. Confirming permanently removes expired records across the workspace and all spaces. **Existing backup archives keep their copies of audit events.** Manage archive retention separately.
 
 ## Upgrades
 

@@ -116,6 +116,14 @@ Choose **Watch page** in the page menu. Select **This page only**, **This page a
 
 Check titles, sections, tags and public access in the preview. Existing public links that include subpages may expose the new pages. The preview fixes the date in Beijing time for 30 minutes. Preview again if the destination or access rules change. Each project links to its own pages, which you can edit independently. The six page, two folder and two space templates currently include no files.
 
+### Managing a space’s page templates
+
+Space administrators can start a draft under **Create from template → Manage page templates**. On an unrestricted official page you can copy, choose **Save as page template** from the page menu. Templates support plain text, headings and simple lists. Prepare a plain-text version of pages with links, live mentions, embeds or attachments. Remove customer details, credentials and personal information before publishing.
+
+For example, add a required variable named `System`. Use `{{date}} · {{System}} shift log` as the title and `Recorded by {{user}}` in the body. You can set a default and length limit. When creating a page, the author enters the system name and Knovia supplies the date and current user. Each space can have up to 100 custom templates, with 12 variables and 16,000 body characters per template.
+
+Save and preview the draft before publishing. Members continue to use the published revision while you edit. Disabling a template stops new uses. Changes require a fresh preview and leave existing pages intact.
+
 ## Editing and review
 
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.

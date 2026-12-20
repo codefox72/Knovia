@@ -111,19 +111,24 @@ func readVerification(q reader, p Page, user int64, now int64) (pageVerification
 		v.Status = "handover"
 		return v, nil
 	}
-	switch {
-	case !v.matches || v.renewalRequired:
-		v.Status = "pending"
-	case v.DueAt > 0 && v.DueAt <= now:
-		v.Status = "expired"
-	case v.DueAt > 0 && v.DueAt <= now+verificationWarning:
-		v.Status = "soon"
-	default:
-		v.Status = "valid"
-	}
+	v.Status = v.contentStatus(now)
 	// A fixed date cannot be extended by verifying identical content again.
 	v.CanConfirm = user == v.OwnerID && (v.Date == "" || v.Status == "pending" && v.DueAt > now)
 	return v, nil
+}
+
+// A handover restores eligibility without changing the document or deadline.
+func (v pageVerification) contentStatus(now int64) string {
+	switch {
+	case !v.matches || v.renewalRequired:
+		return "pending"
+	case v.DueAt > 0 && v.DueAt <= now:
+		return "expired"
+	case v.DueAt > 0 && v.DueAt <= now+verificationWarning:
+		return "soon"
+	default:
+		return "valid"
+	}
 }
 
 // Readers consume Yjs, HTML (including immutable attachment identifiers)

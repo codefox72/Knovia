@@ -7,7 +7,8 @@ import (
 )
 
 type notification struct {
-	ActorSuspended                    bool `json:"actorSuspended,omitempty"`
+	Handover                          []handoverLink `json:",omitempty"`
+	ActorSuspended                    bool           `json:"actorSuspended,omitempty"`
 	ID, Page, Space, Request, Created int64
 	Title, Actor, Kind                string
 	Seen                              bool
@@ -120,6 +121,9 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 func notificationVisible(q reader, user User, alert *notification) bool {
 	switch alert.Kind {
 	case "pageVerification":
+		if alert.Detail == "batch" {
+			return handoverSummary(q, user, alert, false)
+		}
 		return verificationNoticeVisible(q, user, *alert)
 	case "pageWatch":
 		return watchNotification(q, user, alert)
@@ -255,6 +259,9 @@ func (s *Server) notificationByID(w http.ResponseWriter, r *http.Request, user U
 		return err
 	}
 	if len(items) == 0 {
+		return sql.ErrNoRows
+	}
+	if items[0].Kind == "pageVerification" && items[0].Detail == "batch" && !handoverSummary(tx, user, &items[0], true) {
 		return sql.ErrNoRows
 	}
 	write(w, 200, items[0])

@@ -1,4 +1,9 @@
 {
+  "请分批选择，每批 1 至 100 页": {"en":"Select between 1 and 100 pages per batch.","zh-TW":"請分批選擇，每批 1 到 100 頁"},
+  "页面、负责人或权限已变化，或预览已过期。请重新预览": {"en":"The pages, owner or permissions changed, or the preview expired. Preview again.","zh-TW":"頁面、負責人或權限已變更，或預覽已過期。請重新預覽"},
+  "你已接手 %d 页": {"en":"You now own %d pages","zh-TW":"你已接手 %d 頁"},
+  "你已接手 1 页": {"en":"You now own 1 page","zh-TW":"你已接手 1 頁"},
+  "登录查看交接的页面和复核日期": {"en":"Sign in to see the pages and their verification deadlines.","zh-TW":"登入查看交接的頁面和複核日期"},
   "本版本已确认，指定日期不会自动顺延": {"en":"This version is already verified. Verification does not extend a fixed date.","zh-TW":"本版本已確認，指定日期不會自動順延"},
   "你已成为文档负责人": {"en":"You are now the document owner","zh-TW":"你已成為文件負責人"},
   "正式内容已更新，请重新确认": {"en":"Published content changed. Verify it again.","zh-TW":"正式內容已更新，請重新確認"},

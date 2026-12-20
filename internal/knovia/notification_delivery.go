@@ -210,6 +210,12 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		title = map[string]string{"assigned": "你已成为文档负责人", "changed": "正式内容已更新，请重新确认", "handover": "文档负责人已失去资格，请改派", "soon": "文档复核即将到期", "expired": "文档复核已到期"}[a.Detail]
 	}
 	title = lang.text(title)
+	if a.Kind == "pageVerification" && a.Detail == "batch" {
+		title = fmt.Sprintf(lang.text("你已接手 %d 页"), a.Updates)
+		if a.Updates == 1 {
+			title = lang.text("你已接手 1 页")
+		}
+	}
 	var body strings.Builder
 	fmt.Fprintf(&body, lang.text("%s。\r\n\r\n"), title)
 	for _, item := range items {
@@ -220,6 +226,10 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		}
 		label := fmt.Sprintf(lang.text("「%s」"), strings.Join(strings.Fields(name), " "))
 		switch item.Kind {
+		case "pageVerification":
+			if item.Detail == "batch" {
+				label = lang.text("登录查看交接的页面和复核日期")
+			}
 		case "signupApproval":
 			label = lang.text("请登录工作区查看注册申请")
 			link = fmt.Sprintf("%s?settings=members&signupRequest=%d", base, item.Request)

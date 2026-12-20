@@ -89,6 +89,20 @@ func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned 
 	if _, err := tx.Exec("UPDATE page_owners SET remind_at=? WHERE page_id=? AND remind_at<>?", next, p.ID, next); err != nil {
 		return err
 	}
+	// A batch already announced this assignment and its current deadline.
+	// ACL refreshes must not emit a second individual notice. A subsequent
+	// change of verification status (including the next deadline) still does.
+	if detail != "" && detail != "handover" {
+		var covered bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM verification_transfers
+ WHERE page_id=? AND sequence=? AND status=? AND alert_id IS NOT NULL)`, p.ID, v.Revision, v.Status).Scan(&covered); err != nil {
+			return err
+		}
+		if covered {
+			_, err := tx.Exec("DELETE FROM activity_alerts WHERE page_id=? AND kind='pageVerification'", p.ID)
+			return err
+		}
+	}
 	// A content change or temporary loss of eligibility pauses the deadline
 	// notice. Keep it hidden for this assignment so a later recheck cannot
 	// turn a previously read reminder into a new notification or email.

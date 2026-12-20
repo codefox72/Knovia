@@ -63,7 +63,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	reason := q.Get("reason")
 	switch reason {
-	case "", "attention", "handover", "pending", "soon", "expired", "all", "missing", "stale", "empty":
+	case "", "attention", "handover", "pending", "soon", "expired", "owned", "all", "missing", "stale", "empty":
 	default:
 		return invalidSearchFilters
 	}
@@ -150,7 +150,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 				return err
 			}
 			item.Owner, item.Due = v.OwnerName, v.DueAt
-			if v.Status != "valid" {
+			if v.Status != "valid" || reason == "owned" {
 				item.Reasons = append(item.Reasons, v.Status)
 			}
 		} else {
@@ -176,7 +176,11 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 				item.Reasons = append(item.Reasons, "empty")
 			}
 		}
-		if reason == "attention" || reason == "" {
+		if reason == "owned" {
+			if !hasOwnerPlan {
+				continue
+			}
+		} else if reason == "attention" || reason == "" {
 			if !slices.Contains(item.Reasons, "handover") && !slices.Contains(item.Reasons, "expired") {
 				continue
 			}

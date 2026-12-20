@@ -361,8 +361,14 @@ test('offline editors that miss an HTML replacement and a new Yjs save keep thei
         async function edit(text) {
           const { page, editor } = await open(author)
           const saved = page.waitForResponse(res => res.request().method() === 'PUT' && new URL(res.url()).pathname === path)
-          await editor.fill(text)
-          assert.ok((await saved).ok())
+          // Set up the other author's replacement in one editor transaction.
+          // Check the actual save before releasing the offline client's request.
+          assert.ok(await editor.evaluate(({ editor }, text) =>
+            editor.chain().selectAll().insertContent(text).run(), text))
+          const response = await saved
+          assert.ok(response.ok(), await response.text())
+          assert.equal(response.request().postDataJSON().body, text)
+          assert.equal((await response.json()).body, text)
           await page.close()
         }
         async function replace(text) {

@@ -181,6 +181,14 @@ After enabling partial acknowledgments (`26259a3`), all three fixtures completed
 | 1,200 | 532.5 / 597 | 499 / 575 | 42,924 / 43,133 | 465 / 510 |
 | 1,200 bilingual | 1,077.5 / 1,518 | 853.5 / 1,328 | 257,246 / 257,481 | 261,058.5 / 261,203 |
 
+With per-attempt IDs in v3 (`adee399`), compact acknowledgments grew by 47 bytes. Each fixture completed 30 rounds with the same guides from `88d6092`. A startup timeout prevented the first bilingual run from collecting data. An isolated rerun succeeded. Both long documents passed forced conflict, merge and per-author undo/redo checks. Values are median / P95.
+
+| Paragraphs | Save (ms) | Visible to peer (ms) | PUT body (B) | Response body (B) |
+| --- | ---: | ---: | ---: | ---: |
+| 40 | 499.5 / 947 | 441 / 964 | 2,418.5 / 2,529 | 512 / 557 |
+| 1,200 | 573.5 / 937 | 532 / 945 | 42,887.5 / 43,121 | 512 / 557 |
+| 1,200 bilingual | 1,109 / 1,432 | 884 / 1,232 | 257,245.5 / 257,482 | 261,105.5 / 261,250 |
+
 Run `KNOVIA_PERF_CONFLICT=1 node --test scripts/collaboration-performance.mjs` for a separate conflict check. One author continues typing while their save waits. The other saves a different paragraph. The first writer must receive HTTP 409 and merge both changes. The test checks that undo and redo by the second author preserve the first author’s edits in storage and in both editors.
 
 ## Editor assets

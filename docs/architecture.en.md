@@ -34,6 +34,10 @@ The [save handler](../internal/knovia/page_save.go) checks access before decompr
 
 Missing and unknown versions receive a full page. The editor checks the reply and reconstructs only confirmed fields from the original submission. Later edits remain dirty. Conflicts still return the current page for merging.
 
+Current clients send `X-Knovia-Page-Ack: 3.<32 lowercase hex digits>`. A fresh random ID for each attempt distinguishes saves based on the same revision. Both v3 compact responses add `saveAck` to the v2 format. Its value must equal the exact request header. A full page still works if the client cannot generate a random ID, a proxy removes the header or an older server does not recognize v3. Older clients can continue using the first two versions.
+
+For compressed saves, the editor checks the acknowledgment, revision, collaboration state and title before clearing the matching draft. Another tab can change the account language. When the submitted title is blank, the editor accepts the default title in any supported language. Other titles must match the submission.
+
 Restoring an earlier version increments the editing epoch. Unsubmitted changes in old tabs cannot overwrite the restored document. Users can export their local drafts from the original browser. Search and read-only views use the text and HTML submitted by the editing client. Markdown export simplifies some complex formatting.
 
 When a legacy client replaces a document using only HTML, the server records the base revision as `htmlBase` in that version's `state.json`. Later collaborative saves preserve it. An editor that missed both the replacement and subsequent Yjs edits keeps drafts from the previous base separate for export. The marker cannot reconstruct missing history from before the upgrade or identify a valid nonempty Yjs state submitted directly from an unrelated document.

@@ -146,6 +146,22 @@ For a 512-byte input, `BenchmarkArchiveSmallFile` measured a reduction from 32,8
 
 Run `go test ./internal/knovia -run '^TestHandoverCandidatesBoundQueriesFor1000Members100Pages$' -count=1 -v` to check the candidate count and SQL read count with 1,000 eligible members and 100 independent page permission boundaries. With the same synthetic data, one run of the original function performed 300,101 SQL reads in 24.28 seconds. The batched implementation performed three reads in about 3.26 milliseconds. Both timings exclude fixture setup, network, rendering and committing a transfer. The test checks results and query counts. Single-run timings are indicative only.
 
+### Save latency with two authors
+
+Run the [collaboration benchmark](../scripts/collaboration-performance.mjs) after building. Two signed-in Chromium contexts alternate edits in a temporary workspace using local SMTP, 80 ms latency and 10/5 Mbps down/up. The script excludes the first edit, measures 30 changes from text input through the last byte of the PUT response and checks when the other author sees each edit by polling at 20 ms. It verifies the complete saved text and the order of the first paragraph in both tabs. These numbers cover alternating writes with repeated sample text. Concurrent conflict resolution and real network variation need separate tests.
+
+```sh
+KNOVIA_PERF_PARAGRAPHS=40 node --test scripts/collaboration-performance.mjs
+KNOVIA_PERF_PARAGRAPHS=1200 node --test scripts/collaboration-performance.mjs
+```
+
+Initial median / P95 · Chromium 159
+
+| Paragraphs | Save (ms) | Visible to peer (ms) | PUT body (B) | Response body (B) |
+| ---: | ---: | ---: | ---: | ---: |
+| 40 | 546.5 / 864 | 491 / 854 | 20,322 / 20,826 | 21,437.5 / 21,946 |
+| 1,200 | 2,046 / 2,583 | 1,563 / 2,097 | 597,558 / 598,082 | 621,868.5 / 622,395 |
+
 ## Editor assets
 
 The [asset script](../scripts/bundle-assets.mjs) copies Excalidraw fonts and the static Draw.io editor into the build directory. Draw.io releases are cached by version in `$XDG_CACHE_HOME/knovia/`, which defaults to `~/.cache/knovia/`. If GitHub Releases is unavailable, point `KNOVIA_DRAWIO_WAR` to a previously downloaded `draw.war`. Both sources use the same SHA-256 check.

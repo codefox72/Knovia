@@ -146,6 +146,22 @@ go test ./internal/knovia -run '^$' -bench '^BenchmarkArchiveSmallFile$' -benchm
 
 运行 `go test ./internal/knovia -run '^TestHandoverCandidatesBoundQueriesFor1000Members100Pages$' -count=1 -v`。用 1,000 名均有资格的成员和 100 个独立的页面授权范围，核对返回人数和读取次数。相同构造数据下，原算法单次读取 300,101 次 SQL，耗时 24.28 秒。合并查询后读取 3 次，耗时约 3.26 毫秒。仅计候选人计算函数，不含建库、网络、列表渲染或提交交接。耗时来自单次测量，回归测试以查询次数和结果为准。
 
+### 两人交替编辑时的保存延迟
+
+完成构建后运行[协作测试](../scripts/collaboration-performance.mjs)。两个账号分别登录独立的 Chromium 上下文，在临时工作区交替输入，邀请邮件由本机接收。模拟 80 毫秒延迟、下行 10 Mbps、上行 5 Mbps。首轮预热后记录 30 次输入到保存响应收完的耗时，同时每隔 20 毫秒检查另一端能否看到本次修改。最后核对持久化全文和两端首段文字顺序。样本含重复段落，仅反映交替写入，同时写入冲突和真实网络波动需要单独验证。
+
+```sh
+KNOVIA_PERF_PARAGRAPHS=40 node --test scripts/collaboration-performance.mjs
+KNOVIA_PERF_PARAGRAPHS=1200 node --test scripts/collaboration-performance.mjs
+```
+
+首次实测中位数 / P95 · Chromium 159
+
+| 段落数 | 保存完成（毫秒） | 对方可见（毫秒） | 请求体（字节） | 响应体（字节） |
+| ---: | ---: | ---: | ---: | ---: |
+| 40 | 546.5 / 864 | 491 / 854 | 20,322 / 20,826 | 21,437.5 / 21,946 |
+| 1,200 | 2,046 / 2,583 | 1,563 / 2,097 | 597,558 / 598,082 | 621,868.5 / 622,395 |
+
 ## 编辑器资源
 
 [资源脚本](../scripts/bundle-assets.mjs) 把 Excalidraw 字体和 Draw.io 静态编辑器复制到构建目录。Draw.io 发布包按版本缓存在 `$XDG_CACHE_HOME/knovia/`，默认目录为 `~/.cache/knovia/`。无法直接访问 GitHub Releases 时，可用 `KNOVIA_DRAWIO_WAR` 指定预先下载的 `draw.war`。本地文件和网络下载使用同一 SHA-256 校验值。

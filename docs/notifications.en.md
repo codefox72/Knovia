@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **25 in-app notification types**. Under **Settings → Account → Email notifications**, members have **9 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **28 in-app notification types**. Under **Settings → Account → Email notifications**, members have **11 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 

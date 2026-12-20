@@ -528,7 +528,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         const reply = await api(path, { method: 'PUT', body, compressedPage })
         if (closed || scope !== workspaceScope) return
         // Validate against this request's snapshot before retiring its draft.
-        const saved = compressedPage ? savedPage(reply, body, page) : reply
+        const saved = compressedPage ? savedPage(reply, body, page, compressedPage.token) : reply
         if (mark === changes) {
           clearTimeout(bumpTimer)
           dirty = false

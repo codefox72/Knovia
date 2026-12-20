@@ -68,13 +68,13 @@ func TestPageSaveNegotiation(t *testing.T) {
 	checkFull := func(result map[string]any, html string) {
 		t.Helper()
 		if result["html"] != html || result["body"] != body || result["state"] != "AQ==" ||
-			result["submittedContent"] != nil || result["submittedBodyAndState"] != nil {
+			result["submittedContent"] != nil || result["submittedBodyAndState"] != nil || result["saveAck"] != nil {
 			t.Fatal("expected complete authoritative document")
 		}
 	}
-	checkAck := func(result map[string]any) {
+	checkAck := func(result map[string]any, token any) {
 		t.Helper()
-		if result["submittedContent"] != true || result["submittedBodyAndState"] != nil ||
+		if result["saveAck"] != token || result["submittedContent"] != true || result["submittedBodyAndState"] != nil ||
 			result["revision"] != 1.0 || result["title"] != "新稿" ||
 			result["writable"] != true || result["blockSeed"] == nil {
 			t.Fatal("missing save confirmation or metadata")
@@ -86,7 +86,7 @@ func TestPageSaveNegotiation(t *testing.T) {
 		}
 	}
 	headers := pageSaveHeaders()
-	checkAck(put(headers, 200))
+	checkAck(put(headers, 200), nil)
 	var stored Page
 	f.request(f.admin, "GET", p.api(), 200, nil, &stored)
 	if stored.HTML != in.HTML || stored.Body != body || stored.State != in.State || stored.Revision != 1 {
@@ -95,10 +95,21 @@ func TestPageSaveNegotiation(t *testing.T) {
 	in.HTML = "<p>stale</p>"
 	checkFull(put(headers, 409), stored.HTML)
 	in.HTML, in.Revision = stored.HTML, 1
-	checkAck(put(headers, 200)) // unchanged save
+	checkAck(put(headers, 200), nil) // unchanged save
 	v2 := headers.Clone()
 	v2.Set("X-Knovia-Page-Ack", "2")
-	checkAck(put(v2, 200))
+	checkAck(put(v2, 200), nil)
+	const token = "3.0123456789abcdef0123456789abcdef"
+	v3 := headers.Clone()
+	v3.Set("X-Knovia-Page-Ack", token)
+	checkAck(put(v3, 200), token)
+	for _, invalid := range []string{"3", "3.", token[:33], token + "f", token[:33] + "x", "4" + token[1:]} {
+		h := v3.Clone()
+		h.Set("X-Knovia-Page-Ack", invalid)
+		checkFull(put(h, 200), stored.HTML)
+	}
+	v3.Add("X-Knovia-Page-Ack", token)
+	checkFull(put(v3, 200), stored.HTML)
 	uncompressed := v2.Clone()
 	uncompressed.Del("Content-Encoding")
 	checkFull(put(uncompressed, 200), stored.HTML)
@@ -148,6 +159,13 @@ func TestPageSavePartialAcknowledgment(t *testing.T) {
 	in.Revision = 1
 	in.HTML = "<script>alert(1)</script>" + in.HTML
 	checkPartial(f.putPageSave(p.api(), in, headers, 200)) // sanitizer removed a script, no new revision
+	const token = "3.abcdef0123456789abcdef0123456789"
+	headers.Set("X-Knovia-Page-Ack", token)
+	ack := f.putPageSave(p.api(), in, headers, 200)
+	checkPartial(ack)
+	if ack["saveAck"] != token {
+		t.Fatal("missing request token for canonical HTML")
+	}
 	for _, version := range []string{"1", "", "3"} {
 		h := headers.Clone()
 		h.Set("X-Knovia-Page-Ack", version)

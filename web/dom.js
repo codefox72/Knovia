@@ -134,12 +134,12 @@ export async function api(path, { method = 'GET', body, signal, snapshot, compre
   if (workspaceScope && path !== '/api/session') headers['X-Knovia-Workspace'] = workspaceScope
   if (compressedPage) {
     headers['Content-Encoding'] = 'gzip'
-    headers['X-Knovia-Page-Ack'] = '2'
+    if (compressedPage.token) headers['X-Knovia-Page-Ack'] = compressedPage.token
   }
   if (previous) headers['If-None-Match'] = previous.etag
   const response = await fetch(appPath(path), {
     method,
-    body: compressedPage ?? (json ? JSON.stringify(body) : body),
+    body: compressedPage?.blob ?? (json ? JSON.stringify(body) : body),
     headers,
     signal,
   })

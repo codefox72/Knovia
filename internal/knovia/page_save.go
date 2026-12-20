@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"io"
 	"net/http"
+	"regexp"
 	"strings"
 )
 
@@ -66,29 +67,33 @@ func (s *Server) readPageSave(w http.ResponseWriter, r *http.Request, u User, in
 	return nil
 }
 
+// Keep the version and token in one field. Missing, malformed or duplicate
+// V3 headers must yield a full document, never an unbound acknowledgment.
+var pageSaveToken = regexp.MustCompile(`^3\.[0-9a-f]{32}$`)
+
 func writeSavedPage(w http.ResponseWriter, r *http.Request, p Page, submitted saveInput) {
 	version := strings.Join(r.Header.Values("X-Knovia-Page-Ack"), ",")
-	if (version == "1" || version == "2") && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") &&
+	var token string
+	if pageSaveToken.MatchString(version) {
+		token = version
+	}
+	exact := p.HTML == submitted.HTML
+	if ((version == "1" && exact) || version == "2" || token != "") &&
+		strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") &&
 		p.HTML != "" && p.Body != "" && p.State != "" &&
 		p.Body == submitted.Body && p.State == submitted.State {
-		// Only shorten this response copy. V2 can also confirm text and state
-		// when sanitization changed the HTML. Always send that HTML verbatim.
-		if p.HTML == submitted.HTML {
-			p.HTML, p.Body, p.State = "", "", ""
-			write(w, 200, struct {
-				Page
-				SubmittedContent bool `json:"submittedContent"`
-			}{p, true})
-			return
+		// V2 and V3 retain the canonical HTML when sanitization changed it.
+		p.Body, p.State = "", ""
+		if exact {
+			p.HTML = ""
 		}
-		if version == "2" {
-			p.Body, p.State = "", ""
-			write(w, 200, struct {
-				Page
-				SubmittedBodyAndState bool `json:"submittedBodyAndState"`
-			}{p, true})
-			return
-		}
+		write(w, 200, struct {
+			Page
+			SaveAck               string `json:"saveAck,omitempty"`
+			SubmittedContent      bool   `json:"submittedContent,omitempty"`
+			SubmittedBodyAndState bool   `json:"submittedBodyAndState,omitempty"`
+		}{p, token, exact, !exact})
+		return
 	}
 	write(w, 200, p)
 }

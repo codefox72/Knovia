@@ -209,6 +209,19 @@ When review is enabled, collaborators edit a draft. Readers and external visitor
 - **This review only** is the default. Publishing or discarding the draft turns review off and clears temporary draft members.
 - **Ongoing review** keeps review in effect after publication. A manager can turn it off manually.
 
+### Assign tasks on a page
+
+An editor preparing a product manual can ask a reader to check table layout on a phone. The reader reports completion, and the editor verifies the result before checking the box.
+
+1. In edit mode, type `/` on an empty line and insert a task list. Place the cursor in the item and open **Task settings**. You can leave ordinary checkboxes unassigned.
+2. Choose a member who can read the page. The list shows who can check the item and who can report completion. Add a due date and reminders as needed. Saving the published page sends the assignment to the recipient. Draft assignments, reassignments and checkbox changes take effect on publication.
+3. Open **My tasks** in the sidebar. On a phone, open **Navigation** first. The list spans accessible pages, with undated items last. Select an item to highlight its original paragraph, even if several tasks have the same text. Marking a notification as read leaves the task open.
+4. Editors check the box in the document. A reader can choose **Report completion**. The task shows **Awaiting editor confirmation** until an editor verifies the report and checks the box. On pages with continuous review, check the box in a draft and publish it.
+
+When reminders are enabled, they use server calendar days. The assignee receives a reminder one day before the due date and another on the first overdue day. Rescheduling replaces those dates. Archiving pauses reminders. Restoration uses current permissions and dates. See [email options](notifications.en.md).
+
+Page copies start without assignments. Public links omit the assignee and due date. Check the affected tasks before applying source changes or restoring a revision. Losing read access removes that page’s items from **My tasks**.
+
 ## External sharing
 
 The link duration defaults to seven days in the sharing panel. You can also choose one day, 30 days, a specific local date and time or no expiry. Each day is 24 hours. Check the time zone offset before confirming. If the space allows fewer than seven days, the default is one day. Use a custom date and time for other durations within the limit.

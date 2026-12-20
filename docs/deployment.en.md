@@ -427,6 +427,8 @@ The default retention period is 180 days. Workspace administrators can preview a
 
 ## Upgrades
 
+Task assignment support raises the minimum workspace reader version to 3. Existing checkboxes stay unassigned and generate no upgrade notices. A first assignment can occur in a draft, and history can retain tasks even after all current assignments are cleared. Older builds may report `unsupported Knovia workspace schema` or `Knovia data requires a task-aware version`. Keep the complete pre-upgrade copy. Start the new build twice in isolation and check tasks, review drafts, notifications and history restoration before switching the live service.
+
 Some older versions stop at startup with `Knovia data requires an archive-aware version` if the workspace contains archived pages, excluded share chapters, pending restore destinations or saved paragraph identifiers. The workspace may need those identifiers for existing links even after the last page is restored. Use a version compatible with the data format or follow the full rollback procedure below. Earlier releases may lack this safeguard.
 
 **Never run an older binary on an upgraded data directory.** Older versions may ignore link deadlines, guest verification, fixed versions or the workspace identity set during recovery. For example, an older binary may treat a fixed delivery as a live link and expose later changes to the text and attachments. Older binaries cannot detect every incompatibility automatically.

@@ -189,3 +189,57 @@ test('a verified replacement must not certify the older body while its fetch is 
   await page.locator('.page-byline .verification-label[data-verification=valid]').waitFor()
   assert.equal(await page.locator('.editor-host .ProseMirror').innerText(), '新内容')
 })
+
+test('single assignments recheck access on opening, list focus and detail visibility changes', async t => {
+  const { create, baseURL, browser, request } = await testWorkspace(t)
+  const email = 'assigned@example.test', password = 'verification-test-password'
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add({ name: '维护人乙', email, password })
+  const user = users.find(x => x.email === email).id
+  const guest = await browser.newContext({ baseURL })
+  assert.ok((await guest.request.post('/api/login', { data: { email, password } })).ok())
+  await inviteSpace(request, guest.request, 1, user)
+  async function assign(title) {
+    const doc = await create('/api/pages', { space: 1, title })
+    const path = '/api/pages/' + doc.id
+    async function allow(edit) {
+      const res = await request.put(path + '/permissions', { data: {
+        restricted: true, defaultRole: 'none', grants: edit ? [{ user, role: 'edit' }] : [],
+      } })
+      assert.ok(res.ok(), await res.text())
+    }
+    await allow(true)
+    const res = await request.put(path + '/verification', { data: { action: 'assign', userId: 1, ownerId: user, revision: 0 } })
+    assert.ok(res.ok(), await res.text())
+    return () => allow(false)
+  }
+  const revokeList = await assign('不可见甲')
+  const revokeBeforeOpen = await assign('不可见乙')
+  const revokeDetail = await assign('不可见丙')
+  const page = await guest.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/')
+  await page.getByRole('button', { name: '通知', exact: true }).click()
+  const inbox = page.locator('.inbox-dialog')
+  const row = name => inbox.getByRole('button', { name: new RegExp(name) })
+  const action = inbox.getByRole('button', { name: '内容复核', exact: true })
+  await row('不可见甲').waitFor()
+  await revokeBeforeOpen()
+  await row('不可见乙').click()
+  await inbox.getByText('返回列表').waitFor()
+  assert.doesNotMatch(await inbox.innerText(), /不可见乙/)
+  assert.equal(await action.count(), 0)
+  await inbox.getByText('返回列表').click()
+  await row('不可见甲').waitFor()
+  await revokeList()
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await row('不可见甲').waitFor({ state: 'detached' })
+  await row('不可见丙').click()
+  await action.waitFor()
+  assert.match(await inbox.innerText(), /不可见丙/)
+  await revokeDetail()
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await action.waitFor({ state: 'detached' })
+  await inbox.getByText('这条通知已失效或你已无权查看。').waitFor()
+  assert.doesNotMatch(await inbox.innerText(), /不可见丙/)
+})

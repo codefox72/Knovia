@@ -113,7 +113,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   modal.classList.add('inbox-dialog')
   const title = modal.querySelector('header h2')
   let request = 0
-  let stopHandover
+  let stopVerification
   for (const [key, label] of [['all', t('全部')], ['invitations', t('分享邀请')]]) {
     filters.append(button(label, () => showList(key), { 'data-filter': key }))
   }
@@ -138,41 +138,56 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     return submit()
   }
 
-  function showHandover(alert, current) {
+  function watchVerification(refresh) {
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    const timer = setInterval(() => { if (!document.hidden) refresh() }, 30000)
+    stopVerification = () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+      stopVerification = null
+    }
+  }
+  modal.addEventListener('close', () => stopVerification?.(), { once: true })
+
+  function showVerification(alert, current) {
+    const heading = body.querySelector('h3')
     const links = e('div', { class: 'menu notification-list' })
     body.append(links)
     let version = 0
     async function refresh() {
-      if (!modal.open || current !== request || document.hidden) return
+      if (!modal.open || current !== request) return
       const generation = ++version
       const active = () => modal.open && current === request && version === generation
+      heading.textContent = t('正在加载…')
       links.replaceChildren()
+      footer.replaceChildren()
+      if (document.hidden) return
       try {
         const item = await api('/api/notifications/pageVerification/' + alert.ID)
         if (!active()) return
-        body.querySelector('h3').textContent = notificationLabel(item)
-        for (const page of item.Handover) links.append(button(e('span', {}, page.title + ' #' + page.id), () => {
+        heading.textContent = notificationLabel(item)
+        function open(page) {
+          if (!active()) return
           modal.close()
-          return openAlert({ ...item, Page: page.id })
-        }))
+          return openAlert({ ...item, Page: page })
+        }
+        if (item.Detail === 'batch') {
+          for (const page of item.Handover) links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
+        } else {
+          footer.append(button(notificationActions.pageVerification, () => open(item.Page), { class: 'primary' }))
+        }
       } catch (error) {
-        if (active()) body.querySelector('h3').textContent = error.message
+        if (active()) heading.textContent = error.status === 404 ? t('这条通知已失效或你已无权查看。') : error.message
       }
     }
-    window.addEventListener('focus', refresh)
-    document.addEventListener('visibilitychange', refresh)
-    const timer = setInterval(refresh, 30000)
-    stopHandover = () => {
-      clearInterval(timer)
-      window.removeEventListener('focus', refresh)
-      document.removeEventListener('visibilitychange', refresh)
-      stopHandover = null
-    }
+    watchVerification(refresh)
     void refresh()
   }
-  modal.addEventListener('close', () => stopHandover?.(), { once: true })
 
   function detail(key, alert, invitation) {
+    stopVerification?.()
     const current = ++request
     const isShare = invitation || alert.Kind === 'shareInvite'
     title.textContent = isShare ? t('站外分享邀请') : t('通知详情')
@@ -183,13 +198,13 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     if (isShare) {
       body.replaceChildren(back, status, shareInvitationDetails(invitation?.shareId || alert.Request))
     } else {
-      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, notificationLabel(alert)),
+      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, alert.Kind === 'pageVerification' ? '' : notificationLabel(alert)),
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
         alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
       let action = notificationActions[alert.Kind]
-      if (alert.Kind === 'pageVerification' && alert.Detail === 'batch') {
+      if (alert.Kind === 'pageVerification') {
         action = null
-        showHandover(alert, current)
+        showVerification(alert, current)
       }
       if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) {
         action = alert.Detail === 'import' ? t('打开空间') : t('打开页面')
@@ -228,7 +243,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   }
 
   async function showList(key, restore) {
-    stopHandover?.()
+    stopVerification?.()
     filter = key
     const current = ++request
     title.textContent = t('通知')
@@ -239,10 +254,18 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     footer.replaceChildren()
     try {
       const invitationsOnly = key === 'invitations'
+      if (!invitationsOnly) {
+        // Invalidate pending list responses on a visibility change too.
+        watchVerification(() => {
+          if (modal.open && current === request) void showList(key, document.activeElement?.dataset.key)
+        })
+        if (document.hidden) return
+      }
       const invitationPath = '/api/share-invitations' + (invitationsOnly && space ? `?space=${space.id}` : '')
       const [notifications, received] = await Promise.allSettled([api('/api/notifications'), api(invitationPath)])
       if (!modal.open || current !== request) return
       const alerts = notifications.status === 'fulfilled' ? notifications.value : []
+      if (!alerts.some(alert => alert.Kind === 'pageVerification')) stopVerification?.()
       const invitations = received.status === 'fulfilled' ? received.value.invitations || [] : []
       const inviteAlerts = new Map()
       for (const alert of alerts) {

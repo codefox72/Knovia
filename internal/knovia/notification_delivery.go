@@ -45,7 +45,7 @@ type delivery struct {
 func (s *Server) deliverNextNotification(ctx context.Context) error {
 	var d delivery
 	err := s.readers.QueryRowContext(ctx, `SELECT id,user_id,kind,alert_id,attempts FROM notification_outbox
-        WHERE due<=unixepoch() ORDER BY due,id LIMIT 1`).Scan(&d.id, &d.user, &d.kind, &d.alert, &d.attempts)
+        WHERE id NOT IN (SELECT id FROM restored_mail_hold) AND due<=unixepoch() ORDER BY due,id LIMIT 1`).Scan(&d.id, &d.user, &d.kind, &d.alert, &d.attempts)
 	if err != nil {
 		return err
 	}
@@ -88,7 +88,7 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string
 	// Snapshot the exact queued IDs. Never consume an event that arrived while
 	// the previous message was in flight. Combine replies to the same thread.
 	rows, err := tx.QueryContext(ctx, `SELECT id,alert_id FROM notification_outbox
-        WHERE user_id=? AND kind=? AND (id=? OR (kind='pageWatch' AND due<=unixepoch())
+        WHERE id NOT IN (SELECT id FROM restored_mail_hold) AND user_id=? AND kind=? AND (id=? OR (kind='pageWatch' AND due<=unixepoch())
           OR (kind='commentReply' AND alert_id IN
              (SELECT id FROM activity_alerts WHERE kind='commentReply' AND user_id=?
               AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?))))`, d.user, d.kind, d.id, d.user, d.alert)

@@ -170,6 +170,21 @@ func TestVerifyBackupCLI(t *testing.T) {
 	if err != nil || json.Unmarshal(out, &drill) != nil || drill.Status != "verified" || drill.Drill.Status != "passed" || drill.Drill.Version == "" || drill.Drill.Completed <= 0 {
 		t.Fatalf("drill failed %v, %s", err, out)
 	}
+	newDir := filepath.Join(dir, "restored")
+	out, err = exec.Command(binary, "-restore-backup", archive, "-into", newDir, "-json").CombinedOutput()
+	var restored struct {
+		Status  string
+		Restore *struct{ HeldMail int64 }
+	}
+	if err != nil || json.Unmarshal(out, &restored) != nil || restored.Status != "verified" || restored.Restore == nil {
+		t.Fatalf("restore failed %v, %s", err, out)
+	}
+	if err = exec.Command(binary, "-restore-backup", archive, "-into", newDir).Run(); err == nil {
+		t.Fatal("overwrote restored site")
+	}
+	if out, err = exec.Command(binary, "-restored-mail", "discard", "-data", filepath.Join(newDir, "data")).CombinedOutput(); err != nil {
+		t.Fatalf("mail quarantine failed %v, %s", err, out)
+	}
 	if err = exec.Command(binary, "-drill", "-v").Run(); err == nil {
 		t.Fatal("standalone -drill accepted")
 	}
@@ -203,5 +218,23 @@ func TestVerifyBackupCLI(t *testing.T) {
 	}
 	if err := exec.Command(binary, "-verify-backup", archive, "-backup", filepath.Join(dir, "other.zip")).Run(); err == nil {
 		t.Fatal("simultaneous backup and validation accepted")
+	}
+}
+
+func TestRestoreCommandFlags(t *testing.T) {
+	for _, tc := range []struct {
+		args  string
+		valid bool
+	}{
+		{"-restore-backup safe.zip -into new -json", true},
+		{"-restored-mail discard -data new/data", true},
+		{"-restore-backup safe.zip", false}, {"-restore-backup safe.zip -into new -config config.json", false},
+		{"-restore-backup safe.zip -into new -data live", false}, {"-restore-backup safe.zip -into new -drill", false},
+		{"-restored-mail ignore -data live", false}, {"-restored-mail resume", false}, {"-into new", false},
+	} {
+		_, err := parseRuntimeOptions(flag.NewFlagSet("restore", flag.ContinueOnError), strings.Fields(tc.args))
+		if (err == nil) != tc.valid {
+			t.Errorf("parse %q %v", tc.args, err)
+		}
 	}
 }

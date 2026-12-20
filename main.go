@@ -33,11 +33,21 @@ func main() {
 		fmt.Println(buildVersion)
 		return
 	}
-	if options.VerifyBackup != "" {
+	if options.RestoredMail != "" {
+		count, err := knovia.ResolveRestoredMail(context.Background(), options.Data, options.RestoredMail)
+		if err != nil {
+			log.Fatal(err)
+		}
+		fmt.Printf("Held delivery decision %s for %d queued messages\n", options.RestoredMail, count)
+		return
+	}
+	if options.VerifyBackup != "" || options.RestoreBackup != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		var report knovia.BackupReport
 		var failure error
-		if options.Drill {
+		if options.RestoreBackup != "" {
+			report, failure = knovia.RestoreBackupContext(ctx, options.RestoreBackup, options.Into, buildVersion)
+		} else if options.Drill {
 			report, failure = knovia.DrillBackupContext(ctx, options.VerifyBackup, buildVersion)
 		} else {
 			report, failure = knovia.VerifyBackupContext(ctx, options.VerifyBackup)
@@ -52,6 +62,9 @@ func main() {
 			}
 		} else {
 			fmt.Printf("%s (%s)  %d pages, %d versions, %d uploads, %d bytes\n", report.Status, report.Stage, report.Pages, report.Versions, report.Uploads, report.Bytes)
+			if restored := report.Restore; restored != nil && failure == nil {
+				fmt.Printf("Restored to data/ with %d expired sessions, %d paused shares and %d held messages. Review access before reopening.\n", restored.Sessions, restored.Shares, restored.HeldMail)
+			}
 			if drill := report.Drill; drill != nil {
 				fmt.Printf("Restore drill %s, version %s, %d ms\n", drill.Status, drill.Version, drill.Milliseconds)
 			}

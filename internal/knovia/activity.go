@@ -61,6 +61,9 @@ CREATE TABLE IF NOT EXISTS notification_outbox (
     FOREIGN KEY(user_id,kind) REFERENCES notification_email_events(user_id,kind) ON DELETE CASCADE,
     UNIQUE(user_id,kind,alert_id)
 );
+CREATE TABLE IF NOT EXISTS restored_mail_hold(
+    id INTEGER PRIMARY KEY REFERENCES notification_outbox(id) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS notification_due ON notification_outbox(due);
 CREATE TRIGGER IF NOT EXISTS queue_activity AFTER INSERT ON activity_alerts BEGIN
     INSERT INTO notification_outbox(user_id,kind,alert_id,due)

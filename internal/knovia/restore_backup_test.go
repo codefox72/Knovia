@@ -1,0 +1,141 @@
+package knovia
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestRestoreBackupQuarantinesCopy(t *testing.T) {
+	f := setupFixture(t)
+	page := f.page(1, 0, "private title")
+	var file map[string]string
+	f.request(f.admin, "POST", page.api()+"/files", 201, uploadBody(t, "image.png", []byte("attachment")), &file)
+	f.request(f.admin, "PUT", page.api(), 200, saveInput{Title: page.Title, HTML: `<p>restore me</p><img src="` + file["url"] + `">`, Body: "restore me"}, &page)
+	// Hold the synthetic message in the future while the live instance runs.
+	if _, err := f.app.db.Exec(`INSERT INTO external_shares(page_id,user_id,space_id,token) VALUES(?,1,1,'old');
+ INSERT INTO member_invitations(email,token,admin,expires) VALUES('test@example.test','invite',0,2147483647);
+ INSERT INTO account_links VALUES(1,'reset','admin@example.test','old-reset',2147483647);
+ INSERT INTO signup_requests(email,token,issued,expires) VALUES('other@example.test','old-signup',1,2147483647);
+ UPDATE smtp_settings SET username='admin',password='old-key',signup_enabled=1;
+ UPDATE backup_schedule SET target='old',host='old-host',enabled=1,next_at=123;
+ INSERT OR IGNORE INTO notification_email_events(user_id,kind) VALUES(1,'pageWatch');
+ INSERT INTO notification_outbox(user_id,kind,alert_id,due) VALUES(1,'pageWatch',839,2147483647);`, page.ID); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), "test.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(archive)
+	for _, action := range []string{"discard", "resume"} {
+		t.Run(action, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "new")
+			report, err := RestoreBackupContext(t.Context(), archive, target, "dev")
+			if err != nil || report.Status != "verified" || report.Restore == nil || report.Restore.HeldMail != 1 || report.Restore.Shares != 1 || report.Restore.Sessions < 1 {
+				t.Fatalf("%+v %v", report, err)
+			}
+			dir := filepath.Join(target, "data")
+			app, err := Open(filepath.Join(dir, databaseName), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer app.Close()
+			var count int
+			if err := app.db.QueryRow(`SELECT (SELECT count(*) FROM sessions)+(SELECT count(*) FROM account_links)
+      +(SELECT count(*) FROM signup_requests)+(SELECT count(*) FROM member_invitations)
+      +(SELECT count(*) FROM external_shares WHERE token='old')+(SELECT count(*) FROM space_profiles WHERE sharing=1)
+      +(SELECT count(*) FROM smtp_settings WHERE signup_enabled=1 OR host!='' OR username!='' OR password!='')
+      +(SELECT count(*) FROM backup_schedule WHERE enabled OR next_at>0)
+      +(SELECT count(*) FROM users WHERE name='Drill')`).Scan(&count); err != nil || count != 0 {
+				t.Fatal(count, err)
+			}
+			if err := app.db.QueryRow("SELECT title FROM pages WHERE id=?", page.ID).Scan(&page.Title); err != nil || page.Title != "private title" {
+				t.Fatal(page.Title, err)
+			}
+			if _, err := app.db.Exec("UPDATE notification_outbox SET due=1"); err != nil {
+				t.Fatal(err)
+			}
+			if err := app.deliverNextNotification(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal("mail not held", err)
+			}
+			ids, _, _, err := app.deliveryBatch(t.Context(), delivery{user: 1, kind: "pageWatch", id: 837})
+			if err != nil || len(ids) != 0 {
+				t.Fatal("digest included held mail", ids, err)
+			}
+			if _, err := ResolveRestoredMail(t.Context(), dir, action); err == nil {
+				t.Fatal("resolved against live workspace")
+			}
+			if err := app.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if n, err := ResolveRestoredMail(t.Context(), dir, action); err != nil || n != 1 {
+				t.Fatal(n, err)
+			}
+			again, err := OpenWithOptions(filepath.Join(dir, databaseName), nil, Options{BackupOnly: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer again.Close()
+			if err := again.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE id NOT IN (SELECT id FROM restored_mail_hold)").Scan(&count); err != nil || (count == 1) != (action == "resume") {
+				t.Fatal(count, err)
+			}
+		})
+	}
+	var n int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM external_shares WHERE token='old'").Scan(&n); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	after, _ := os.ReadFile(archive)
+	if !bytes.Equal(before, after) {
+		t.Fatal("source changed")
+	}
+}
+
+func TestRestoreBackupNeverOverwrites(t *testing.T) {
+	f := setupFixture(t)
+	f.page(1, 0, "content")
+	f.app.version = "test"
+	archive := filepath.Join(t.TempDir(), "test.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if _, err := RestoreBackupContext(t.Context(), archive, root, "test"); err == nil {
+		t.Fatal("accepted existing directory")
+	}
+	if _, err := RestoreBackupContext(t.Context(), archive, filepath.Join(f.dir, "documents", "new"), "test"); err == nil {
+		t.Fatal("accepted destination inside existing workspace")
+	}
+	target := filepath.Join(root, "new")
+	legacy := backupVariant(t, archive, func(name string, b []byte) (string, []byte) {
+		if name == "manifest.json" {
+			return "", nil
+		}
+		return name, b
+	})
+	for _, scenario := range []string{"legacy", "cancel", "version"} {
+		ctx, cancel := context.WithCancel(t.Context())
+		file, version := archive, "test"
+		switch scenario {
+		case "legacy":
+			file = legacy
+		case "cancel":
+			cancel()
+		case "version":
+			version = "other"
+		}
+		report, err := RestoreBackupContext(ctx, file, target, version)
+		cancel()
+		if err == nil || report.Status != "failed" {
+			t.Fatal(scenario, report, err)
+		}
+		if _, err = os.Stat(target); !os.IsNotExist(err) {
+			t.Fatal(scenario, err)
+		}
+	}
+}

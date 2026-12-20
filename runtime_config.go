@@ -18,6 +18,9 @@ type runtimeOptions struct {
 	BasePath          string            `json:"base_path"`
 	SecureCookie      bool              `json:"secure_cookie"`
 	Backup            string            `json:"-"`
+	RestoreBackup     string            `json:"-"`
+	Into              string            `json:"-"`
+	RestoredMail      string            `json:"-"`
 	VerifyBackup      string            `json:"-"`
 	Drill             bool              `json:"-"`
 	JSON              bool              `json:"-"`
@@ -36,18 +39,30 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	flags.BoolVar(&cli.SecureCookie, "secure-cookie", defaults.SecureCookie, "require HTTPS for session cookies behind a TLS proxy")
 	flags.StringVar(&cli.Backup, "backup", defaults.Backup, "write a ZIP backup while the service is stopped")
 	flags.StringVar(&cli.VerifyBackup, "verify-backup", "", "check a backup ZIP offline without opening a data directory")
+	flags.StringVar(&cli.RestoreBackup, "restore-backup", "", "restore a trusted complete ZIP into a fresh directory")
+	flags.StringVar(&cli.Into, "into", "", "new directory to contain restored data/")
+	flags.StringVar(&cli.RestoredMail, "restored-mail", "", "discard or resume held email with the restored service stopped")
 	flags.BoolVar(&cli.Drill, "drill", false, "exercise an isolated restore after verification")
 	flags.BoolVar(&cli.JSON, "json", false, "print the verification report in JSON")
 	flags.BoolVar(&cli.ShowVersion, "v", false, "print the build version and exit")
 	if err := flags.Parse(args); err != nil {
 		return runtimeOptions{}, err
 	}
-	var verify bool
-	flags.Visit(func(f *flag.Flag) {
-		if f.Name == "verify-backup" {
-			verify = true
+	set := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	if set["restore-backup"] || set["into"] {
+		if cli.RestoreBackup == "" || cli.Into == "" || flags.NArg() != 0 || len(set) > 2 && (!set["json"] || len(set) != 3) {
+			return runtimeOptions{}, errors.New("use -restore-backup FILE -into NEW_DIRECTORY [-json] alone")
 		}
-	})
+		return cli, nil
+	}
+	if set["restored-mail"] {
+		if !set["data"] || cli.Data == "" || len(set) != 2 || flags.NArg() != 0 || (cli.RestoredMail != "resume" && cli.RestoredMail != "discard") {
+			return runtimeOptions{}, errors.New("use -restored-mail resume|discard -data RESTORED_DATA alone")
+		}
+		return cli, nil
+	}
+	verify := set["verify-backup"]
 	if verify && (cli.VerifyBackup == "" || cli.Backup != "" || cli.ShowVersion || flags.NArg() != 0) {
 		return runtimeOptions{}, errors.New("use -verify-backup FILE independently of -backup and -v")
 	}

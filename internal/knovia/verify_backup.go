@@ -23,6 +23,7 @@ import (
 // Reports use stable status and stage codes. Never include page titles,
 // member data, arbitrary ZIP paths or database error strings in the output.
 type BackupReport struct {
+	Restore      *RestoreReport      `json:"restore,omitempty"`
 	Drill        *RestoreDrillReport `json:"drill,omitempty"`
 	Error        string              `json:"error,omitempty"`
 	Status       string              `json:"status"`
@@ -50,10 +51,10 @@ func VerifyBackup(filename string) (BackupReport, error) {
 }
 
 func VerifyBackupContext(ctx context.Context, filename string) (BackupReport, error) {
-	return verifyBackupContext(ctx, filename, nil)
+	return verifyBackupContext(ctx, filename, nil, nil)
 }
 
-func verifyBackupContext(ctx context.Context, filename string, drill *RestoreDrillReport) (report BackupReport, err error) {
+func verifyBackupContext(ctx context.Context, filename string, drill *RestoreDrillReport, restore *restorePlan) (report BackupReport, err error) {
 	report.Drill = drill
 	defer func() {
 		if ctx.Err() != nil && report.Stage != "cleanup" {
@@ -108,16 +109,25 @@ func verifyBackupContext(ctx context.Context, filename string, drill *RestoreDri
 		}
 		report.Site, report.Created = manifest.Site, manifest.Created
 	}
-	dir, err := os.MkdirTemp("", "knovia-check-")
-	if err != nil {
-		return report, errors.New("cannot create verification directory")
-	}
-	defer func() {
-		if os.RemoveAll(dir) != nil {
-			report.Status, report.Stage = "failed", "cleanup"
-			err = errors.New("cannot remove private verification directory")
+	var dir string
+	if restore != nil {
+		if !indexed {
+			return report, errors.New("restore requires a backup with a complete manifest")
 		}
-	}()
+		dir = restore.dir
+		report.Restore = &restore.report
+	} else {
+		dir, err = os.MkdirTemp("", "knovia-check-")
+		if err != nil {
+			return report, errors.New("cannot create verification directory")
+		}
+		defer func() {
+			if os.RemoveAll(dir) != nil {
+				report.Status, report.Stage = "failed", "cleanup"
+				err = errors.New("cannot remove private verification directory")
+			}
+		}()
+	}
 	database := filepath.Join(dir, databaseName)
 	for i, f := range z.File {
 		if ctx.Err() != nil {
@@ -152,12 +162,15 @@ func verifyBackupContext(ctx context.Context, filename string, drill *RestoreDri
 	if err = checkBackupContent(ctx, db, files, &report); err != nil {
 		return report, err
 	}
-	if drill != nil && indexed {
+	if (drill != nil || restore != nil) && indexed {
 		report.Stage = "drill"
+		if restore != nil {
+			report.Stage = "restore"
+		}
 		if err = db.Close(); err != nil {
 			return report, errors.New("cannot close verified snapshot")
 		}
-		if err = runRestoreDrill(ctx, database, files, manifest, drill); err != nil {
+		if err = prepareRestore(ctx, database, files, manifest, drill, restore); err != nil {
 			return report, err
 		}
 	}

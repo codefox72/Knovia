@@ -134,7 +134,7 @@ func (s *Server) publishBackup(ctx context.Context, snapshot, destination string
 			return err
 		}
 	}
-	if report, err := verifyBackupContext(ctx, output.Name(), nil); err != nil {
+	if report, err := verifyBackupContext(ctx, output.Name(), nil, nil); err != nil {
 		return fmt.Errorf("verify backup: %w", err)
 	} else if report.Status != "verified" {
 		return fmt.Errorf("backup verification incomplete")

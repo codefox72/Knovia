@@ -35,7 +35,7 @@ func DrillBackup(filename, version string) (BackupReport, error) {
 func DrillBackupContext(ctx context.Context, filename, version string) (BackupReport, error) {
 	start := time.Now()
 	drill := &RestoreDrillReport{Status: "skipped", Version: version}
-	report, err := verifyBackupContext(ctx, filename, drill)
+	report, err := verifyBackupContext(ctx, filename, drill, nil)
 	if err != nil && report.Stage == "cleanup" {
 		drill.Status = "failed"
 	}
@@ -48,9 +48,15 @@ func DrillBackupContext(ctx context.Context, filename, version string) (BackupRe
 // data/ filenames. Only the program's canonical storage names may be restored.
 var drillObject = regexp.MustCompile(`^data/(uploads/[0-9a-f]{64}|documents/[1-9][0-9]{0,18}/[0-9a-f]{64}/(state\.json|page\.md))$`)
 
-func runRestoreDrill(ctx context.Context, database string, files map[string]*zip.File, manifest backupManifest, report *RestoreDrillReport) error {
-	report.Status = "failed"
-	if manifest.Version != "" && manifest.Version != report.Version {
+func prepareRestore(ctx context.Context, database string, files map[string]*zip.File, manifest backupManifest, drill *RestoreDrillReport, restore *restorePlan) error {
+	var version string
+	if drill != nil {
+		drill.Status = "failed"
+		version = drill.Version
+	} else {
+		version = restore.version
+	}
+	if manifest.Version != "" && manifest.Version != version {
 		return errors.New("backup version differs from the running build")
 	}
 	for name, entry := range files {
@@ -67,14 +73,12 @@ func runRestoreDrill(ctx context.Context, database string, files map[string]*zip
 	}
 	// BackupOnly takes the same directory lock and opens the real schema and
 	// storage paths, without background history, cleanup or delivery workers.
-	s, err := OpenWithOptions(database, nil, Options{offlineDrill: true, Version: report.Version})
+	s, err := OpenWithOptions(database, nil, Options{offlineDrill: true, Version: version})
 	if err != nil {
 		return errors.New("cannot initialize isolated restore")
 	}
 	defer s.Close()
-	if _, err = s.db.Exec(`DELETE FROM sessions;
- DELETE FROM storage_objects WHERE kind='reserved';
- UPDATE smtp_settings SET host='',username='',password='',signup_enabled=0;`); err != nil {
+	if err = quarantineRestore(ctx, s, restore); err != nil {
 		return errors.New("cannot isolate restored settings")
 	}
 	uri := url.URL{Scheme: "file", Path: database, RawQuery: "mode=ro&_pragma=query_only(1)&_pragma=trusted_schema(0)"}
@@ -92,13 +96,17 @@ func runRestoreDrill(ctx context.Context, database string, files map[string]*zip
 	if err = s.readRestoredContent(ctx, manifest); err != nil {
 		return err
 	}
-	if err = s.exerciseRestoredRoutes(ctx); err != nil {
-		return err
+	if drill != nil {
+		if err = s.exerciseRestoredRoutes(ctx); err != nil {
+			return err
+		}
 	}
 	if s.readers.Close() != nil || s.Close() != nil {
 		return errors.New("cannot close isolated restore")
 	}
-	report.Status = "passed"
+	if drill != nil {
+		drill.Status = "passed"
+	}
 	return nil
 }
 

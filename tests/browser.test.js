@@ -28,6 +28,34 @@ async function until(check, message) {
   throw new Error(message, { cause: error })
 }
 
+async function resaveDrawing(page, path, kind, ready, save) {
+  const diagram = page.locator(`.tiptap [data-kind="${kind}"]`)
+  async function persistedSource() {
+    const { file, preview } = JSON.parse(await diagram.getAttribute('data-source'))
+    await until(async () => {
+      const { html } = await (await page.request.get(path)).json()
+      return html?.includes(file) && html.includes(preview)
+    }, `${kind} source and preview did not persist`)
+    return { file, preview }
+  }
+
+  const original = await persistedSource()
+  await page.reload()
+  await page.getByRole('switch', { name: '编辑模式' }).click()
+  await diagram.getByRole('button', { name: '编辑块' }).click()
+  await ready.waitFor({ timeout: 12000 })
+  const [upload] = await Promise.all([
+    page.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith('/files')),
+    save.click(),
+  ])
+  assert.equal(new URL(upload.url()).pathname, path + '/files')
+  assert.equal(upload.status(), 201)
+  await ready.waitFor({ state: 'hidden', timeout: 12000 })
+  const updated = await persistedSource()
+  assert.notEqual(updated.file, original.file)
+  assert.notEqual(updated.preview, original.preview)
+}
+
 async function port() {
   const server = createServer()
   await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject))
@@ -299,13 +327,15 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await a.mouse.down()
   await a.mouse.move(bounds.x + bounds.width * 0.65, bounds.y + bounds.height * 0.57, { steps: 8 })
   await a.mouse.up()
-  await drawing.getByRole('button', { name: '保存图表', exact: true }).click()
+  const saveDrawing = drawing.getByRole('button', { name: '保存图表', exact: true })
+  await saveDrawing.click()
   try {
     await a.locator('.tiptap img[alt="excalidraw"]').waitFor({ timeout: 12000 })
   } catch (error) {
     if (process.env.KNOVIA_SCREENSHOT) await a.screenshot({ path: process.env.KNOVIA_SCREENSHOT })
     throw new Error(`图表未保存：${await a.locator('.toast').textContent({ timeout: 500 }).catch(() => '')}; ${errors.join('; ')}`, { cause: error })
   }
+  await resaveDrawing(a, path, 'excalidraw', canvas, saveDrawing)
   await editorA.locator('p').last().click()
   await a.keyboard.press('End')
   await a.keyboard.press('Enter')
@@ -623,16 +653,15 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.equal(editorURL.origin, base)
     assert.match(editorURL.pathname, /^\/docmost\/assets\/drawio\//)
     const frame = drawio.contentFrame()
-    await frame.getByLabel('Rectangle', { exact: true }).first().click({ timeout: 12000 })
-    await frame.locator('button').filter({ hasText: /^保存$/ }).click({ timeout: 8000 })
+    const rectangle = frame.getByLabel('Rectangle', { exact: true }).first()
+    const saveDrawing = frame.locator('button').filter({ hasText: /^保存$/ })
+    await rectangle.click({ timeout: 12000 })
+    await saveDrawing.click({ timeout: 8000 })
     const preview = page.locator('.tiptap img[alt="drawio"]')
     await preview.waitFor({ timeout: 12000 })
     assert.ok((await preview.getAttribute('src')).startsWith(scoped('/files/')))
-    const diagram = page.locator('.tiptap [data-kind="drawio"]')
-    await diagram.getByRole('button', { name: '编辑块' }).click()
-    await frame.getByLabel('Rectangle', { exact: true }).first().waitFor({ timeout: 12000 })
+    await resaveDrawing(page, scoped(path), 'drawio', rectangle, saveDrawing)
     assert.deepEqual(externalRequests, [])
-    await page.getByRole('dialog', { name: 'Draw.io' }).getByRole('button', { name: '关闭', exact: true }).click()
     await until(async () => {
       const { html } = await (await owner.request.get(scoped(path))).json()
       return html?.includes('alt="drawio"') && html.includes('像素.png')

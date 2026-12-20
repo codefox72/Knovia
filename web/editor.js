@@ -66,7 +66,7 @@ const LocalLink = Link.extend({
   },
 })
 
-const schemaExtensions = [
+const baseExtensions = [
   StarterKit.configure({ undoRedo: false, link: false, codeBlock: false }),
   highlightedCode,
   LocalLink.configure({ openOnClick: false }),
@@ -99,12 +99,13 @@ const Block = Node.create({
     return ['div', attrs, source]
   },
   addNodeView() {
+    // Initial node views render before the editor host has a page ancestor.
+    const { pageID } = this.options
     return ({ node, editor, getPos }) => {
-      const page = editor.options.element.closest('[data-page]')?.dataset.page
-      const dom = blockView(node.attrs.kind, node.attrs.source, page)
+      const dom = blockView(node.attrs.kind, node.attrs.source, pageID)
       if (editor.isEditable) dom.append(button(t('编辑块'), () => {
         if (node.attrs.kind === 'drawio' || node.attrs.kind === 'excalidraw') {
-          return openDrawing(editor, page, node.attrs.kind, node.attrs.source, getPos)
+          return openDrawing(editor, pageID, node.attrs.kind, node.attrs.source, getPos)
         }
         return editBlock(editor, getPos(), node.attrs)
       }))
@@ -144,8 +145,11 @@ const Mention = Node.create({
   renderHTML({ node }) { return ['span', { 'data-mention': node.attrs.id, class: 'mention' }, `@${node.attrs.label}`] },
   renderText({ node }) { return `@${node.attrs.label}` },
 })
-schemaExtensions.push(BlockAttributes, Block, Footnote, Mention, PageReference)
-const schema = getSchema(schemaExtensions)
+
+function schemaExtensions(pageID) {
+  return [...baseExtensions, BlockAttributes, Block.configure({ pageID }), Footnote, Mention, PageReference]
+}
+const schema = getSchema(schemaExtensions())
 const localOrigin = Symbol('draft')
 const remoteOrigin = Symbol('remote')
 const cursorKey = new PluginKey('remoteCursors')
@@ -355,7 +359,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const editor = new Editor({
     element: host,
     extensions: [
-      ...schemaExtensions, BlockIdentities.configure({ seed: () => page.blockSeed }), CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
+      ...schemaExtensions(page.id), BlockIdentities.configure({ seed: () => page.blockSeed }), CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
       Collaboration.configure({ document: doc, field: 'content' }),
     ],
     editable: editable(),

@@ -10,10 +10,11 @@ const restoreBranch = `WITH RECURSIVE tree(id) AS (SELECT page_id FROM trash_bat
 
 func trashMetadata(q reader, p *Page) error {
 	return q.QueryRow(`SELECT coalesce(d.name,''),coalesce(t.created,0),coalesce(t.root,p.id),coalesce(c.name,''),
- EXISTS(SELECT 1 FROM suspended_users WHERE user_id=t.actor),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=pc.creator_id)
+ EXISTS(SELECT 1 FROM suspended_users WHERE user_id=t.actor),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=pc.creator_id),
+ EXISTS(SELECT 1 FROM archive_restore_locations WHERE page_id=p.id)
  FROM pages p LEFT JOIN trash_batches t ON t.page_id=p.id LEFT JOIN users d ON d.id=t.actor
  LEFT JOIN page_creation pc ON pc.page_id=p.id LEFT JOIN users c ON c.id=pc.creator_id
- WHERE p.id=? AND p.deleted=1`, p.ID).Scan(&p.DeletedBy, &p.DeletedAt, &p.TrashRoot, &p.Creator, &p.DeletedBySuspended, &p.CreatorSuspended)
+ WHERE p.id=? AND p.deleted=1`, p.ID).Scan(&p.DeletedBy, &p.DeletedAt, &p.TrashRoot, &p.Creator, &p.DeletedBySuspended, &p.CreatorSuspended, &p.RequiresRestoreDestination)
 }
 
 func recordTrashPaths(tx *sql.Tx, page int64, deleted bool) error {

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { testWorkspace } from './test-workspace.js'
-import { enableSharing } from './space-access.js'
+import { enableSharing, inviteSpace } from './space-access.js'
+import { memberInviter } from './smtp-inbox.js'
 import { chooseOption } from './select-controls.js'
 
 const click = (root, name) => root.getByRole('button', { name, exact: true }).first().click()
@@ -116,4 +117,82 @@ test('trash warns about archived descendants and retained versions before purgin
   await click(dialog, '永久删除')
   await dialog.waitFor({ state: 'detached' })
   assert.equal((await request.get('/api/pages/' + child.id)).status(), 404)
+})
+
+test('a lost parent requires a reviewed destination before leaving trash', async t => {
+  const { context, request, create } = await testWorkspace(t, { basePath: '/wiki' })
+  const url = '/wiki/api/pages'
+  const old = await create(url, { space: 1, title: 'Original' })
+  const dest = await create(url, { space: 1, title: 'Reviewed destination' })
+  const orphan = await create(url, { space: 1, parent: old.id, title: 'Lost parent' })
+  const path = '/wiki/api/spaces/1/archive'
+  const data = { userId: 1, pageId: orphan.id }
+  const { preview, expires } = await (await request.post(path + '/preview', { data })).json()
+  assert.ok((await request.post(path, { data: { ...data, preview, expires, confirm: true } })).ok())
+  assert.ok((await request.patch(url + '/' + orphan.id, { data: { deleted: true } })).ok())
+  const purge = url + '/' + old.id + '/permanent'
+  const plan = await (await request.get(purge)).json()
+  assert.ok((await request.delete(purge, { data: { preview: plan.preview } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.setViewportSize({ width: 320, height: 620 })
+  await tab.goto('/wiki/?page=' + orphan.id + '&trash=1')
+  await click(tab, '恢复页面')
+  const dialog = tab.getByRole('dialog', { name: '选择恢复位置' })
+  await dialog.waitFor()
+  const submit = dialog.getByRole('button', { name: '确认恢复' })
+  assert.ok(await submit.isDisabled())
+  await chooseOption(dialog.getByRole('combobox', { name: '上级页面' }), String(dest.id))
+  await dialog.getByText(/作者.*管理员/).waitFor()
+  assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth + 1))
+  assert.ok((await request.patch(url + '/' + dest.id, { data: { title: 'Renamed destination' } })).ok())
+  await submit.click()
+  await click(dialog, '重新预览')
+  await dialog.getByText(/Renamed destination/).first().waitFor()
+  assert.match(await dialog.getByRole('combobox', { name: '上级页面' }).innerText(), /Renamed destination/)
+  await submit.click()
+  await tab.locator('.archive-banner').waitFor()
+  const result = await (await request.get(url + '/' + orphan.id)).json()
+  assert.equal(result.parent, dest.id)
+  assert.ok(result.archivedAt)
+  assert.equal(result.writable, false)
+})
+
+test('restore previews the personal links that cannot silently read a moved chapter again', async t => {
+  const { context, browser, request, baseURL } = await testWorkspace(t)
+  await enableSharing(request)
+  const email = 'chapter@example.test', password = 'temporary member passphrase'
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add({ name: '作者乙', email, password })
+  const member = await browser.newContext({ baseURL })
+  assert.ok((await member.request.post('/api/login', { data: { email, password } })).ok())
+  await inviteSpace(request, member.request, 1, users.find(u => u.email === email).id)
+  assert.ok((await request.post('/api/spaces/1/settings', { data: { action: 'space', name: '知识库', defaultRole: 'edit' } })).ok())
+  async function create(title, parent = 0) {
+    const res = await member.request.post('/api/pages', { data: { space: 1, title, parent } })
+    assert.equal(res.status(), 201)
+    return res.json()
+  }
+  const book = await create('Book')
+  const chapter = await create('Earlier chapter', book.id)
+  const res = await member.request.put('/api/pages/' + book.id + '/share', { data: { expectedAbsent: true, descendants: true } })
+  assert.equal(res.status(), 200)
+  const { share } = await res.json()
+  const publicPath = '/api/public/' + share.token + '/' + chapter.id
+  assert.equal((await request.get(publicPath)).status(), 200)
+  const path = '/api/pages/' + chapter.id
+  assert.ok((await request.patch(path, { data: { parent: 0 } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.goto('/?page=' + chapter.id)
+  await tab.locator('.desktop-document-more').click()
+  await tab.getByRole('menuitem', { name: '归档页面' }).click()
+  await click(tab.getByRole('dialog', { name: '归档页面' }), '确认归档')
+  await click(tab.locator('.archive-banner'), '恢复归档')
+  const modal = tab.getByRole('dialog', { name: '恢复归档' })
+  await modal.getByText(/不会自动加入已有的 1 个个人分享链接/).waitFor()
+  await click(modal, '确认恢复')
+  await tab.locator('.archive-banner').waitFor({ state: 'detached' })
+  assert.ok((await request.patch(path, { data: { parent: book.id } })).ok())
+  assert.equal((await request.get(publicPath)).status(), 404)
 })

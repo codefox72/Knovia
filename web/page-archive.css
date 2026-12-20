@@ -22,3 +22,5 @@
 .archive-dialog li { padding: 3px 0; }
 .archive-dialog .actions { flex-wrap: wrap; margin-top: 12px; }
 @media print { .archive-banner button { display: none; } }
+.archive-destination .field { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.archive-destination .custom-select { min-width: 0; max-width: 100%; }

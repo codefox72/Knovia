@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -12,10 +13,10 @@ import (
 )
 
 type archiveResult struct {
-	Count, Tasks, Drafts int
-	Expires              int64
-	Preview, BatchID     string
-	Shares               []struct {
+	Count, Tasks, Drafts, ImplicitShares int
+	Expires                              int64
+	Preview, BatchID                     string
+	Shares                               []struct {
 		ID, PageID    int64
 		Revoke, Fixed bool
 		Chapters      []publicChapter
@@ -230,7 +231,7 @@ func TestPageArchiveShareScopeAndFiles(t *testing.T) {
 func TestPageArchiveUpgradeBackupTrash(t *testing.T) {
 	f := setupFixture(t)
 	p := f.page(1, 0, "legacy")
-	if _, err := f.app.db.Exec("DROP TRIGGER IF EXISTS require_archive_reader; DROP TABLE IF EXISTS workspace_schema; DROP TABLE IF EXISTS page_archive_epochs; DROP TABLE IF EXISTS page_archives;DROP TABLE IF EXISTS archive_share_exclusions"); err != nil {
+	if _, err := f.app.db.Exec("DROP TRIGGER IF EXISTS require_archive_reader; DROP TABLE IF EXISTS archive_restore_locations; DROP TABLE IF EXISTS workspace_schema; DROP TABLE IF EXISTS page_archive_epochs; DROP TABLE IF EXISTS page_archives;DROP TABLE IF EXISTS archive_share_exclusions"); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -361,12 +362,47 @@ func TestPageArchivePersonalShareCannotOpenDuringRestore(t *testing.T) {
 func TestPageArchiveFutureWorkspaceRejectedBeforeMigration(t *testing.T) {
 	f := setupFixture(t)
 	f.page(1, 0, "future")
-	if _, err := f.app.db.Exec("UPDATE workspace_schema SET version=2,min_reader=2"); err != nil {
+	if _, err := f.app.db.Exec("UPDATE workspace_schema SET version=3,min_reader=3"); err != nil {
 		t.Fatal(err)
 	}
 	backup := filepath.Join(t.TempDir(), "future.zip")
 	if err := f.app.Backup(backup); err == nil || !strings.Contains(err.Error(), "unsupported workspace schema") {
 		t.Fatal("expected backup verification to reject the future schema", err)
+	}
+	// Build a synthetic future manifest without calling the publishing
+	// verifier, then exercise the offline check and restore entry points.
+	snapshot := filepath.Join(t.TempDir(), databaseName)
+	if _, err := f.app.db.Exec("VACUUM INTO ?", snapshot); err != nil {
+		t.Fatal(err)
+	}
+	var site string
+	if err := f.app.db.QueryRow("SELECT site FROM backup_identity WHERE singleton=1").Scan(&site); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.Create(backup)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	archive := newBackupArchive(out, site, "future")
+	if err = addArchiveFile(t.Context(), archive, "data/"+databaseName, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if err = archive.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = VerifyBackup(backup); err == nil || !strings.Contains(err.Error(), "unsupported workspace schema") {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "target")
+	if _, err = RestoreBackupContext(t.Context(), backup, target, "dev"); err == nil || !strings.Contains(err.Error(), "unsupported workspace schema") {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(target); !os.IsNotExist(err) {
+		t.Fatal("restored an incompatible backup", err)
 	}
 	if _, err := f.app.db.Exec("DROP TABLE page_search_aliases"); err != nil {
 		t.Fatal(err)
@@ -476,4 +512,230 @@ func TestPageArchiveMovedGrantAndClearTrash(t *testing.T) {
 	f.request(f.admin, "GET", trash+"/preview?userId=1", 200, nil, &scope)
 	f.request(f.admin, "DELETE", trash+"?preview="+scope.Preview, 200, credentials, nil)
 	f.request(f.admin, "GET", p.api(), 404, nil, nil)
+}
+
+func TestPageArchiveMovedImplicitGrant(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "edit")
+	root := shareTestPage(f, f.member, 1, 0, "personal")
+	p := shareTestPage(f, f.member, 1, root.ID, "moved")
+	leaf := shareTestPage(f, f.member, 1, p.ID, "nested")
+	other := shareTestPage(f, f.member, 1, root.ID, "unaffected")
+	link := testShare(f, f.member, root, true, false)
+	guest := browser(t)
+	for _, chapter := range []Page{p, leaf} {
+		f.request(guest, "GET", publicChapterPath(link.Token, chapter.ID), 200, nil, nil)
+	}
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]int64{"parent": 0}, nil)
+	archivePages(f, p, false, false, 1)
+	plan := archivePages(f, p, false, true, 1)
+	if plan.ImplicitShares != 1 {
+		t.Errorf("missing preventive exclusion: %+v", plan)
+	}
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]int64{"parent": root.ID}, nil)
+	for _, chapter := range []Page{p, leaf} {
+		f.request(guest, "GET", publicChapterPath(link.Token, chapter.ID), 404, nil, nil)
+	}
+	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 200, nil, nil)
+	var n int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='share.exclude' AND object_id=?", link.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatal(err, n)
+	}
+}
+
+func TestPageArchiveRotatedShare(t *testing.T) {
+	f := setupFixture(t)
+	root := f.page(1, 0, "book")
+	p := f.page(1, root.ID, "moved")
+	g := f.page(1, root.ID, "independent")
+	var response struct{ Share shareRecord }
+	f.request(f.admin, "PUT", root.api()+"/share", 200, map[string]any{"expectedAbsent": true, "descendants": true, "action": "add", "pages": []int64{p.ID, g.ID}}, &response)
+	guest := browser(t)
+	path := publicChapterPath(response.Share.Token, g.ID)
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]int64{"parent": 0}, nil)
+	f.request(f.admin, "PATCH", root.api(), 200, map[string]int64{"parent": p.ID}, nil)
+	f.request(guest, "GET", path, 200, nil, nil)
+	plan := archivePages(f, p, false, false, 1)
+	if len(plan.Shares) != 1 || len(plan.Shares[0].Chapters) != 1 || plan.Shares[0].Chapters[0].ID != p.ID {
+		t.Errorf("trimmed an independent active chapter: %+v", plan)
+	}
+	f.request(guest, "GET", path, 200, nil, nil)
+	archivePages(f, p, false, true, 1)
+	f.request(guest, "GET", path, 200, nil, nil)
+}
+
+func TestPageArchiveSurvivingEpochGuardsOldReader(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "legacy")
+	archivePages(f, p, false, false, 1)
+	archivePages(f, p, false, true, 1)
+	if _, err := f.app.db.Exec("INSERT OR IGNORE INTO backup_identity VALUES(1,lower(hex(randomblob(16))))"); err == nil {
+		t.Fatal("legacy startup allowed while epoch mapping survives")
+	}
+}
+
+func TestPageArchiveOrphanDestination(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "edit")
+	old := f.page(1, 0, "old")
+	dest := f.page(1, 0, "destination")
+	setPermissionRows(f, dest, "view")
+	other := f.page(1, 0, "archived destination")
+	archivePages(f, other, false, false, 1)
+	p := f.page(1, old.ID, "orphan")
+	leaf := f.page(1, p.ID, "child")
+	archivePages(f, p, false, false, 1)
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"deleted": true}, nil)
+	var scope struct{ Preview string }
+	f.request(f.admin, "GET", old.api()+"/permanent", 200, nil, &scope)
+	f.request(f.admin, "DELETE", old.api()+"/permanent", 200, scope, nil)
+	f.app.Close()
+	f.start()
+	var current struct{ RequiresRestoreDestination bool }
+	f.request(f.admin, "GET", p.api(), 200, nil, &current)
+	if !current.RequiresRestoreDestination {
+		t.Errorf("trash lost missing-parent marker")
+	}
+	f.request(f.admin, "PATCH", p.api(), 409, map[string]bool{"deleted": false}, nil)
+	f.request(f.admin, "PATCH", leaf.api(), 409, map[string]any{"deleted": false, "parent": 0}, nil)
+	path := p.api() + "/restore/preview"
+	f.request(f.member, "POST", path, 404, map[string]int64{"userId": member, "parent": dest.ID}, nil)
+	f.request(f.admin, "POST", path, 404, map[string]int64{"userId": 1, "parent": other.ID}, nil)
+	f.request(f.admin, "POST", path, 400, map[string]int64{"userId": 1}, nil)
+	f.request(f.admin, "POST", path, 404, map[string]int64{"userId": 1, "parent": leaf.ID}, nil)
+	type plan struct {
+		Preview string
+		Expires int64
+		Items   []struct {
+			ID       int64
+			Archived bool
+		}
+		Permissions []struct {
+			PageID, UserID int64
+			Role           string
+			Abilities      abilities
+		}
+	}
+	read := func(parent int64) map[string]any {
+		var out plan
+		f.request(f.admin, "POST", path, 200, map[string]int64{"userId": 1, "parent": parent}, &out)
+		if len(out.Items) != 2 || !out.Items[0].Archived || out.Items[1].Archived || len(out.Permissions) != 4 || out.Expires <= time.Now().Unix() || out.Preview == "" {
+			t.Fatal(out)
+		}
+		for _, perm := range out.Permissions {
+			if parent == dest.ID && perm.UserID == member && (perm.Role != "view" || perm.Abilities.Has("edit") || !perm.Abilities.Has("read")) {
+				t.Fatal(perm)
+			}
+		}
+		return map[string]any{"deleted": false, "userId": 1, "parent": parent, "preview": out.Preview, "expires": out.Expires}
+	}
+	stale := read(0)
+	stale["parent"] = dest.ID
+	f.request(f.admin, "PATCH", p.api(), 409, stale, nil)
+	stale = read(dest.ID)
+	setPermissionRows(f, dest, "none")
+	f.request(f.admin, "PATCH", p.api(), 409, stale, nil)
+	setPermissionRows(f, dest, "view")
+	stale = read(dest.ID)
+	stale["expires"] = time.Now().Unix() - 1
+	f.request(f.admin, "PATCH", p.api(), 409, stale, nil)
+	f.request(f.member, "GET", p.api(), 404, nil, nil)
+	f.request(f.admin, "PATCH", p.api(), 200, read(dest.ID), nil)
+	var restored Page
+	f.request(f.member, "GET", p.api(), 200, nil, &restored)
+	if restored.Parent != dest.ID || restored.ArchivedAt == 0 || restored.Deleted || restored.Writable {
+		t.Fatal(restored)
+	}
+	archivePages(f, p, false, true, 1)
+	restored = Page{}
+	f.request(f.member, "GET", p.api(), 200, nil, &restored)
+	if restored.ArchivedAt != 0 || restored.Writable || restored.Parent != dest.ID {
+		t.Fatal(restored)
+	}
+}
+
+func TestPageArchiveV1Upgrade(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "initial")
+	archivePages(f, p, false, false, 1)
+	archivePages(f, p, false, true, 1)
+	if _, err := f.app.db.Exec(`DROP TRIGGER require_archive_reader;
+ DROP TABLE IF EXISTS archive_restore_locations;
+ UPDATE workspace_schema SET version=1,min_reader=1;
+ CREATE TRIGGER require_archive_reader BEFORE INSERT ON backup_identity WHEN EXISTS(SELECT 1 FROM page_archives)
+ BEGIN SELECT raise(ABORT,'archive'); END;`); err != nil {
+		t.Fatal(err)
+	}
+	f.app.Close()
+	f.start()
+	var version, reader int
+	if err := f.app.db.QueryRow("SELECT version,min_reader FROM workspace_schema").Scan(&version, &reader); err != nil || version != 2 || reader != 2 {
+		t.Fatal(err, version, reader)
+	}
+	if _, err := f.app.db.Exec("INSERT OR IGNORE INTO backup_identity VALUES(1,lower(hex(randomblob(16))))"); err == nil {
+		t.Fatal("old seed guard still installed")
+	}
+}
+
+func TestPageArchiveV1OrphanBackup(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "edit")
+	old := f.page(1, 0, "restricted")
+	p := f.page(1, old.ID, "earlier trash")
+	setPermissionRows(f, old, "none")
+	archivePages(f, p, false, false, 1)
+	f.request(f.admin, "PATCH", p.api(), 200, map[string]bool{"deleted": true}, nil)
+	var scope struct{ Preview string }
+	f.request(f.admin, "GET", old.api()+"/permanent", 200, nil, &scope)
+	f.request(f.admin, "DELETE", old.api()+"/permanent", 200, scope, nil)
+	if _, err := f.app.db.Exec(`DROP TRIGGER require_archive_reader; DROP TABLE archive_restore_locations;
+ UPDATE workspace_schema SET version=1,min_reader=1;`); err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(t.TempDir(), "v1.zip")
+	if err := f.app.Backup(backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := VerifyBackup(backup); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "restored")
+	if _, err := RestoreBackupContext(t.Context(), backup, target, "dev"); err != nil {
+		t.Fatal(err)
+	}
+	f.app.Close()
+	f.dir = filepath.Join(target, "data")
+	f.start()
+	f.request(f.admin, "POST", "/api/login", 200, map[string]string{"email": "admin@example.test", "password": "admin secret"}, nil)
+	var session struct{ WorkspaceGeneration string }
+	f.request(f.admin, "GET", "/api/session", 200, nil, &session)
+	header := http.Header{"X-Knovia-Workspace": {"knovia.1." + session.WorkspaceGeneration}}
+	request := map[string]any{"userId": 1, "parent": 0}
+	f.request(f.admin, "POST", p.api()+"/restore/preview", 404, request, nil)
+	var plan struct {
+		Preview     string
+		Expires     int64
+		Permissions []struct {
+			UserID int64
+			Role   string
+		}
+	}
+	f.request(f.admin, "POST", p.api()+"/restore/preview", 200, request, &plan, header)
+	if len(plan.Permissions) != 2 || plan.Permissions[1].UserID != id || plan.Permissions[1].Role != "none" {
+		t.Fatal(plan)
+	}
+	request["deleted"], request["expires"], request["preview"] = false, plan.Expires, plan.Preview
+	f.request(f.admin, "PATCH", p.api(), 404, request, nil)
+	var restored Page
+	f.request(f.admin, "PATCH", p.api(), 200, request, &restored, header)
+	if restored.Deleted || restored.Parent != 0 || restored.ArchivedAt == 0 || restored.RequiresRestoreDestination {
+		t.Fatal(restored)
+	}
+	var n int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE object_id=? AND action='page.archive.relocate'", p.ID).Scan(&n); err != nil || n != 1 {
+		t.Fatal(err, n)
+	}
 }

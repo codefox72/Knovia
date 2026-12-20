@@ -470,7 +470,7 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
+	case "POST /api/pages/{id}/restore/preview", "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
 		"POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
 		"POST /api/pages/{id}/access-requests", "DELETE /api/pages/{id}/access-requests",
 		"POST /api/access-requests/{id}/preview", "POST /api/access-requests/{id}/decision",
@@ -734,6 +734,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/pages/{id}/permissions", true, s.pagePermissions)
 	s.route("POST /api/pages/{id}/permissions/preview", true, s.previewPagePermissions)
 	s.route("POST /api/pages/{id}/permissions/inspect", true, s.inspectPagePermission)
+	s.route("POST /api/pages/{id}/restore/preview", true, s.previewArchiveDestination)
 	s.route("POST /api/pages/{id}/move/preview", true, s.previewMovePermissions)
 	s.route("PATCH /api/pages/{id}", true, s.meta)
 	s.route("PUT /api/pages/{id}", true, s.save)

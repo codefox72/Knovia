@@ -62,7 +62,10 @@ func (out *archivePlan) planShares(tx *sql.Tx, space, root int64, ids []int64, e
 }
 
 func (a *archiveShare) readChapters(tx *sql.Tx, root int64) error {
-	query := subtree + `SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree JOIN pages p USING(id)
+	// A link can now be rooted below its own formerly selected chapter.
+	// Stop at that root so its independent chapters remain shared.
+	const affected = `WITH RECURSIVE tree(id) AS (SELECT ?1 UNION ALL SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id WHERE p.id<>?2) `
+	query := affected + `SELECT p.id,coalesce(p.parent_id,0),p.title FROM tree JOIN pages p USING(id)
  LEFT JOIN page_creation pc ON pc.page_id=p.id
  WHERE p.id<>?2 AND p.deleted=0 AND p.space_id=?3 AND
  ((pc.creator_id=?4 AND NOT ?5 AND NOT EXISTS(SELECT 1 FROM archive_share_exclusions WHERE share_id=?6 AND page_id=p.id))
@@ -71,9 +74,9 @@ func (a *archiveShare) readChapters(tx *sql.Tx, root int64) error {
  ORDER BY p.id`
 	args := []any{root, a.PageID, a.link.space, a.link.CreatorID, a.link.SelectedOnly, a.ID}
 	if a.Fixed {
-		query = subtree + `SELECT f.page_id,f.parent,h.title FROM tree JOIN fixed_share_pages f ON f.page_id=tree.id
- JOIN history h ON h.id=f.history_id WHERE f.share_id=? AND f.page_id<>? ORDER BY f.position`
-		args = []any{root, a.ID, a.PageID}
+		query = affected + `SELECT f.page_id,f.parent,h.title FROM tree JOIN fixed_share_pages f ON f.page_id=tree.id
+ JOIN history h ON h.id=f.history_id WHERE f.share_id=?3 AND f.page_id<>?2 ORDER BY f.position`
+		args = []any{root, a.PageID, a.ID}
 	} else if !a.link.Descendants {
 		return nil
 	}
@@ -127,4 +130,63 @@ func (a archiveShare) apply(tx *sql.Tx, actor int64, batch string) error {
 		}
 	}
 	return recordWebAudit(tx, actor, a.link.space, a.ID, "share", "share.trim", "chapters", batch)
+}
+
+// Old personal links have no stored chapter list or move history. Protect
+// the restored pages themselves on every existing implicit same-author link,
+// even if they are currently outside its tree. New links remain independent.
+func (out *archivePlan) planExclusions(tx *sql.Tx, space int64, ids []int64, enc *json.Encoder) error {
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT x.id,c.page_id FROM page_creation c JOIN external_shares x ON c.creator_id=x.user_id
+ WHERE c.page_id IN (SELECT value FROM json_each(?)) AND x.space_id=? AND x.page_id<>c.page_id
+ AND x.descendants AND NOT x.selected_only
+ AND NOT EXISTS(SELECT 1 FROM fixed_shares WHERE share_id=x.id)
+ AND NOT EXISTS(SELECT 1 FROM archive_share_exclusions WHERE share_id=x.id AND page_id=c.page_id)
+ ORDER BY x.id,c.page_id`, string(data), space)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var previous int64
+	for rows.Next() {
+		var pair [2]int64
+		if err = rows.Scan(&pair[0], &pair[1]); err != nil {
+			return err
+		}
+		if pair[0] != previous {
+			out.ImplicitShares++
+			previous = pair[0]
+		}
+		out.exclusions = append(out.exclusions, pair)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	return enc.Encode(out.exclusions)
+}
+
+func (out archivePlan) excludeImplicitChapters(tx *sql.Tx, actor, space int64, batch string) error {
+	if len(out.exclusions) == 0 {
+		return nil
+	}
+	data, err := json.Marshal(out.exclusions)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO archive_share_exclusions SELECT value->>0,value->>1 FROM json_each(?)`, string(data)); err != nil {
+		return err
+	}
+	var previous int64
+	for _, pair := range out.exclusions {
+		if pair[0] != previous {
+			if err = recordWebAudit(tx, actor, space, pair[0], "share", "share.exclude", "chapters", batch); err != nil {
+				return err
+			}
+			previous = pair[0]
+		}
+	}
+	return nil
 }

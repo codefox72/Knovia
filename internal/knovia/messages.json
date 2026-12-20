@@ -1,4 +1,6 @@
 {
+  "请选择恢复位置": {"en":"Choose a destination","zh-TW":"請選擇還原位置"},
+  "原上级已删除或恢复范围已变化，请重新选择位置并预览权限": {"en":"The parent was deleted or the restore scope changed. Choose a destination and review access again.","zh-TW":"原上層頁面已刪除或還原範圍已變更，請重新選擇位置並預覽權限"},
   "页面、权限或分享范围已变化，请重新预览归档操作": {"en":"The page, permissions or sharing scope changed. Preview the archive operation again.","zh-TW":"頁面、權限或分享範圍已變更，請重新預覽封存操作"},
   "交付清单、版本或授权已变化，请重新核对": {"en":"The manifest, versions or approvals have changed. Review them again.","zh-TW":"交付清單、版本或授權已變更，請重新核對"},
   "页面访问申请待审批": {"en":"Page access request awaiting review","zh-TW":"頁面存取申請待審核"},

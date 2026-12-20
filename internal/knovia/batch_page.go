@@ -9,6 +9,10 @@ type batchPageState struct {
 }
 
 func readBatchPage(q reader, space, id, subject int64) (batchPageState, error) {
+	return readBatchPageState(q, space, id, subject, false)
+}
+
+func readBatchPageState(q reader, space, id, subject int64, deleted bool) (batchPageState, error) {
 	state := batchPageState{ID: id}
 	err := q.QueryRow(pageAncestors+`,
  roles(role) AS (
@@ -33,7 +37,7 @@ func readBatchPage(q reader, space, id, subject int64) (batchPageState, error) {
     ORDER BY g.group_id) FROM page_group_grants g WHERE page_id=a.id)
   ) ORDER BY depth) FROM ancestors a))
  FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
- WHERE p.id=?1 AND p.space_id=?2 AND p.deleted=0`, id, space, subject).
+ WHERE p.id=?1 AND p.space_id=?2 AND p.deleted=?4`, id, space, subject, deleted).
 		Scan(&state.Title, &state.Tags, &state.Revision, &state.Epoch, &state.Version, &state.Draft, &state.Rules)
 	return state, err
 }

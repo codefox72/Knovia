@@ -1,4 +1,13 @@
 export default {
+  "解除归档后的权限为「{0}」": "Access after unarchiving will be “{0}”",
+  "选择恢复位置": "Choose where to restore",
+  "请选择恢复位置": "Choose a destination",
+  "原上级已永久删除。请核对新位置下的成员权限。已归档的页面恢复后仍只读。": "The original parent was permanently deleted. Review member access at the new location. Archived pages will stay read-only.",
+  "恢复后的权限 · {0}": "Access after restoring to {0}",
+  "权限来自「{0}」": "Access set by “{0}”",
+  "恢复的页面不会自动加入已有的 {0} 个个人分享链接，即使以后移入其目录。": "Restored pages will stay off {0} existing personal links, even if moved into their folders later.",
+  "选择归档恢复位置": "Choose archive restore destination",
+  "阻止自动加入个人分享": "Prevent automatic inclusion in personal shares",
   "永久删除归档页面": "Permanently delete archived pages",
   "已归档 {0} 页 · 历史版本 {1} · 保留版本 {2} · 关联分享 {3}": "Archived pages {0} · History versions {1} · Retained versions {2} · Related shares {3}",
   "确认暂停列出的任务。": "Pause the listed tasks.",

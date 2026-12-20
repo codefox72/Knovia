@@ -22,7 +22,7 @@ const pageArchiveSchema = `
 CREATE TABLE IF NOT EXISTS workspace_schema(
  id INTEGER PRIMARY KEY CHECK(id=1),version INTEGER NOT NULL,min_reader INTEGER NOT NULL
 );
-INSERT OR IGNORE INTO workspace_schema VALUES(1,1,1);
+INSERT OR IGNORE INTO workspace_schema VALUES(1,2,2);
 CREATE TABLE IF NOT EXISTS page_archives(
  page_id INTEGER PRIMARY KEY REFERENCES pages ON DELETE CASCADE,
  batch_id TEXT NOT NULL,archived_at INTEGER NOT NULL
@@ -37,11 +37,15 @@ CREATE TABLE IF NOT EXISTS archive_share_exclusions(
  PRIMARY KEY(share_id,page_id)
 );
 CREATE INDEX IF NOT EXISTS excluded_archive_page ON archive_share_exclusions(page_id);
+CREATE TABLE IF NOT EXISTS archive_restore_locations(
+ page_id INTEGER PRIMARY KEY REFERENCES trash_batches(page_id) ON DELETE CASCADE
+);
 -- The previous reader unconditionally attempted this seed on every open.
 -- Guard that first write before it can bypass the archive and share rules.
 CREATE TRIGGER IF NOT EXISTS require_archive_reader BEFORE INSERT ON backup_identity
  WHEN EXISTS(SELECT 1 FROM backup_identity) AND
- (EXISTS(SELECT 1 FROM page_archives) OR EXISTS(SELECT 1 FROM archive_share_exclusions)) BEGIN
+ (EXISTS(SELECT 1 FROM page_archives) OR EXISTS(SELECT 1 FROM archive_share_exclusions)
+ OR EXISTS(SELECT 1 FROM page_archive_epochs) OR EXISTS(SELECT 1 FROM archive_restore_locations)) BEGIN
  SELECT raise(ABORT,'Knovia data requires an archive-aware version');
 END;
 `
@@ -51,14 +55,18 @@ END;
 // metadata must never be silently replaced by empty tables.
 func checkWorkspaceReader(ctx context.Context, db *sql.DB) error {
 	var tables int
-	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('workspace_schema','page_archives','page_archive_epochs','archive_share_exclusions')").Scan(&tables); err != nil {
+	var locations bool
+	if err := db.QueryRowContext(ctx, `SELECT count(*),
+ EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archive_restore_locations')
+ FROM sqlite_schema WHERE type='table' AND name IN ('workspace_schema','page_archives','page_archive_epochs','archive_share_exclusions')`).Scan(&tables, &locations); err != nil {
 		return err
 	}
-	if tables == 0 {
+	if tables == 0 && !locations {
 		return nil
 	}
-	var ok int
-	if tables != 4 || db.QueryRowContext(ctx, "SELECT 1 FROM workspace_schema WHERE id=1 AND version>=min_reader AND min_reader=1").Scan(&ok) != nil {
+	var reader int
+	if tables != 4 || db.QueryRowContext(ctx, "SELECT min_reader FROM workspace_schema WHERE id=1 AND version>=min_reader").Scan(&reader) != nil ||
+		!(reader == 1 && !locations || reader == 2 && locations) {
 		return errors.New("unsupported Knovia workspace schema")
 	}
 	return nil
@@ -70,8 +78,34 @@ func upgradePageArchive(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
+	// A v1 guard did not protect surviving block epochs. Replace it inside
+	// the same transaction that raises the minimum reader.
+	var upgrading bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workspace_schema') AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archive_restore_locations')").Scan(&upgrading); err != nil {
+		return err
+	}
+	if upgrading {
+		if _, err = tx.Exec("DROP TRIGGER IF EXISTS require_archive_reader; UPDATE workspace_schema SET version=max(2,version),min_reader=2 WHERE id=1"); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(pageArchiveSchema); err != nil {
 		return err
+	}
+	if upgrading {
+		// A v1 purge detached the branch but retained its original trash
+		// path. Require review for ambiguous paths, including renamed spaces.
+		if _, err = tx.Exec(`WITH RECURSIVE archived(id) AS (
+ SELECT a.page_id FROM page_archives a JOIN pages p ON p.id=a.page_id WHERE p.deleted
+ UNION SELECT p.parent_id FROM pages p JOIN archived a ON a.id=p.id WHERE p.parent_id IS NOT NULL
+ ), affected(id) AS (
+ SELECT p.id FROM pages p JOIN spaces s ON s.id=p.space_id JOIN archived a ON a.id=p.id
+ LEFT JOIN trash_paths t ON t.page_id=p.id
+ WHERE p.parent_id IS NULL AND p.deleted AND coalesce(t.path,'')<>s.name || ' / ' || p.title
+ UNION SELECT p.id FROM pages p JOIN affected a ON p.parent_id=a.id WHERE p.deleted
+ ) INSERT INTO archive_restore_locations SELECT page_id FROM trash_batches WHERE page_id IN (SELECT id FROM affected)`); err != nil {
+			return err
+		}
 	}
 	return tx.Commit()
 }
@@ -92,13 +126,15 @@ type archiveItem struct {
 }
 
 type archivePlan struct {
-	Items   []archiveItem  `json:"items"`
-	Count   int            `json:"count"`
-	Tasks   int            `json:"tasks"`
-	Drafts  int            `json:"drafts"`
-	Shares  []archiveShare `json:"shares"`
-	Preview string         `json:"preview"`
-	Expires int64          `json:"expires"`
+	Items          []archiveItem  `json:"items"`
+	Count          int            `json:"count"`
+	Tasks          int            `json:"tasks"`
+	Drafts         int            `json:"drafts"`
+	Shares         []archiveShare `json:"shares"`
+	ImplicitShares int            `json:"implicitShares"`
+	exclusions     [][2]int64
+	Preview        string `json:"preview"`
+	Expires        int64  `json:"expires"`
 }
 
 var archiveConflict = problem{409, "页面、权限或分享范围已变化，请重新预览归档操作"}
@@ -163,10 +199,13 @@ func planPageArchive(tx *sql.Tx, space int64, in archiveRequest) (archivePlan, e
 		return out, err
 	}
 	out.Count = len(out.Items)
-	if !in.Restore {
-		if err = out.planShares(tx, space, in.PageID, ids, enc); err != nil {
-			return out, err
-		}
+	if in.Restore {
+		err = out.planExclusions(tx, space, ids, enc)
+	} else {
+		err = out.planShares(tx, space, in.PageID, ids, enc)
+	}
+	if err != nil {
+		return out, err
 	}
 	out.Preview = hex.EncodeToString(mac.Sum(nil))
 	return out, nil
@@ -269,6 +308,9 @@ func (s *Server) pageArchive(preview bool) endpoint {
 			return archiveConflict
 		}
 		batch := rand.Text()
+		if err = out.excludeImplicitChapters(tx, u.ID, space, batch); err != nil {
+			return err
+		}
 		for _, link := range out.Shares {
 			if err = link.apply(tx, u.ID, batch); err != nil {
 				return err
@@ -295,13 +337,6 @@ func (p archiveItem) apply(tx *sql.Tx, space, actor int64, batch string, now int
 	action := "page.archive"
 	if restore {
 		action = "page.unarchive"
-		// A personal link might have been created or extended during the
-		// archive. Restoring a chapter is never an implicit grant on that link.
-		if _, err := tx.Exec(pageAncestors+`INSERT OR IGNORE INTO archive_share_exclusions(share_id,page_id)
-   SELECT x.id,?1 FROM external_shares x JOIN page_creation c ON c.page_id=?1 AND c.creator_id=x.user_id
-   WHERE x.page_id IN (SELECT id FROM ancestors WHERE depth>0) AND x.descendants AND NOT x.selected_only`, p.ID); err != nil {
-			return err
-		}
 		if _, err := tx.Exec("DELETE FROM page_archives WHERE page_id=?", p.ID); err != nil {
 			return err
 		}

@@ -1591,6 +1591,16 @@ function renderPage(host, page, space) {
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
       page.managePermissions ? button(t('恢复页面'), async () => {
+        if (page.requiresRestoreDestination) {
+          const route = state.route
+          const [{ showArchiveDestination }, pages] = await Promise.all([
+            import('./page-archive.js'), api(`/api/pages?space=${page.space}`),
+          ])
+          if (route !== state.route) return
+          return showArchiveDestination(page, pages, state.user.id, () => {
+            if (route === state.route) return visit(page.id)
+          })
+        }
         await patch(page, { deleted: false })
         await visit(page.id)
       }, { class: 'primary' }) : null), content(page.html))

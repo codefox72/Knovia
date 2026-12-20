@@ -179,6 +179,13 @@ func detachTrashedBranches(tx *sql.Tx, root int64) error {
 	}
 	for _, branch := range branches {
 		child, parent := branch[0], branch[1]
+		// A child can be restored separately from its trash batch. Mark
+		// every such entry point when this detached tree contains an archive.
+		if _, err := tx.Exec(subtree+`INSERT OR IGNORE INTO archive_restore_locations(page_id)
+ SELECT page_id FROM trash_batches WHERE page_id IN (SELECT id FROM tree)
+ AND EXISTS(SELECT 1 FROM page_archives WHERE page_id IN (SELECT id FROM tree))`, child); err != nil {
+			return err
+		}
 		if pageHasRestrictions(tx, parent) {
 			if _, err := tx.Exec("INSERT OR IGNORE INTO page_restrictions VALUES(?)", child); err != nil {
 				return err

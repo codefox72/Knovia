@@ -13,47 +13,48 @@ import (
 )
 
 type Page struct {
-	ArchivedAt         int64     `json:"archivedAt,omitempty"`
-	Abilities          abilities `json:"abilities,omitempty"`
-	CanDelete          bool      `json:"canDelete,omitempty"`
-	CanPurgeDirectly   bool      `json:"canPurgeDirectly,omitempty"`
-	ID                 int64     `json:"id"`
-	Space              int64     `json:"space"`
-	Parent             int64     `json:"parent"`
-	Title              string    `json:"title"`
-	Sort               int64     `json:"sort"`
-	Deleted            bool      `json:"deleted"`
-	Public             bool      `json:"public,omitempty"`
-	Descendants        bool      `json:"descendants,omitempty"`
-	Indexable          bool      `json:"indexable,omitempty"`
-	Tags               string    `json:"tags"`
-	HTML               string    `json:"html,omitempty"`
-	BlockSeed          string    `json:"blockSeed,omitempty"`
-	HTMLBase           int64     `json:"htmlBase,omitempty"`
-	Body               string    `json:"body,omitempty"`
-	State              string    `json:"state,omitempty"`
-	Revision           int64     `json:"revision"`
-	Epoch              int64     `json:"epoch"`
-	Updated            int64     `json:"updated"`
-	Created            int64     `json:"created,omitempty"`
-	Creator            string    `json:"creator,omitempty"`
-	CreatorSuspended   bool      `json:"creatorSuspended,omitempty"`
-	DeletedBySuspended bool      `json:"deletedBySuspended,omitempty"`
-	CreatorHasAvatar   bool      `json:"creatorHasAvatar,omitempty"`
-	ShareID            string    `json:"shareId,omitempty"`
-	DeletedBy          string    `json:"deletedBy,omitempty"`
-	DeletedAt          int64     `json:"deletedAt,omitempty"`
-	TrashRoot          int64     `json:"trashRoot,omitempty"`
-	TrashExpiresAt     int64     `json:"trashExpiresAt,omitempty"`
-	OriginalPath       string    `json:"originalPath,omitempty"`
-	Writable           bool      `json:"writable"`
-	ManagePermissions  bool      `json:"managePermissions,omitempty"`
-	Restricted         bool      `json:"restricted,omitempty"`
-	CanManageReview    bool      `json:"canManageReview,omitempty"`
-	HasReviewRecords   bool      `json:"hasReviewRecords,omitempty"`
-	ReviewEnabled      bool      `json:"reviewEnabled,omitempty"`
-	document           string
-	blockEpoch         sql.NullInt64
+	ArchivedAt                 int64     `json:"archivedAt,omitempty"`
+	Abilities                  abilities `json:"abilities,omitempty"`
+	CanDelete                  bool      `json:"canDelete,omitempty"`
+	CanPurgeDirectly           bool      `json:"canPurgeDirectly,omitempty"`
+	ID                         int64     `json:"id"`
+	Space                      int64     `json:"space"`
+	Parent                     int64     `json:"parent"`
+	Title                      string    `json:"title"`
+	Sort                       int64     `json:"sort"`
+	Deleted                    bool      `json:"deleted"`
+	Public                     bool      `json:"public,omitempty"`
+	Descendants                bool      `json:"descendants,omitempty"`
+	Indexable                  bool      `json:"indexable,omitempty"`
+	Tags                       string    `json:"tags"`
+	HTML                       string    `json:"html,omitempty"`
+	BlockSeed                  string    `json:"blockSeed,omitempty"`
+	HTMLBase                   int64     `json:"htmlBase,omitempty"`
+	Body                       string    `json:"body,omitempty"`
+	State                      string    `json:"state,omitempty"`
+	Revision                   int64     `json:"revision"`
+	Epoch                      int64     `json:"epoch"`
+	Updated                    int64     `json:"updated"`
+	Created                    int64     `json:"created,omitempty"`
+	Creator                    string    `json:"creator,omitempty"`
+	CreatorSuspended           bool      `json:"creatorSuspended,omitempty"`
+	DeletedBySuspended         bool      `json:"deletedBySuspended,omitempty"`
+	CreatorHasAvatar           bool      `json:"creatorHasAvatar,omitempty"`
+	ShareID                    string    `json:"shareId,omitempty"`
+	DeletedBy                  string    `json:"deletedBy,omitempty"`
+	DeletedAt                  int64     `json:"deletedAt,omitempty"`
+	RequiresRestoreDestination bool      `json:"requiresRestoreDestination,omitempty"`
+	TrashRoot                  int64     `json:"trashRoot,omitempty"`
+	TrashExpiresAt             int64     `json:"trashExpiresAt,omitempty"`
+	OriginalPath               string    `json:"originalPath,omitempty"`
+	Writable                   bool      `json:"writable"`
+	ManagePermissions          bool      `json:"managePermissions,omitempty"`
+	Restricted                 bool      `json:"restricted,omitempty"`
+	CanManageReview            bool      `json:"canManageReview,omitempty"`
+	HasReviewRecords           bool      `json:"hasReviewRecords,omitempty"`
+	ReviewEnabled              bool      `json:"reviewEnabled,omitempty"`
+	document                   string
+	blockEpoch                 sql.NullInt64
 
 	Verification *pageVerification `json:"verification,omitempty"`
 }
@@ -534,17 +535,18 @@ func projectPageParent(q reader, u User, p *Page) {
 const subtree = `WITH RECURSIVE tree(id) AS (SELECT id FROM pages WHERE id=? UNION ALL SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id) `
 
 type pageChange struct {
-	Title         *string
-	Tags          *string
-	Space         *int64
-	Parent        *int64
-	Sort          *int64
-	Before, After int64
-	Public        *bool
-	Descendants   *bool
-	Indexable     *bool
-	Deleted       *bool
-	Preview       string
+	UserID, Expires int64
+	Title           *string
+	Tags            *string
+	Space           *int64
+	Parent          *int64
+	Sort            *int64
+	Before, After   int64
+	Public          *bool
+	Descendants     *bool
+	Indexable       *bool
+	Deleted         *bool
+	Preview         string
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
@@ -560,11 +562,6 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	if change.Preview != "" {
-		if err := validateMovePreviewChange(change); err != nil {
-			return err
-		}
-	}
 	sharing := change.Public != nil || change.Descendants != nil || change.Indexable != nil
 	metadata := change
 	metadata.Public, metadata.Descendants, metadata.Indexable = nil, nil, nil
@@ -572,6 +569,19 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	p, err := s.access(tx, u, pageID(r), false)
 	if err != nil {
 		return err
+	}
+	if p.RequiresRestoreDestination {
+		if change.UserID != 0 && change.UserID != u.ID || s.restoreGeneration != "" && r.Header.Get("X-Knovia-Workspace") == "" {
+			return sql.ErrNoRows
+		}
+		if change.Deleted == nil || *change.Deleted || change.Parent == nil || change.Preview == "" || change.UserID != u.ID || change.Expires <= time.Now().Unix() ||
+			change != (pageChange{Deleted: change.Deleted, Parent: change.Parent, Preview: change.Preview, UserID: change.UserID, Expires: change.Expires}) {
+			return restoreDestinationConflict
+		}
+	} else if change.Preview != "" {
+		if err := validateMovePreviewChange(change); err != nil {
+			return err
+		}
 	}
 	if !p.Deleted && p.ArchivedAt != 0 && (!p.ManagePermissions || change.Deleted == nil || !*change.Deleted || change != (pageChange{Deleted: change.Deleted})) {
 		return sql.ErrNoRows
@@ -622,7 +632,15 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return s.getPage(w, r, u)
 		}
 	}
-	if change.Preview != "" {
+	if p.RequiresRestoreDestination {
+		plan, err := previewRestoreAt(tx, u, p, parent, change.Expires)
+		if err != nil {
+			return err
+		}
+		if err = plan.confirm(tx, u, p, change.Preview); err != nil {
+			return err
+		}
+	} else if change.Preview != "" {
 		impact, err := movePermissionImpact(tx, u, p, space, parent)
 		if err != nil {
 			return err

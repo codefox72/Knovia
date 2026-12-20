@@ -1,5 +1,26 @@
-import { api, appPath, workspaceScope, button, dialog, element as e, input, notice } from './dom.js'
+import { api, appPath, workspaceScope, button, dialog, element as e, field, input, notice } from './dom.js'
 import { t } from './i18n.js'
+import { operationNames } from './space-access.js'
+import { select } from './select.js'
+
+function watchArchiveAccess(modal, page, userId, stop) {
+  const lifetime = new AbortController()
+  function checkAccess() {
+    if (!document.hidden && modal.open) {
+      fetch(appPath('/api/spaces/' + page.space + '/maintenance?userId=' + userId), { method: 'HEAD', headers: { 'X-Knovia-Workspace': workspaceScope }, signal: lifetime.signal })
+        .then(response => { if (!response.ok) modal.close() })
+        .catch(() => modal.close())
+    }
+  }
+  const timer = setInterval(checkAccess, 30000)
+  window.addEventListener('focus', checkAccess, { signal: lifetime.signal })
+  document.addEventListener('visibilitychange', checkAccess, { signal: lifetime.signal })
+  modal.addEventListener('close', () => {
+    clearInterval(timer)
+    lifetime.abort()
+    stop()
+  }, { once: true })
+}
 
 export function showArchive(page, userId, refresh) {
   const restore = Boolean(page.archivedAt)
@@ -21,22 +42,7 @@ export function showArchive(page, userId, refresh) {
   ])
   modal.classList.add('archive-dialog')
   let current, approval, loading
-  const lifetime = new AbortController()
-  function checkAccess() {
-    if (!document.hidden && modal.open) {
-      fetch(appPath('/api/spaces/' + page.space + '/maintenance?userId=' + userId), { method: 'HEAD', headers: { 'X-Knovia-Workspace': workspaceScope }, signal: lifetime.signal })
-        .then(response => { if (!response.ok) modal.close() })
-        .catch(() => modal.close())
-    }
-  }
-  const timer = setInterval(checkAccess, 30000)
-  window.addEventListener('focus', checkAccess, { signal: lifetime.signal })
-  document.addEventListener('visibilitychange', checkAccess, { signal: lifetime.signal })
-  modal.addEventListener('close', () => {
-    clearInterval(timer)
-    lifetime.abort()
-    loading?.abort()
-  }, { once: true })
+  watchArchiveAccess(modal, page, userId, () => loading?.abort())
 
   function fail(error) {
     current = null
@@ -77,6 +83,7 @@ export function showArchive(page, userId, refresh) {
         return
       }
       if (!restore) details.append(e('p', {}, t('归档期间暂停任务、关注摘要、复核提醒和新反馈。')))
+      if (plan.implicitShares) details.append(e('p', {}, t`恢复的页面不会自动加入已有的 ${plan.implicitShares} 个个人分享链接，即使以后移入其目录。`))
       if (plan.shares.length) {
         details.append(e('strong', {}, t`受影响的分享 ${plan.shares.length} 个`),
           e('ul', {}, plan.shares.map(link => e('li', {},
@@ -116,4 +123,91 @@ export function showArchive(page, userId, refresh) {
     await refresh()
   }
   return preview()
+}
+
+export function showArchiveDestination(page, pages, userId, refresh) {
+  const path = '/api/pages/' + page.id
+  const choices = pages.filter(p => !p.archivedAt && p.abilities?.includes('create')).map(p => [p.id, p.title + ' #' + p.id])
+  const locations = [['', t('请选择恢复位置')], [0, t('空间根目录')], ...choices]
+  const destination = select('parent', locations)
+  const status = e('p', { role: 'status' })
+  const details = e('div')
+  const submit = button(t('确认恢复'), commit, { class: 'primary', disabled: true })
+  const cancel = button(t('取消'), () => modal.close())
+  const retry = button(t('重新预览'), preview, { hidden: true })
+  const modal = dialog(t('选择恢复位置'), [
+    e('p', {}, t('原上级已永久删除。请核对新位置下的成员权限。已归档的页面恢复后仍只读。')),
+    field(t('上级页面'), destination), status, details, e('div', { class: 'actions end-actions' }, retry, cancel, submit),
+  ])
+  modal.classList.add('archive-dialog', 'archive-destination')
+  let current, loading
+  watchArchiveAccess(modal, page, userId, () => loading?.abort())
+  destination.addEventListener('change', preview)
+  destination.focus()
+
+  function fail(error) {
+    current = null
+    submit.disabled = true
+    details.replaceChildren()
+    if ([401, 403, 404].includes(error.status)) {
+      modal.close()
+      notice(error.message)
+      return
+    }
+    status.textContent = error.message
+    retry.hidden = false
+    retry.focus()
+  }
+
+  async function preview() {
+    current = null
+    loading?.abort()
+    details.replaceChildren()
+    submit.disabled = retry.hidden = true
+    status.textContent = ''
+    if (!destination.value) return
+    loading = new AbortController()
+    const { signal } = loading
+    const parent = Number(destination.value)
+    status.textContent = t('正在检查页面…')
+    try {
+      const plan = await api(path + '/restore/preview', { method: 'POST', body: { userId, parent }, signal })
+      if (!modal.open || signal.aborted) return
+      if (parent) {
+        const option = locations.find(([id]) => id === parent)
+        option[1] = plan.title + ' #' + parent
+        destination.setChoices(locations, parent)
+      }
+      status.textContent = t`恢复后的权限 · ${plan.title}`
+      const grants = new Map(plan.items.map(p => [p.id, []]))
+      for (const grant of plan.permissions) {
+        const role = grant.role === 'manager' ? t('管理员') : operationNames(grant.abilities) || t('不可读')
+        const origin = grant.source ? ' · ' + t`权限来自「${grant.source}」` : ''
+        const future = grant.afterUnarchive ? ' · ' + t`解除归档后的权限为「${operationNames(grant.afterUnarchive)}」` : ''
+        grants.get(grant.pageId).push(e('li', {}, grant.userName + ' · ' + role + origin + future))
+      }
+      for (const item of plan.items) {
+        details.append(e('strong', {}, item.title + ' #' + item.id, item.archived ? ' · ' + t('已归档') : ''), e('ul', {}, grants.get(item.id)))
+      }
+      current = { userId, parent, preview: plan.preview, expires: plan.expires, deleted: false }
+      submit.disabled = false
+    } catch (error) {
+      if (!signal.aborted && modal.open) fail(error)
+    }
+  }
+
+  async function commit() {
+    if (!current || submit.disabled) return
+    const picker = destination.querySelector('[role=combobox]')
+    picker.disabled = submit.disabled = cancel.disabled = true
+    try {
+      await api(path, { method: 'PATCH', body: current })
+    } catch (error) {
+      picker.disabled = cancel.disabled = false
+      if (modal.open) fail(error)
+      return
+    }
+    modal.close()
+    await refresh()
+  }
 }

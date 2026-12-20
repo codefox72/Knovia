@@ -174,7 +174,7 @@ Select up to 100 pages, including pages without an owner, and choose **Bulk tagg
 
 When a maintainer leaves, filter **All pages with verification enabled** by owner and branch. Select their manuals and choose **Transfer ownership**. The new owner must already be able to read and edit every selected page and must not own any of them. Assign a first owner under Page details.
 
-Select up to 100 pages explicitly. Selecting a parent leaves its children unchanged. Choose **Preview transfer**, check the current owners, status, due dates and unresolved feedback counts, then handle any review drafts separately. The preview expires in five minutes. A change to a page, path or access rule can cancel the entire batch and require a fresh preview. Authorship, sharing consent, access rights, past confirmations and due dates stay in place.
+Select up to 100 pages explicitly. Selecting a parent leaves its children unchanged. Choose **Preview transfer**, check the current owners, status, due dates and unresolved feedback counts, then handle any review drafts separately. Personal tasks keep their assignees without sending new notifications. To reassign an item, open [Task settings](#assign-tasks-on-a-page) on the page. The preview expires in five minutes. A change to a page, path or access rule can cancel the entire batch and require a fresh preview. Authorship, sharing consent, access rights, past confirmations and due dates stay in place.
 
 ### Watching pages, branches and spaces
 

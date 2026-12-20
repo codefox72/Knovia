@@ -536,7 +536,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
 		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
 	collect := func(fields, from string, attachments bool) error {
-		if len(options) == searchPageSize {
+		if filters.options != "" && len(options) == filters.optionLimit {
 			return nil
 		}
 		order := ""
@@ -641,6 +641,10 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 					}
 				}
 				for _, item := range filters.suggestions(hit, creator, knownOptions) {
+					knownOptions[item.key()] = true
+					if len(knownOptions) <= filters.optionOffset {
+						continue
+					}
 					if filters.options == "directory" {
 						item.Path, err = pathFor(hit.Page)
 						if err != nil {
@@ -648,8 +652,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 						}
 					}
 					options = append(options, item)
-					knownOptions[item.key()] = true
-					if len(options) == searchPageSize {
+					if len(options) == filters.optionLimit {
 						return nil
 					}
 				}

@@ -18,6 +18,7 @@ import (
 const searchPageSize = 30
 
 type searchFilters struct {
+	optionOffset, optionLimit             int
 	tagRedirects                          tagRedirects
 	pages, attachments, updated, exactTag bool
 	spaces, directories, creators         []int64
@@ -87,6 +88,15 @@ func parseSearchFilters(params url.Values, user int64) (searchFilters, error) {
 	f.options = params.Get("options")
 	f.hint = searchKey(params.Get("hint"))
 	if f.options != "" {
+		f.optionLimit = searchPageSize
+		if params.Has("optionOffset") {
+			offset, err := strconv.Atoi(params.Get("optionOffset"))
+			if err != nil || offset < 0 {
+				return f, invalidSearchFilters
+			}
+			f.optionOffset = offset
+			f.optionLimit++ // One lookahead item for the next-page control.
+		}
 		if !slices.Contains([]string{"directory", "creator", "tag"}, f.options) || utf8.RuneCountInString(f.hint) > 128 || params.Has("cursor") {
 			return f, invalidSearchFilters
 		}
@@ -201,6 +211,9 @@ func (f searchFilters) suggestions(hit documentSearchHit, creator int64, known m
 		}
 	}
 	return slices.DeleteFunc(candidates, func(item searchOption) bool {
+		if f.options == "creator" && item.ID == 0 && !known[item.key()] {
+			return !strings.Contains("未记录", f.hint) && !strings.Contains("未記錄", f.hint) && !strings.Contains("unknown", f.hint)
+		}
 		return known[item.key()] || !strings.Contains(searchKey(item.Name), f.hint)
 	})
 }

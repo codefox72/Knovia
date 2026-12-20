@@ -13,9 +13,11 @@ function interval(period, start, end) {
   const first = custom ? new Date(start + 'T00:00:00') : new Date()
   const last = custom ? new Date(end + 'T00:00:00') : new Date(first)
   first.setHours(0, 0, 0, 0)
-  last.setHours(0, 0, 0, 0)
   if (!custom) first.setDate(first.getDate() - Number(period) + 1)
   last.setDate(last.getDate() + 1)
+  // The preceding day may have started at 01:00. Re-evaluate midnight
+  // on the end-exclusive date rather than inheriting that adjustment.
+  last.setHours(0, 0, 0, 0)
   if (!(first < last)) return null
   return { from: first.getTime() / 1000, until: last.getTime() / 1000 }
 }
@@ -43,16 +45,17 @@ function picker(label, key, selected, options, signal, changed) {
     pending?.abort()
   }
   signal.addEventListener('abort', cancel)
-  async function load() {
+  function load() { return showPage(0) }
+  async function showPage(offset) {
     cancel()
     list.replaceChildren()
     if (!group.open || signal.aborted) return
     const request = pending = new AbortController()
     list.textContent = t('正在搜索…')
     try {
-      const items = await options(key, query.value.trim(), request.signal)
+      const items = await options(key, query.value.trim(), request.signal, offset)
       if (request.signal.aborted) return
-      list.replaceChildren(...items.map(({ id, name }) => {
+      list.replaceChildren(...items.slice(0, 30).map(({ id, name }) => {
         const value = key === 'tag' ? name : id
         const control = input(key, { type: 'checkbox', checked: selected.has(value), onchange: () => {
           if (control.checked) selected.add(value)
@@ -63,7 +66,10 @@ function picker(label, key, selected, options, signal, changed) {
         return check(control, name || t('未记录'))
       }))
       if (!items.length) list.textContent = t('无可用选项')
-      if (items.length === 30) list.append(e('small', {}, t('输入更多文字以缩小范围。')))
+      if (offset || items.length > 30) list.append(e('div', { class: 'actions' },
+        offset ? button(t('上一页'), () => showPage(offset - 30)) : null,
+        items.length > 30 ? button(t('下一页'), () => showPage(offset + 30)) : null))
+      list.scrollTop = 0
     } catch (error) {
       if (!request.signal.aborted) list.replaceChildren(error.message, button(t('重试'), load))
     }
@@ -97,10 +103,10 @@ export function showSearchFilters(state, spaces, apply) {
   period.addEventListener('change', () => { dates.hidden = period.value !== 'custom' })
   const error = e('div', { role: 'alert', class: 'account-form-error', hidden: true })
 
-  async function options(key, hint, signal) {
+  async function options(key, hint, signal, offset) {
     if (key === 'space') return Array.from(spaces, ([id, name]) => ({ id, name }))
-      .filter(({ name }) => name.toLowerCase().includes(hint.toLowerCase())).slice(0, 30)
-    const values = new URLSearchParams({ paged: '1', options: key, hint })
+      .filter(({ name }) => name.toLowerCase().includes(hint.toLowerCase())).slice(offset, offset + 31)
+    const values = new URLSearchParams({ paged: '1', options: key, hint, optionOffset: offset })
     for (const id of scope) values.append('space', id)
     if (kind.value) values.set('kind', kind.value)
     const items = await api('/api/search?' + values, { signal })
@@ -128,7 +134,7 @@ export function showSearchFilters(state, spaces, apply) {
       return
     }
     finish({
-      spaces: [...scope], directories: [...directories], creators: [...creators], tag: [...selectedTags].join(', '), exactTag,
+      applied: true, spaces: [...scope], directories: [...directories], creators: [...creators], tag: [...selectedTags].join(', '), exactTag,
       titleOnly: titleOnly.checked, kind: kind.value, sort: sort.value,
       period: period.value, start: start.value, end: end.value, ...dates,
     })
@@ -146,7 +152,7 @@ export function showSearchFilters(state, spaces, apply) {
 }
 
 export function filterCount(state) {
-  return [state.spaces.length > 1, state.directories?.length, state.creators?.length, state.kind,
+  return [state.spaces.length > 1 || (state.applied && state.spaces.length === 1), state.directories?.length, state.creators?.length, state.kind,
     state.titleOnly, state.sort, state.period].filter(Boolean).length
 }
 
@@ -160,7 +166,7 @@ export function searchValues(query, state) {
   if (state.titleOnly) values.set('titleOnly', '1')
   if (state.sort) values.set('sort', state.sort)
   if (state.kind) values.set('kind', state.kind)
-  else if (!query && !state.tag && !filterCount(state)) values.set('kind', 'page')
+  else if (!state.applied && !query && !state.tag && !filterCount(state)) values.set('kind', 'page')
   if (state.until != null) {
     values.set('from', state.from)
     values.set('until', state.until)

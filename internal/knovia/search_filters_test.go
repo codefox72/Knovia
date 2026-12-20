@@ -204,6 +204,15 @@ func TestPagedSearchMixedOrderAndBoundedOptions(t *testing.T) {
 	if len(options) != 30 {
 		t.Fatalf("unexpected option count: %d", len(options))
 	}
+	first := options[0].ID
+	f.request(f.admin, "GET", "/api/search?paged=1&options=directory&optionOffset=30", 200, nil, &options)
+	if len(options) != 3 || options[0].ID == first {
+		t.Fatalf("missing remaining choices: %d", len(options))
+	}
+	f.request(f.admin, "GET", "/api/search?paged=1&options=creator&hint=未记录&kind=attachment", 200, nil, &options)
+	if len(options) != 1 || options[0].ID != 0 {
+		t.Fatalf("cannot find unknown uploader: %+v", options)
+	}
 	f.request(f.admin, "GET", "/api/search?paged=1&options=directory&hint=档案", 200, nil, &options)
 	if len(options) != 1 || options[0].ID != root.ID {
 		t.Fatal("missing option after narrowing")

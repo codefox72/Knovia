@@ -17,7 +17,7 @@ export function sharedBlocks(root, seed) {
   return legacyBlockIDs(list, seed)
 }
 
-function resolve(blocks, id) {
+export function resolveBlock(blocks, id) {
   if (!isBlockID(id)) return
   const found = blocks.filter(block => block.id === id || block.aliases.includes(id))
   if (found.length === 1) return found[0].element
@@ -61,7 +61,7 @@ export function mountBlockLinks(root, path, blocks, highlight = highlightSharedB
     if (!root.isConnected) return
     const list = blocks()
     const id = list.find(block => block.element === target)?.id
-    if (!id || resolve(list, id) !== target) return changed()
+    if (!id || resolveBlock(list, id) !== target) return changed()
     const url = new URL(path, location.origin)
     url.searchParams.set('block', id)
     try {
@@ -90,7 +90,7 @@ export function mountBlockLinks(root, path, blocks, highlight = highlightSharedB
     // Wait for the sticky toolbar measurement and history scroll restoration.
     requestAnimationFrame(() => requestAnimationFrame(() => {
       if (!root.isConnected || !root.getClientRects().length) return
-      const target = ids.length === 1 && resolve(blocks(), ids[0])
+      const target = ids.length === 1 && resolveBlock(blocks(), ids[0])
       if (!target) return changed()
       for (let parent = target.parentElement; parent && parent !== root; parent = parent.parentElement) {
         if (parent.tagName === 'DETAILS') parent.open = true

@@ -28,6 +28,7 @@ import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
 import { showReviewRecords } from './review-records.js'
+import { readingPosition, resumeReadingPosition } from './reading-position.js'
 import { forgetSpace, isLocalDraftKey, readLastPage, readLastSpace, readingHistory, recentSpaceIDs, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
@@ -504,15 +505,16 @@ function updateContinueReading() {
 function saveReadingPosition() {
   if (!state.page || state.trash || state.page.deleted || !$('.document .tiptap') || state.source?.panel?.hidden === false) return
   const range = readingRange()
-  state.recent.position(state.page.id, range ? window.scrollY / range : 0)
+  if (!state.recent.enabled()) return
+  state.recent.position(state.page.id, range ? window.scrollY / range : 0, readingPosition(state.controller))
 }
 
 async function continueReading(id) {
   const record = state.recent.entries().find(item => item.id === id)
-  if (!await visit(id) || !record?.offset) return
+  if (!await visit(id) || !record || !(record.offset || record.block)) return
   const current = state.controller
   requestAnimationFrame(() => {
-    if (state.page?.id === id && state.controller === current) window.scrollTo(0, record.offset * readingRange())
+    if (current && state.page?.id === id && state.controller === current) resumeReadingPosition(current, record)
   })
 }
 

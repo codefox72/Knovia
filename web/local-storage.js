@@ -1,3 +1,5 @@
+import { isBlockID } from './block-ids.js'
+
 const previousPrefix = 'wenku-'
 const prefix = 'knovia-'
 
@@ -148,6 +150,11 @@ export function readingHistory(storage, path, userID, now = Date.now) {
         const item = { id, at: time }
         if (legacy === true) item.legacy = true
         if (Number.isFinite(offset) && offset > 0 && offset <= 1) item.offset = offset
+        if (isBlockID(record.block) && Number.isSafeInteger(record.inset) && record.inset >= -64) {
+          item.block = record.block
+          item.inset = record.inset
+          if (isBlockID(record.heading)) item.heading = record.heading
+        }
         valid.push(item)
       }
       if (expired.size) forget(expired)
@@ -190,17 +197,20 @@ export function readingHistory(storage, path, userID, now = Date.now) {
       if (!enabled()) return
       const all = entries()
       const previous = all.find(item => item.id === id)
-      const next = [{ id, at: now(), offset: previous?.offset }, ...all.filter(item => item.id !== id)]
+      const next = [{ ...previous, id, at: now(), legacy: undefined }, ...all.filter(item => item.id !== id)]
       if (next.length > 50) forget(new Set([next.pop().id]))
       saveLastPage(storage, path, userID, space, id)
       write(next)
     },
-    position(id, offset) {
+    position(id, offset, anchor) {
       if (!Number.isFinite(offset)) return
       const items = entries()
       const entry = items.find(item => item.id === id)
       if (!entry) return
       entry.offset = Math.max(0, Math.min(1, offset))
+      entry.block = anchor?.block
+      entry.heading = anchor?.heading
+      entry.inset = anchor?.inset
       write(items)
     },
     remove: id => remove(new Set([id])),

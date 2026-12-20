@@ -129,3 +129,48 @@ test('dashboard recent history spans spaces and drops unavailable titles from Co
   await sibling.getByRole('button', { name: '清空全部空间记录' }).click()
   await page.getByRole('dialog').getByText('暂无访问记录').waitFor()
 })
+
+test('reading follows a moved block, then its heading if the block disappears', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const first = await create('/api/pages', { space: 1, title: '移动前的段落' })
+  const second = await create('/api/pages', { space: 1, title: '暂时离开' })
+  const path = '/api/pages/' + first.id
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  const update = async (amount, paragraph) => {
+    const heading = '<h2 data-knovia-block="kb-11111111111111111111111111111111">这一节</h2>'
+    const target = '<p data-knovia-block="kb-22222222222222222222222222222222">在此停留</p>'
+    const html = '<p>引言</p>'.repeat(amount) + heading + '<p>内容</p>'.repeat(20) +
+      (paragraph ? target : '') + '<p>其他</p>'.repeat(50)
+    const current = await (await request.get(path)).json()
+    const result = await request.put(path, { data: { ...current, html, body: '' } })
+    assert.ok(result.ok(), await result.text())
+  }
+  const leave = async () => {
+    await page.locator('.tree-link[data-page="' + second.id + '"]').click()
+    await page.locator('.document[data-page="' + second.id + '"]').waitFor()
+  }
+  const resume = async text => {
+    await page.keyboard.press('Control+k')
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '最近访问', exact: true }).click()
+    await dialog.getByRole('button', { name: first.title, exact: true }).click()
+    const location = page.locator('.tiptap').getByText(text, { exact: true })
+    await location.waitFor()
+    await page.waitForFunction(node => {
+      const delta = node.getBoundingClientRect().top - document.querySelector('.page-tools').getBoundingClientRect().bottom
+      return Math.abs(delta) <= 18
+    }, await location.elementHandle())
+  }
+  await update(12, true)
+  await page.goto('/?page=' + first.id)
+  await page.locator('.tiptap').getByText('在此停留').evaluate(node => {
+    window.scrollBy(0, node.getBoundingClientRect().top - document.querySelector('.page-tools').getBoundingClientRect().bottom)
+  })
+  await leave()
+  await update(80, true)
+  await resume('在此停留')
+  await leave()
+  await update(25, false)
+  await resume('这一节')
+})

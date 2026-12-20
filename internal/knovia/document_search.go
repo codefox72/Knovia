@@ -415,7 +415,52 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		}
 	}
 	result := make([]documentSearchHit, 0, maxSearchResults)
-	access := map[int64]abilities{}
+	type rights struct {
+		ops     abilities
+		manager bool
+	}
+	access := map[int64]rights{}
+	check := func(page, space int64) (rights, error) {
+		if known, ok := access[page]; ok {
+			return known, nil
+		}
+		ops, manager, err := memberAbilities(tx, u, page, space)
+		if err != nil && err != sql.ErrNoRows {
+			return rights{}, err
+		}
+		known := rights{ops, manager}
+		access[page] = known
+		return known, nil
+	}
+	// Use the reverse file index only for matching candidates. A reference in
+	// a hidden page or a private draft must not advertise a file or its aliases.
+	visibleReference := func(file string, space int64) (bool, error) {
+		refs, err := tx.QueryContext(r.Context(), `SELECT p.id, coalesce(d.version=r.version,0)
+			FROM document_attachment_refs r JOIN pages p ON p.id=r.page_id
+			LEFT JOIN page_documents d ON d.page_id=p.id
+			WHERE r.file_id=? AND p.space_id=? AND p.deleted=0 AND
+			(d.version=r.version OR EXISTS(SELECT 1 FROM history h JOIN history_documents hd
+				ON hd.history_id=h.id WHERE h.page_id=p.id AND hd.version=r.version))`, file, space)
+		if err != nil {
+			return false, err
+		}
+		defer refs.Close()
+		for refs.Next() {
+			var id int64
+			var current bool
+			if err := refs.Scan(&id, &current); err != nil {
+				return false, err
+			}
+			view, err := check(id, space)
+			if err != nil {
+				return false, err
+			}
+			if view.ops.Has("read") && (current || view.ops.Has("history")) {
+				return true, nil
+			}
+		}
+		return false, refs.Err()
+	}
 	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
 		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
 	order := ""
@@ -456,16 +501,22 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			if index == maxSearchResults {
 				continue
 			}
-			ops, checked := access[hit.ID]
-			if !checked {
-				ops, _, err = memberAbilities(tx, u, hit.ID, hit.Space)
-				if err != nil && err != sql.ErrNoRows {
+			owner, err := check(hit.ID, hit.Space)
+			if err != nil {
+				return err
+			}
+			if !owner.ops.Has("read") || attachments && !owner.ops.Has("download") {
+				continue
+			}
+			// Managers also manage unreferenced uploads in the space inventory.
+			if attachments && !owner.manager {
+				visible, err := visibleReference(hit.Attachment.ID, hit.Space)
+				if err != nil {
 					return err
 				}
-				access[hit.ID] = ops
-			}
-			if !ops.Has("read") || attachments && !ops.Has("download") {
-				continue
+				if !visible {
+					continue
+				}
 			}
 			if len(result) == maxSearchResults {
 				result = result[:maxSearchResults-1]

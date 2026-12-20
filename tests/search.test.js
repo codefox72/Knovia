@@ -233,12 +233,16 @@ test('attachment results load on demand and restore the search after preview and
   const owner = await create('/api/pages', { space: 1, title: '交付清单' })
   const path = '/api/pages/' + owner.id
   assert.equal((await request.patch(path, { data: { tags: '交付' } })).status(), 200)
-  for (let i = 1; i <= 12; i++) {
+  const references = []
+  for (let i = 1; i <= 22; i++) {
     const result = await request.post(path + '/files', { multipart: { file: {
       name: `备份${i}.7z`, mimeType: 'application/x-7z-compressed', buffer: Buffer.from([0, i]),
     } } })
     assert.equal(result.status(), 201)
+    references.push(`<a href="${(await result.json()).url}">文件</a>`)
   }
+  const current = await (await request.get(path)).json()
+  assert.ok((await request.put(path, { data: { ...current, html: '<p>' + references.join(' ') + '</p>' } })).ok())
   await page.goto('/?space=1')
   await page.getByRole('button', { name: '导航', exact: true }).waitFor()
   const loads = []
@@ -251,7 +255,7 @@ test('attachment results load on demand and restore the search after preview and
   const tag = search.getByRole('textbox', { name: '标签', exact: true })
   await tag.fill('交付')
   await term.fill('备份')
-  const last = search.getByRole('button', { name: /备份\d+\.7z/ }).nth(11)
+  const last = search.getByRole('button', { name: /备份\d+\.7z/ }).nth(21)
   await last.waitFor()
   assert.deepEqual(loads, [])
   await term.press('ArrowUp')
@@ -276,14 +280,33 @@ test('attachment results load on demand and restore the search after preview and
   assert.equal(await term.inputValue(), '备份')
   assert.equal(await tag.inputValue(), '交付')
 
+  const tall = await page.addStyleTag({ content: '.inline-attachment-preview { min-height: 420px }' })
+  const matches = search.getByRole('button', { name: /备份\d+\.7z/ })
+  await matches.nth(6).focus()
+  await page.keyboard.press('Enter')
+  await preview.getByText(/无法预览/).waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  await matches.nth(7).filter({ visible: true }).waitFor()
+  await preview.getByText(/无法预览/).waitFor()
+  await page.keyboard.press('Escape')
+  assert.ok(await matches.nth(7).evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const box = el.closest('.document-search-viewport').getBoundingClientRect()
+    return document.activeElement === el && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1
+  }))
+  await tall.evaluate(el => el.remove())
+  loads.length = 0
+  await last.focus()
   assert.equal((await request.put(path + '/permissions', { data: { restricted: true, defaultRole: 'none' } })).status(), 200)
   assert.equal((await page.request.get(href)).status(), 404)
   await page.keyboard.press('Enter')
-  await preview.getByText('附件不存在或无权访问。').waitFor()
+  await search.getByText('没有找到匹配的文档').waitFor()
+  assert.equal(await search.getByRole('button', { name: /备份\d+\.7z/ }).count(), 0)
+  assert.equal(await term.inputValue(), '备份')
+  assert.equal(await tag.inputValue(), '交付')
   assert.equal(await link.count(), 0)
-  assert.deepEqual(loads, ['/api/files/metadata', '/api/files/metadata'])
-  await page.keyboard.press('Escape')
-  await search.waitFor()
+  assert.deepEqual(loads, ['/api/files/metadata'])
   await page.keyboard.press('Escape')
   await search.waitFor({ state: 'hidden' })
 })

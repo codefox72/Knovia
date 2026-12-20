@@ -90,6 +90,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const escapeLabel = e('span', {}, t('退出搜索'))
   const attachments = attachmentListPreview({
     viewport, onChange: open => { escapeLabel.textContent = open ? t('收起预览') : t('退出搜索') },
+    onUnavailable: () => update(0),
   })
   const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
     e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), t('切换结果')),

@@ -100,6 +100,19 @@ func TestDocumentSearchAttachmentAliasesAndAccess(t *testing.T) {
 		f.request(client, "GET", "/api/search?q="+url.QueryEscape(query)+filters, 200, nil, &hits)
 		return hits
 	}
+	if hits := search(reader.client, "日历", ""); len(hits) != 0 {
+		t.Errorf("unfinished upload is searchable: %+v", hits)
+	}
+	link := `<p><a href="` + file["url"] + `">attachment</a></p>`
+	addLink := func(target Page) {
+		t.Helper()
+		f.request(f.admin, "PUT", target.api(), 200, saveInput{Title: target.Title, Revision: target.Revision, Epoch: target.Epoch, HTML: link}, nil)
+	}
+	addLink(parent)
+	if hits := search(reader.client, "release notes", ""); len(hits) != 0 {
+		t.Errorf("private reference is searchable: %+v", hits)
+	}
+	addLink(page)
 	hits := search(reader.client, `轮班 "release notes"`, "")
 	if len(hits) != 1 || hits[0].ID != page.ID || hits[0].Title != page.Title || hits[0].Attachment == nil ||
 		hits[0].Attachment.ID != file["id"] || hits[0].Attachment.Name != "轮班 日历.txt" ||

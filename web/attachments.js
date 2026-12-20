@@ -170,7 +170,7 @@ async function renderAttachment(file, stage, signal, modal) {
 }
 
 // Resolve the file type on demand. Only one row in a list may own a preview.
-export function attachmentListPreview({ viewport, onChange } = {}) {
+export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}) {
   let active
   function close(restore = false) {
     if (!active) return false
@@ -188,8 +188,12 @@ export function attachmentListPreview({ viewport, onChange } = {}) {
   function fileButton(file, { label = file.name, attrs, openPage } = {}) {
     const trigger = button(label, async () => {
       const collapse = active?.trigger === trigger
+      const rowTop = active && viewport ? trigger.getBoundingClientRect().top : null
       close(collapse)
       if (collapse || !trigger.isConnected) return
+      // The previous preview can be taller than the viewport. Preserve the
+      // selected row's position when that content disappears above it.
+      if (rowTop !== null) viewport.scrollTop += trigger.getBoundingClientRect().top - rowTop
       const request = new AbortController()
       const { signal } = request
       const stage = loadingPreview()
@@ -206,7 +210,10 @@ export function attachmentListPreview({ viewport, onChange } = {}) {
       try {
         const info = file.mime && !openPage ? file : (await metadata([file.id], signal))[0]
         if (signal.aborted || !panel.isConnected) return
-        if (!info || info.id !== file.id) throw new Error(t('附件不存在或无权访问。'))
+        if (!info || info.id !== file.id) {
+          if (onUnavailable) return onUnavailable()
+          throw new Error(t('附件不存在或无权访问。'))
+        }
         if (openPage) {
           controls.prepend(downloadLink(info, true),
             button([icon('file'), t('打开所属页面')], openPage, { class: 'inline-open-page' }))
@@ -227,6 +234,7 @@ export function attachmentListPreview({ viewport, onChange } = {}) {
         }
         await renderAttachment(info, stage, signal)
       } catch (error) {
+        if (!signal.aborted && onUnavailable && [401, 403, 404].includes(error.status)) return onUnavailable()
         if (!signal.aborted) previewError(stage, error)
       }
       if (!signal.aborted) reveal()

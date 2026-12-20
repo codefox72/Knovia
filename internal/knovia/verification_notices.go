@@ -235,6 +235,9 @@ func (s *Server) runVerificationReminders(ctx context.Context) {
 	for ctx.Err() == nil {
 		wait := time.Minute
 		now := time.Now().Unix()
+		if err := s.processPageAccessExpiry(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("page access expiry: %v", err)
+		}
 		shares, lookupErr := s.processShareReminders(ctx, now)
 		if lookupErr != nil && ctx.Err() == nil {
 			log.Printf("share reminders: %v", lookupErr)

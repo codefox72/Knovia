@@ -287,7 +287,11 @@ async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, 
     if (route !== state.route) return
     // A space can disappear between requests. Keep errors for new document
     // links and for failures unrelated to an unavailable history target.
-    if (error.status !== 404 || (id && !fromHistory && !pageSpace)) throw error
+    if (error.status !== 404) throw error
+    if (id && !fromHistory && !pageSpace) {
+      if (!url && !page && Number.isSafeInteger(id) && id > 0) error.requestPage = id
+      throw error
+    }
     spaces = await api('/api/spaces')
     if (route !== state.route) return
     if (available(page?.space || space)) throw error
@@ -1660,12 +1664,23 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
     reading.push(button(t('我的权限'), async () => {
       const { abilities, source } = await put(pageAPI(page, '/permissions/inspect'), { user: state.user.id })
       const origin = { user: t('个人授权'), group: t('用户组授权'), page: t('页面默认权限'), space: t('空间默认权限') }
-      dialog(t('我的权限'), [e('strong', {}, origin[source.sourceType]), e('p', {}, operationNames(abilities))])
+      if (state.page !== page) return
+      const current = dialog(t('我的权限'), [e('strong', {}, origin[source.sourceType]), e('p', {}, operationNames(abilities)),
+        e('div', { class: 'actions end-actions' },
+          button(t('访问申请'), () => { current.close(); return showAccessRequests({ page: page.id }) }),
+          abilities.includes('edit') ? null : button(t('申请编辑'), async () => {
+            const { requestAccess } = await import('./page-access.js')
+            if (current.open && state.page === page) {
+              current.close()
+              requestAccess(page.id, 'edit')
+            }
+          }, { class: 'primary' }))])
     }))
   }
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
   const management = live ? [
+    page.managePermissions ? button(t('访问申请'), () => showAccessRequests({ page: page.id })) : null,
     can(page, 'create') ? button(t('从模板创建'), () => fromTemplate(page.id)) : null,
     page.managePermissions && can(page, 'copy') && !page.restricted ? button(t('另存为页面模板'), async () => {
       const route = state.route
@@ -1770,6 +1785,12 @@ function pageReviewOptions(page) {
   }
 }
 
+async function showAccessRequests(options) {
+  const route = state.route
+  const { accessRequests } = await import('./page-access.js')
+  if (route === state.route) return accessRequests(options)
+}
+
 async function openNotification(alert) {
   if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
@@ -1804,6 +1825,7 @@ async function openNotification(alert) {
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return
+  if (alert.Kind === 'pageAccessRequest' || alert.Kind === 'pageAccessResult') return showAccessRequests({ id: alert.Request })
   if (alert.Kind === 'pageFeedback') return pageFeedback(page.id, { id: alert.Request })
   if (alert.Kind === 'pageVerification') {
     if (alert.feedback) return pageFeedback(page.id)

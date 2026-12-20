@@ -1,7 +1,7 @@
 import './style.css'
 import './entry.css'
 import { t } from './i18n.js'
-import { $, api, appPath, notice, bindWorkspace, documentPath, element as e } from './dom.js'
+import { $, api, appPath, notice, button, bindWorkspace, documentPath, element as e } from './dom.js'
 import { auth, brand, identityFeedback } from './auth.js'
 import { migrateBrowserStorage } from './local-storage.js'
 
@@ -58,5 +58,10 @@ window.addEventListener('hashchange', () => {
 migrateBrowserStorage(localStorage)
 document.documentElement.dataset.theme = localStorage.getItem('knovia-theme') || 'system'
 boot().catch(error => {
-  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, t('无法打开 Knovia')), e('p', {}, error.message), e('a', { href: appPath('/') }, t('返回首页'))))
+  const request = error.requestPage ? button(t('申请阅读'), async () => {
+    const { requestAccess } = await import('./page-access.js')
+    requestAccess(error.requestPage, 'read')
+  }, { class: 'primary' }) : null
+  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, request ? t('无法访问此页面') : t('无法打开 Knovia')), e('p', {}, error.message),
+    e('div', { class: 'actions' }, request, e('a', { href: appPath('/') }, t('返回首页')))))
 })

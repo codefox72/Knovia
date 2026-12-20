@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **35 in-app notification types**. Under **Settings → Account → Email notifications**, members have **12 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **37 in-app notification types**. Under **Settings → Account → Email notifications**, members have **13 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 
@@ -64,6 +64,8 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Watching | Page update `pageWatch` | Page, branch and space watches share a daily digest in Beijing time. Bulk imports are grouped. Muted and inaccessible pages are excluded. Comparisons require history access. | Updates to pages I watch |
 | Verification | Content verification `pageVerification` | Owners receive assignment, content change, upcoming deadline and expiry alerts. Space managers receive a handover alert if the owner loses eligibility. A batch transfer sends one summary to the new owner. Email shows the count only. In-app details list only pages the recipient still owns and can read and edit. | Document ownership and verification reminders |
 | Feedback | Page feedback `pageFeedback` | New issues go to the eligible document owner, or to space managers when no owner qualifies. A fix or decline reaches the submitter only while they can still read the page. Helpful votes create no work. A bulk transfer summarizes the handover without sending previous reports individually. | Page feedback and outcomes |
+| Permissions | Page access request `pageAccessRequest` | The space administrators who can act receive one task per pending request. A decision clears the task for all administrators. | Page access request awaiting review |
+| Permissions | Page access decision `pageAccessResult` | Applicants who can currently read the page receive approval, decline or expiry notices. Hidden pages stay undisclosed. | No email |
 | Operations | Backup issue `backupFailure` | Current workspace administrators see first and repeat warnings for backup, verification or cleanup failures and paused destinations. Open the alert to check automatic backups. | No email |
 | Storage | Personal quota across spaces `personalQuota` | The user when their combined usage across all spaces reaches a warning threshold. | No email |
 | Storage | Member quota in a space `memberQuota` | The member when their usage in one space reaches a warning threshold. | No email |

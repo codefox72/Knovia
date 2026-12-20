@@ -138,6 +138,9 @@ func refreshAffectedAccess(tx *sql.Tx, space int64, plans verificationScope) err
 	if err := pruneMattermostAccess(tx, space); err != nil {
 		return err
 	}
+	if err := refreshPageAccess(tx, space, plans); err != nil {
+		return err
+	}
 	if err := refreshFeedbackAccess(tx, space, plans); err != nil {
 		return err
 	}

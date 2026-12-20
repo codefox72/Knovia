@@ -17,7 +17,7 @@ test('all documented inbox events render in three languages on a narrow screen',
   const detail = {
     spaceUpdate: '邀请你加入空间', pageVerification: 'assigned', pageFeedback: 'pending', reviewResult: 'published',
     personalQuota: '80%', spaceQuota: '85%', memberQuota: '95%', shareResult: '2', shareRevoked: '3',
-    signupApproval: 'demo@example.test',
+    pageAccessRequest: 'read', pageAccessResult: 'approved', signupApproval: 'demo@example.test',
   }
   const fixture = kinds.map((Kind, i) => ({
     Kind, ID: i + 1, Title: 'Demo <img src=x>', Actor: 'Editor', Detail: detail[Kind] || '',

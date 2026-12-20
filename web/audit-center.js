@@ -23,6 +23,8 @@ const spaceActions = {
   'space.tags.update': t('管理标签'), 'space.tags.rename': t('重命名标签'),
   'space.tags.merge': t('合并标签'), 'space.tags.remove': t('移除标签关联'),
   'page.tags.add': t('批量添加标签'), 'page.tags.remove': t('批量移除标签'),
+  'access.request': t('提交访问申请'), 'access.withdraw': t('撤回访问申请'),
+  'access.approve': t('同意访问申请'), 'access.decline': t('拒绝访问申请'),
   'feedback.handle': t('处理内容反馈'),
   'verification.handover': t('批量交接'),
   'verification.assign': t('设置复核'), 'verification.disable': t('停用复核'), 'verification.confirm': t('确认内容有效'),

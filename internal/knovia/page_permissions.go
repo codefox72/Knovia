@@ -282,20 +282,7 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 				return err
 			}
 		}
-		before, err := (shareAccessChange{space: space, page: id}).capture(tx)
-		if err != nil {
-			return err
-		}
-		if err := applyPagePermissions(tx, id, space, change); err != nil {
-			return err
-		}
-		if err := logSpaceAction(tx, space, u.ID, id, "permissions", ""); err != nil {
-			return err
-		}
-		if err := revokeChangedShares(tx, space, before); err != nil {
-			return err
-		}
-		if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {
+		if err := commitPagePermissions(tx, u, id, space, change); err != nil {
 			return err
 		}
 	}
@@ -307,6 +294,26 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		return err
 	}
 	write(w, 200, result)
+	return nil
+}
+
+func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermissions) error {
+	before, err := (shareAccessChange{space: space, page: id}).capture(tx)
+	if err != nil {
+		return err
+	}
+	if err := applyPagePermissions(tx, id, space, change); err != nil {
+		return err
+	}
+	if err := logSpaceAction(tx, space, u.ID, id, "permissions", ""); err != nil {
+		return err
+	}
+	if err := revokeChangedShares(tx, space, before); err != nil {
+		return err
+	}
+	if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {
+		return err
+	}
 	return nil
 }
 

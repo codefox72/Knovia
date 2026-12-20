@@ -1,0 +1,10 @@
+.page-access-dialog { overflow-wrap: anywhere; }
+.page-access-dialog section:not([hidden]) { display: grid; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.page-access-dialog p { margin: 0; white-space: pre-wrap; }
+.page-access-dialog small { color: var(--muted); }
+.page-access-dialog textarea { width: 100%; resize: vertical; }
+.page-access-dialog [role=alert]:not(:empty) { margin-top: 12px; }
+.page-access-dialog .page-access-preview { padding: 12px; background: var(--panel); border-radius: 8px; }
+.page-access-dialog .page-access-preview strong, .page-access-receipt { color: var(--tone); }
+.page-access-item + .page-access-item { border-top: 1px solid var(--rule); padding-top: 12px; }
+.page-access-dialog .form + .actions { margin-top: 10px; }

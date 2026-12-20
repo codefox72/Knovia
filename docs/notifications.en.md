@@ -36,7 +36,9 @@ For example, an administrator allows the Engineering group to use the HQ connect
 
 Administrators allow a subset of these 20 types. Members choose within that subset. The email column below covers email only. Direct messages are independent of email preferences. They use the recipient’s language, with a generic notice and an optional authenticated inbox link. They contain no document titles, body text, comment content, attachments, passwords or public links. Delivery keeps the inbox item unread.
 
-A member may have both individual and group access. Losing the last grant stops forwarding. Knovia never selects another connection automatically. A reinstated grant requires the member to opt in again. Temporary failures and rate limits use retry intervals of 1, 5 and 30 minutes, taking the receiver’s retry guidance into account. Timeouts can result in duplicates. A recipient error pauses that member’s binding. A rejected connection is disabled and workspace administrators receive an inbox alert.
+A member may have both individual and group access. Losing the last grant stops forwarding. Knovia never selects another connection automatically. A reinstated grant requires the member to opt in again. Losing read access cancels pending notifications about that page, even if access is later restored. Only invitations to join, opening a space and closing a request when the space becomes private qualify as space updates. Administrator-only notices stay private after a role change.
+
+Temporary failures use retry intervals of 1, 5 and 30 minutes. HTTP 429 pauses all deliveries and tests on that connection, including after a restart. Other connections continue to work. Knovia honors `Retry-After` up to 24 hours. Timeouts can result in duplicates. For both test and live deliveries, an explicit recipient error pauses only the affected binding. A rejected connection is disabled and workspace administrators receive an inbox alert.
 
 ## In-app events and email options
 

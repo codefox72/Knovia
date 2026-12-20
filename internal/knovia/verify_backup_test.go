@@ -260,3 +260,34 @@ func TestStoppedBackupDoesNotLaunchWorkers(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestBackupMustNotSynthesizeMissingHistory(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "sample")
+	if _, err := f.app.db.Exec("INSERT INTO history(id,page_id,author_id,title,revision,html,body,state) VALUES(10,?,1,'old',1,'','','')", p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.app.db.Exec("DELETE FROM history_documents WHERE history_id=10"); err != nil {
+		t.Fatal(err)
+	}
+	filename := f.app.database
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err := OpenWithOptions(filename, nil, Options{BackupOnly: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	archive := filepath.Join(t.TempDir(), "broken.zip")
+	if err = app.Backup(archive); err == nil || !strings.Contains(err.Error(), "history 10") {
+		t.Fatalf("wrong failure: %v", err)
+	}
+	var count int
+	if err = app.db.QueryRow("SELECT count(*) FROM history_documents WHERE history_id=10").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("synthesized history %d %v", count, err)
+	}
+	if _, err = os.Stat(archive); !os.IsNotExist(err) {
+		t.Fatal("published archive")
+	}
+}

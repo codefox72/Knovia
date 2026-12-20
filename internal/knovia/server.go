@@ -182,15 +182,15 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		closed: make(chan struct{}), mux: http.NewServeMux(), clean: p,
 		basePath: basePath, secureCookie: options.SecureCookie, version: options.Version,
 	}
+	if options.BackupOnly {
+		// Preserve missing pointers for verification. Migrating a damaged
+		// file-backed workspace can synthesize empty historical versions.
+		opened = true
+		return s, nil
+	}
 	if err = s.migrateDocuments(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
-	}
-	if options.BackupOnly {
-		// The stopped backup needs the migrated content but must not send
-		// queued mail, expire trash or race background version cleanup.
-		opened = true
-		return s, nil
 	}
 	if err = s.upgradePageLinkIndex(); err != nil {
 		db.Close()

@@ -1,7 +1,7 @@
 import { t } from './i18n.js'
 import DOMPurify from 'dompurify'
 import { marked } from 'marked'
-import { appPath, contentURL, element as e } from './dom.js'
+import { contentURL, element as e, fetchAttachment } from './dom.js'
 
 const previewKiB = 256
 const markdownRenderer = new marked.Renderer()
@@ -46,11 +46,9 @@ function decodeText(bytes, partial) {
 export async function textAttachmentPreview(file, signal) {
   const limit = previewKiB * 1024
   const partial = file.size > limit
-  const response = await fetch(appPath(`/files/${file.id}?preview=1`), {
+  const response = await fetchAttachment(`/files/${file.id}?preview=1`, {
     signal, headers: partial ? { Range: `bytes=0-${limit - 1}` } : {},
   })
-  if (!response.ok) throw new Error([401, 403, 404].includes(response.status)
-    ? t('附件不存在或无权访问。') : t('附件未能载入，可下载原文件查看。'))
   const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, limit)
   const text = decodeText(bytes, partial)
   if (!text) return e('p', { class: 'preview-status' }, t('文件内容为空。'))

@@ -102,6 +102,15 @@ class APIError extends Error {
   }
 }
 
+export async function fetchAttachment(path, options) {
+  const response = await fetch(appPath(path), options)
+  if (!response.ok) {
+    const error = [401, 403, 404].includes(response.status) ? t('附件不存在或无权访问。') : t('附件未能载入，可下载原文件查看。')
+    throw new APIError(response.status, { error })
+  }
+  return response
+}
+
 export async function api(path, { method = 'GET', body, signal, snapshot } = {}) {
   const json = body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)
   const previous = snapshot?.current

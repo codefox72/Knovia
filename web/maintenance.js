@@ -1,6 +1,7 @@
 import { api, appPath, button, dialog, element as e, field, input } from './dom.js'
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
+import { linkCheck } from './link-check.js'
 import './maintenance.css'
 
 const reasons = {
@@ -48,6 +49,9 @@ export function showMaintenance(space, userId, pages, openPage) {
   const modal = dialog(t('维护中心'), [e('strong', {}, space.name), listing, panel])
   modal.classList.add('maintenance')
   const events = new AbortController()
+  const links = linkCheck(space, userId, modal, listing, events.signal)
+  listing.prepend(links.launch)
+  listing.after(links.panel)
   const results = new Set()
   let unavailable = 0
   let matches = 0

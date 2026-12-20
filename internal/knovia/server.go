@@ -49,6 +49,8 @@ type Server struct {
 	reclamation         fileReclamation
 	imports             chan struct{}
 	searchSlots         chan struct{}
+	linkCheckSlot       chan struct{}
+	linkSources         []linkSource
 	auth                *authLimits
 	localSetupOnly      bool
 	db                  *sql.DB
@@ -199,8 +201,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		auth: auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
 		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
 		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
-		searchSlots: make(chan struct{}, maxConcurrentSearches),
-		closed:      make(chan struct{}), mux: http.NewServeMux(), clean: p,
+		searchSlots:   make(chan struct{}, maxConcurrentSearches),
+		linkCheckSlot: make(chan struct{}, 1),
+		closed:        make(chan struct{}), mux: http.NewServeMux(), clean: p,
 		basePath: basePath, secureCookie: options.SecureCookie, version: options.Version,
 	}
 	if options.BackupOnly {
@@ -560,6 +563,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("PUT /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("GET /api/spaces/{id}/maintenance", true, s.maintenance)
+	s.route("GET /api/spaces/{id}/link-check", true, s.linkCheck)
 	s.route("POST /api/spaces/{id}/handover/candidates", true, s.handoverCandidates)
 	s.route("POST /api/spaces/{id}/handover/preview", true, s.previewHandover)
 	s.route("POST /api/spaces/{id}/handover", true, s.confirmHandover)

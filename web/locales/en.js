@@ -1791,7 +1791,24 @@ export default {
   "请检查必填项、长度和花括号": "Check required values and length. Braces are not allowed.",
   "当前示例无法生成，请检查变量和展开后的长度。": "Unable to generate this sample. Check variables and the length of expanded text.",
   "填写内容 {0}": "Entered value {0}",
-  "目标位置的访问权限已变化。你可以复制保留的输入。": "Access to the destination changed. You can copy the values you entered."
+  "目标位置的访问权限已变化。你可以复制保留的输入。": "Access to the destination changed. You can copy the values you entered.",
+  "失效链接巡检": "Check broken links",
+  "页面已删除": "Page deleted",
+  "目标段落已移除": "Target paragraph missing",
+  "附件缺失": "Attachment missing",
+  "目标暂不可用": "Target unavailable",
+  "网页地址格式有误": "Invalid web address",
+  "段落链接": "Paragraph link",
+  "正式版本 {0}": "Published revision {0}",
+  "第 {0} 处引用": "Reference {0}",
+  "上一批": "Previous batch",
+  "复查本批": "Recheck batch",
+  "从头检查": "Start over",
+  "仅检查正式内容。网页只校验地址格式，不访问外站。点击来源在新标签页编辑，保存或发布后复查。": "Only published content is checked. Web addresses are checked for syntax without visiting the site. Open the source in a new tab to edit it, then recheck after saving or publishing.",
+  "第 {0} 批 · 完成页数 {1} · 已查引用 {2}": "Batch {0} · Pages completed {1} · References checked {2}",
+  "仍有内容待检查": "More content to check",
+  "已检查至末尾": "End of scan",
+  "本批未发现链接问题": "No link issues found in this batch"
 }
 
 export const singular = {

@@ -1,0 +1,83 @@
+import { api, appPath, button, element as e } from './dom.js'
+import { t, locale } from './i18n.js'
+import './link-check.css'
+
+const reasons = {
+  trash: t('页面已移入回收站'), deleted: t('页面已删除'),
+  missingAnchor: t('目标段落已移除'), missingAttachment: t('附件缺失'),
+  unavailable: t('目标暂不可用'), invalidURL: t('网页地址格式有误'),
+  unreadable: t('无法检查正文'),
+}
+const kinds = { page: t('页面链接'), anchor: t('段落链接'), attachment: t('附件'), web: t('网页链接') }
+const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
+
+function render(item) {
+  const params = new URLSearchParams({ page: item.id })
+  if (item.block) params.set('block', item.block)
+  const link = e('a', { href: appPath('/?' + params), target: '_blank', rel: 'noopener' }, item.title + ' #' + item.id)
+  const info = [t`正式版本 ${item.revision}`, kinds[item.kind], item.position ? t`第 ${item.position} 处引用` : '']
+  return e('li', {}, link, e('span', {}, reasons[item.reason]), e('small', {}, info.filter(Boolean).join(' · ')))
+}
+
+// Keep only the current batch in the DOM. Previous batches are revisited
+// by cursor so permissions, formal versions and target states are checked again.
+export function linkCheck(space, userId, modal, listing, signal) {
+  const path = '/api/spaces/' + space.id + '/link-check?userId=' + userId
+  const launch = button(t('失效链接巡检'), () => {
+    listing.hidden = true
+    panel.hidden = false
+    heading.focus()
+    return load([''])
+  })
+  const back = button(t('返回列表'), () => {
+    request?.abort()
+    panel.hidden = true
+    listing.hidden = false
+    rows.replaceChildren()
+    status.textContent = ''
+    launch.focus()
+  })
+  const heading = e('h3', { tabindex: -1 }, t('失效链接巡检'))
+  const status = e('p', { role: 'status' })
+  const rows = e('ul')
+  const previous = button(t('上一批'), () => load(cursors.slice(0, -1)))
+  const retry = button(t('复查本批'), () => load(cursors))
+  const next = button(t('继续检查'), () => load([...cursors, more]), { class: 'primary' })
+  const start = button(t('从头检查'), () => load(['']))
+  const actions = e('div', { class: 'link-check-actions' }, previous, retry, next, start)
+  const panel = e('section', { class: 'link-check', hidden: true, 'aria-label': t('失效链接巡检') },
+    e('div', { class: 'link-check-actions' }, heading, back),
+    e('p', {}, t('仅检查正式内容。网页只校验地址格式，不访问外站。点击来源在新标签页编辑，保存或发布后复查。')),
+    status, actions, rows)
+  let cursors, more, request
+  signal.addEventListener('abort', () => request?.abort(), { once: true })
+  async function load(stack) {
+    request?.abort()
+    const current = request = new AbortController()
+    const active = () => modal.open && !current.signal.aborted
+    cursors = stack
+    const cursor = cursors.at(-1)
+    rows.replaceChildren()
+    status.textContent = t('正在检查页面…')
+    previous.hidden = start.hidden = !cursor
+    next.hidden = true
+    actions.inert = true
+    try {
+      const result = await api(path + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { signal: current.signal })
+      if (!active()) return
+      more = result.next
+      next.hidden = !more
+      const info = t`第 ${cursors.length} 批 · 完成页数 ${result.pages} · 已查引用 ${result.references}`
+      status.textContent = [info, date.format(result.checkedAt * 1000), more ? t('仍有内容待检查') : t('已检查至末尾')].join(' · ')
+      rows.replaceChildren(...result.items.map(render))
+      if (!result.items.length) status.append(e('strong', {}, t('本批未发现链接问题')))
+    } catch (error) {
+      if (!active()) return
+      if ([401, 403, 404].includes(error.status)) modal.close()
+      else status.textContent = error.message
+    } finally {
+      if (active()) actions.inert = false
+    }
+  }
+  return { launch, panel }
+}

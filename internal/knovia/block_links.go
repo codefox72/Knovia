@@ -26,6 +26,12 @@ func copiedBlockID(page int64, id string) string {
 // Mirror web/block-ids.js on the copy path, before rewriting URLs. Legacy
 // links from other copied pages already point at the remapped identities.
 func materializeCopyBlocks(p Page) (string, error) {
+	return visitPageBlocks(p, nil)
+}
+
+// A read-only visitor sees exactly the same legacy identities as a copy.
+// Only the copy path needs to serialize the annotated tree.
+func visitPageBlocks(p Page, visit func(*html.Node)) (string, error) {
 	return rewritePageTree(p.HTML, func(root *html.Node) (bool, error) {
 		var groups [13][]*html.Node
 		for n := range root.Descendants() {
@@ -76,6 +82,10 @@ func materializeCopyBlocks(p Page) (string, error) {
 				n.Attr = append(n.Attr, html.Attribute{Key: "data-knovia-block", Val: id})
 				changed = true
 			}
+		}
+		if visit != nil {
+			visit(root)
+			return false, nil
 		}
 		return changed, nil
 	})

@@ -1,0 +1,11 @@
+.link-check-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 10px;
+}
+.link-check h3 { margin: 0 auto 0 0; }
+.link-check p { color: var(--muted); font-size: .9em; }
+.link-check p strong { display: block; margin-top: 8px; }
+.link-check li a { min-width: 0; padding: 6px 0; font-weight: 600; overflow-wrap: anywhere; }

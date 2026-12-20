@@ -121,11 +121,17 @@ test('large directories keep selected scopes through bounded searches and use de
   const item = { destination: 'Group A', key: 'alpha', revision: 9, host: 'a•••t', platform: 'generic', logs: [], approved: ['published'], kinds: ['published'], roots: [752], name: 'Team', template: 'standard', retries: 3, tested: true, enabled: true }
   const data = {
     connections: [item, { ...item, destination: 'Group B', key: 'beta' }],
-    pages: Array.from({ length: 1500 }, (_, i) => ({ id: i + 1, title: 'Topic ' + (i + 1) })),
+    pages: Array.from({ length: 50 }, (_, i) => ({ id: i + 1, title: 'Topic ' + (i + 1) })),
+    selectedPages: [{ id: 752, title: 'Topic 752' }], next: 50,
     managers: [{ id: 1, name: 'Author' }],
   }
   let saved
   await page.route('**/api/spaces/1/group-hooks**', route => {
+    const query = new URL(route.request().url()).searchParams
+    if (query.has('picker')) {
+      const id = Number(query.get('query'))
+      return route.fulfill({ json: { rows: [{ id, title: 'Topic ' + id }], next: 0 } })
+    }
     if (route.request().method() === 'GET') return route.fulfill({ json: data })
     saved = route.request().postDataJSON()
     return route.fulfill({ json: null })
@@ -171,4 +177,52 @@ test('a delayed export rechecks the live role before download and audit filters 
     await page.getByRole('combobox', { name: '动作', exact: true }).click()
     await page.getByRole('option', { name, exact: true }).waitFor()
   }
+})
+
+test('workspace approvals page through spaces and keep existing and new selections across searches', async t => {
+  const { context } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  const item = { destination: 'Group A', key: 'alpha', revision: 9, host: 'a•••t', platform: 'generic', logs: [], kinds: ['published'], spaces: [1001], tested: true, enabled: true }
+  const rows = first => Array.from({ length: 50 }, (_, i) => ({ id: i + first, name: 'Team ' + (i + first) }))
+  const data = { connections: [item, { ...item, destination: 'Group B', key: 'beta' }], spaces: rows(1), next: 50, kinds: ['published'] }
+  let saved
+  await page.route('**/api/admin/group-hooks**', route => {
+    const q = new URL(route.request().url()).searchParams
+    if (q.has('picker')) {
+      if (q.get('query') === 'Team 123') return route.fulfill({ json: { rows: [{ id: 123, name: 'Team 123' }], next: 0 } })
+      assert.equal(q.get('after'), '50')
+      return route.fulfill({ json: { rows: rows(51), next: 100 } })
+    }
+    if (route.request().method() === 'GET') return route.fulfill({ json: data })
+    saved = route.request().postDataJSON()
+    return route.fulfill({ json: null })
+  })
+  await page.goto('/?settings=group-hooks')
+  const card = page.getByRole('region', { name: 'Group A', exact: true })
+  const other = page.getByRole('region', { name: 'Group B', exact: true })
+  await card.getByRole('button', { name: '下一页' }).click()
+  await card.getByLabel(/Team 99/).check()
+  await card.getByRole('searchbox').fill('Team 123')
+  await card.getByLabel(/Team 123/).check()
+  assert.equal(await other.getByRole('searchbox').inputValue(), '')
+  assert.equal(await other.locator('[name=spaces]:checked').count(), 1)
+  await card.getByRole('button', { name: '保存', exact: true }).click()
+  await page.getByRole('button', { name: '确认保存' }).click()
+  await page.getByText('设置已保存').waitFor()
+  assert.deepEqual(saved.spaces, [1001, 99, 123])
+})
+
+test('a workspace receiver refusal opens the workspace approval screen', async t => {
+  const { context } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  const alert = { ID: 7, Title: 'Delivery', Kind: 'groupHookFailure', Space: 0, Seen: true, Detail: 'batch' }
+  await page.route('**/api/notifications', route => route.fulfill({ json: [alert] }))
+  await page.route('**/api/notifications/groupHookFailure/7', route => route.fulfill({ json: alert }))
+  await page.goto('/?notifications=1')
+  const dialog = page.locator('.inbox-dialog')
+  await dialog.getByRole('button', { name: /Delivery/ }).click()
+  await dialog.getByRole('button', { name: '群推送授权' }).click()
+  await page.getByRole('heading', { name: '群推送授权' }).waitFor()
 })

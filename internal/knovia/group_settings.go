@@ -126,6 +126,9 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 func approveGroups(tx *sql.Tx, key string, in groupChange) error {
 	switch in.Action {
 	case "delete":
+		if err := clearGroupAdminNotice(tx, key); err != nil {
+			return err
+		}
 		if _, err := tx.Exec("DELETE FROM group_subscriptions WHERE key=?", key); err != nil {
 			return err
 		}
@@ -161,7 +164,8 @@ func approveGroups(tx *sql.Tx, key string, in groupChange) error {
  WHERE key=?2 AND (NOT ?3 OR EXISTS(SELECT 1 FROM json_each(group_subscriptions.kinds) WHERE value NOT IN(SELECT value FROM json_each(?1))))`, kinds, key, in.Enabled); err != nil {
 		return err
 	}
-	if _, err := tx.Exec("INSERT OR IGNORE INTO group_subscriptions(key,space_id) SELECT ?,value FROM json_each(?)", key, spaces); err != nil {
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO group_subscriptions(key,space_id,retest)
+ SELECT ?1,value,EXISTS(SELECT 1 FROM group_refusals WHERE key=?1) FROM json_each(?2)`, key, spaces); err != nil {
 		return err
 	}
 	_, err := tx.Exec("UPDATE group_hooks SET enabled=?,kinds=?,revision=revision+1 WHERE key=?", in.Enabled, kinds, key)
@@ -216,9 +220,27 @@ func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user Use
  (SELECT json_group_array(space_id) FROM group_subscriptions c WHERE c.key=h.key) AS spaces
  FROM group_hooks h ORDER BY key`}
 	queries := map[string]settingsQuery{}
-	var available bool
-	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM group_subscriptions JOIN group_hooks USING(key) WHERE space_id=? AND group_hooks.enabled AND tested)", space).Scan(&available); err != nil {
-		return err
+	available := len(s.groupHooks) > 0
+	if space != 0 && available {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM group_subscriptions JOIN group_hooks USING(key)
+ WHERE space_id=? AND group_hooks.enabled AND tested)`, space).Scan(&available); err != nil {
+			return err
+		}
+	}
+	if r.URL.Query().Has("picker") {
+		if !available {
+			return sql.ErrNoRows
+		}
+		return s.groupPicker(w, r, user, tx, space)
+	}
+	var options []map[string]any
+	var next int64
+	var err error
+	if available {
+		options, next, err = groupChoices(tx, space, "", 0, true)
+		if err != nil {
+			return err
+		}
 	}
 	if space != 0 {
 		q = settingsQuery{`SELECT c.key,c.revision,c.enabled,c.retest=0 AS tested,c.kinds,h.kinds AS approved,c.result,c.updated,h.cooldown,
@@ -228,15 +250,24 @@ func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user Use
  FROM group_subscriptions c JOIN group_hooks h USING(key) WHERE c.space_id=? AND h.enabled AND h.tested ORDER BY c.key`, []any{space}}
 		if available {
 			queries["managers"] = settingsQuery{"SELECT id,name FROM users JOIN active_managers ON user_id=id WHERE space_id=? ORDER BY id", []any{space}}
-			queries["pages"] = settingsQuery{"SELECT id,title FROM pages WHERE space_id=? AND deleted=0 ORDER BY title,id", []any{space}}
+			if next != 0 {
+				// Only query titles for selected roots outside the first chunk.
+				// At most 100 roots per subscription and 32 aliases per space.
+				queries["selectedPages"] = settingsQuery{`SELECT id,title FROM pages WHERE space_id=?1 AND deleted=0 AND id>?2
+ AND id IN(SELECT j.value FROM group_subscriptions c JOIN group_hooks h USING(key),json_each(c.roots) j
+ WHERE c.space_id=?1 AND h.enabled AND h.tested)`, []any{space, next}}
+			}
 		}
-	} else if len(s.groupHooks) > 0 {
-		queries["spaces"] = settingsQuery{statement: "SELECT id,name FROM active_spaces ORDER BY name,id"}
 	}
 	queries["connections"] = q
 	data, err := readSettings(tx, queries)
 	if err != nil {
 		return err
+	}
+	if space == 0 {
+		data["spaces"] = options
+	} else {
+		data["pages"] = options
 	}
 	for _, item := range data["connections"] {
 		key := item["key"].(string)
@@ -266,7 +297,7 @@ func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user Use
 	if err = s.recheckManagementScope(r, user, space); err != nil {
 		return err
 	}
-	write(w, 200, map[string]any{"connections": data["connections"], "kinds": groupKinds, "spaces": data["spaces"], "managers": data["managers"], "pages": data["pages"]})
+	write(w, 200, map[string]any{"connections": data["connections"], "kinds": groupKinds, "spaces": data["spaces"], "managers": data["managers"], "pages": data["pages"], "next": next, "selectedPages": data["selectedPages"]})
 	return nil
 }
 
@@ -299,34 +330,39 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	e := groupEvent{ID: rand.Text(), Kind: "test", Time: start.Unix()}
 	result := h.send(r.Context(), e, lang, "compact")
 	duration := time.Since(start).Milliseconds()
+	if err := s.recordGroupCooldown(key, h, result); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	var current bool
 	if space == 0 {
-		var current int64
-		if err = tx.QueryRow("SELECT revision FROM group_hooks WHERE key=?", key).Scan(&current); err != nil {
-			return err
-		}
-		if current != revision {
-			return changedGroup
-		}
+		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM group_hooks WHERE key=? AND revision=?)", key, revision).Scan(&current)
 	} else {
-		var current int64
-		if err = tx.QueryRow("SELECT revision FROM group_subscriptions WHERE key=? AND space_id=? AND EXISTS(SELECT 1 FROM group_hooks WHERE key=? AND revision=?)", key, space, key, approval).Scan(&current); err != nil {
-			return err
-		}
-		if current != revision {
-			return changedGroup
-		}
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM group_subscriptions c JOIN group_hooks h USING(key)
+ WHERE c.key=? AND c.space_id=? AND c.revision=? AND h.revision=?)`, key, space, revision, approval).Scan(&current)
+	}
+	if err != nil {
+		return err
+	}
+	if !current {
+		return changedGroup
 	}
 	if result.status == "sent" {
 		if err = verifyManagementScope(tx, r, user, space); err != nil {
 			return err
 		}
+		if _, err = tx.Exec("DELETE FROM group_refusals WHERE key=?", key); err != nil {
+			return err
+		}
 	}
 	if result.status == "sent" && space == 0 {
+		if err = clearGroupAdminNotice(tx, key); err != nil {
+			return err
+		}
 		if _, err = tx.Exec("UPDATE group_hooks SET tested=1 WHERE key=?", key); err != nil {
 			return err
 		}
@@ -338,6 +374,14 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	}
 	if result.status == "connection" {
 		if space == 0 {
+			// Disabled approvals can only be restored by a workspace admin.
+			if _, err = tx.Exec(`INSERT INTO activity_alerts(user_id,kind,title,detail)
+ SELECT u.id,'groupHookFailure',?1,?2 FROM users u WHERE u.admin=1
+ AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
+ AND NOT EXISTS(SELECT 1 FROM activity_alerts WHERE user_id=u.id AND kind='groupHookFailure' AND space_id=0 AND detail=?2)
+ AND EXISTS(SELECT 1 FROM group_subscriptions WHERE key=?2 AND enabled=1)`, h.name, key); err != nil {
+				return err
+			}
 			if _, err = tx.Exec("UPDATE group_hooks SET tested=0,enabled=0,revision=revision+1 WHERE key=?", key); err != nil {
 				return err
 			}
@@ -363,15 +407,12 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	return nil
 }
 
+func clearGroupAdminNotice(tx *sql.Tx, key string) error {
+	_, err := tx.Exec("DELETE FROM activity_alerts WHERE kind='groupHookFailure' AND space_id=0 AND detail=?", key)
+	return err
+}
+
 func logGroupResult(tx *sql.Tx, key string, space int64, e groupEvent, res webhookResult, duration int64, attempt int) error {
-	if res.limited {
-		if res.after <= 0 {
-			res.after = 60
-		}
-		if _, err := tx.Exec("UPDATE group_hooks SET cooldown=max(cooldown,unixepoch()+?) WHERE key=?", res.after, key); err != nil {
-			return err
-		}
-	}
 	if _, err := tx.Exec("INSERT INTO group_delivery_log(key,space_id,event,kind,status,duration,attempt) VALUES(?,?,?,?,?,?,?)", key, space, e.ID, e.Kind, res.status, duration, attempt); err != nil {
 		return err
 	}

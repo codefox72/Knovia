@@ -201,7 +201,9 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
           modal.close()
           return openAlert({ ...item, Page: page })
         }
-        if (item.Detail === 'batch') {
+        if (item.Kind === 'groupHookFailure' && !item.Space) {
+          footer.append(button(t('群推送授权'), () => open(0), { class: 'primary' }))
+        } else if (item.Kind === 'pageVerification' && item.Detail === 'batch') {
           for (const page of item.Handover) links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
         } else {
           footer.append(button(notificationActions[item.Kind], () => open(item.Page), { class: 'primary' }))

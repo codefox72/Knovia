@@ -9,6 +9,12 @@ CREATE TABLE IF NOT EXISTS group_hooks(
  enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0, kinds TEXT NOT NULL DEFAULT '[]',
  result TEXT NOT NULL DEFAULT '', updated INTEGER NOT NULL DEFAULT 0, cooldown INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS group_refusals(
+ key TEXT PRIMARY KEY REFERENCES group_hooks ON DELETE CASCADE
+);
+CREATE TRIGGER IF NOT EXISTS group_clear_admin_alert AFTER DELETE ON group_hooks BEGIN
+ DELETE FROM activity_alerts WHERE kind='groupHookFailure' AND space_id=0 AND detail=OLD.key;
+END;
 CREATE TABLE IF NOT EXISTS group_subscriptions(
  id INTEGER PRIMARY KEY AUTOINCREMENT,key TEXT NOT NULL REFERENCES group_hooks ON DELETE CASCADE,
  space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
@@ -41,7 +47,7 @@ CREATE TABLE IF NOT EXISTS group_outbox(
 CREATE INDEX IF NOT EXISTS group_due ON group_outbox(key,failed,due);
 CREATE INDEX IF NOT EXISTS group_page ON group_outbox(page_id);
 CREATE INDEX IF NOT EXISTS group_source ON group_outbox(subscription,failed);
-CREATE UNIQUE INDEX IF NOT EXISTS group_save ON group_outbox(subscription,page_id) WHERE kind='published' AND attempts=0;
+DROP INDEX IF EXISTS group_save;
 CREATE VIEW IF NOT EXISTS group_active AS
  SELECT c.*,h.kinds AS approved,h.revision AS approval FROM group_subscriptions c
  JOIN group_hooks h USING(key)

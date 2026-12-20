@@ -1742,6 +1742,7 @@ async function openNotification(alert) {
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
   if (['identityLinked', 'identityUnlinked', 'providerDisabled'].includes(alert.Kind)) return showSettings('identities')
   if (alert.Kind === 'groupHookFailure') {
+    if (!alert.Space) return showSettings('group-hooks')
     await visit(0, alert.Space)
     if (state.space === alert.Space) return showSettings('space-hooks')
     return

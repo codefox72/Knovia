@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"time"
 )
 
@@ -12,12 +13,18 @@ import (
 func (s *Server) runGroupHook(ctx context.Context, key string) {
 	tick := time.NewTicker(600 * time.Millisecond)
 	defer tick.Stop()
+	var nextReport time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-tick.C:
-			_ = s.deliverGroup(ctx, key)
+			err := s.deliverGroup(ctx, key)
+			if err != nil && ctx.Err() == nil && !errors.Is(err, sql.ErrNoRows) && time.Now().After(nextReport) {
+				// Do not include driver diagnostics, endpoint identifiers or payloads.
+				log.Print("group webhook queue processing failed")
+				nextReport = time.Now().Add(time.Minute)
+			}
 		}
 	}
 }
@@ -47,6 +54,9 @@ func (s *Server) deliverGroup(ctx context.Context, key string) error {
 	start := time.Now()
 	result := h.send(ctx, a.groupEvent, a.lang, a.template)
 	duration := time.Since(start).Milliseconds()
+	if err = s.recordGroupCooldown(key, h, result); err != nil {
+		return err
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -92,8 +102,7 @@ func (a *groupAttempt) claim(ctx context.Context, s *Server, key string) (bool, 
 	if a.template == "standard" && validSignupOrigin(base) {
 		a.Link = base + s.basePath + "/"
 	}
-	// A crash after POST is ambiguous. Retain the same event ID for recovery,
-	// and prevent a concurrent edit from coalescing into this attempt.
+	// A crash after POST is ambiguous. Retain the same event ID for recovery.
 	err = tx.QueryRow(`UPDATE group_outbox SET attempts=attempts+1,due=unixepoch()+60 WHERE id=? AND failed=0 AND due<=unixepoch()
  AND EXISTS(SELECT 1 FROM group_hooks WHERE key=? AND cooldown<=unixepoch()) RETURNING attempts`, a.id, key).Scan(&a.attempts)
 	if err != nil {
@@ -119,6 +128,9 @@ func (a groupAttempt) finish(tx *sql.Tx, key string, res webhookResult, duration
 		// A permanent receiver error affects the whole operator destination.
 		// Keep its approvals visible so managers can diagnose and test again.
 		if _, err = tx.Exec(`UPDATE group_hooks SET result='connection',updated=unixepoch() WHERE key=?`, key); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT OR IGNORE INTO group_refusals(key) VALUES(?)", key); err != nil {
 			return err
 		}
 		if err = groupFailureNotice(tx, key, 0, "connection"); err != nil {
@@ -151,4 +163,17 @@ func groupFailureNotice(tx *sql.Tx, key string, space int64, result string) erro
 		return err
 	}
 	return nil
+}
+
+// Throttling belongs to the actual receiver. Commit it independently even if
+// approval, session or subscription changed while HTTPS was in flight.
+func (s *Server) recordGroupCooldown(key string, h *groupHook, res webhookResult) error {
+	if !res.limited {
+		return nil
+	}
+	if res.after <= 0 {
+		res.after = 60
+	}
+	_, err := s.db.Exec("UPDATE group_hooks SET cooldown=max(cooldown,unixepoch()+?) WHERE key=? AND fingerprint=?", res.after, key, h.fingerprint)
+	return err
 }

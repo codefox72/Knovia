@@ -165,6 +165,9 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 	case "personalQuota", "identityLinked", "identityUnlinked", "providerDisabled":
 		return true
 	case "groupHookFailure":
+		if alert.Space == 0 {
+			return user.Admin
+		}
 		return canManagePagePermissions(q, user, alert.Space)
 	case "spaceQuota":
 		return canManagePagePermissions(q, user, alert.Space)
@@ -198,7 +201,11 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request, user User
 		for _, query := range []string{
 			"UPDATE notifications SET seen=1 WHERE user_id=? AND seen=0",
 			`UPDATE activity_alerts SET seen=1 WHERE user_id=? AND seen=0
-            AND (kind NOT IN ('providerFailure','mattermostFailure') OR EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1))`,
+            AND (kind<>'groupHookFailure' OR
+ (space_id=0 AND EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1)) OR
+ EXISTS(SELECT 1 FROM active_managers m JOIN active_spaces s ON s.id=m.space_id WHERE m.space_id=activity_alerts.space_id
+ AND m.user_id=activity_alerts.user_id AND NOT EXISTS(SELECT 1 FROM space_bans b WHERE b.space_id=m.space_id AND b.user_id=m.user_id)))
+ AND (kind NOT IN ('providerFailure','mattermostFailure') OR EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1))`,
 			"UPDATE space_deletion_notifications SET seen=1 WHERE user_id=? AND seen=0",
 			"UPDATE page_watch_digests SET seen=1 WHERE user_id=? AND seen=0 AND available_at<=unixepoch()",
 			"UPDATE page_review_alerts SET seen=1 WHERE user_id=? AND seen=0",
@@ -248,7 +255,10 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 		if err = tx.QueryRow("SELECT space_id FROM activity_alerts WHERE id=? AND user_id=? AND kind=?", id, user.ID, kind).Scan(&space); err != nil {
 			return err
 		}
-		if err = requireSpaceManagement(tx, user, space); err != nil {
+		if space == 0 && !user.Admin {
+			return sql.ErrNoRows
+		}
+		if err = verifyManagementScope(tx, r, user, space); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("UPDATE activity_alerts SET seen=1 WHERE id=?", id); err != nil {

@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -23,15 +24,15 @@ func TestGroupHooksEvents(t *testing.T) {
 	f.request(f.admin, "POST", p.api()+"/comments", 200, map[string]string{"body": "private comment"}, nil)
 	f.request(f.admin, "PUT", p.api()+"/history/label", 200, map[string]any{"userId": 1, "current": p.Revision, "name": "private version"}, nil)
 	f.exec("INSERT INTO notifications(user_id,page_id,actor_id) VALUES(1,?,1)", other.ID)
-	for key, n := range map[string]int{"alpha": 4, "beta": 3, "chat": 3, "sync": 2} {
+	for key, n := range map[string]int{"alpha": 6, "beta": 5, "chat": 5, "sync": 2} {
 		if got := f.entry(groupSpace, key).Pending; got != n {
 			t.Fatalf("%s pending=%d want %d", key, got, n)
 		}
 	}
-	f.count("group_outbox WHERE kind='published' GROUP BY event HAVING count(*)=3", 3)
+	f.count("(SELECT event FROM group_outbox WHERE kind='published' GROUP BY event HAVING count(*)=3)", 3)
 	f.request(f.admin, "PATCH", p.api(), 200, map[string]int64{"parent": 0}, nil)
 	f.request(f.admin, "PATCH", p.api(), 200, map[string]int64{"parent": nested.ID}, nil)
-	if f.entry(groupSpace, "beta").Pending != 0 || f.entry(groupSpace, "alpha").Pending != 4 {
+	if f.entry(groupSpace, "beta").Pending != 0 || f.entry(groupSpace, "alpha").Pending != 6 {
 		t.Fatal("deferred events survived leaving scope or lost unaffected delivery")
 	}
 	f.post(groupSpace, "alpha", 200, map[string]any{"action": "pause"})
@@ -102,5 +103,33 @@ func TestGroupHooksRevocation(t *testing.T) {
 	}
 	for _, table := range []string{"group_hooks", "group_subscriptions", "group_outbox", "group_delivery_log"} {
 		f.count(table, 0)
+	}
+}
+
+func TestGroupHooksPreservePublicationIDs(t *testing.T) {
+	f := groupSetup(t)
+	f.subscribe("sync", "en")
+	f.subscribe("alpha", "en")
+	f.exec("UPDATE group_hooks SET cooldown=unixepoch()+90 WHERE key='alpha'")
+	p := f.page(1, 0, "Book")
+	var ids []string
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			f.request(f.admin, "PATCH", p.api(), 200, map[string]string{"title": []string{"", "Second", "Third"}[i]}, &p)
+		}
+		if err := f.app.deliverGroup(t.Context(), "sync"); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, f.take().header.Get("X-Knovia-Event-ID"))
+	}
+	f.count("group_outbox WHERE key='alpha' AND attempts=0", 3)
+	f.exec("UPDATE group_hooks SET cooldown=0")
+	for _, id := range ids {
+		if err := f.app.deliverGroup(t.Context(), "alpha"); err != nil {
+			t.Fatal(err)
+		}
+		if id == "" || !strings.Contains(f.take().body, id) {
+			t.Fatal("late delivery changed publication ID")
+		}
 	}
 }

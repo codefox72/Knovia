@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -37,6 +39,7 @@ func TestGroupWebhookPurposeIsolation(t *testing.T) {
 	const addr = "https://bot.example.test/hooks/not-a-real-key"
 	t.Setenv("URL_G", addr)
 	t.Setenv("URL_D", addr)
+	t.Setenv("URL_COPY", addr)
 	t.Setenv("KEY_G", "short")
 	for _, tc := range []struct{ key, platform, url, secret string }{
 		{"dm", "mattermost", "https://bot.example.test/hooks/different-key", ""},
@@ -45,6 +48,10 @@ func TestGroupWebhookPurposeIsolation(t *testing.T) {
 		{"ops", "mattermost", "https://bot.example.test/hooks/different-key", "KEY_G"},
 		{"ops", "feishu", "https://bot.example.test/hooks/different-key", ""},
 		{"ops", "generic", "https://bot.example.test/events", "KEY_G"},
+		{"ops", "generic", "https://bot.example.test/events", "URL_D"},
+		{"ops", "generic", "https://bot.example.test/events", "URL_COPY"},
+		{"ops", "feishu", "https://bot.example.test/open-apis/bot/v2/hook/group-key", "URL_D"},
+		{"ops", "feishu", "https://bot.example.test/open-apis/bot/v2/hook/group-key", "URL_COPY"},
 		{"ops", "generic", "https://bot.example.test/events", ""},
 		{"ops", "dm", "https://bot.example.test/events", ""},
 		{"ops", "mattermost", "https://elsewhere.example.test/hooks/different-key", ""},
@@ -89,4 +96,76 @@ func TestGroupHooksManagerExportGuard(t *testing.T) {
 	f.exec("DELETE FROM space_administrators WHERE user_id=2")
 	f.request(f.member, "HEAD", path, 404, nil, nil)
 	f.count("group_outbox", 0)
+}
+
+func TestGroupHooksBoundedPicker(t *testing.T) {
+	f := groupSetup(t)
+	f.addTestMember("member@example.test", "Member", "member secret")
+	f.allowDefaultPages(2, "edit")
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
+	f.exec(`WITH RECURSIVE nums(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM nums WHERE n<1200)
+ INSERT INTO spaces(id,name) SELECT n,printf('Workspace %04d',n) FROM nums;
+ WITH RECURSIVE nums(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM nums WHERE n<1200)
+ INSERT INTO pages(id,title,space_id) SELECT n,printf('Manual %04d',n),1 FROM nums;
+ INSERT INTO pages(id,title,space_id) VALUES(1250,'Other Manual',2);
+ UPDATE pages SET deleted=1 WHERE id=1198;`)
+	f.request(f.admin, "GET", groupSpace+"?picker=1", 404, nil, nil)
+	f.subscribe("alpha", "en", 1150)
+	f.subscribe("sync", "en", 1180)
+	f.post(groupAdmin, "alpha", 200, map[string]any{"action": "save", "enabled": true, "spaces": []int{1, 1170}, "kinds": []string{"published", "comment", "review", "version"}})
+	type row struct {
+		ID          int64
+		Name, Title string
+	}
+	type listing struct {
+		Pages, Spaces, Rows []row
+		Next                int64
+		Connections         []struct {
+			Key           string
+			Roots, Spaces []int64
+		}
+	}
+	for _, path := range []string{groupAdmin, groupSpace} {
+		var data listing
+		body := string(f.request(f.admin, "GET", path, 200, nil, &data))
+		if len(data.Pages)+len(data.Spaces) != 50 || data.Next != 50 || strings.Contains(body, "1190") {
+			t.Fatalf("directory not bounded (%d pages %d spaces)", len(data.Pages), len(data.Spaces))
+		}
+		if path == groupSpace && (!strings.Contains(body, "Manual 1150") || !strings.Contains(body, "Manual 1180")) {
+			t.Fatal("missing subscribed root labels")
+		}
+		if path == groupAdmin && !slices.Contains(data.Connections[0].Spaces, int64(1170)) {
+			t.Fatal("dropped selected space")
+		}
+		memberStatus := 404
+		if path == groupAdmin {
+			memberStatus = 403
+		}
+		f.request(f.member, "GET", path+"?picker=1&query=1190", memberStatus, nil, nil)
+		f.request(browser(t), "GET", path+"?picker=1&query=1190", 401, nil, nil)
+		f.request(f.admin, "GET", path+"?picker=1&after=invalid", 400, nil, nil)
+		var first, second, byID listing
+		f.request(f.admin, "GET", path+"?picker=1&query=11", 200, nil, &first)
+		if first.Next == 0 || len(first.Rows) != 50 {
+			t.Fatal("missing page cursor", len(first.Rows), first.Next)
+		}
+		f.request(f.admin, "GET", fmt.Sprintf("%s?picker=1&query=11&after=%d", path, first.Next), 200, nil, &second)
+		if len(second.Rows) == 0 || second.Rows[0].ID <= first.Next {
+			t.Fatal("cursor repeated or skipped results")
+		}
+		f.request(f.admin, "GET", path+"?picker=1&query=%231190", 200, nil, &byID)
+		if len(byID.Rows) != 1 || byID.Rows[0].ID != 1190 || byID.Next != 0 {
+			t.Fatal("cannot search exact ID")
+		}
+	}
+	for _, q := range []string{"other", "1198"} {
+		var data listing
+		f.request(f.admin, "GET", groupSpace+"?picker=1&query="+q, 200, nil, &data)
+		if len(data.Rows) != 0 {
+			t.Fatal("leaked other space or trash")
+		}
+	}
+	f.post(groupAdmin, "alpha", 200, map[string]any{"action": "delete"})
+	f.post(groupAdmin, "sync", 200, map[string]any{"action": "delete"})
+	f.request(f.admin, "GET", groupSpace+"?picker=1", 404, nil, nil)
 }

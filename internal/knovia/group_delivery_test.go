@@ -40,8 +40,10 @@ func groupSetup(t *testing.T) *groupFixture {
 		f.sent <- groupRequest{string(b), r.URL.Path, r.Header}
 		if ch := f.block.Load(); ch != nil && strings.HasSuffix(r.URL.Path, "alpha") {
 			<-*ch
-			w.WriteHeader(403)
-			return
+			if f.status.Load() == 0 {
+				w.WriteHeader(403)
+				return
+			}
 		}
 		w.Header().Set("Retry-After", "250")
 		if code := f.status.Load(); code != 0 {

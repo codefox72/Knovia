@@ -65,16 +65,23 @@ func (s *Server) configureGroupHooks(options Options) error {
 	// A different host spelling, reverse proxy prefix, or alias must not
 	// allow a Mattermost token to serve both purposes.
 	tokens, aliases := map[string]bool{}, map[string]bool{}
+	privateEnv, privateURLs := map[string]bool{}, map[string]bool{}
 	token := func(url string) string { return url[strings.LastIndex(url, "/")+1:] }
 	for _, dm := range options.MattermostWebhooks {
-		tokens[token(os.Getenv(dm.URLEnv))] = true
+		address := os.Getenv(dm.URLEnv)
+		privateEnv[dm.URLEnv] = true
+		privateURLs[address] = true
+		tokens[token(address)] = true
 		aliases[dm.Key] = true
 	}
 	hooks := map[string]*groupHook{}
 	keys := []string{}
 	for _, cfg := range options.GroupWebhooks {
+		if privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] {
+			return invalidWebhook
+		}
 		h, err := newGroupHook(cfg)
-		if err != nil || aliases[cfg.Key] || tokens[token(h.address)] || (h.secret != "" && tokens[h.secret]) {
+		if err != nil || aliases[cfg.Key] || tokens[token(h.address)] || (h.secret != "" && (tokens[h.secret] || privateURLs[h.secret])) {
 			return invalidWebhook
 		}
 		aliases[cfg.Key] = true

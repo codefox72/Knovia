@@ -1,7 +1,14 @@
 package knovia
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -227,4 +234,139 @@ func TestGroupHooksRejectedTargetCannotBeRecreatedToAvoidTest(t *testing.T) {
 	f.post(groupSpace, "beta", 502, map[string]any{"action": "test"})
 	f.post(groupSpace, "beta", 200, map[string]any{"action": "delete"})
 	f.post(groupSpace, "beta", 409, groupSubscription("en"))
+}
+
+func TestGroupHooksStaleRateLimit(t *testing.T) {
+	for _, path := range []string{"delivery", groupAdmin, groupSpace} {
+		t.Run(path, func(t *testing.T) {
+			f := groupSetup(t)
+			f.subscribe("alpha", "en")
+			gate := make(chan struct{})
+			f.block.Store(&gate)
+			defer func() {
+				if f.block.Load() != nil {
+					close(gate)
+				}
+			}()
+			f.status.Store(429)
+			done := make(chan error, 1)
+			if path == "delivery" {
+				f.page(1, 0, "First")
+				go func() { done <- f.app.deliverGroup(t.Context(), "alpha") }()
+			} else {
+				revision := f.entry(path, "alpha").Revision
+				req := httptest.NewRequest("POST", "http://knovia.test:8001"+path+"/alpha", strings.NewReader(fmt.Sprintf(`{"action":"test","revision":%d}`, revision)))
+				req.Header.Set("Content-Type", "application/json")
+				for _, cookie := range f.admin.Jar.Cookies(req.URL) {
+					req.AddCookie(cookie)
+				}
+				go func() {
+					w := httptest.NewRecorder()
+					f.app.ServeHTTP(w, req)
+					if w.Code != 409 {
+						done <- fmt.Errorf("stale test status %d", w.Code)
+						return
+					}
+					done <- nil
+				}()
+			}
+			f.receive()
+			f.post(groupAdmin, "alpha", 200, map[string]any{"action": "save", "enabled": true, "spaces": []int{1}, "kinds": []string{"published", "comment", "review", "version"}})
+			close(gate)
+			f.block.Store(nil)
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+			f.count("group_hooks WHERE key='alpha' AND cooldown>unixepoch()+200", 1)
+			if c := f.entry(groupAdmin, "alpha"); !c.Enabled || c.Result != "sent" {
+				t.Fatal("old response mutated approval", c)
+			}
+			f.page(1, 0, "Second")
+			f.status.Store(0)
+			f.post(groupAdmin, "alpha", 429, map[string]any{"action": "test"})
+			f.post(groupSpace, "alpha", 429, map[string]any{"action": "test"})
+			if err := f.app.deliverGroup(t.Context(), "alpha"); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal(err)
+			}
+			if len(f.sent) != 0 {
+				t.Fatal("delivery escaped receiver cooldown")
+			}
+		})
+	}
+}
+
+func TestGroupHooksWorkspaceRefusal(t *testing.T) {
+	f := groupSetup(t)
+	f.addTestMember("other@example.test", "Manager", "member secret")
+	f.addSpaceMember(1, 2)
+	f.exec("INSERT INTO space_administrators(space_id,user_id) VALUES(1,2)")
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "other@example.test", "password": "member secret"}, nil)
+	f.subscribe("alpha", "en")
+	f.status.Store(403)
+	for range 2 {
+		f.post(groupAdmin, "alpha", 502, map[string]any{"action": "test"})
+		f.take()
+	}
+	f.count("activity_alerts WHERE kind='groupHookFailure' AND user_id=1 AND space_id=0", 1)
+	f.count("activity_alerts WHERE kind='groupHookFailure' AND user_id=2", 0)
+	var id int64
+	if err := f.app.db.QueryRow("SELECT id FROM activity_alerts WHERE kind='groupHookFailure' AND user_id=1").Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	path := fmt.Sprintf("/api/notifications/groupHookFailure/%d", id)
+	f.request(f.admin, "GET", path, 200, nil, nil)
+	f.exec("UPDATE users SET admin=0 WHERE id=1")
+	f.request(f.admin, "GET", path, 404, nil, nil)
+	f.request(f.admin, "POST", path+"/read", 404, nil, nil)
+	f.request(f.admin, "POST", "/api/notifications", 200, nil, nil)
+	f.count("activity_alerts WHERE kind='groupHookFailure' AND seen=0", 1)
+	f.exec("UPDATE users SET admin=1 WHERE id=1")
+	f.request(f.admin, "POST", path+"/read", 200, nil, nil)
+	f.status.Store(0)
+	f.post(groupAdmin, "alpha", 200, map[string]any{"action": "test"})
+	f.take()
+	f.count("activity_alerts WHERE kind='groupHookFailure'", 0)
+}
+
+func TestGroupHooksReapproveAfterRejection(t *testing.T) {
+	f := groupSetup(t)
+	permissionScenarioSpace(f.fixture, "view")
+	f.subscribe("alpha", "en")
+	f.status.Store(403)
+	f.page(1, 0, "Event")
+	if err := f.app.deliverGroup(t.Context(), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	f.take()
+	f.status.Store(0)
+	for _, spaces := range [][]int{{2}, {1, 2}} {
+		f.post(groupAdmin, "alpha", 200, map[string]any{"action": "save", "enabled": true, "spaces": spaces, "kinds": []string{"published", "comment", "review", "version"}})
+	}
+	f.restart()
+	for _, path := range []string{groupSpace, "/api/spaces/2/group-hooks"} {
+		f.post(path, "alpha", 409, groupSubscription("en"))
+		if f.entry(path, "alpha").Tested {
+			t.Fatal("reapproval bypassed retest")
+		}
+	}
+	f.post(groupSpace, "alpha", 200, map[string]any{"action": "test"})
+	f.take()
+	f.post(groupSpace, "alpha", 200, groupSubscription("en"))
+}
+
+func TestGroupHooksWorkerErrors(t *testing.T) {
+	f := groupSetup(t)
+	f.subscribe("alpha", "en")
+	f.page(1, 0, "Private")
+	f.exec("CREATE TRIGGER reject_claim BEFORE UPDATE OF attempts ON group_outbox BEGIN SELECT RAISE(ABORT,'secret diagnostic'); END")
+	var logs bytes.Buffer
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&logs)
+	ctx, cancel := context.WithTimeout(t.Context(), 1550*time.Millisecond)
+	defer cancel()
+	f.app.runGroupHook(ctx, "alpha")
+	text := logs.String()
+	if strings.Count(text, "group webhook") != 1 || strings.Contains(text, "secret") || strings.Contains(text, "private-") {
+		t.Fatal("missing, repeated or sensitive worker diagnostic", text)
+	}
 }

@@ -93,7 +93,8 @@ export async function showGroupHooks(host, spaces, current) {
     try {
       const data = await api(path)
       if (token !== request || !panel.isConnected) return
-      if (data.pages) data.byID = new Map(data.pages.map(row => [row.id, row]))
+      const rows = admin ? data.spaces : data.pages
+      data.byID = new Map([...(rows || []), ...(data.selectedPages || [])].map(row => [row.id, row]))
       if (!data.connections.length) list.append(e('p', {}, admin ? t('服务器尚未配置群推送目标。') : t('本空间暂无获批的群推送目标。')))
       for (const item of data.connections) list.append(card(item, data, path, token))
     } catch (error) {
@@ -143,19 +144,19 @@ export async function showGroupHooks(host, spaces, current) {
     section.append(fields)
     function edit(values) {
       const options = admin ? data.kinds : item.approved
+      const scope = scopeChoices(values, data, admin, path, load)
       const settings = form((values, fields) => {
         const ids = name => fields.getAll(name).map(Number)
         const body = { enabled: !!values.enabled, kinds: fields.getAll('kinds') }
-        if (admin) body.spaces = ids('spaces')
+        if (admin) body.spaces = scope.selected ? [...scope.selected] : ids('spaces')
         else Object.assign(body, {
           name: values.name, authorizer: Number(values.authorizer), template: values.template,
           language: values.language, retries: Number(values.retries), roots: ids('roots'),
         })
-        const scope = !admin && !body.roots.length ? t('将订阅整个空间。') : ''
-        confirm(item.destination, scope + cancellation, () => submit('save', body))
+        const warning = !admin && !body.roots.length ? t('将订阅整个空间。') : ''
+        confirm(item.destination, warning + cancellation, () => submit('save', body))
       }, [
-        admin ? choices(t('空间'), data.spaces.map(row => check('spaces', row.name, item.spaces.includes(row.id), row.id)))
-          : subscriptionFields(values, data),
+        admin ? scope : subscriptionFields(values, data, scope),
         choices(t('通知事件'), options.map(key => check('kinds', kinds[key], values.kinds.includes(key), key))),
         check('enabled', t('启用连接'), values.enabled, 'on', !item.tested),
       ], t('保存'))
@@ -177,37 +178,68 @@ export async function showGroupHooks(host, spaces, current) {
   await load()
 }
 
-function rootChoices(item, data) {
-  const label = t('目录及子页（不选则为全空间）')
-  const option = (id, selected) => {
+function scopeChoices(item, data, admin, path, reload) {
+  const name = admin ? 'spaces' : 'roots'
+  const label = admin ? t('空间') : t('目录及子页（不选则为全空间）')
+  const initial = admin ? data.spaces : data.pages
+  const selected = new Set(item[name])
+  const option = (id, checked) => {
     const row = data.byID.get(id)
-    return check('roots', row ? row.title + ' #' + id : t`页面 #${id} 已不可用，请重新选择。`, selected, id)
+    const text = admin ? row?.name || '#' + id : row ? row.title + ' #' + id : t`页面 #${id} 已不可用，请重新选择。`
+    return check(name, text, checked, id, !admin && !checked && selected.size >= 100)
   }
-  if (data.pages.length <= 100 && item.roots.every(id => data.byID.has(id))) {
-    return choices(label, data.pages.map(row => option(row.id, item.roots.includes(row.id))))
+  if (!data.next && item[name].every(id => data.byID.has(id))) {
+    return choices(label, initial.map(row => check(name, admin ? row.name : row.title + ' #' + row.id, selected.has(row.id), row.id)))
   }
 
-  // Selected pages stay in the form, including unavailable pages. Silently
-  // dropping the last root would turn a scoped rule into a space-wide rule.
-  const selected = new Set(item.roots)
-  const search = input('search', { type: 'search', 'aria-label': t('查找页面'), placeholder: t('查找页面') })
+  // Keep the selected IDs separate from the current results. In particular,
+  // losing the last root during a search would broaden a rule to all pages.
+  const find = admin ? t('查找空间') : t('查找页面')
+  const search = input('search', { type: 'search', maxlength: 128, 'aria-label': find, placeholder: find })
   const status = e('small', { role: 'status' })
   const options = e('div', { class: 'hook-options' })
+  const pager = e('div', { class: 'hook-actions' })
+  const scope = e('fieldset', {}, e('legend', {}, label), search, status, options, pager)
+  scope.selected = selected
+  let rows = initial
+  let next = data.next
+  let cursors = [0]
+  let generation = 0
+  let timer
   function render() {
-    const query = search.value.trim().toLocaleLowerCase(locale)
-    const nodes = Array.from(selected, id => option(id, true))
-    const limit = nodes.length + 50
-    for (const row of data.pages) {
-      if (nodes.length >= limit) break
-      if (selected.has(row.id) || !(row.title + ' #' + row.id).toLocaleLowerCase(locale).includes(query)) continue
-      const label = option(row.id, false)
-      label.querySelector('input').disabled = selected.size >= 100
-      nodes.push(label)
-    }
-    status.textContent = t`已选 ${selected.size}/100，另显示前 50 项匹配结果。`
-    options.replaceChildren(...nodes)
+    const ids = new Set(Array.from(selected).slice(0, 100))
+    for (const row of rows) ids.add(row.id)
+    options.replaceChildren(...Array.from(ids, id => option(id, selected.has(id))))
+    status.textContent = admin ? t`已选 ${selected.size} 个空间，可按名称或编号查找。` : t`已选 ${selected.size} / 100 页`
+    pager.replaceChildren()
+    if (cursors.length > 1) pager.append(button(t('上一页'), () => fetchRows(cursors.slice(0, -1))))
+    if (next) pager.append(button(t('下一页'), () => fetchRows([...cursors, next])))
   }
-  search.addEventListener('input', render)
+  async function fetchRows(stack) {
+    if (!scope.isConnected) return
+    const token = ++generation
+    const params = new URLSearchParams({ picker: '1', query: search.value.trim(), after: stack.at(-1) })
+    try {
+      const result = await api(path + '?' + params)
+      if (token !== generation || !scope.isConnected) return
+      cursors = stack
+      rows = result.rows
+      next = result.next
+      for (const row of rows) data.byID.set(row.id, row)
+      render()
+    } catch (error) {
+      if (token !== generation || !scope.isConnected) return
+      if ([401, 403, 404].includes(error.status)) return reload()
+      status.textContent = error.message
+    }
+  }
+  search.addEventListener('input', () => {
+    ++generation
+    clearTimeout(timer)
+    pager.replaceChildren()
+    status.textContent = t('正在加载…')
+    timer = setTimeout(() => fetchRows([0]), 150)
+  })
   options.addEventListener('change', event => {
     const id = Number(event.target.value)
     if (event.target.checked) selected.add(id)
@@ -216,14 +248,14 @@ function rootChoices(item, data) {
     options.querySelector('[value="' + id + '"]')?.focus({ preventScroll: true })
   })
   render()
-  return e('fieldset', {}, e('legend', {}, label), search, status, options)
+  return scope
 }
 
-function subscriptionFields(item, data) {
+function subscriptionFields(item, data, scope) {
   return [
     field(t('连接名称'), input('name', { required: true, maxlength: 80, value: item.name || item.destination })),
     field(t('授权人'), picker('authorizer', data.managers.map(row => [row.id, row.name]), item.authorizer)),
-    rootChoices(item, data),
+    scope,
     field(t('推送语言'), picker('language', languages, item.name ? item.language : locale)),
     field(t('消息模板'), picker('template', [['standard', t('标准（含已配置的登录入口）')], ['compact', t('精简（不含入口）')]], item.template)),
     field(t('重试策略'), picker('retries', [[0, t('不自动重试')], [1, t('1 分钟')], [2, t('1、5 分钟')], [3, t('1、5、30 分钟')]], item.retries)),

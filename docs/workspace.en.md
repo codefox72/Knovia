@@ -188,13 +188,23 @@ When review is enabled, collaborators edit a draft. Readers and external visitor
 
 ## External sharing
 
-The link duration defaults to seven days in the sharing panel. You can also choose one day, 30 days, a specific local date and time or no expiry. Each day is 24 hours. Check the time zone offset before confirming. Existing permanent links keep their settings. Older clients that omit the deadline create a permanent link or preserve the existing deadline when editing.
+The link duration defaults to seven days in the sharing panel. You can also choose one day, 30 days, a specific local date and time or no expiry. Each day is 24 hours. Check the time zone offset before confirming. If the space allows fewer than seven days, the default is one day. Use a custom date and time for other durations within the limit.
 
 Each creator can have one link per root page. Filter links by active, awaiting consent, expiring within 24 hours, expired or paused. To extend a limited link or make it permanent when other authors' approvals are pending or granted, save the root page alone first, then invite the authors again.
 
 At the deadline, the server denies new guest requests for pages and files, including copied attachment URLs. Visitors keep any content already received. Replacing an expired link starts with only the root page. The old address and all chapter approvals expire with the previous link. See [Notifications](notifications.en.md) for reminders.
 
 Guests can read without a member account. Check the text, images, attachments and selected chapters first. By default the link exposes only the current published page. Readers see each new published version.
+
+### Set link duration and password requirements for a space
+
+1. As a space manager, open **Settings → Space settings**, select a space and find **External sharing rules**. Enter 0 for no limit or a whole number from 1 to 3,650 for the maximum number of days from the time a link is saved. You can also require passwords. Check that the site uses HTTPS first. Both creators and visitors need HTTPS to use passwords.
+2. By default, the rules apply when a member creates or edits a link. To restrict existing links now, select **Also apply to active links and links awaiting approval** and click **Preview impact**. Check how many links will be shortened, revoked or left unchanged, and check the new deadline. The preview lasts five minutes. Preview again if permissions or the scope of a share change.
+3. Revoking links without passwords requires an extra checkbox. Click **Confirm changes** to apply the rules. Revocation disables the original and chapter links. A shorter deadline requires verified visitors to enter the password again. Relaxing a rule later leaves revoked links inactive and deadlines unchanged.
+
+For example, consider two permanent links without passwords and two protected links with 30 days and one day left. [Set a seven-day limit and require passwords](images/space-policy-settings.png), including for existing links. The [confirmation dialog](images/share-policy-check.png) shows one shortened link, two revoked links and one unchanged link. The link with one day left keeps its original deadline. Both screenshots use the Chinese interface.
+
+When editing an existing link, choose a compliant deadline if the old one exceeds the limit. You cannot remove a required password. If an older client omits the deadline, the server treats new links as permanent and preserves the previous deadline on edits. It rejects changes that break the rules. Creators can still revoke their links.
 
 ### Protect a link with a password
 

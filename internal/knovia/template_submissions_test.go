@@ -3,6 +3,7 @@ package knovia
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -202,5 +203,96 @@ func TestTemplateSubmissionKeepsAutomaticMarkersAndRequiresFormerDefaultTitle(t 
 	f.request(f.admin, "PUT", sourceSubmissions, 200, cmd, &preview)
 	if len(preview.Copy.Nodes) != 1 || preview.Copy.Nodes[0].Body != "{{当前用户}} / {{空间名称}}" || len(preview.Copy.Fields) != 1 || preview.Copy.Fields[0].Label != "project" || preview.Copy.Fields[0].Default != "" || !preview.Copy.Fields[0].Required {
 		t.Fatal(preview)
+	}
+}
+
+func TestTemplateSubmissionCompositeTitleAfterAdoption(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "edit")
+	draft := pageTemplateText{Name: "Source", Title: "{{客户}} {{项目}}", Body: "{{备注}}", Fields: []pageTemplateField{
+		{Label: "项目", Limit: 20, Default: "Private project"},
+		{Label: "客户", Limit: 30, Default: "Private client"},
+		{Label: "备注", Limit: 40, Default: "Private note"},
+	}}
+	page := f.changeTemplate("publish", f.changeTemplate("draft", libraryRecord{}, draft, 200), nil, 200)
+	cmd := map[string]any{"userId": member, "action": "preview", "kind": "page", "name": "Starter", "scope": "workspace", "id": page.ID, "version": page.Version}
+	f.request(f.member, "PUT", sourceSubmissions, 404, cmd, nil)
+	cmd["userId"] = 1
+	var preview, sent, review, approved submissionResult
+	data := f.request(f.admin, "PUT", sourceSubmissions, 200, cmd, &preview)
+	want := []pageTemplateField{{Label: "项目", Limit: 20}, {Label: "客户", Limit: 30, Required: true}, {Label: "备注", Limit: 40}}
+	if !slices.Equal(preview.Copy.Fields, want) || strings.Contains(string(data), "Private") {
+		t.Fatal(string(data))
+	}
+	cmd["action"], cmd["token"], cmd["confirmed"] = "submit", preview.Token, true
+	f.request(f.admin, "PUT", sourceSubmissions, 200, cmd, &sent)
+	path := fmt.Sprintf("%s?userId=1&id=%d", reviewSubmissions, sent.ID)
+	f.request(f.admin, "GET", path, 200, nil, &review)
+	f.request(f.admin, "PUT", reviewSubmissions, 200, map[string]any{"userId": 1, "action": "approve", "id": sent.ID, "token": review.Token}, nil)
+	data = f.request(f.admin, "GET", path+"&accepted=1", 200, nil, &approved)
+	if len(approved.Copy.Nodes) != 1 || approved.Copy.Nodes[0].Title != draft.Title || !slices.Equal(approved.Copy.Fields, want) || strings.Contains(string(data), "Private") {
+		t.Fatal(string(data))
+	}
+
+	var original []pageTemplateSummary
+	f.request(f.admin, "GET", templateLibraryPath+"?userId=1", 200, nil, &original)
+	if len(original) != 1 || !slices.Equal(original[0].Fields, draft.Fields) {
+		t.Fatal(original)
+	}
+	var source templateResponse
+	f.request(f.admin, "POST", templatePath+"/preview", 200, map[string]any{"userId": 1, "space": 1, "template": fmt.Sprintf("custom:%d", page.ID), "version": page.Version}, &source)
+	if len(source.Pages) != 1 || source.Pages[0].Title != "Private client Private project" || !strings.Contains(source.Pages[0].HTML, "Private note") {
+		t.Fatal(source)
+	}
+
+	node := approved.Copy.Nodes[0]
+	starter := pageTemplateText{Name: approved.Copy.Name, Title: node.Title, Body: node.Body, Fields: approved.Copy.Fields}
+	pack := map[string]any{"name": "Package", "nodes": []treeNode{{Title: "Home"}}, "starterPages": []pageTemplateText{starter}}
+	live := f.changeTree(spaceLibrary, "publish", f.changeTree(spaceLibrary, "draft", treeRecord{}, pack, 200), nil, 200)
+	create := map[string]any{"userId": member, "template": fmt.Sprintf("space:%d", live.ID), "version": live.Version, "name": "Destination"}
+	var plan, created templateResponse
+	f.request(f.member, "POST", templatePath+"/preview", 200, create, &plan)
+	create["token"] = plan.Token
+	f.request(f.member, "POST", templatePath, 201, create, &created)
+	var pages []pageTemplateSummary
+	f.request(f.member, "GET", fmt.Sprintf("/api/spaces/%d/templates?userId=%d", created.Space, member), 200, nil, &pages)
+	if len(pages) != 1 || !slices.Equal(pages[0].Fields, want) {
+		t.Fatal(pages)
+	}
+	use := map[string]any{"userId": member, "space": created.Space, "template": fmt.Sprintf("custom:%d", pages[0].ID), "version": pages[0].Version}
+	use["values"] = map[string]string{"客户": " ", "项目": "Launch"}
+	f.request(f.member, "POST", templatePath+"/preview", 400, use, nil)
+	use["values"] = map[string]string{"客户": "Beta"}
+	var rendered templateResponse
+	f.request(f.member, "POST", templatePath+"/preview", 200, use, &rendered)
+	if len(rendered.Pages) != 1 || rendered.Pages[0].Title != "Beta" || strings.Contains(rendered.Pages[0].HTML, "Private") {
+		t.Fatal(rendered)
+	}
+}
+
+func TestTemplateSubmissionNestedTitlesRequireOnlyMissingValues(t *testing.T) {
+	f := setupFixture(t)
+	draft := templateTree{Name: "Source", Fields: []pageTemplateField{
+		{Label: "客户", Limit: 20, Default: "Private client"},
+		{Label: "项目", Limit: 20, Default: "Private project"},
+		{Label: "区域", Limit: 20, Default: "Private region"},
+		{Label: "编号", Limit: 20, Required: true},
+	}, Nodes: []treeNode{
+		{Title: "{{区域}} {{客户}}"},
+		{Depth: 1, Title: "{{客户}}　{{客户}}"},
+		{Depth: 2, Title: "{{项目}}{{区域}}", Optional: true},
+		{Depth: 1, Title: "{{区域}} {{项目}}"},
+		{Depth: 1, Title: "Overview {{区域}}"},
+		{Depth: 1, Title: "{{区域}} {{编号}}"},
+		{Depth: 1, Title: "{{区域}} {{空間名稱}}"},
+	}}
+	live := f.changeTree(directoryLibrary, "publish", f.changeTree(directoryLibrary, "draft", treeRecord{}, draft, 200), nil, 200)
+	cmd := map[string]any{"userId": 1, "action": "preview", "kind": "directory", "name": "Directory", "scope": "workspace", "id": live.ID, "version": live.Version}
+	var preview submissionResult
+	f.request(f.admin, "PUT", sourceSubmissions, 200, cmd, &preview)
+	want := []pageTemplateField{{Label: "客户", Limit: 20, Required: true}, {Label: "项目", Limit: 20, Required: true}, {Label: "区域", Limit: 20}, {Label: "编号", Limit: 20, Required: true}}
+	if !slices.Equal(preview.Copy.Fields, want) || !slices.Equal(preview.Copy.Nodes, draft.Nodes) {
+		t.Fatal(preview.Copy)
 	}
 }

@@ -151,14 +151,8 @@ func (tree templateTree) submissionCopy(tx *sql.Tx, u User, space int64, name st
 			}
 		}
 	}
-	// A previously optional variable may be the only title. Without its private
-	// default it now needs an explicit value when the starter is used.
-	for _, node := range out.Nodes {
-		for i, field := range out.Fields {
-			if node.Title == "{{"+field.Label+"}}" {
-				out.Fields[i].Required = true
-			}
-		}
+	if err := out.requireTitleFields(); err != nil {
+		return out, err
 	}
 	if len(out.Nodes) >= 100 {
 		return out, invalidTree
@@ -168,4 +162,43 @@ func (tree templateTree) submissionCopy(tx *sql.Tx, u User, space int64, name st
 	}
 	_, err := out.render("User", "Space", templateDate(time.Now()), templateCommand{}, true)
 	return out, err
+}
+
+// Removing defaults must leave each title usable. First require fields that
+// stand alone (even repeated), since they can also fill other titles.
+func (tree *templateTree) requireTitleFields() error {
+	values := automaticTemplateValues("User", "Space", "Date")
+	for i, field := range tree.Fields {
+		marker := "{{" + field.Label + "}}"
+		for _, node := range tree.Nodes {
+			if strings.TrimSpace(strings.ReplaceAll(node.Title, marker, "")) == "" {
+				tree.Fields[i].Required = true
+				break
+			}
+		}
+		values[field.Label] = ""
+		if tree.Fields[i].Required {
+			values[field.Label] = field.Label
+		}
+	}
+
+	// For a still-empty title, require only its first marker in title order.
+	for _, node := range tree.Nodes {
+		title, err := expandTemplate(node.Title, values)
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(title) != "" {
+			continue
+		}
+		raw := strings.TrimSpace(node.Title)
+		for i, field := range tree.Fields {
+			if strings.HasPrefix(raw, "{{"+field.Label+"}}") {
+				tree.Fields[i].Required = true
+				values[field.Label] = field.Label
+				break
+			}
+		}
+	}
+	return nil
 }

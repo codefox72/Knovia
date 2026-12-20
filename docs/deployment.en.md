@@ -120,6 +120,12 @@ Login and setup each allow a burst of five per IP and refill at 20 requests per 
 
 Public share pages, JSON and files share three read-only SQLite connections with member reads. Document searches use at most two at a time to leave capacity for short requests such as session checks. Limit anonymous requests, concurrent downloads and bandwidth at the edge. Exclude share tokens, query strings and cookies from logs.
 
+### Password-protected external links
+
+Serve the site over HTTPS. When a proxy terminates TLS, enable `secure_cookie` and restrict the upstream port to that proxy. Knovia relies on this setting instead of forwarded headers when deciding whether to accept a password. The rate limiter checks both the client address and the link. Pass the correct client address so visitors do not share a proxy's quota.
+
+Visitor verification sets two cookies separate from the member session. Their paths cover only the link's page and its resource API respectively. Both use `Secure`, `HttpOnly` and `SameSite=Strict`. Preserve the public path prefix, disable caching for guest pages and files, and keep link tokens, cookies and request bodies out of proxy logs. Visitors must verify again after a restart or restore.
+
 ## Storage and retention
 
 In **Settings → Storage**, configure workspace capacity, default quotas, warning percentage and the attachment limit. The defaults are 5 GiB per person, 20 GiB per space, 20 MiB per attachment and an 80% warning. Strong warnings start at 90%. The workspace has no logical cap until configured. Set one for the actual volume, leaving space for the database, backups and other services. A quota of 0 means unlimited. Custom quotas in the member and space lists take precedence until reset. Members see their own usage in **Profile**.

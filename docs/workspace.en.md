@@ -171,7 +171,15 @@ Each creator can have one link per root page. Filter links by active, awaiting c
 
 At the deadline, the server denies new guest requests for pages and files, including copied attachment URLs. Visitors keep any content already received. Replacing an expired link starts with only the root page. The old address and all chapter approvals expire with the previous link. See [Notifications](notifications.en.md) for reminders.
 
-Anyone with a share link can read without signing in. Check the text, images, attachments and selected chapters first. By default the link exposes only the current published page. Readers see each new published version.
+Guests can read without a member account. Check the text, images, attachments and selected chapters first. By default the link exposes only the current published page. Readers see each new published version.
+
+### Protect a link with a password
+
+1. On an HTTPS site, open **Share** and select **Set password** under **Access password**. Enter 10–72 bytes, then save. Some characters occupy several bytes. Send visitors the link and password separately.
+2. Visitors initially see only a password prompt. Once verified, that browser can use this link for up to eight hours or until its deadline, whichever comes first. Other links and other browsers require separate verification. A member login or a copied attachment address cannot bypass the prompt.
+3. Reset a forgotten password. Changing the password, shortening the deadline, removing a chapter from the share or restarting the server requires verification again. Replacement links keep password protection by default. Removing the password requires confirmation and allows anyone holding the active link to read.
+
+### Select what to share
 
 | Sharer | Available scope |
 | --- | --- |

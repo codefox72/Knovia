@@ -126,22 +126,22 @@ async function readablePage(t) {
     await reader.locator('.desktop-document-more').click()
     await reader.getByText('我的权限', { exact: true }).click()
   }
-  async function updateBody() {
-    await manager.goto('/?page=' + doc.id)
-    await manager.locator('.mode-switch').click()
-    const text = 'New paragraph from another editor'
+  async function updateBody(text = 'New paragraph from another editor') {
+    if (manager.url() === 'about:blank') {
+      await manager.goto('/?page=' + doc.id)
+      await manager.locator('.mode-switch').click()
+    }
     await manager.locator('.editor-host .tiptap[contenteditable=true]').fill(text)
     await reader.locator('.editor-host .tiptap').getByText(text).waitFor()
   }
-  return { reader, readerId, request, doc, path, inspect, permissions, edit, updateBody }
+  return { reader, readerId, request, create, doc, path, inspect, permissions, edit, updateBody }
 }
 
 // Hold the real, authorized reply until the reader has seen a change.
-async function delayInspection(reader, inspect) {
+async function delayResponse(reader, endpoint, trigger) {
   const pending = Promise.withResolvers()
-  const endpoint = '**/permissions/inspect'
   await reader.route(endpoint, route => pending.resolve(route), { times: 1 })
-  await Promise.all([reader.waitForRequest(endpoint), inspect()])
+  await Promise.all([reader.waitForRequest(endpoint), trigger()])
   const route = await pending.promise
   const response = await route.fetch()
   assert.ok(response.ok())
@@ -152,6 +152,8 @@ async function delayInspection(reader, inspect) {
     await reader.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   }
 }
+
+const delayInspection = (reader, inspect) => delayResponse(reader, '**/permissions/inspect', inspect)
 
 for (const pending of [true, false]) {
   test('a remote edit preserves ' + (pending ? 'a pending permission inspection' : 'the open edit request action'), async t => {
@@ -185,6 +187,74 @@ test('a delayed permission inspection shows the current source after a remote ed
   await release()
   await edit.waitFor()
   assert.match(await permissions.innerText(), /个人授权/)
+})
+
+test('an open permission dialog updates its source without taking focus from the edit action', async t => {
+  const { reader, readerId, request, path, inspect, permissions, edit, updateBody } = await readablePage(t)
+  await inspect()
+  await edit.focus()
+  assert.match(await permissions.innerText(), /页面默认权限/)
+  assert.ok((await request.put(path + '/permissions', {
+    data: { defaultRole: 'none', grants: [{ user: readerId, role: 'view' }] },
+  })).ok())
+  await updateBody()
+  await permissions.getByText('个人授权', { exact: true }).waitFor()
+  assert.ok(await edit.evaluate(button => button === document.activeElement))
+  await edit.click()
+  await reader.locator('.page-access-dialog [name=purpose]').waitFor()
+})
+
+test('an open permission dialog coalesces updates while a refresh is pending', async t => {
+  const { reader, readerId, request, path, inspect, permissions, edit, updateBody } = await readablePage(t)
+  await inspect()
+  await edit.waitFor()
+  const checks = []
+  reader.on('request', req => { if (req.url().endsWith('/permissions/inspect')) checks.push(req) })
+  const release = await delayInspection(reader, updateBody)
+  assert.ok((await request.put(path + '/permissions', {
+    data: { defaultRole: 'none', grants: [{ user: readerId, role: 'view' }] },
+  })).ok())
+  await updateBody('Second revision')
+  await updateBody('Third revision')
+  assert.equal(checks.length, 1)
+  await release()
+  await permissions.getByText('个人授权', { exact: true }).waitFor()
+  assert.equal(checks.length, 2)
+  await click(permissions, '关闭')
+  await updateBody('Another revision after dismissal')
+  assert.equal(checks.length, 2)
+})
+
+test('a pending same-space visit prevents the old permission dialog and edit form', async t => {
+  const { reader, request, create, inspect, permissions, edit } = await readablePage(t)
+  const next = await create('/api/pages', { space: 1, title: 'Next chapter' })
+  const path = '/api/pages/' + next.id
+  assert.ok((await request.put(path + '/permissions', { data: { defaultRole: 'view' } })).ok())
+  await reader.reload()
+  const release = await delayResponse(reader, '**' + path, () => click(reader.locator('.page-tree'), next.title))
+  const checks = []
+  reader.on('request', req => { if (req.url().endsWith('/permissions/inspect')) checks.push(req) })
+  await inspect()
+  await reader.evaluate(() => new Promise(requestAnimationFrame))
+  // Exercise the old action too if the inspector was allowed to start.
+  if (checks.length) {
+    await (await checks[0].response()).finished()
+    await reader.evaluate(() => new Promise(requestAnimationFrame))
+    if (await edit.isVisible()) {
+      await edit.click()
+      await reader.locator('.page-access-dialog [name=purpose]').waitFor()
+    }
+  }
+  const dialogs = permissions.or(reader.locator('.page-access-dialog'))
+  const pending = await dialogs.count()
+  await release()
+  await reader.locator('.document[data-page="' + next.id + '"]').waitFor()
+  assert.equal(await dialogs.count(), 0)
+  assert.equal(pending, 0)
+  assert.equal(checks.length, 0)
+  await inspect()
+  await edit.click()
+  await reader.locator('.page-access-dialog [name=purpose]').waitFor()
 })
 
 test('a delayed permission inspection cannot open over settings', async t => {

@@ -1518,6 +1518,7 @@ function renderPage(host, page, space) {
           if (accessChanged || policyChanged) dismissMyPermissions()
           const changed = state.page.revision !== remote.revision || accessChanged
           state.page = remote
+          if (changed && myPermissions?.refresh) run(myPermissions.refresh)
           showVerification(remote.verification)
           mode.hidden = !canSwitchMode(remote)
           readingMode.hidden = !mode.hidden
@@ -1562,6 +1563,7 @@ function renderPage(host, page, space) {
         state.page = remote
         state.comments = []
         renderWorkspace()
+        if (myPermissions?.refresh) run(myPermissions.refresh)
         if (state.controller && state.page?.id === remote.id) restoreSearch?.(state.controller.editor, remote.revision)
       },
       onPresence: names => { presence.textContent = names.length ? t`在线：${names.join(t('、'))}` : '' },
@@ -1689,20 +1691,25 @@ async function showMyPermissions(page) {
   const { route, user: { id: user } } = state
   const scope = workspaceScope
   const inspection = myPermissions = {}
+  // A same-space visit leaves the old document interactive until the new
+  // page is authorized. Its menu already sees the destination's route.
   const active = () => myPermissions === inspection && state.route === route && workspaceScope === scope &&
+    pendingVisit?.navigation !== state.navigation &&
     state.user.id === user && state.space === page.space && state.page?.id === page.id && state.page.space === page.space &&
     !state.trash && !state.page.deleted && !state.page.managePermissions && can(state.page, 'read') &&
     (!inspection.modal || inspection.modal.open)
   const canRequest = result => result.canRequestEdit && !state.page.archivedAt && !can(state.page, 'edit')
+  let latestCheck = 0
   async function inspect() {
+    const check = ++latestCheck
     try {
       const result = await put(pageAPI(page, '/permissions/inspect'), { user })
-      if (!active()) return
+      if (check !== latestCheck || !active()) return
       if (can(result, 'read') && result.source.sourceType !== 'administrator') return result
       dismissMyPermissions()
       notice(t('访问权限已变更'))
     } catch (error) {
-      if (!active()) return
+      if (check !== latestCheck || !active()) return
       if ([401, 403, 404].includes(error.status)) dismissMyPermissions()
       throw error
     }
@@ -1734,8 +1741,29 @@ async function showMyPermissions(page) {
     dismissMyPermissions()
     return showAccessRequests({ page: page.id })
   })
-  inspection.modal = dialog(t('我的权限'), [e('strong', {}, origin[result.source.sourceType]),
-    e('p', {}, operationNames(result.abilities)), e('div', { class: 'actions end-actions' }, requests, edit)])
+  const source = e('strong', {}, origin[result.source.sourceType])
+  const operations = e('p', {}, operationNames(result.abilities))
+  inspection.modal = dialog(t('我的权限'), [source, operations, e('div', { class: 'actions end-actions' }, requests, edit)])
+  // Share one in-flight refresh. A burst of revisions during the check
+  // only needs one follow-up. Keep the focused action in place.
+  let refreshing = false
+  inspection.refresh = async () => {
+    if (refreshing || !active() || edit?.disabled) return
+    refreshing = true
+    try {
+      let revision
+      do {
+        revision = state.page.revision
+        const latest = await inspect()
+        if (!latest || !active() || edit?.disabled) return
+        if (canRequest(latest) !== Boolean(edit)) return dismissMyPermissions()
+        source.textContent = origin[latest.source.sourceType]
+        operations.textContent = operationNames(latest.abilities)
+      } while (state.page.revision !== revision)
+    } finally {
+      refreshing = false
+    }
+  }
   inspection.modal.addEventListener('close', () => {
     if (myPermissions === inspection) myPermissions = null
   }, { once: true })

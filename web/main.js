@@ -1351,7 +1351,7 @@ function renderPage(host, page, space) {
   })
   const author = page.creator ? e('span', { class: 'page-byline-author' }, t('作者'),
     pagePerson({ name: page.creator, suspended: page.creatorSuspended, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
-  const { node: verification, render: showVerification } = verificationBadge(page, state.user.id, toggleDetails)
+  const { node: verification, render: showVerification } = verificationBadge(page, state.user.id, toggleDetails, () => state.page?.revision)
   const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info, verification) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
   const attachments = button([icon('clip'), t('附件')], toggleAttachments, {
@@ -1434,8 +1434,7 @@ function renderPage(host, page, space) {
           const policyChanged = Boolean(state.page.reviewEnabled) !== Boolean(remote.reviewEnabled)
           const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable || JSON.stringify(state.page.abilities) !== JSON.stringify(remote.abilities)
           state.page = remote
-          if (remote.verification?.current === remote.revision || !remote.verification) showVerification(remote.verification)
-          else showVerification({ status: 'pending' })
+          showVerification(remote.verification)
           mode.hidden = !canSwitchMode(remote)
           readingMode.hidden = !mode.hidden
           permissions.hidden = !remote.managePermissions

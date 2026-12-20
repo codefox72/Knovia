@@ -152,3 +152,39 @@ test('a disabled header learns about a new assignment on focus without a request
   await page.locator('.page-byline').getByText(/内容复核.*待确认/).waitFor()
   assert.equal(reads, 1)
 })
+
+test('a verified replacement must not certify the older body while its fetch is delayed', async t => {
+  const { create, context, request } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '原始版本' })
+  const path = '/api/pages/' + doc.id
+  const page = await context.newPage()
+  page.setDefaultTimeout(8000)
+  await page.goto('/?page=' + doc.id)
+  await page.locator('.page-byline').waitFor()
+  const release = Promise.withResolvers()
+  await page.route('**' + path, async route => {
+    await release.promise
+    await route.continue()
+  })
+  const byline = page.locator('.page-byline .verification-label')
+  try {
+    const saved = await request.put(path, { data: { ...doc, title: '已核对新版', body: '新内容', html: '<p>新内容</p>' } })
+    assert.ok(saved.ok(), await saved.text())
+    const updated = await saved.json()
+    for (const data of [
+      { action: 'assign', ownerId: 1, revision: 0 },
+      { action: 'confirm', current: updated.revision, revision: 1 },
+    ]) {
+      const result = await request.put(path + '/verification', { data: { userId: 1, ...data } })
+      assert.ok(result.ok(), await result.text())
+    }
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+    await byline.waitFor()
+    assert.equal(await page.locator('.breadcrumb-current').innerText(), doc.title)
+    assert.equal(await byline.getAttribute('data-verification'), 'pending')
+  } finally {
+    release.resolve()
+  }
+  await page.locator('.breadcrumb-current', { hasText: '已核对新版' }).waitFor()
+  await page.locator('.page-byline .verification-label[data-verification=valid]').waitFor()
+})

@@ -36,11 +36,14 @@ window.addEventListener('focus', () => {
   void document.querySelector('.workspace-main .verification-label[hidden]')?.checkAccess()
 })
 
-export function verificationBadge(page, userId, toggleDetails) {
+export function verificationBadge(page, userId, toggleDetails, displayedRevision) {
   const node = button('', toggleDetails, { class: 'verification-label', hidden: true })
   let generation = 0
   function render(v) {
     generation++
+    // A focus or details response can arrive before the matching page.
+    // Do not put the new version's confirmation above the old content.
+    if (v && v.status !== 'off' && v.current !== displayedRevision()) v = { status: 'pending' }
     node.textContent = verificationLabel(v)
     node.hidden = !node.textContent
     node.dataset.verification = v?.status || ''

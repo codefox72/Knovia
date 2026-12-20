@@ -49,7 +49,10 @@ func (s *Server) deliverNextNotification(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	ids, email, alerts, err := s.deliveryBatch(ctx, d)
+	// SMTP settings use the single writer and may wait behind a revocation.
+	// Only authorize a batch after that wait, in one fresh read snapshot.
+	config, configErr := s.accountSMTP(ctx)
+	ids, recipient, alerts, err := s.deliveryBatch(ctx, d)
 	if err != nil || len(ids) == 0 {
 		return err
 	}
@@ -57,11 +60,11 @@ func (s *Server) deliverNextNotification(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if len(alerts) > 0 && validMailbox(email) {
-		config, err := s.accountSMTP(ctx)
+	if len(alerts) > 0 && validMailbox(recipient.Email) {
+		err = configErr
 		if err == nil {
-			subject, body := s.mailLanguage(email).notificationMessage(config.BaseURL+s.basePath+"/", alerts)
-			err = sendSMTPMail(ctx, config, email, subject, body)
+			subject, body := recipient.lang.notificationMessage(config.BaseURL+s.basePath+"/", alerts)
+			err = sendSMTPMail(ctx, config, recipient.Email, subject, body)
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -79,10 +82,10 @@ func (s *Server) deliverNextNotification(ctx context.Context) error {
 	return err
 }
 
-func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string, []notification, error) {
+func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, User, []notification, error) {
 	tx, err := s.readers.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, "", nil, err
+		return nil, User{}, nil, err
 	}
 	defer tx.Rollback()
 	// Snapshot the exact queued IDs. Never consume an event that arrived while
@@ -93,33 +96,41 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string
              (SELECT id FROM activity_alerts WHERE kind='commentReply' AND user_id=?
               AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?))))`, d.user, d.kind, d.id, d.user, d.alert)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, User{}, nil, err
 	}
 	defer rows.Close()
 	var ids, refs []int64
+	var selected bool
 	for rows.Next() {
 		var id, ref int64
 		if err = rows.Scan(&id, &ref); err != nil {
-			return nil, "", nil, err
+			return nil, User{}, nil, err
+		}
+		if id == d.id && ref == d.alert {
+			selected = true
 		}
 		ids = append(ids, id)
 		refs = append(refs, ref)
 	}
-	if err = rows.Err(); err != nil || len(ids) == 0 {
-		return nil, "", nil, err
+	if err = rows.Err(); err != nil || !selected {
+		return nil, User{}, nil, err
 	}
 	user := User{ID: d.user}
-	err = tx.QueryRow(`SELECT email,admin FROM users WHERE id=? AND NOT EXISTS
-        (SELECT 1 FROM suspended_users WHERE user_id=users.id)`, d.user).Scan(&user.Email, &user.Admin)
+	err = tx.QueryRow(`SELECT email,admin,coalesce(
+        (SELECT language FROM account_languages WHERE user_id=users.id),
+        (SELECT language FROM workspace_language WHERE singleton=1))
+        FROM users WHERE id=? AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=users.id)
+        AND EXISTS (SELECT 1 FROM notification_email_events WHERE user_id=users.id AND kind=?)`,
+		d.user, d.kind).Scan(&user.Email, &user.Admin, &user.lang)
 	if errors.Is(err, sql.ErrNoRows) {
-		return ids, "", nil, nil
+		return ids, User{}, nil, nil
 	}
 	if err != nil {
-		return nil, "", nil, err
+		return nil, User{}, nil, err
 	}
 	filter, err := json.Marshal(refs)
 	if err != nil {
-		return nil, "", nil, err
+		return nil, User{}, nil, err
 	}
 	matches := "id IN (SELECT value FROM json_each(?5))"
 	if d.kind == "pageWatch" {
@@ -133,7 +144,7 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string
 	}
 	items, err := queryNotifications(ctx, tx, user, false, 0, " WHERE kind=?4 AND "+matches+" ORDER BY id", d.kind, string(filter))
 	if err != nil {
-		return nil, "", nil, err
+		return nil, User{}, nil, err
 	}
 	pending := items[:0]
 	for _, a := range items {
@@ -142,7 +153,7 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string
 		}
 		pending = append(pending, a)
 	}
-	return ids, user.Email, pending, nil
+	return ids, user, pending, nil
 }
 
 func mailStillRelevant(q reader, user User, a notification) bool {

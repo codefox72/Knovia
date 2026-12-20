@@ -105,6 +105,17 @@ Search for a title, text, alias or file. All terms must match. Use double quotes
 - Use the block menu or **More → Copy link to block** to send a link to a paragraph. Recipients still need access. A message appears when the original block can no longer be identified after edits or deletion.
 - **More → Find on page** supports case-sensitive search. When editing a document or review draft, replace one match or preview and replace all. Undo a batch in one step. Rich text skips matches that span incompatible formatting. In source mode, replacements affect the current buffer. The browser’s Find shortcut remains available.
 
+### Find answers in published sources
+
+Once the operator [configures a local model](deployment.en.md#local-knowledge-base-answers), signed-in members can choose **Ask** in document search. Use regular search for title and text matches.
+
+1. Press Ctrl+K or open search and select **Ask**. Pick a space and optionally a folder. Choosing all spaces searches the spaces you can access.
+2. Enter a question such as “What should I check before rolling back?” in the question field. Press Enter or choose **Submit question**. The local model runs only after submission. It selects excerpts from current published sources. Knovia keeps no question or answer history.
+3. [Check the excerpts and their sources](images/local-answers.png). Each document citation identifies the space, page and revision and opens the matching paragraph when available. File citations include the file name and available location. Check the page or line in the preview. Move between results with the arrow keys and press Enter to open one.
+4. Verified material takes priority. Expired sources are excluded by default. To check an older rule, select **Include expired sources** and resubmit. Look for the expiry warning.
+
+If [sources disagree](images/local-answers-conflict.png), open each one and check its scope and dates. If the sources cannot confirm an answer or the model is unavailable, check the related sources or choose **Back to search**. Returning to the tab or changing the question or scope clears old results. If a source or permission changes while you wait, submit again.
+
 ### Searching inside attachments
 
 Press `Ctrl+K` or `⌘K` and enter a phrase from the manual, such as “failover procedure”. In **Advanced filters**, select **Attachments** and leave the full text in scope. A result for `runbook.pdf` shows the matching passage and its page number even if the phrase is missing from the file name. If the preview cannot jump to that page, search for the phrase in the original file. See the [search result](images/file-results.png) and [mobile preview](images/file-preview-mobile.png) in Chinese.

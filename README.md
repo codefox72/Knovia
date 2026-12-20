@@ -61,6 +61,7 @@ make build
 | [部署与维护](docs/deployment.md) | Linux 安装、systemd、HTTPS 代理、升级和恢复 |
 | [第三方登录](docs/deployment.md#第三方登录) | 配置文件示例、回调地址、测试、启用、绑定及停用 |
 | [开放 API](docs/api.md) | 管理凭证、限定空间和操作、按权限查询已发布的内容 |
+| [知识库问答](docs/workspace.md#从原文中找答案) | 配置可选本机模型，按空间或目录查找有出处的原文 |
 | [从 Docmost 迁移](docs/docmost-migration.md) | 备份转换、权限核对和切换 |
 | [存储与协作](docs/architecture.md) | 版本文件、并发控制、同步和搜索 |
 | [开发与测试](docs/development.md) | 代码目录、构建、浏览器测试和依赖清单 |

@@ -73,8 +73,33 @@ Pass a [JSON configuration file](../deploy/knovia.json) with `-config`. Explicit
 | `trusted_proxies` | `-trusted-proxies` | Comma-separated CIDRs for immediate proxies that overwrite `X-Real-IP`. Empty by default. |
 | `secure_cookie` | `-secure-cookie` | Enable for HTTPS access, including TLS termination at a proxy. |
 | `backup_directories` | JSON only | Authorized aliases and absolute paths for online backups. Empty by default. |
+| `local_answers` | JSON only | [Local knowledge base answers](#local-knowledge-base-answers), off by default |
 
 Configure SMTP and registration in the workspace. See [Registration and notifications](notifications.en.md).
+
+### Local knowledge base answers
+
+[Ask the knowledge base](workspace.en.md#find-answers-in-published-sources) is off by default. Enabling it lets all signed-in members ask questions. Knovia retrieves published content using the current permissions of the member asking. The model selects excerpts. The server checks them and shows the original text and sources. An empty candidate list skips inference. Keyword search works independently.
+
+Run a trusted model service on the same host. Check its outbound network access, request logging, storage location and deletion policy. A local address can still forward or store inputs. Do not point it at a gateway to an external service. Knovia does not include a model. Add the top-level `local_answers` property to your existing configuration, preserving `data` and other fields. Replace the port, path and model name, then restart Knovia.
+
+```json
+{
+  "local_answers": {
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "model": "my-local-model",
+    "timeout_seconds": 8
+  }
+}
+```
+
+- The address must use HTTP, a loopback IP and an explicit port. For IPv6 use `[::1]`. Hostnames, credentials, query strings and fragments are unsupported. The client bypasses system proxies, declines redirects and sends no login credentials.
+- Serve a non-streaming Chat Completions endpoint. It receives the question (up to 512 characters) and up to 12 excerpts. Each has a temporary number, a title or file name, up to 480 characters of text, review status and an expiry flag. Files also require download access and [an eligible attachment index entry](workspace.en.md#searching-inside-attachments).
+- Return exactly one choice. Its `choices[0].message.content` string must contain JSON. Use `{"status":"answer","ids":[1]}` to select one passage, `{"status":"conflict","ids":[1,2]}` for conflicting accounts and `{"status":"unknown","ids":[]}` for insufficient evidence. Use at most six distinct numbers from this request. The model has no tools to write, share or execute actions. The whole response is limited to 16 KiB.
+- Knovia processes one question at a time per instance. Each account can submit a burst of 12 questions, replenished by one every five seconds. Inference times out after eight seconds by default. Set a whole number from 1 to 30 seconds. If a response times out, is malformed or fails, only still-authorized related sources are shown. Knovia does not retry automatically or switch providers.
+- Knovia stores no question or answer history. Its `local_answers` log entries report the call count, elapsed time and status. The field `cost=0` denotes no external model fee. Check proxy, host and inference logs separately. Results appear in the current view without inbox, email or group notifications.
+
+Test with two accounts with different permissions. Include documents with the same title, expired content, attachments, insufficient evidence and conflicting accounts. Revoke read or download access or edit the source during inference and check that the response is discarded. Open each citation and verify that it supports the answer. Remove `local_answers` and restart Knovia to disable the entry point and API.
 
 ## Reverse proxy
 

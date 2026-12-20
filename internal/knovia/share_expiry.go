@@ -49,7 +49,7 @@ func (change shareExpiryChange) deadline() (*int64, error) {
 
 // Edits name the current record. Scope-only clients can omit the deadline
 // entirely and keep its stored value. Never extend another author's consent.
-func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *int64) (int64, error) {
+func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *int64, policy sharePolicy) (int64, error) {
 	var id, previous, generation int64
 	var hash []byte
 	var saved shareSettings
@@ -60,7 +60,10 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 		if change.ID != nil || change.Expected != nil || change.ExpectedExpiresAt != nil || change.ReplaceExpired {
 			return 0, conflict
 		}
-		return 0, change.checkPassword(0, 0, nil)
+		if err := change.checkPassword(0, 0, nil); err != nil {
+			return 0, err
+		}
+		return 0, change.validatePolicy(policy, deadline, 0, nil)
 	}
 	if err != nil {
 		return 0, err
@@ -71,6 +74,9 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 		return 0, conflict
 	}
 	if err := change.checkPassword(id, generation, hash); err != nil {
+		return 0, err
+	}
+	if err := change.validatePolicy(policy, deadline, previous, hash); err != nil {
 		return 0, err
 	}
 	if change.ReplaceExpired {

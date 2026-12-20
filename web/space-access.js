@@ -3,6 +3,7 @@ import { bytes, spaceMemberSettings } from './storage.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import { t, locale } from './i18n.js'
+import { sharePolicyForm } from './share-policy.js'
 import './space-access.css'
 
 export const visibilityOptions = [['private', t('私有 · 仅限邀请')], ['approval', t('可发现 · 需审批')], ['open', t('开放 · 自行加入')]]
@@ -53,7 +54,7 @@ export function leaveSpace(space, visit) {
     }, { class: 'danger' })))
 }
 
-export function localSettings(data, change, memberFilter) {
+export function localSettings(data, change, memberFilter, userId) {
   const space = data.spaces[0]
   const memberIDs = new Set(data.spaceMembers.map(m => m.user_id))
   const users = new Map(data.users.map(u => [u.id, u]))
@@ -124,6 +125,7 @@ export function localSettings(data, change, memberFilter) {
       data.bans.map(b => row(memberName(b.user_id), t('禁止加入'), button(t('解除禁止'), () => change({ action: 'unban', user: b.user_id }))))) : null,
     panel(t('开放与分享'), form(v => change({ action: 'profile', visibility: v.visibility, introduction: v.introduction, sharing: !!v.sharing }),
       [...spaceFields(space), hint(t('关闭分享会撤销现有链接。离开需审批模式将终止待处理的加入申请。'))], t('保存设置'))),
+    space.sharePolicy ? panel(t('站外分享规则'), sharePolicyForm(space, userId)) : null,
     panel(t('自定义权限集合'), hint(t('保存后，可在页面默认权限或单个页面的权限设置中选用。')), sets,
       button([icon('plus'), t('新建权限集合')], () => editPermissionSet(change), { class: 'has-icon' })),
     e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')), stack(events)),

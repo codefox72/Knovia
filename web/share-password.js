@@ -6,12 +6,13 @@ import './share-password.css'
 const https = location.protocol === 'https:'
 const secureHint = () => t('请使用 HTTPS 设置或验证访问密码。')
 
-export function passwordPicker(current) {
+export function passwordPicker(current, required = false) {
   const protectedLink = !!current?.passwordProtected
   const choices = protectedLink
     ? [['keep', t('保留现有密码')], ['change', t('修改密码')], ['remove', t('移除密码')]]
     : [['keep', t('无需密码')], ['set', t('设置密码')]]
-  const action = select('passwordAction', choices, { 'aria-label': t('访问密码') })
+  const allowed = required ? choices.filter(([key]) => key !== 'remove' && (protectedLink || key === 'set')) : choices
+  const action = select('passwordAction', allowed, { 'aria-label': t('访问密码') })
   const secret = input('sharePassword', { type: 'password', autocomplete: 'new-password', maxlength: 72,
     'aria-label': t('访问密码'), 'aria-describedby': 'share-password-hint' })
   const confirm = input('confirmPasswordRemoval', { type: 'checkbox' })
@@ -19,17 +20,18 @@ export function passwordPicker(current) {
   const hint = e('p', { id: 'share-password-hint', class: 'share-help' }, t('密码长度为 10–72 字节。'), ' ', t('请单独告知访客，忘记后只能重设。'))
   const node = e('div', { class: 'share-password' },
     e('strong', {}, t('访问密码')), action, secret, hint, removal,
+    required ? e('p', { class: 'share-help' }, t('此空间要求设置访问密码。')) : null,
     https ? null : e('p', { class: 'share-help' }, secureHint()))
   if (!https) action.querySelector('button').disabled = true
   function read() {
     const changing = action.value === 'change' || action.value === 'set'
     const removing = action.value === 'remove'
-    secret.disabled = secret.hidden = hint.hidden = !changing
+    secret.disabled = secret.hidden = hint.hidden = !changing || !https
     removal.hidden = confirm.disabled = !removing
     if (!changing) secret.value = ''
     if (!removing) confirm.checked = false
     const bytes = new TextEncoder().encode(secret.value).length
-    const valid = changing ? bytes >= 10 && bytes <= 72 && !!secret.value.trim() : !removing || confirm.checked
+    const valid = changing ? https && bytes >= 10 && bytes <= 72 && !!secret.value.trim() : !removing || confirm.checked
     const options = {}
     if (current?.accessGeneration != null) options.expectedAccessGeneration = current.accessGeneration
     if (changing || removing || protectedLink) options.passwordAction = action.value

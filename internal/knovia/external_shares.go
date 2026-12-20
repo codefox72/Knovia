@@ -110,7 +110,7 @@ func upgradeExternalShares(db *sql.DB) error {
 			return err
 		}
 	}
-	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS share_selected_chapters (
+	if _, err = tx.Exec(sharePolicySchema + `CREATE TABLE IF NOT EXISTS share_selected_chapters (
 		share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
 		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
 		PRIMARY KEY(share_id,page_id)
@@ -138,6 +138,8 @@ func (s *Server) registerExternalShareRoutes() {
 	s.route("GET /api/shares/{id}/invitation", true, s.shareInvitation)
 	s.route("PATCH /api/shares/{id}/invitation", true, s.shareInvitation)
 	s.route("GET /api/share-invitations", true, s.myShareInvitations)
+	s.route("POST /api/spaces/{id}/share-policy/preview", true, s.changeSharePolicy(true))
+	s.route("POST /api/spaces/{id}/share-policy", true, s.changeSharePolicy(false))
 	s.route("GET /api/spaces/{id}/shares", true, s.manageSpaceShares)
 	s.route("DELETE /api/spaces/{id}/shares/{record}", true, s.manageSpaceShares)
 	s.route("POST /api/public/{token}/unlock", false, s.unlockShare)
@@ -233,7 +235,11 @@ func canCreateShare(q reader, page, user int64) (bool, error) {
 }
 
 func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
-	if _, err := (&shareChange{}).checkCurrent(tx, p.ID, u.ID, nil); err != nil {
+	policy, err := readSharePolicy(tx, p.Space)
+	if err != nil {
+		return err
+	}
+	if _, err := (&shareChange{}).checkCurrent(tx, p.ID, u.ID, nil, policy); err != nil {
 		return err
 	}
 	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create, nil)
@@ -288,6 +294,7 @@ type shareChange struct {
 	Descendants, AutoNewChildren *bool
 	Expected                     *shareSettings
 	ExpectedAbsent               bool
+	ExpectedPolicyRevision       *int64
 }
 
 func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
@@ -322,15 +329,25 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
+	var policy sharePolicy
+	if allowed {
+		policy, err = readSharePolicy(tx, page.Space)
+		if err != nil {
+			return err
+		}
+	}
 	if r.Method == http.MethodPut {
 		if !allowed {
 			return problem{403, "站外分享未开启或你没有分享权限"}
+		}
+		if options.ExpectedPolicyRevision != nil && *options.ExpectedPolicyRevision != policy.Revision {
+			return problem{409, shareSettingsChanged}
 		}
 		deadline, err = options.deadline()
 		if err != nil {
 			return err
 		}
-		previous, err = options.checkCurrent(tx, id, u.ID, deadline)
+		previous, err = options.checkCurrent(tx, id, u.ID, deadline, policy)
 		if err != nil {
 			return err
 		}
@@ -346,6 +363,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	}
 	var result struct {
 		pageShareSources
+		SharePolicy  *sharePolicy     `json:"sharePolicy,omitempty"`
 		ServerTimeMs int64            `json:"serverTimeMs"`
 		Share        *shareRecord     `json:"share"`
 		CanShare     bool             `json:"canShare"`
@@ -356,6 +374,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	result.CanShare = allowed
 	result.Direct = allowed && page.ManagePermissions
 	if allowed {
+		result.SharePolicy = &policy
 		item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", id, u.ID))
 		switch {
 		case err == nil:
@@ -718,6 +737,25 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	return nil
 }
 
+func (item shareRecord) revoke(tx *sql.Tx, actor int64) error {
+	if _, err := tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
+		return err
+	}
+	if err := auditShareChange(tx, item.space, actor, item.ID, "share.revoke", "token"); err != nil {
+		return err
+	}
+	if item.CreatorID != actor {
+		kind := "shareResult"
+		if item.active(tx) {
+			kind = "shareRevoked"
+		}
+		if err := item.notifyCreator(tx, actor, kind, "管理员已撤销链接"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u User) error {
 	started := time.Now().UnixMilli()
 	db := s.readers
@@ -742,20 +780,8 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 		if err != nil {
 			return err
 		}
-		if _, err := tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
+		if err := item.revoke(tx, u.ID); err != nil {
 			return err
-		}
-		if err := auditShareChange(tx, space, u.ID, item.ID, "share.revoke", "token"); err != nil {
-			return err
-		}
-		if item.CreatorID != u.ID {
-			kind := "shareResult"
-			if item.active(tx) {
-				kind = "shareRevoked"
-			}
-			if err := item.notifyCreator(tx, u.ID, kind, "管理员已撤销链接"); err != nil {
-				return err
-			}
 		}
 		if err := tx.Commit(); err != nil {
 			return err

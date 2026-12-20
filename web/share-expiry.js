@@ -39,15 +39,20 @@ export function atExpiry(seconds, now, refresh) {
 
 // The server resolves relative durations when saving. Show an estimate here
 // and the exact absolute deadline returned by the server after the save.
-export function expiryPicker(record, now) {
+export function expiryPicker(record, now, maxDays = 0) {
+  const outsideLimit = at => maxDays && (!at || at > Math.floor(now() / 1000) + maxDays * 86400)
+  const needsChoice = record && outsideLimit(record.expiresAt)
   const choices = [['1', t('1 天')], ['7', t('7 天')], ['30', t('30 天')],
     ['custom', t('指定日期时间')], ['permanent', t('永久有效')]]
-  if (record?.expiresAt) choices.unshift(['keep', t('保持当前期限')])
+    .filter(([key]) => !maxDays || key === 'custom' || Number(key) <= maxDays)
+  if (needsChoice) choices.unshift(['choose', t('请选择新期限')])
+  else if (record?.expiresAt) choices.unshift(['keep', t('保持当前期限')])
   const mode = select('expiry', choices, { 'aria-label': t('链接有效期') })
-  mode.value = record ? (record.expiresAt ? 'keep' : 'permanent') : '7'
+  mode.value = needsChoice ? 'choose' : record ? (record.expiresAt ? 'keep' : 'permanent') : maxDays && maxDays < 7 ? '1' : '7'
   const local = input('deadline', { type: 'datetime-local', 'aria-label': t('截止时间'), hidden: true })
   const summary = e('span', { class: 'share-help', 'aria-live': 'polite' })
-  const node = e('div', { class: 'share-expiry' }, e('strong', {}, t('链接有效期')), mode, local, summary)
+  const node = e('div', { class: 'share-expiry' }, e('strong', {}, t('链接有效期')), mode, local, summary,
+    maxDays ? e('span', { class: 'share-help' }, t`最长有效期为 ${maxDays} 天。`) : null)
   function read() {
     const custom = mode.value === 'custom'
     local.hidden = local.disabled = !custom
@@ -71,6 +76,10 @@ export function expiryPicker(record, now) {
       }
       at = date.valueOf() / 1000
       options = { expiresAt: at }
+    }
+    if (mode.value === 'choose' || outsideLimit(at)) {
+      summary.textContent = mode.value === 'choose' ? t`当前链接${expiryLabel(at)}，保存前请重新选择期限。` : t('已超过空间允许的最长有效期。')
+      return { valid: false }
     }
     summary.textContent = relative ? t`预计 ${expiryLabel(at)}` : expiryLabel(at)
     return { valid: true, changed: !!relative || at !== (record?.expiresAt || 0), options }

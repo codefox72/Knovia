@@ -86,6 +86,13 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 	if err != nil {
 		return err
 	}
+	policy, err := readSharePolicy(tx, space)
+	if err != nil {
+		return err
+	}
+	for _, row := range data["spaces"] {
+		row["sharePolicy"] = policy
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}

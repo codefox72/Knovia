@@ -16,6 +16,7 @@ const workspaceActions = {
 }
 const spaceActions = {
   ...groupActions, 'groupHook.save': t('保存群推送订阅'), 'groupHook.delete': t('删除群推送订阅'), 'groupHook.retry': t('重试群推送'),
+  'space.sharePolicy.update': t('修改站外分享规则'),
   'share.password': t('修改分享密码设置'),
   'share.create': t('创建分享链接'), 'share.expiry': t('修改链接有效期'), 'share.replace': t('换发分享链接'), 'share.revoke': t('取消分享'),
   'space.templates.draft': t('保存模板草稿'), 'space.templates.publish': t('发布页面模板'), 'space.templates.disable': t('停用页面模板'),

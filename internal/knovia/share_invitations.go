@@ -214,6 +214,13 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 		return err
 	}
 	if r.Method == http.MethodPost {
+		policy, err := readSharePolicy(tx, item.space)
+		if err != nil {
+			return err
+		}
+		if err = policy.validate(item.ExpiresAt, item.PasswordProtected); err != nil {
+			return err
+		}
 		if in.ExpectedIndexable != nil && *in.ExpectedIndexable != item.Indexable {
 			return problem{409, "分享的索引设置已变化，请重新打开分享设置"}
 		}

@@ -328,8 +328,8 @@ export async function managePageShare(page) {
     const warning = e('p', { class: 'share-reset', role: 'status', hidden: true },
       t('保存后，这条链接将只分享当前页，现有子页面邀请和授权都会清除，已选择的子页也会移除。'))
     const errorBox = e('div', { class: 'share-error', role: 'alert', hidden: true })
-    const expiry = expiryPicker(record, now)
-    const password = passwordPicker(current)
+    const expiry = expiryPicker(record, now, settings.sharePolicy?.maxDays)
+    const password = passwordPicker(current, settings.sharePolicy?.requirePassword)
     body.append(children, warning, expiry.node, password.node, errorBox)
     const submit = e('button', { type: 'submit', class: 'primary' })
     const cancel = current ? button(inherited ? t('取消独立分享') : t('取消分享'), () => confirmRevoke(page.space, current,
@@ -370,7 +370,7 @@ export async function managePageShare(page) {
       try {
         const result = await api(path + '?candidates=1')
         if (!editor.isConnected) return
-        if (!result.canShare || !!result.canAddChapters !== !!direct || result.share?.id !== record?.id || result.share?.expiresAt !== record?.expiresAt ||
+        if (!result.canShare || result.sharePolicy?.revision !== settings.sharePolicy?.revision || !!result.canAddChapters !== !!direct || result.share?.id !== record?.id || result.share?.expiresAt !== record?.expiresAt ||
             result.share?.accessGeneration !== record?.accessGeneration || result.share?.descendants !== record?.descendants || result.share?.autoNewChildren !== record?.autoNewChildren) {
           stale = true
           throw new Error(t('分享设置已变化，请重新加载。'))
@@ -394,6 +394,7 @@ export async function managePageShare(page) {
         : record ? { id: record.id, expected: { descendants: record.descendants, autoNewChildren: !!record.autoNewChildren } }
           : { expectedAbsent: true }
       const options = { ...previous, ...selectedExpiry.options, ...protection.options, descendants: include.checked }
+      if (settings.sharePolicy) options.expectedPolicyRevision = settings.sharePolicy.revision
       if (record) options.expectedExpiresAt = record.expiresAt
       if (auto) options.autoNewChildren = include.checked && auto.checked
       if (include.checked) {

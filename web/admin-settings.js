@@ -507,7 +507,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       settings.classList.add('space-form')
       sections.append(spaceSection(t('基本设置'), settings,
         e('p', { class: 'access-hint' }, t('此权限决定成员能否创建顶层页面。子页面继承父页权限，个人和用户组请在页面上授权。'))),
-        ...localSettings(data, change, memberFilter))
+        ...localSettings(data, change, memberFilter, currentUserID))
       if (retentionPolicy) {
         const request = requests.find(entry => entry.space_id === space.id)
         const key = request ? `deletion-${request.id}` : `delete-space-${space.id}`

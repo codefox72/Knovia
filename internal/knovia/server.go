@@ -463,7 +463,8 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/pages/{id}/access-requests", "DELETE /api/pages/{id}/access-requests",
+	case "POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
+		"POST /api/pages/{id}/access-requests", "DELETE /api/pages/{id}/access-requests",
 		"POST /api/access-requests/{id}/preview", "POST /api/access-requests/{id}/decision",
 		"POST /api/pages/{id}/feedback", "PUT /api/pages/{id}/feedback",
 		"PUT /api/pages/{id}", "PUT /api/pages/{id}/review/draft",

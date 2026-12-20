@@ -276,6 +276,30 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err := read(w, r, &sp); err != nil {
 		return err
 	}
+	if err := validateNewSpace(&sp); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	if err = insertSpace(tx, u, &sp); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	sp.Writable = true
+	sp.Manageable = true
+	write(w, 201, sp)
+	return nil
+}
+
+func validateNewSpace(sp *Space) error {
 	if sp.Visibility == "" {
 		sp.Visibility = "private"
 	}
@@ -289,40 +313,38 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if sp.Name == "" {
 		return problem{400, "请输入空间名称"}
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
-		return err
-	}
+	return nil
+}
+
+func checkNewSpace(tx *sql.Tx, u User) error {
 	var allowed bool
-	if err = tx.QueryRow("SELECT allowed FROM space_creation_access WHERE user_id=?", u.ID).Scan(&allowed); err != nil {
+	if err := tx.QueryRow("SELECT allowed FROM space_creation_access WHERE user_id=?", u.ID).Scan(&allowed); err != nil {
 		return err
 	}
 	if !allowed {
 		return problem{403, "你没有创建空间的权限，请联系工作区管理员。"}
 	}
-	if err = tx.QueryRow(`INSERT INTO spaces(id,name,default_role)
+	return nil
+}
+
+func insertSpace(tx *sql.Tx, u User, sp *Space) error {
+	if err := checkNewSpace(tx, u); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(`INSERT INTO spaces(id,name,default_role)
 		SELECT latest+1,?,? FROM space_number WHERE singleton=1 RETURNING id`, sp.Name, sp.DefaultRole).Scan(&sp.ID); err != nil {
 		return err
 	}
-	if err = updateSpaceProfile(tx, sp.ID, spaceSettingsChange{Visibility: sp.Visibility, Introduction: sp.Introduction, Sharing: sp.Sharing}); err != nil {
+	if err := updateSpaceProfile(tx, sp.ID, spaceSettingsChange{Visibility: sp.Visibility, Introduction: sp.Introduction, Sharing: sp.Sharing}); err != nil {
 		return err
 	}
 	sp.Abilities = editAbilities
-	if err = assignSpaceAdministrator(tx, u.ID, sp.ID, u.ID); err != nil {
+	if err := assignSpaceAdministrator(tx, u.ID, sp.ID, u.ID); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	sp.Writable = true
-	sp.Manageable = true
-	write(w, 201, sp)
 	return nil
 }
+
 func (s *Server) list(q reader, query string, args ...any) ([]Page, error) {
 	rows, err := q.Query(query, args...)
 	if err != nil {

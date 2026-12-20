@@ -227,6 +227,11 @@ var errBulkChanged = problem{409, "页面或目录已变更，请刷新后重试
 // All page IDs exist before setting parents and links, even for out-of-order ZIP
 // entries or a subtree whose parent has a higher ID than its children.
 func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history bool, check func(*sql.Tx, User) error) error {
+	return b.publishTo(r, u, &d, history, check)
+}
+
+// A space template creates its destination in the same transaction as its pages.
+func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, history bool, check func(*sql.Tx, User) error) error {
 	if err := b.installUploads(r.Context()); err != nil {
 		return err
 	}

@@ -740,6 +740,7 @@ function currentSpaceOverview(space, last) {
       e('section', { class: 'home-continue', 'aria-label': t('继续阅读') },
         last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => continueReading(last.id), { class: 'has-icon', 'data-resume': last.id }) : null,
         button([icon('clock'), t('最近访问')], () => showSearch('', '', true), { class: 'has-icon' }),
+        space.writable ? button([icon('file'), t('从模板创建')], () => fromTemplate(), { class: 'has-icon' }) : null,
         space.writable ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'has-icon' }) : null)),
     space.manageable ? storageCard(space, manage, () => run(() => loadWorkspace(0, space.id))) : null,
     e('div', { class: 'quick-actions' }, spaceCommands(space).quick, more))
@@ -1084,7 +1085,25 @@ function createSpace() {
     modal.close()
     await visit(0, space.id)
     notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
-  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', presets)), ...spaceFields()], t('创建空间')))
+  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', presets)), ...spaceFields(),
+    button(t('选择空间模板'), async () => {
+      const form = modal.querySelector('form')
+      if (!form.reportValidity()) return
+      const values = Object.fromEntries(new FormData(form))
+      const { templates } = await import('./templates.js')
+      if (!modal.open || !state.canCreateSpace) return
+      templates({ ...values, sharing: !!values.sharing, userId: state.user.id }, async created => {
+        modal.close()
+        await visit(0, created.space)
+        notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
+      })
+    })], t('创建空间')))
+}
+
+async function fromTemplate(parent = 0) {
+  const route = state.route
+  const { templates } = await import('./templates.js')
+  if (route === state.route) templates({ space: state.space, parent, userId: state.user.id }, created => visit(created.root))
 }
 
 async function createPage(parent = 0) {
@@ -1525,6 +1544,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
   const management = live ? [
+    can(page, 'create') ? button(t('从模板创建'), () => fromTemplate(page.id)) : null,
     can(page, 'create') ? button(t('创建子页面'), () => createPage(page.id)) : null,
     can(page, 'move') && (!page.restricted || page.managePermissions) ? button(t('移动页面'), () => movePage(page)) : null,
     can(page, 'copy') && !page.restricted ? button(t('复制页面'), async () => {

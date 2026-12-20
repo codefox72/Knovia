@@ -1,0 +1,314 @@
+package knovia
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+)
+
+// Keep only opaque request identifiers and the result of a successful
+// creation. Never cache a preview or a private title for replay.
+const templateSchema = `
+ CREATE TABLE IF NOT EXISTS template_instances(
+  token_hash TEXT PRIMARY KEY, actor_id INTEGER NOT NULL, command_hash TEXT NOT NULL,
+  space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE, root_id INTEGER NOT NULL,
+  template TEXT NOT NULL, version INTEGER NOT NULL
+ );`
+
+var invalidTemplate = problem{400, "请检查模板、名称和目标位置"}
+var staleTemplate = problem{409, "模板或目标位置已变化，请重新预览"}
+var replayTemplate = errors.New("template request already committed")
+
+type templateCommand struct {
+	UserID       int64    `json:"userId"`
+	Template     string   `json:"template"`
+	Name         string   `json:"name"`
+	Space        int64    `json:"space"`
+	Parent       int64    `json:"parent"`
+	Skip         []string `json:"skip,omitempty"`
+	Introduction string   `json:"introduction,omitempty"`
+	Visibility   string   `json:"visibility,omitempty"`
+	DefaultRole  string   `json:"defaultRole,omitempty"`
+	Sharing      bool     `json:"sharing,omitempty"`
+	Token        string   `json:"token,omitempty"`
+}
+
+func (c templateCommand) profile() Space {
+	return Space{Name: c.Name, DefaultRole: c.DefaultRole, Visibility: c.Visibility, Introduction: c.Introduction, Sharing: c.Sharing}
+}
+
+func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u User) error {
+	if err := read(w, r, c); err != nil {
+		return err
+	}
+	if c.UserID != u.ID {
+		return problem{403, "内容不存在或无权访问"}
+	}
+	c.Name = strings.TrimSpace(c.Name)
+	if c.Name == "" || utf8.RuneCountInString(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 ||
+		strings.Contains(c.Name, "{{") || len(c.Token) > 160 || len(c.Skip) > len(projectSections) {
+		return invalidTemplate
+	}
+	if c.createsSpace() {
+		if c.Space != 0 || c.Parent != 0 {
+			return invalidTemplate
+		}
+		sp := c.profile()
+		if err := validateNewSpace(&sp); err != nil {
+			return err
+		}
+		c.Visibility, c.DefaultRole = sp.Visibility, sp.DefaultRole
+	} else if c.Space < 1 || c.Parent < 0 || c.Introduction != "" || c.Visibility != "" || c.DefaultRole != "" || c.Sharing {
+		return invalidTemplate
+	}
+	return nil
+}
+
+type templatePlan struct {
+	Pages       []templateNode `json:"pages"`
+	Destination string         `json:"destination"`
+	Shared      bool           `json:"shared"`
+	Indexable   bool           `json:"indexable"`
+	Token       string         `json:"token"`
+}
+
+type templateResult struct {
+	Space int64 `json:"space"`
+	Root  int64 `json:"root"`
+}
+
+// The token covers the exact rendered content, inherited permission rules,
+// destination and automatic shares. The response never includes those grants.
+func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce string, issued time.Time) (templatePlan, error) {
+	var plan templatePlan
+	var scope string
+	var shares []shareRecord
+	space := c.Name
+	if c.createsSpace() {
+		if err := checkNewSpace(tx, u); err != nil {
+			return plan, err
+		}
+		plan.Destination = c.Name
+	} else {
+		parent, err := s.bulkTarget(tx, u, bulkDestination{Space: c.Space, Parent: c.Parent})
+		if err != nil {
+			return plan, err
+		}
+		if err = tx.QueryRow(pageAncestors+`SELECT name,json_array(default_role,
+    (SELECT json_group_array(json_array(id,parent_id) ORDER BY depth) FROM ancestors),
+    (SELECT json_group_array(json_array(page_id,user_id,role) ORDER BY page_id,user_id) FROM page_user_grants JOIN ancestors ON id=page_id),
+    (SELECT json_group_array(json_array(page_id,group_id,role) ORDER BY page_id,group_id) FROM page_group_grants JOIN ancestors ON id=page_id),
+    (SELECT json_group_array(json_array(page_id,role) ORDER BY page_id) FROM page_default_permissions JOIN ancestors ON id=page_id),
+    (SELECT json_group_array(json_array(id,abilities) ORDER BY id) FROM permission_sets WHERE space_id=s.id))
+    FROM active_spaces s WHERE s.id=?`, c.Parent, c.Space).Scan(&space, &scope); err != nil {
+			return plan, err
+		}
+		plan.Destination = space
+		if c.Parent != 0 {
+			plan.Destination += " / " + parent.Title
+		}
+		shares, err = automaticChapterShares(tx, c.Space, c.Parent)
+		if err != nil {
+			return plan, err
+		}
+		plan.Shared = len(shares) > 0
+		for _, share := range shares {
+			plan.Indexable = plan.Indexable || share.Indexable
+		}
+		if c.directory() {
+			rows, err := tx.Query("SELECT id FROM pages WHERE space_id=? AND parent_id IS nullif(?,0) AND deleted=0 AND title=?", c.Space, c.Parent, c.Name)
+			if err != nil {
+				return plan, err
+			}
+			defer rows.Close()
+			for rows.Next() {
+				var id int64
+				if err = rows.Scan(&id); err != nil {
+					return plan, err
+				}
+				if visible, _ := pageRights(tx, u, id, c.Space); visible {
+					return plan, problem{409, "该位置已有同名目录，请修改名称"}
+				}
+			}
+			if err = rows.Err(); err != nil {
+				return plan, err
+			}
+		}
+	}
+	date := issued.In(time.FixedZone("UTC+8", 8*3600)).Format(time.DateOnly)
+	pages, err := c.builtin(u, date, space)
+	if err != nil {
+		return plan, err
+	}
+	for i := range pages {
+		pages[i].HTML, err = s.cleanPageHTML(pages[i].HTML)
+		if err != nil {
+			return plan, err
+		}
+	}
+	plan.Pages = pages
+	c.Token = ""
+	mac := hmac.New(sha256.New, permissionPreviewKey[:])
+	if err = json.NewEncoder(mac).Encode([]any{"template.v1", nonce, c, plan, scope, shares}); err != nil {
+		return plan, err
+	}
+	plan.Token = nonce + "." + hex.EncodeToString(mac.Sum(nil))
+	return plan, nil
+}
+
+func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request, u User) error {
+	var c templateCommand
+	if err := c.readRequest(w, r, u); err != nil {
+		return err
+	}
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	now := time.Now()
+	plan, err := s.planTemplate(tx, u, c, strconv.FormatInt(now.Unix(), 10)+"-"+rand.Text(), now)
+	if err != nil {
+		return err
+	}
+	for i, n := range plan.Pages {
+		plan.Pages[i].HTML = n.content(plan.Pages, i, 0)
+	}
+	write(w, 200, plan)
+	return nil
+}
+
+// The same check runs before reservation and in the final transaction. Two
+// racing submissions can stage separate files, but only one publishes them.
+func (s *Server) confirmTemplate(tx *sql.Tx, u User, c templateCommand, out *templateResult) (templatePlan, error) {
+	var empty templatePlan
+	var hash string
+	err := tx.QueryRow("SELECT command_hash,space_id,root_id FROM template_instances WHERE token_hash=? AND actor_id=?", digest(c.Token), u.ID).Scan(&hash, &out.Space, &out.Root)
+	if err == nil {
+		if hash != impactToken(c) {
+			return empty, staleTemplate
+		}
+		if _, err := s.live(tx, u, out.Root, false); err != nil {
+			return empty, err
+		}
+		return empty, replayTemplate
+	}
+	if err != sql.ErrNoRows {
+		return empty, err
+	}
+	nonce, _, ok := strings.Cut(c.Token, ".")
+	stamp, _, _ := strings.Cut(nonce, "-")
+	unix, err := strconv.ParseInt(stamp, 10, 64)
+	issued := time.Unix(unix, 0)
+	if !ok || err != nil || time.Since(issued) > 30*time.Minute || issued.After(time.Now()) {
+		return empty, staleTemplate
+	}
+	plan, err := s.planTemplate(tx, u, c, nonce, issued)
+	if err != nil {
+		return empty, err
+	}
+	if !hmac.Equal([]byte(plan.Token), []byte(c.Token)) {
+		return empty, staleTemplate
+	}
+	return plan, nil
+}
+
+func (s *Server) createTemplateInstance(w http.ResponseWriter, r *http.Request, u User) error {
+	var c templateCommand
+	if err := c.readRequest(w, r, u); err != nil {
+		return err
+	}
+	var out templateResult
+	err := s.instantiate(r, u, c, &out)
+	if err == replayTemplate {
+		write(w, 200, out)
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	write(w, 201, out)
+	return nil
+}
+
+func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *templateResult) error {
+	tx, finish, err := s.timedWrite(r)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	plan, err := s.confirmTemplate(tx, u, c, out)
+	if err != nil {
+		return err
+	}
+	first, err := reservePageIDs(tx, len(plan.Pages))
+	if err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	finish()
+	s.storageWork.RLock()
+	defer s.storageWork.RUnlock()
+	b := bulkBatch{s: s, pages: make([]bulkPage, len(plan.Pages))}
+	defer b.close()
+	created := time.Now().Unix()
+	for i, n := range plan.Pages {
+		if err = r.Context().Err(); err != nil {
+			return err
+		}
+		parent := c.Parent
+		if n.parent >= 0 {
+			parent = first + int64(n.parent)
+		}
+		p := &b.pages[i]
+		p.Page = Page{ID: first + int64(i), Parent: parent, Title: n.Title, Tags: n.Tags, Sort: created, HTML: n.content(plan.Pages, i, first)}
+		p.Body = plain(p.HTML)
+		if err = p.prepareDocument(s.storeDocument); err != nil {
+			return err
+		}
+		if p.size, err = s.documentSize(p.ID, p.document); err != nil {
+			return err
+		}
+		if err = b.reserve(r, c.Space, 0, p.size); err != nil {
+			return err
+		}
+	}
+	d := bulkDestination{Space: c.Space, Parent: c.Parent}
+	return b.publishTo(r, u, &d, true, func(tx *sql.Tx, u User) error {
+		if _, err := s.confirmTemplate(tx, u, c, out); err != nil {
+			return err
+		}
+		if c.createsSpace() {
+			sp := c.profile()
+			if err := insertSpace(tx, u, &sp); err != nil {
+				return err
+			}
+			d.Space = sp.ID
+		}
+		out.Root, out.Space = first, d.Space
+		if _, err := tx.Exec("INSERT INTO template_instances VALUES(?,?,?,?,?,?,1)", digest(c.Token), u.ID, impactToken(c), d.Space, first, c.Template); err != nil {
+			return err
+		}
+		_, err := tx.Exec(`INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
+    VALUES(?,?,?,'web','page',?,'template.create','success',?,'template,version')`, rand.Text(), d.Space, u.ID, first, rand.Text())
+		return err
+	})
+}

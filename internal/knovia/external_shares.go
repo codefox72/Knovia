@@ -570,6 +570,32 @@ func listShares(q reader, where string, args ...any) ([]shareRecord, error) {
 	return items, rows.Err()
 }
 
+func automaticChapterShares(tx *sql.Tx, space, parent int64) ([]shareRecord, error) {
+	if parent == 0 {
+		return nil, nil
+	}
+	items, err := listShares(tx, `WHERE x.space_id=? AND x.auto_new_children AND x.descendants
+		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager+" ORDER BY x.id", space, parent)
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	var path string
+	if err := tx.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", parent).Scan(&path); err != nil {
+		return nil, err
+	}
+	var result []shareRecord
+	for _, item := range items {
+		included, err := item.includesChapter(tx, parent, path)
+		if err != nil {
+			return nil, err
+		}
+		if included {
+			result = append(result, item)
+		}
+	}
+	return result, nil
+}
+
 // All pages in a creation batch are new and are attached below the same
 // destination parent. Record grants at creation so enabling the option later
 // or moving an existing page cannot retroactively add it to a link.
@@ -577,13 +603,8 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	if parent == 0 || len(pages) == 0 {
 		return nil
 	}
-	items, err := listShares(tx, `WHERE x.space_id=? AND x.auto_new_children AND x.descendants
-		AND x.page_id IN (`+pageAncestors+` SELECT id FROM ancestors) AND `+shareManager+" ORDER BY x.id", space, parent)
+	items, err := automaticChapterShares(tx, space, parent)
 	if err != nil || len(items) == 0 {
-		return err
-	}
-	var path string
-	if err := tx.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", parent).Scan(&path); err != nil {
 		return err
 	}
 	ids, err := json.Marshal(pages)
@@ -601,17 +622,11 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	}
 	var source shareRecord
 	for _, item := range items {
-		included, err := item.includesChapter(tx, parent, path)
-		if err != nil {
+		if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
 			return err
 		}
-		if included {
-			if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
-				return err
-			}
-			if source.ID == 0 && item.CreatorID != author {
-				source = item
-			}
+		if source.ID == 0 && item.CreatorID != author {
+			source = item
 		}
 	}
 	if source.ID != 0 {

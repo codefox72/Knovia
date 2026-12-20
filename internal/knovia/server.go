@@ -143,7 +143,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + tagSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + tagSchema + templateSchema)
 	}
 	if err != nil {
 		db.Close()
@@ -533,6 +533,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/notifications/{kind}/{id}/read", true, s.readNotification)
 	s.route("POST /api/notifications", true, s.notifications)
 	s.route("GET /api/blocks/{id}/{block}", true, s.readBlock)
+	s.route("POST /api/templates/preview", true, s.previewTemplate)
+	s.route("POST /api/templates", true, s.createTemplateInstance)
 	s.route("POST /api/spaces", true, s.createSpace)
 	s.route("DELETE /api/spaces/{id}", true, s.deleteSpace)
 	s.route("POST /api/admin/space-trash/empty", true, s.emptySpaceTrash)

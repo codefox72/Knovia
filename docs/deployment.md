@@ -126,6 +126,57 @@ location /knovia/ {
 
 访客验证使用两枚独立于成员登录的 Cookie，分别限于该链接的页面和资源接口路径。两者均设有 `Secure`、`HttpOnly` 和 `SameSite=Strict`。代理须保持站点子路径一致，禁用分享页及文件缓存，避免在访问日志中记录分享令牌、Cookie 或请求体。重启或恢复后，所有访客需要重新验证密码。
 
+## 第三方登录
+
+默认只使用本地登录。部署人员在配置文件中登记允许的服务，工作区管理员在站内分别测试、启用和停用。成员只能为自己的账号绑定登录方式。第三方服务不可用时仍可使用本地邮箱和密码。
+
+### 登记服务
+
+将以下选项并入 `-config` 读取的 JSON。可只保留其中一种服务。先在提供方创建应用，录入准确的 HTTPS 回调地址，再把客户端密钥放入 Knovia 服务进程可读取的环境变量。`secret_env` 填变量名。不要把密钥写入示例、浏览器或命令行参数。
+
+```json
+{
+  "base_path": "/wiki",
+  "secure_cookie": true,
+  "identity_site": "https://kb.example.org/wiki",
+  "identity_providers": [
+    {
+      "key": "github-com",
+      "name": "GitHub",
+      "type": "github",
+      "client_id": "replace-with-github-client-id",
+      "secret_env": "KNOVIA_GITHUB_SECRET"
+    },
+    {
+      "key": "company",
+      "name": "Company SSO",
+      "type": "oidc",
+      "client_id": "knovia",
+      "secret_env": "KNOVIA_COMPANY_SECRET",
+      "issuer": "https://login.example.org",
+      "authorization_url": "https://login.example.org/authorize",
+      "token_url": "https://login.example.org/token",
+      "jwks_url": "https://login.example.org/keys"
+    }
+  ]
+}
+```
+
+| 实例 | 示例回调地址 | 接入条件 |
+| --- | --- | --- |
+| GitHub OAuth 2.0 | `https://kb.example.org/wiki/auth/callback/github-com` | 使用 [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps)，固定连接 GitHub.com。通过当前用户接口的数字 ID 判断身份 |
+| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | 按提供方公布的元数据手动填写发行者、授权、换码与公钥地址。使用 `openid`、RS256 和 `client_secret_basic`，以发行者和主体标识确认身份。参阅 [OIDC 校验要求](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation) |
+
+- `identity_site` 必须是浏览器访问的 HTTPS 站点，路径与 `base_path` 一致。代理需保留外部 Host，避免记录回调参数。部署在域名根目录时省略 `base_path`，回调也去掉 `/wiki`。
+- 两种流程都使用授权码和 PKCE S256。请在 5 分钟内完成授权。服务端只请求已配置的目标，拒绝网络重定向。OIDC 另检查 ID Token 签名、受众、有效期和本次请求的 nonce。已有实例键不能改指其他身份源，更换发行者请建立新实例。
+- 在「设置 → 系统 → 身份与登录」测试并启用前，保留一个可用的本地管理员账号。测试用的授权不产生账号或绑定。更换配置或密钥后，重新测试并启用。
+
+### 从绑定到停用
+
+1. 已激活成员先使用本地邮箱登录，打开「设置 → 账号 → 登录方式」，输入本人密码，选择已启用的服务。授权返回后核对身份并明确确认。
+2. 下次可在登录页选择已绑定的服务。账号改名不会改变其主体标识。未绑定时，即使邮箱相同也不会自动合并或开户。新成员仍须完成原有邀请或注册流程。
+3. 成员可重新验证本人后解绑。管理员停用实例前可检查涉及的成员数和会话数。停用使该实例签发的登录会话失效，保留本地账号和已有文档权限。外部登录会话最长 8 小时。恢复到新目录后，所有第三方入口默认关闭，须重新测试并启用。外部系统单独停用账号未必会立即通知 Knovia，离职时应同步停用本地成员。
+
 ## 存储配额与保留期限
 
 管理员可在 **设置 → 存储管理** 配置总容量、默认配额、提醒比例和单附件上限。默认每人 5 GiB、每空间 20 GiB、单附件最多 20 MiB，80% 提醒，90% 起加强提醒。工作区初始不设逻辑上限，请按实际磁盘容量设置，给数据库、备份和其他服务留出余量。配额填 0 表示不限。成员和空间列表可单独设置或恢复默认值。成员可在 **个人资料** 查看自己的用量。

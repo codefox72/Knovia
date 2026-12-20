@@ -126,6 +126,57 @@ Serve the site over HTTPS. When a proxy terminates TLS, enable `secure_cookie` a
 
 Visitor verification sets two cookies separate from the member session. Their paths cover only the link's page and its resource API respectively. Both use `Secure`, `HttpOnly` and `SameSite=Strict`. Preserve the public path prefix, disable caching for guest pages and files, and keep link tokens, cookies and request bodies out of proxy logs. Visitors must verify again after a restart or restore.
 
+## Third-party sign-in
+
+Local sign-in is the default. The operator registers allowed providers in the configuration file. Workspace administrators test, enable and disable each provider. Members can link only their own accounts. Local email and password sign-in stays available during provider outages.
+
+### Register a provider
+
+Merge these options into the JSON file read by `-config`. Keep either provider or both. Register the exact HTTPS callback with each provider and supply its client secret through the Knovia process environment. Set `secret_env` to the variable name. Keep secrets out of examples, browser settings and command arguments.
+
+```json
+{
+  "base_path": "/wiki",
+  "secure_cookie": true,
+  "identity_site": "https://kb.example.org/wiki",
+  "identity_providers": [
+    {
+      "key": "github-com",
+      "name": "GitHub",
+      "type": "github",
+      "client_id": "replace-with-github-client-id",
+      "secret_env": "KNOVIA_GITHUB_SECRET"
+    },
+    {
+      "key": "company",
+      "name": "Company SSO",
+      "type": "oidc",
+      "client_id": "knovia",
+      "secret_env": "KNOVIA_COMPANY_SECRET",
+      "issuer": "https://login.example.org",
+      "authorization_url": "https://login.example.org/authorize",
+      "token_url": "https://login.example.org/token",
+      "jwks_url": "https://login.example.org/keys"
+    }
+  ]
+}
+```
+
+| Instance | Example callback | Supported configuration |
+| --- | --- | --- |
+| GitHub OAuth 2.0 | `https://kb.example.org/wiki/auth/callback/github-com` | Use a [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps). The built-in GitHub.com adapter uses the numeric ID from the authenticated user endpoint. |
+| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | Enter the issuer, authorization, token and key set URLs from your provider's metadata. Use `openid`, RS256 and `client_secret_basic`. The issuer and subject identify the account. See [OIDC validation](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation). |
+
+- Set `identity_site` to the public HTTPS site with a path matching `base_path`. Forward the original Host and exclude callback parameters from access logs. For a root deployment, omit `base_path` and remove `/wiki` from the example URLs.
+- Both integrations use authorization codes and PKCE S256. Complete authorization within five minutes. Server requests stay on configured endpoints and reject redirects. OIDC also checks the ID token signature, audience, expiry and nonce. Register a new key to change issuers. An existing key cannot switch identity sources.
+- Keep a working local administrator account. Go to **Settings → System → Identity and sign-in**. A test authorization creates no account or binding. Repeat the test and re-enable the provider after changing its configuration or secret.
+
+### Link and disable
+
+1. Activated members sign in locally, open **Settings → Account → Sign-in methods**, confirm their password and choose an enabled provider. Check both identities on return and explicitly confirm the link.
+2. On subsequent visits, select the linked provider on the sign-in page. Renaming an account leaves its stable ID unchanged. Matching email addresses never merge or create accounts. New members follow the existing invitation or registration flow.
+3. Members can reauthenticate to unlink. Administrators can check affected member and session counts before disabling a provider. Disabling revokes its sessions and preserves local accounts and document permissions. External sessions last up to eight hours. Restoring to a new directory disables providers until retested and re-enabled. Changes at the external provider may take time to reach Knovia. Disable departing members locally as well.
+
 ## Storage and retention
 
 In **Settings → Storage**, configure workspace capacity, default quotas, warning percentage and the attachment limit. The defaults are 5 GiB per person, 20 GiB per space, 20 MiB per attachment and an 80% warning. Strong warnings start at 90%. The workspace has no logical cap until configured. Set one for the actual volume, leaving space for the database, backups and other services. A quota of 0 means unlimited. Custom quotas in the member and space lists take precedence until reset. Members see their own usage in **Profile**.

@@ -199,6 +199,8 @@ KNOVIA_PERF_PARAGRAPHS=1200 node --test scripts/collaboration-performance.mjs
 
 [资源脚本](../scripts/bundle-assets.mjs) 把 Excalidraw 字体和 Draw.io 静态编辑器复制到构建目录。Draw.io 发布包按版本缓存在 `$XDG_CACHE_HOME/knovia/`，默认目录为 `~/.cache/knovia/`。无法直接访问 GitHub Releases 时，可用 `KNOVIA_DRAWIO_WAR` 指定预先下载的 `draw.war`。本地文件和网络下载使用同一 SHA-256 校验值。
 
+Excalidraw 0.18.1 在本地字体路径后仍会追加外部备用地址。[Vite 配置](../vite.config.js) 在生产构建时只去掉这一步。若依赖版本、目标文件或匹配的代码发生变化，构建会中止。升级前先检查上游是否已支持关闭外部备用地址。更新构建配置后，执行 `npm run build` 和 `node --test tests/offline-assets.test.js`，确认根路径与 `/wiki` 下均能加载本地中英文字体，且没有触发字体安全策略拦截。再用编辑器保存并重开一张图表。
+
 ## 版权与许可清单
 
 [清单生成器](../scripts/licenses.mjs) 在构建时读取安装的 npm 包、Go 模块、Draw.io 和字体的声明，生成 `dist/assets/licenses/index.json` 和本地文本文件。清单取决于安装平台及构建时是否包含开发依赖。发布脚本使用 `npm ci --omit=dev`，因此发布包中不含仅用于测试的 Playwright。

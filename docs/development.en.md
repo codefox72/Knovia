@@ -199,6 +199,8 @@ Run `KNOVIA_PERF_CONFLICT=1 node --test scripts/collaboration-performance.mjs` f
 
 The [asset script](../scripts/bundle-assets.mjs) copies Excalidraw fonts and the static Draw.io editor into the build directory. Draw.io releases are cached by version in `$XDG_CACHE_HOME/knovia/`, which defaults to `~/.cache/knovia/`. If GitHub Releases is unavailable, point `KNOVIA_DRAWIO_WAR` to a previously downloaded `draw.war`. Both sources use the same SHA-256 check.
 
+Excalidraw 0.18.1 appends an external fallback to its local font URLs. The [Vite configuration](../vite.config.js) removes that step during production builds. A change to the dependency version, target file or matched code stops the build. Before an upgrade, check whether the new release can disable external fallbacks directly. After updating the build configuration, run `npm run build` and `node --test tests/offline-assets.test.js`. Confirm that local Latin and Chinese fonts load at both the root path and `/wiki` without any font policy violations. Save and reopen a drawing in the editor.
+
 ## Copyright and license inventory
 
 At build time, the [inventory generator](../scripts/licenses.mjs) reads notices from installed npm packages, Go modules, Draw.io and fonts. It creates `dist/assets/licenses/index.json` and local text files. The inventory depends on the platform and installed development dependencies. Release scripts use `npm ci --omit=dev`, which excludes test-only Playwright.

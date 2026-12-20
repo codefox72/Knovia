@@ -540,7 +540,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/pages/{id}/favorite", true, s.favorite)
 	s.route("DELETE /api/pages/{id}/favorite", true, s.favorite)
 	if assets != nil {
-		files := http.FileServer(http.FS(assets))
+		files := staticFiles(assets)
 		s.mux.HandleFunc("GET /manifest.webmanifest", s.serveWebAppManifest)
 		s.mux.Handle("GET /assets/", files)
 		s.mux.HandleFunc("GET /assets/office/vendor/", func(w http.ResponseWriter, r *http.Request) {

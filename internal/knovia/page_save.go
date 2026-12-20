@@ -39,6 +39,11 @@ func (s *Server) readPageSave(w http.ResponseWriter, r *http.Request, u User, in
 	// Limit both representations. readJSON reads through EOF, including
 	// the gzip checksum. Require exactly one member and no trailing bytes.
 	wire := bufio.NewReader(maxRequestBody(w, r.Body, maxJSONBytes))
+	// compress/gzip tolerates the three reserved flag bits.
+	header, err := wire.Peek(4)
+	if err != nil || header[3]&0xe0 != 0 {
+		return invalid
+	}
 	z, err := gzip.NewReader(wire)
 	if err != nil {
 		return invalid

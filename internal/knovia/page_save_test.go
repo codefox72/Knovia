@@ -104,10 +104,17 @@ func TestPageSaveRejectsInvalidCompression(t *testing.T) {
 	const input = `{"title":"changed","html":"<p>new</p>","body":"new","state":"AQ=="}`
 	gzipJSON := func(data string) []byte { return gzipSave(t, data, gzip.BestSpeed) }
 	valid := gzipJSON(input)
+	for _, bit := range []byte{0x20, 0x40, 0x80} {
+		reserved := bytes.Clone(valid)
+		reserved[3] |= bit
+		t.Logf("reserved gzip flag %#x", bit)
+		f.request(f.admin, "PUT", p.api(), 400, payload{reserved, "application/json"}, nil, pageSaveHeaders())
+	}
 	badCRC := bytes.Clone(valid)
 	badCRC[len(badCRC)-8] ^= 1
 	for name, data := range map[string][]byte{
 		"plain with gzip header": []byte(input),
+		"short header":           valid[:3],
 		"truncated":              valid[:len(valid)-1],
 		"checksum":               badCRC,
 		"trailing byte":          append(bytes.Clone(valid), 0),

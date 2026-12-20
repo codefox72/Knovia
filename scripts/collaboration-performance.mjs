@@ -26,6 +26,17 @@ async function openEditor(session, id) {
   return { page, editor }
 }
 
+// Chromium omits binary Blob data from its protocol. Playwright can
+// therefore report requestBodySize 0 even on a successful, nonempty PUT.
+async function uploadSize(request) {
+  const length = Number(await request.headerValue('content-length'))
+  const measured = (await request.sizes()).requestBodySize
+  if (measured > 0 && length > 0) assert.equal(measured, length)
+  const size = length || measured
+  assert.ok(Number.isSafeInteger(size) && size > 0, 'Cannot measure save upload')
+  return size
+}
+
 function distribution(values) {
   const ordered = [...values].sort((a, b) => a - b)
   const middle = Math.floor(ordered.length / 2)
@@ -84,7 +95,8 @@ test(scenario, { timeout: conflict ? 90000 : (rounds + 2) * 60000 }, async t => 
     assert.ok(echoed.ok())
     const confirmed = echoed.finished().then(elapsed)
     const [saveMs, peerMs] = await Promise.all([confirmed, visible])
-    const { requestBodySize: sent, responseBodySize: received } = await echoed.request().sizes()
+    const sent = await uploadSize(echoed.request())
+    const { responseBodySize: received } = await echoed.request().sizes()
     // The first change creates the collaborative state from HTML.
     if (i > 0) samples.push({ saveMs, peerMs, sent, received })
   }
@@ -150,7 +162,7 @@ async function checkConflict(editors, path, request, body) {
   await rejected
   const save = await merged
   await save.finished()
-  console.log('Retried PUT', save.request().headers()['content-encoding'] || 'plain', save.request().postDataBuffer().length, 'bytes')
+  console.log('Retried PUT', save.request().headers()['content-encoding'] || 'plain', await uploadSize(save.request()), 'bytes')
   await waitForMark(b, '【甲续】')
   await waitForMark(a, '【乙改】')
   body[0] += '【甲改】'

@@ -209,6 +209,21 @@ When review is enabled, collaborators edit a draft. Readers and external visitor
 - **This review only** is the default. Publishing or discarding the draft turns review off and clears temporary draft members.
 - **Ongoing review** keeps review in effect after publication. A manager can turn it off manually.
 
+### Plan your day on the dashboard
+
+Open **My dashboard** from the sidebar. On a phone, open **Navigation** first. Start with all spaces or select a single project.
+
+| Tab | What you can do |
+| --- | --- |
+| To do | Open a review, revision, assignment, feedback item, verification, invitation or request awaiting your approval. Choose **Load more** after the first 40 items |
+| Started by me | Track drafts, requests and reviews where you have voted and others still need to respond |
+| Unread | Read up to 100 recent unread notifications. Marking them as read leaves unfinished work in **To do** |
+| Recently viewed | Continue reading published pages visited by this account in this browser, or remove individual entries |
+
+Select an assignment to jump to the matching checkbox. Use your browser’s Back button to return to the filtered list. If a colleague completed the work elsewhere, select **Refresh**. Losing access to a space removes its titles, filter and counts.
+
+While a space is frozen, you can still read assignments in **My tasks**. Eligible items return to **To do** once the space has an active manager again.
+
 ### Assign tasks on a page
 
 An editor preparing a product manual can ask a reader to check table layout on a phone. The reader reports completion, and the editor verifies the result before checking the box.

@@ -40,6 +40,10 @@ A member may have both individual and group access. Losing the last grant stops 
 
 Temporary failures use retry intervals of 1, 5 and 30 minutes. HTTP 429 pauses all deliveries and tests on that connection, including after a restart. Other connections continue to work. Knovia honors `Retry-After` up to 24 hours. A retry can deliver a duplicate if a request times out or Knovia cannot save the result. When a member tests a personal binding, an explicit recipient or connection rejection pauses only the existing binding under test. A recipient rejection during live delivery pauses only the affected binding. If the receiver rejects an enabled connection during live delivery or a workspace administrator’s connection test, Knovia disables that connection and alerts workspace administrators in their inboxes.
 
+## Dashboard and unread notifications
+
+[My dashboard](workspace.en.md#plan-your-day-on-the-dashboard) counts work based on its current status. After you mark all messages as read, a draft still needs your review. Completing the review removes it from **To do**. Opening the dashboard sends no additional notifications, emails or Mattermost messages.
+
 ## In-app events and email options
 
 In **Notifications** on the sidebar, mark one event or all events as read. **Share invitations** collects incoming invitations and shares read status with **All**. One email option may cover several events.

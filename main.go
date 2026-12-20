@@ -84,8 +84,9 @@ func main() {
 		log.Fatal(err)
 	}
 	handler, err := knovia.OpenDataDirectory(dir, assets, knovia.Options{
-		BackupOnly:     options.Backup != "",
-		TrustedProxies: options.TrustedProxies, LocalSetupOnly: true, BasePath: options.BasePath, SecureCookie: options.SecureCookie, Version: buildVersion,
+		BackupDirectories: options.BackupDirectories,
+		BackupOnly:        options.Backup != "",
+		TrustedProxies:    options.TrustedProxies, LocalSetupOnly: true, BasePath: options.BasePath, SecureCookie: options.SecureCookie, Version: buildVersion,
 	})
 	if err != nil {
 		log.Fatal(err)

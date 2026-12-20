@@ -135,6 +135,10 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     system: [t('系统设置'), loadSystemSettings],
     storage: [t('存储管理'), node => loadStorage(node, directory)],
     snapshots: [t('快照设置'), loadHistorySettings],
+    backups: [t('自动备份'), async node => {
+      const { loadBackupSettings } = await import('./backup-settings.js')
+      await loadBackupSettings(node, currentUserID)
+    }],
     mail: [t('邮件设置'), node => loadSMTP(node, adminEmail)],
   }
   const system = systemViews[section]

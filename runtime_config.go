@@ -11,16 +11,17 @@ import (
 )
 
 type runtimeOptions struct {
-	TrustedProxies string `json:"trusted_proxies"`
-	Listen         string `json:"listen"`
-	Data           string `json:"data"`
-	BasePath       string `json:"base_path"`
-	SecureCookie   bool   `json:"secure_cookie"`
-	Backup         string `json:"-"`
-	VerifyBackup   string `json:"-"`
-	Drill          bool   `json:"-"`
-	JSON           bool   `json:"-"`
-	ShowVersion    bool   `json:"-"`
+	BackupDirectories map[string]string `json:"backup_directories"`
+	TrustedProxies    string            `json:"trusted_proxies"`
+	Listen            string            `json:"listen"`
+	Data              string            `json:"data"`
+	BasePath          string            `json:"base_path"`
+	SecureCookie      bool              `json:"secure_cookie"`
+	Backup            string            `json:"-"`
+	VerifyBackup      string            `json:"-"`
+	Drill             bool              `json:"-"`
+	JSON              bool              `json:"-"`
+	ShowVersion       bool              `json:"-"`
 }
 
 func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, error) {

@@ -147,7 +147,7 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return true
 	case "spaceTrashed", "spacePurged", "spaceDeletionCancelled":
 		return true
-	case "spaceDeletion", "signupApproval":
+	case "spaceDeletion", "signupApproval", "backupFailure":
 		return user.Admin
 	default:
 		return false
@@ -203,8 +203,8 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
-	case "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval":
-		if kind == "signupApproval" && !user.Admin {
+	case "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
+		if (kind == "signupApproval" || kind == "backupFailure") && !user.Admin {
 			return sql.ErrNoRows
 		}
 		query = "UPDATE activity_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=?"

@@ -1,4 +1,7 @@
 {
+  "备份设置或运行状态已变化，请刷新": {"en":"Backup settings or status changed. Refresh the page.","zh-TW":"備份設定或執行狀態已變更，請重新整理"},
+  "备份目标不可用，请检查目录、权限和可用空间": {"en":"Backup destination unavailable. Check the folder, permissions and available space.","zh-TW":"備份目標無法使用，請檢查目錄、權限和可用空間"},
+  "请检查备份时间和保留份数": {"en":"Check the backup time and number of copies to keep.","zh-TW":"請檢查備份時間和保留份數"},
   "请检查模板、名称和目标位置": {"en":"Check the template, name and destination.","zh-TW":"請檢查範本、名稱和目標位置"},
   "模板或目标位置已变化，请重新预览": {"en":"The template or destination changed. Preview again.","zh-TW":"範本或目標位置已變更，請重新預覽"},
   "该位置已有同名目录，请修改名称": {"en":"A folder with this name already exists here. Choose another name.","zh-TW":"此位置已有同名目錄，請修改名稱"},

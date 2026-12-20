@@ -1,0 +1,35 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readdir } from 'node:fs/promises'
+import { testWorkspace } from './test-workspace.js'
+
+test('backup administrators see only a host alias and can verify a manual run with scheduling off', async t => {
+  const { context, destination, request, create } = await testWorkspace(t, { backupTarget: true })
+  await create('/api/pages', { space: 1, title: '备份读写测试' })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(8000)
+  await tab.goto('/?settings=backups')
+  const panel = tab.getByRole('region', { name: '自动备份', exact: true })
+  const action = name => panel.getByRole('button', { name, exact: true })
+  const enabled = panel.getByLabel('启用定时备份')
+  await enabled.waitFor()
+  assert.equal(await enabled.isChecked(), false)
+  await panel.getByLabel('保留份数').fill('4')
+  await action('保存备份设置').click()
+  await panel.getByText('备份设置已保存').waitFor()
+  await action('立即备份').click()
+  await panel.getByText('校验通过', { exact: true }).waitFor()
+  const response = await request.get('/api/admin/backups')
+  const result = await response.json()
+  assert.equal(result.retention, 4)
+  assert.equal(result.enabled, false)
+  assert.equal(result.last.state, 'verified')
+  assert.ok(!JSON.stringify(result).includes(destination))
+  assert.ok(!JSON.stringify(result).includes('.zip'))
+  assert.equal((await readdir(destination)).length, 1)
+  await tab.setViewportSize({ width: 320, height: 600 })
+  await enabled.check()
+  await action('保存备份设置').click()
+  await panel.getByText('下次执行', { exact: true }).waitFor()
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+})

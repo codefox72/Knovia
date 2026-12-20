@@ -1652,6 +1652,7 @@ function pageReviewOptions(page) {
 async function openNotification(alert) {
   if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
+  if (alert.Kind === 'backupFailure') return showSettings('backups')
   if (alert.Kind === 'personalQuota') return showSettings('profile')
   if (alert.Kind === 'memberQuota') {
     await visit(0, alert.Space)
@@ -1977,7 +1978,7 @@ async function renderSettings(key, focus = false) {
   const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
   }
   if (managedSpaces.length) {
     groups.push([t('空间'), [['managed', t('空间设置'), 'folder']]])

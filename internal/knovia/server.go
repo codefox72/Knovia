@@ -35,6 +35,7 @@ var schema embed.FS
 var shareUnavailablePage []byte
 
 type Server struct {
+	backups             *backupScheduler
 	offlineDrill        bool
 	database            string
 	transfers           chan struct{}
@@ -84,13 +85,14 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
-	offlineDrill   bool
-	BackupOnly     bool
-	TrustedProxies string
-	LocalSetupOnly bool
-	BasePath       string
-	SecureCookie   bool
-	Version        string
+	BackupDirectories map[string]string
+	offlineDrill      bool
+	BackupOnly        bool
+	TrustedProxies    string
+	LocalSetupOnly    bool
+	BasePath          string
+	SecureCookie      bool
+	Version           string
 }
 
 var pathPrefix = regexp.MustCompile(`^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$`)
@@ -151,7 +153,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + backupScheduleSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -236,6 +238,12 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	s.routes(assets)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopHistory = cancel
+	if err = s.initBackups(ctx, options.BackupDirectories); err != nil {
+		cancel()
+		s.readers.Close()
+		db.Close()
+		return nil, fmt.Errorf("initialize backups: %w", err)
+	}
 	s.historyWake = make(chan struct{}, 1)
 	s.historyDone = make(chan struct{})
 	s.attachmentIndexDone = make(chan struct{})
@@ -261,6 +269,9 @@ func (s *Server) Close() error {
 			return
 		}
 		s.stopHistory()
+		if s.backups.done != nil {
+			<-s.backups.done
+		}
 		<-s.historyDone
 		<-s.mailDone
 		<-s.trashDone
@@ -529,6 +540,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/account/reset", false, s.redeemPassword)
 	s.route("GET /api/admin", true, s.adminList)
 	s.route("POST /api/admin", true, s.adminChange)
+	s.route("GET /api/admin/backups", true, s.backupSettings)
+	s.route("PUT /api/admin/backups", true, s.backupSettings)
+	s.route("POST /api/admin/backups/run", true, s.backupSettings)
 	s.route("GET /api/admin/history", true, s.historySettings)
 	s.route("PUT /api/admin/history", true, s.updateHistorySettings)
 	s.route("GET /api/admin/signup", true, s.signupSettings)

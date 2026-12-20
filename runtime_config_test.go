@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -42,7 +43,7 @@ func TestParseRuntimeOptionsLoadsConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := runtimeOptions{Listen: "127.0.0.1:9090", Data: filepath.Join(filepath.Dir(path), "pages"), BasePath: "/docs", SecureCookie: true, TrustedProxies: "127.0.0.1/32", Backup: "backup.zip"}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %+v, want %+v", got, want)
 	}
 }
@@ -55,7 +56,7 @@ func TestParseRuntimeOptionsExplicitFlagsOverrideConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := runtimeOptions{Listen: "127.0.0.1:8080", Data: "cli-data"}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %+v, want %+v", got, want)
 	}
 }
@@ -67,7 +68,7 @@ func TestParseRuntimeOptionsKeepsDefaultsForOmittedSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := runtimeOptions{Listen: "127.0.0.1:8080", Data: "data", BasePath: "/docs"}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %+v, want %+v", got, want)
 	}
 }
@@ -79,7 +80,7 @@ func TestParseRuntimeOptionsKeepsLegacyFlags(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := runtimeOptions{Listen: "localhost:8000", Data: "pages", BasePath: "/docs", SecureCookie: true, Backup: "backup.zip"}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("options = %+v, want %+v", got, want)
 	}
 }

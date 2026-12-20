@@ -24,7 +24,15 @@ SQLite determines the current version and who can see it. Editing individual ver
 
 An authenticated workspace session advertises `pageSaveGzip`. The editor tries the browser's gzip encoder on larger collaborative saves to live pages. It sends ordinary JSON if the capability or encoder is missing, compression fails locally, or the result is larger. Review drafts and source replacements keep their existing format. A reverse proxy must pass the request body and `Content-Encoding` together. Test a long page through the proxy after upgrading.
 
-The [save handler](../internal/knovia/page_save.go) checks access before decompressing. Both the request and the expanded JSON have a 24 MiB limit. The server checks permissions and revisions again before committing. If the client requests a compact acknowledgment and all three nonempty fields match the submitted HTML, text and Yjs state, the server returns `submittedContent: true` along with the new metadata. The editor uses the original submitted fields for that acknowledgment. A later edit remains dirty. Conflicts still return the current page for merging.
+The [save handler](../internal/knovia/page_save.go) checks access before decompressing. Both the request and the expanded JSON have a 24 MiB limit. The server checks permissions and revisions again before committing. For gzip uploads with nonempty HTML, text and Yjs state, clients can request a compact acknowledgment.
+
+| Saved fields | `X-Knovia-Page-Ack: 1` | `X-Knovia-Page-Ack: 2` |
+| --- | --- | --- |
+| All three match the submission | Metadata and `submittedContent: true` | Same as v1 |
+| Only HTML changed during sanitization | Full page | Metadata, sanitized HTML and `submittedBodyAndState: true` |
+| Other changes | Full page | Full page |
+
+Missing and unknown versions receive a full page. The editor checks the reply and reconstructs only confirmed fields from the original submission. Later edits remain dirty. Conflicts still return the current page for merging.
 
 Restoring an earlier version increments the editing epoch. Unsubmitted changes in old tabs cannot overwrite the restored document. Users can export their local drafts from the original browser. Search and read-only views use the text and HTML submitted by the editing client. Markdown export simplifies some complex formatting.
 

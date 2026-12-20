@@ -173,6 +173,14 @@ Request sizes come from the browser's Content-Length header when available. Play
 
 Run `KNOVIA_PERF_TEXT=mixed node --test scripts/collaboration-performance.mjs` to fill 1,200 paragraphs with the English and Chinese guides in this repository. Keep the files identical across runs. With guides from `88d6092` there were 1,199 distinct paragraphs. The uncompressed median was 2,356.5 ms to save, 1,686 ms until the peer saw the edit and 758,392 bytes uploaded. In `41cdd89` these fell to 1,552.5 ms, 883 ms and 257,240.5 bytes. The server escaped apostrophes in HTML and returned the complete response of 784,274.5 bytes in both runs. Each profile ran for 30 rounds.
 
+After enabling partial acknowledgments (`26259a3`), all three fixtures completed another 30 rounds. The bilingual sample received sanitized HTML and reused the submitted text and Yjs state. Separate forced conflicts for both long documents passed the merge, per-author undo, redo and persistence checks on both clients and the server. Values below are median / P95.
+
+| Paragraphs | Save (ms) | Visible to peer (ms) | PUT body (B) | Response body (B) |
+| --- | ---: | ---: | ---: | ---: |
+| 40 | 500 / 666 | 442.5 / 680 | 2,410 / 2,532 | 465 / 510 |
+| 1,200 | 532.5 / 597 | 499 / 575 | 42,924 / 43,133 | 465 / 510 |
+| 1,200 bilingual | 1,077.5 / 1,518 | 853.5 / 1,328 | 257,246 / 257,481 | 261,058.5 / 261,203 |
+
 Run `KNOVIA_PERF_CONFLICT=1 node --test scripts/collaboration-performance.mjs` for a separate conflict check. One author continues typing while their save waits. The other saves a different paragraph. The first writer must receive HTTP 409 and merge both changes. The test checks that undo and redo by the second author preserve the first author’s edits in storage and in both editors.
 
 ## Editor assets

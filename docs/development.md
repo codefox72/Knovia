@@ -85,7 +85,7 @@ go test -tags knovia_load ./internal/knovia -run '^TestMixedWorkspaceLoad$' -cou
 go test ./internal/knovia -run '^$' -bench '^BenchmarkArchiveSmallFile$' -benchmem
 ```
 
-固定十个账号，三个分别保存自己的页面、两个分页搜索、五个阅读。每人最多一个请求在途，两次开始至少间隔 250 毫秒。测试先预热，再分别记录备份前、备份中和结束后的中位数与 P95。备份组只计开始时间落在备份调用期间的请求。十层目录中每十个分支有一个受限分支。特意将一个受限分支排在最前，逐条核对前 30 个可见结果的编号、父页与完整路径。
+固定十个账号，三个分别保存自己的页面、两个分页搜索、五个阅读。每人最多一个请求在途，两次开始至少间隔 250 毫秒。测试先预热，再分别记录备份前、备份中和结束后的中位数与 P95。备份组持续发出请求直到备份完成，只计开始时间落在备份调用期间的请求。单次耗时达到 500 毫秒时记录该请求相对备份开始的时间。设置 `KNOVIA_LOAD_REPEATS=3` 可在同一个库连续测三轮，每轮都会新增保存记录。十层目录中每十个分支有一个受限分支。特意将一个受限分支排在最前，逐条核对前 30 个可见结果的编号、父页与完整路径。
 
 计时覆盖服务端 HTTP 处理，包含会话和权限检查，不含网络与浏览器。实际上传量、文档长度、磁盘和其他进程会影响结果。测内存时可先用 `go test -c -tags knovia_load -o /tmp/knovia-load.test ./internal/knovia` 编译，在 `internal/knovia` 下用 macOS 的 `/usr/bin/time -l /tmp/knovia-load.test -test.run '^TestMixedWorkspaceLoad$' -test.v -test.timeout 35m` 记录整个测试进程的峰值常驻内存，包含造数阶段。
 

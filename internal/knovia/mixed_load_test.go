@@ -29,6 +29,14 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 		}
 		pages = n
 	}
+	repeats := 1
+	if raw := os.Getenv("KNOVIA_LOAD_REPEATS"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 || n > 5 {
+			t.Fatal("KNOVIA_LOAD_REPEATS must be 1..5")
+		}
+		repeats = n
+	}
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "edit")
 	var clients [10]permissionAccount
@@ -134,10 +142,16 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 		var failures [10]error
 		var wg sync.WaitGroup
 		start := make(chan struct{})
+		done := make(chan struct{})
 		for i, client := range clients {
 			wg.Go(func() {
 				<-start
-				for round := range rounds {
+				for round := 0; online || round < rounds; round++ {
+					select {
+					case <-done:
+						return
+					default:
+					}
 					if t.Context().Err() != nil {
 						return
 					}
@@ -182,7 +196,7 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 						}
 					}
 					results[i] = append(results[i], sample{kind, begin, elapsed})
-					if round+1 < rounds {
+					if online || round+1 < rounds {
 						time.Sleep(max(0, 250*time.Millisecond-time.Since(begin)))
 					}
 				}
@@ -196,6 +210,7 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 			begin = time.Now()
 			backupErr = f.app.OnlineBackup(t.Context(), destination)
 			completed = time.Now()
+			close(done)
 		} else {
 			close(start)
 		}
@@ -214,6 +229,9 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 			for _, r := range rows {
 				if !online || (!r.start.Before(begin) && r.start.Before(completed)) {
 					times[r.kind] = append(times[r.kind], r.elapsed)
+					if online && r.elapsed >= 500*time.Millisecond {
+						t.Logf("slow %s at %s for %s", r.kind, r.start.Sub(begin).Round(time.Millisecond), r.elapsed.Round(time.Millisecond))
+					}
 				}
 			}
 		}
@@ -230,8 +248,11 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 		return p95
 	}
 	measure("warm-up", 3, false)
-	baseline := measure("baseline", 40, false)
-	backup := measure("during backup", 40, true)
-	measure("after backup", 40, false)
-	t.Logf("save p95 change %+.1f%%", 100*(float64(backup["save"])/float64(baseline["save"])-1))
+	for i := range repeats {
+		t.Logf("run %d of %d", i+1, repeats)
+		baseline := measure("baseline", 40, false)
+		backup := measure("during backup", 0, true)
+		measure("after backup", 40, false)
+		t.Logf("save p95 change %+.1f%%", 100*(float64(backup["save"])/float64(baseline["save"])-1))
+	}
 }

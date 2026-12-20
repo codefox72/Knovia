@@ -152,3 +152,98 @@ test('a delayed response cannot restore private notes after a handler loses resp
   await manager.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
   assert.doesNotMatch(await form.innerText(), /sensitive note/)
 })
+
+test('a handler keeps unsaved text and the publication choice across unrelated incoming reports', async t => {
+  const { request, reader, manager, create, user } = await readers(t)
+  await manager.clock.install()
+  const doc = await create('/api/pages', { space: 1, title: '步骤表' })
+  const path = '/api/pages/' + doc.id
+  assert.ok((await request.put(path + '/permissions', { data: { restricted: true, grants: [{ user, role: 'edit' }] } })).ok())
+  const report = { userId: user, current: doc.revision, epoch: doc.epoch, kind: 'incorrect', note: 'first issue' }
+  assert.equal((await reader.request.post(path + '/feedback', { data: report })).status(), 200)
+  await manager.goto('/?page=' + doc.id)
+  await click(manager.locator('.document'), '内容反馈')
+  const form = modal(manager, '内容反馈')
+  const first = form.locator('.feedback-item', { hasText: report.note })
+  const result = first.locator('textarea[name=result]')
+  const link = first.locator('input[name=link]')
+  await click(form, '看不懂')
+  const note = form.locator('textarea[name=note]')
+  await note.fill('unsubmitted report')
+  await link.check()
+  await result.fill('unsubmitted response')
+  const another = { ...report, userId: 1, note: 'another issue' }
+  assert.equal((await request.post(path + '/feedback', { data: another })).status(), 200)
+  await manager.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await form.getByText(another.note, { exact: true }).waitFor()
+  assert.equal(await result.inputValue(), 'unsubmitted response')
+  assert.equal(await link.isChecked(), true)
+  assert.equal(await note.inputValue(), 'unsubmitted report')
+  assert.equal(await result.evaluate(node => document.activeElement === node), true)
+  assert.ok((await request.put(path + '/verification', {
+    data: { action: 'assign', userId: 1, ownerId: user, revision: 0 },
+  })).ok())
+  await manager.clock.fastForward(31000)
+  await first.waitFor({ state: 'detached' })
+  assert.equal(await form.locator('textarea[name=result]').count(), 0)
+  assert.doesNotMatch(await form.innerText(), /first issue|unsubmitted response/)
+})
+
+test('a delayed decision rechecks success, conflict and validation after focus reads the old record', async t => {
+  const { reader, manager, request, create, user } = await readers(t)
+  for (const outcome of ['success', 'conflict', 'validation', 'revoked']) await t.test(outcome, async () => {
+    const doc = await create('/api/pages', { space: 1, title: '使用指南 ' + outcome })
+    const path = '/api/pages/' + doc.id
+    assert.ok((await request.put(path + '/permissions', { data: { restricted: true, grants: [{ user, role: 'edit' }] } })).ok())
+    const report = { userId: user, current: doc.revision, epoch: doc.epoch, kind: 'unclear', note: 'private issue ' + outcome }
+    const submitted = await reader.request.post(path + '/feedback', { data: report })
+    assert.equal(submitted.status(), 200)
+    const item = await submitted.json()
+    await manager.goto('/?page=' + doc.id)
+    await click(manager.locator('.document'), '内容反馈')
+    const form = modal(manager, '内容反馈')
+    const result = form.locator('textarea[name=result]')
+    await result.fill('new response')
+    if (outcome === 'validation') await result.evaluate(node => { node.value = 'x'.repeat(501) })
+    const waiting = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    await manager.route('**' + path + '/feedback', async route => {
+      waiting.resolve()
+      await release.promise
+      await route.continue()
+    }, { times: 1 })
+    const response = manager.waitForResponse(r => r.url().endsWith(path + '/feedback') && r.request().method() === 'PUT')
+    try {
+      await click(form, '标为已修复')
+      await waiting.promise
+      const read = manager.waitForResponse(r => r.url().includes(path + '/feedback?') && r.request().method() === 'GET')
+      await manager.evaluate(() => window.dispatchEvent(new Event('focus')))
+      assert.equal((await read).status(), 200)
+      if (outcome === 'conflict') {
+        assert.ok((await request.put(path + '/feedback', {
+          data: { userId: 1, current: doc.revision, epoch: doc.epoch, id: item.id, revision: item.revision, status: 'declined', result: 'another decision' },
+        })).ok())
+      } else if (outcome === 'revoked') {
+        assert.ok((await request.put(path + '/verification', {
+          data: { action: 'assign', userId: 1, ownerId: user, revision: 0 },
+        })).ok())
+        await manager.evaluate(() => window.dispatchEvent(new Event('focus')))
+        await result.waitFor({ state: 'detached' })
+      }
+    } finally {
+      release.resolve()
+    }
+    assert.equal((await response).status(), { success: 200, conflict: 409, validation: 400, revoked: 404 }[outcome])
+    if (outcome === 'revoked') {
+      await form.waitFor({ state: 'detached' })
+      assert.equal(await manager.getByText(report.note, { exact: true }).count(), 0)
+    } else if (outcome === 'validation') {
+      await form.getByRole('status').filter({ hasText: /500/ }).waitFor()
+      assert.equal(await result.inputValue(), 'x'.repeat(501))
+    } else {
+      await form.getByText(outcome === 'success' ? '已修复' : 'another decision', { exact: true }).waitFor()
+      assert.equal(await result.count(), 0)
+      if (outcome === 'conflict') assert.match(await form.getByRole('status').innerText(), /重新核对/)
+    }
+  })
+})

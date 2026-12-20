@@ -16,7 +16,8 @@ function feedbackDialog(path, active, render) {
   const events = new AbortController()
   const { signal } = events
   const cursors = []
-  let generation = 0
+  let readGeneration = 0
+  let receipt
   let snapshot
   let saving = false
   const alive = () => modal.open && active()
@@ -33,27 +34,29 @@ function feedbackDialog(path, active, render) {
   async function save(endpoint, method, body) {
     if (saving || !alive()) return
     saving = true
-    const current = ++generation
     content.inert = true
     status.textContent = t('正在保存')
     try {
-      const saved = await api(endpoint, { method, body, signal })
-      if (!alive() || generation !== current) return
-      if (method === 'POST') cursors.length = 0
-      await load(method === 'POST' ? t('反馈已提交') : t('处理结果已保存'), saved.id)
+      await api(endpoint, { method, body, signal })
+      if (!alive()) return
+      const submitted = method === 'POST'
+      if (submitted) cursors.length = 0
+      receipt = { submitted, message: submitted ? t('反馈已提交') : t('处理结果已保存') }
     } catch (error) {
-      if (!alive() || generation !== current) return
-      if (error.status === 409) await load(error.message)
-      else if (error.status === 400) status.textContent = error.message
-      else fail(error)
+      if (!alive()) return
+      if ([401, 403, 404].includes(error.status)) return close()
+      receipt = { message: error.message }
     } finally {
       saving = false
-      content.inert = false
     }
+    // A focus check may have seen the pre-write state. Supersede it and
+    // reconcile every outcome, including a rejected write, against a fresh
+    // authorized read. Keep the receipt for the newest read if hidden.
+    await load()
   }
-  async function load(message = '', savedID) {
+  async function load() {
     if (!alive()) return close()
-    const current = ++generation
+    const current = ++readGeneration
     if (document.hidden) {
       content.hidden = true
       return
@@ -61,20 +64,26 @@ function feedbackDialog(path, active, render) {
     const cursor = cursors.at(-1)
     try {
       const data = await api(path() + (cursor ? '&cursor=' + cursor : ''), { signal })
-      if (generation !== current || !modal.open) return
+      if (readGeneration !== current || !modal.open) return
       if (!active()) return close()
       const key = JSON.stringify(data)
-      if (snapshot !== key || savedID) {
+      if (snapshot !== key || receipt?.submitted) {
+        const focused = document.activeElement
         snapshot = key
         const controls = []
         if (cursor) controls.push(button(t('上一页'), () => { cursors.pop(); return load() }))
         if (data.next) controls.push(button(t('下一页'), () => { cursors.push(data.next); return load() }))
-        content.replaceChildren(...render(data, { save, close, reset, cursor }), ...controls)
+        content.replaceChildren(...render(data, { save, close, reset, cursor, submitted: receipt?.submitted }), ...controls)
+        if (content.contains(focused)) focused.focus({ preventScroll: true })
       }
       content.hidden = false
-      status.textContent = message
+      if (!saving) {
+        content.inert = false
+        status.textContent = receipt?.message || ''
+        receipt = undefined
+      }
     } catch (error) {
-      if (generation === current && modal.open) fail(error)
+      if (readGeneration === current && modal.open) fail(error)
     }
   }
   function reset() {
@@ -139,19 +148,33 @@ function handle(item, current, update) {
 export function showPageFeedback({ page, userId, block, id, active, locate, history }) {
   const endpoint = '/api/pages/' + page.id + '/feedback'
   const path = () => endpoint + '?userId=' + userId + (id ? '&id=' + id : '')
-  return feedbackDialog(path, active, ({ items, current, epoch, canSubmit }, { save, close, cursor }) => {
-    const matches = current === page.revision && epoch === page.epoch
+  // This dialog belongs to one user, page, published revision and epoch.
+  // Carry only controls that remain editable in the next authorized result.
+  const source = { revision: page.revision, epoch: page.epoch }
+  let composer
+  let editors = new Map()
+  return feedbackDialog(path, active, ({ items, current, epoch, canSubmit }, { save, close, cursor, submitted }) => {
+    const matches = current === source.revision && epoch === source.epoch
+    const previous = editors
+    editors = new Map()
     const send = (method, data) => save(endpoint, method, { ...data, userId, current, epoch })
     const nodes = [e('strong', {}, page.title, ' · ', t`版本 ${current}`)]
     if (!matches) nodes.push(e('p', { role: 'alert' }, t('正式版本已变化，请重新打开页面。')))
-    else if (!id && !cursor && canSubmit) nodes.push(compose(block, data => send('POST', data)))
+    if (matches && !id && !cursor && canSubmit) {
+      if (!composer || submitted) composer = compose(block, data => send('POST', data))
+      nodes.push(composer)
+    } else composer = undefined
     for (const item of items) {
       const report = e('section', { class: 'feedback-item' }, summary(item),
         item.note ? e('p', {}, item.note) : null,
         actions(item.block ? button(t('定位段落'), () => { close(); locate(item.block) }) : null,
           item.historyId ? button(t('查看历史'), () => { close(); return history(item.historyId) }) : null))
-      if (item.canHandle && matches) report.append(handle(item, current, data => send('PUT', data)))
-      else if (item.result) report.append(e('strong', {}, t('处理说明')), e('p', {}, item.result))
+      if (item.canHandle && matches) {
+        const key = item.id + '/' + item.revision
+        const editor = previous.get(key) || handle(item, current, data => send('PUT', data))
+        editors.set(key, editor)
+        report.append(editor)
+      } else if (item.result) report.append(e('strong', {}, t('处理说明')), e('p', {}, item.result))
       if (item.published != null) report.append(e('small', {}, t`关联正式版本 ${item.published}`))
       nodes.push(report)
     }

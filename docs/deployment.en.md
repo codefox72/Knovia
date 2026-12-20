@@ -203,6 +203,12 @@ After success, use `./restored/data`. The command verifies the archive, rebuilds
 - Accounts and permissions still reflect the time of backup. In isolation run `./knovia -listen 127.0.0.1:18080 -data ./restored/data`. Reconcile subsequent suspensions, password changes, permission changes and withdrawals of author consent. Check sign-in, documents, history, attachments, site URL and public access before switching traffic.
 - Restored notification emails stay on hold even after SMTP is configured. Stop the restored instance and **choose one** decision. To cancel held messages, run `./knovia -restored-mail discard -data ./restored/data`. To continue delivery after reviewing recipients and configuring SMTP, stop the instance and run `./knovia -restored-mail resume -data ./restored/data`. Neither command sends mail. The next normal startup applies current permissions and preferences to resumed deliveries.
 
+### Browsers and offline drafts after a restore
+
+Sign in to the original workspace and export local drafts you need before restoring. Each `-restore-backup` operation assigns a fresh workspace generation. Old tabs cannot continue saving, uploading or reconnecting to live editing. Reload and sign in again. Automatic draft recovery now uses only drafts from the restored generation and the current account. Earlier drafts remain in the original browser storage and are excluded from recovery and export in the new workspace. Export requires a live session check.
+
+Preserve the `X-Knovia-Workspace` request header and the WebSocket `Sec-WebSocket-Protocol` header at your reverse proxy. Test editing, uploads, collaboration and review drafts with the new web client after each restore.
+
 ## Checking audit events
 
 Workspace administrators can open **Settings → Audit log** to inspect system events including backups, restores, held mail decisions and retention changes. Space administrators use **Space audit** to select a managed space and inspect shortcut, tag, template and version actions. System access alone does not expose other spaces’ page information. Recording begins when each feature starts producing audit events. The UI shows the earliest retained event.

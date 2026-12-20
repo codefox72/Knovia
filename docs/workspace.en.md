@@ -100,6 +100,18 @@ Under **Version history**, members who can view history and edit properties can 
 
 **Naming a snapshot does not extend retention.** A space administrator can select **Keep indefinitely**. Other references may still protect a snapshot after the administrator releases it. Permanently deleting a page removes its history too.
 
+### Verifying published content
+
+Under Page details → Content verification → Set up verification, space managers can assign a member with read and edit access. Choose no schedule, 30, 90, 180 or 365 days, or a specific date. Verification is off by default. A specific date expires at midnight at the start of that day in the server’s local time zone. Ask the space manager to pick a new date once it has passed.
+
+After checking the published page, the owner chooses Verify current content. If the published version or the verification settings change during confirmation, check them again. Changes to the published title or body require verification again. Work in a review draft leaves the published status intact. Readers with access to the relevant history can compare the last verified version. If the owner loses eligibility, a space manager can reassign the page.
+
+### Maintenance center
+
+Space managers can open Maintenance center from the space overview. It starts with pages awaiting handover or past their deadline. Other filters cover pending verification, upcoming deadlines, 180 days without an update, empty content and pages without an owner. Narrow the list by branch, owner name, tag or update date. All maintenance reasons groups multiple findings on one row per page.
+
+Each batch checks up to 50 candidates. Select Check more pages to continue. The count covers distinct matches found so far. Open a page by its title and manage verification under Page details. Checks never archive or delete content automatically.
+
 ### Watching pages, branches and spaces
 
 Choose **Watch page** in the page menu. Select **This page only**, **This page and subpages** or **Entire space**. Watching a project branch includes new chapters and published changes. Overlapping watches count each update once. Check inherited sources in the dialog if you still receive updates after removing a direct watch.

@@ -168,6 +168,7 @@ Merge these options into the JSON file read by `-config`. Keep either provider o
 | OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | Enter the issuer, authorization, token and key set URLs from your provider's metadata. Use `openid`, RS256 and `client_secret_basic`. Configure a single audience matching this client ID. The issuer and subject identify the account. See [OIDC validation](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation). |
 
 - Set `identity_site` to the public HTTPS site with a path matching `base_path`. Forward the original Host and exclude callback parameters from access logs. For a root deployment, omit `base_path` and remove `/wiki` from the example URLs.
+- In mail settings, enter only the origin, such as `https://kb.example.org`. Knovia appends `/wiki` when creating email links. Include the full public path in `identity_site`.
 - Both integrations use authorization codes and PKCE S256. Complete authorization within five minutes. Server requests stay on configured endpoints and reject redirects. OIDC also checks the ID token signature, audience, expiry and nonce. Register a new key to change issuers. An existing key cannot switch identity sources.
 - Keep a working local administrator account. Go to **Settings → System → Identity and sign-in**. A test authorization creates no account or binding. Repeat the test and re-enable the provider after changing its configuration or secret.
 

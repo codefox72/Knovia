@@ -65,6 +65,15 @@ npm run test:performance
 
 The [throttled test](../scripts/performance.mjs) uses a temporary database and signed-in Chromium with 80 ms latency, 10 Mbps down and 5 Mbps up. Each of 30 rounds checks the workspace JS and CSS budget of 500,000 bytes and verifies zero repeat transfers on a warm visit. The median limits for first open, revisit, navigation and entering edit mode are 1,300, 800, 400 and 400 ms respectively. The report also covers P95 and failed rounds. Use `KNOVIA_PERF_ROUNDS=3 npm run test:performance` for a smoke test. These timings cover first text and edit readiness. First keystroke latency, full diagram rendering and concurrent writes require separate measurements.
 
+Local run on December 20, 2026 with Chromium 159 at 1440 × 900. The workspace contained 20 top-level pages. Timings in milliseconds cover the first two documents of 40 paragraphs each. The 1,200-paragraph document was outside the timed path. Workspace scripts and styles transferred 413,620 bytes on first open and zero on revisit. All 30 rounds succeeded.
+
+| Action | 5b01078 median, 5 rounds | 7038217 median, 30 rounds | 7038217 P95 |
+| --- | ---: | ---: | ---: |
+| First open | 2,031 | 1,005 | 1,026 |
+| Revisit | 1,951 | 511.5 | 518 |
+| Navigate | 700 | 228.5 | 237 |
+| Start editing | 604 | 224 | 241 |
+
 The PDF preview integration test requires a browser with a built-in PDF viewer. Set `KNOVIA_CHROME` to the full Chrome executable if the headless browser lacks one. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
 
 ## Editor assets

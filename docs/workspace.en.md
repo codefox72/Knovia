@@ -79,9 +79,30 @@ For ordinary members, the space default determines who can create top-level page
 - Workspace administrators maintain groups. If any matching group at a level uses a preset, only the highest matching preset applies, with edit above read and read above no access. If all matching grants use custom sets, their operations are combined.
 - Space administrators define custom sets for their space. Deleting a set removes its grants and access is recalculated from remaining rules. A space default referencing the deleted set becomes no access.
 
+## Finding content and resuming reading
+
+Search for a title, text, alias or file. All terms must match. Use double quotes for a phrase. **Advanced filters** can combine spaces, pages and subpages, creators, tags, types and dates. You can limit matches to titles or file names. Dates use your browser’s local time zone. Older files without a reliable uploader or upload date cannot match a filter on that field.
+
+- Open a text result and use **Previous match** and **Next match**. **Back to results** keeps your query, filters and position. Title and alias matches are identified separately. Preview an attachment, download it or visit an accessible referring page.
+- Open **Recently viewed** in the space overview to resume reading across spaces, remove individual entries, clear all spaces or turn off history. Each account keeps up to 50 entries for 30 days in this browser, scoped to the deployment path. Entries contain no page titles or text. Access is checked before display.
+- Use the block menu or **More → Copy link to block** to send a link to a paragraph. Recipients still need access. A message appears when the original block can no longer be identified after edits or deletion.
+- **More → Find on page** supports case-sensitive search. When editing a document or review draft, replace one match or preview and replace all. Undo a batch in one step. Rich text skips matches that span incompatible formatting. In source mode, replacements affect the current buffer. The browser’s Find shortcut remains available.
+
+### Organizing space shortcuts and tags
+
+Space administrators can select **Manage shortcuts** in the overview to add pages from the space or HTTP and HTTPS URLs without credentials. Drag entries or use the arrows to reorder up to 50 items. Members see the first six available entries by default. External links show the domain. Administrators can see which internal shortcuts need repair.
+
+Select **Manage tags** to see usage. Enter a new name to rename a tag or select an existing tag to merge. **Remove tag from pages** keeps the pages. Review affected pages and duplicates before confirming. If associations change, preview again. Affected pages already in Trash receive the update on restore.
+
+### Naming official versions
+
+Under **Version history**, members who can view history and edit properties can name a snapshot, add a description or select **Save and name the current official version**. Names must be unique on the page. A version link survives renaming and requires permission to view history.
+
+**Naming a snapshot does not extend retention.** A space administrator can select **Keep indefinitely**. Other references may still protect a snapshot after the administrator releases it. Permanently deleting a page removes its history too.
+
 ## Editing and review
 
-In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification. Search supports short Chinese terms, titles, document text and search aliases.
+In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.
 
 When review is enabled, collaborators edit a draft. Readers and external visitors see the published version until the next publication. A returned or withdrawn draft can be edited again.
 

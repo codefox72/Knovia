@@ -86,15 +86,23 @@ class APIError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function api(path, { method = 'GET', body, signal, snapshot } = {}) {
   const json = body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)
+  const previous = snapshot?.current
+  const headers = json ? { 'Content-Type': 'application/json' } : {}
+  if (previous) headers['If-None-Match'] = previous.etag
   const response = await fetch(appPath(path), {
     method,
     body: json ? JSON.stringify(body) : body,
-    headers: json ? { 'Content-Type': 'application/json' } : {},
+    headers,
     signal,
   })
+  if (previous && response.status === 304) return previous.value
   const value = await response.json()
+  if (snapshot && snapshot.current === previous) {
+    const etag = response.headers.get('ETag')
+    snapshot.current = response.ok && etag ? { etag, value } : undefined
+  }
   if (!response.ok) throw new APIError(response.status, value)
   return value
 }

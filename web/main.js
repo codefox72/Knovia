@@ -343,9 +343,14 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   }
 }
 
+// Hold just the active tree in memory. Every reuse still requires a fresh
+// permission-checked response. A late response can't fill another scope's slot.
+let directory
 function spaceContents(space, trash) {
+  const scope = `${state.user.id}:${space}:${trash}`
+  if (directory?.scope !== scope) directory = { scope }
   return space ? [
-    api(`/api/pages?space=${space}&trash=${trash ? 1 : 0}`),
+    api(`/api/pages?space=${space}&trash=${trash ? 1 : 0}`, { snapshot: directory }),
     api(`/api/favorites?space=${space}`),
   ] : [[], []]
 }
@@ -706,6 +711,8 @@ function renderWorkspace() {
     const updatePath = renderPage(body, state.page, space)
     $('.breadcrumbs', body).prepend(navigationControls)
     if (!state.page.deleted) refreshPageSidebar(workspace, pages => {
+      const selected = $('.tree-link[aria-current]', tree)
+      if (pages === state.pages && selected && !selected.closest('[hidden]')) return
       if (tree.clientHeight && tree.childElementCount) pageTreeOffsets.set(tree.dataset.scope, tree.scrollTop)
       state.pages = pages
       for (const ancestor of ancestors(state.page)) expandedPages.add(ancestor.id)
@@ -731,7 +738,10 @@ function refreshPageSidebar(workspace, updateTree) {
   const failed = error => { if (active()) notice(error.message) }
   pages.then(items => {
     if (active()) updateTree(items)
-  }).catch(failed)
+  }).catch(error => {
+    if (active() && [401, 403, 404].includes(error.status)) updateTree([])
+    failed(error)
+  })
   saved.then(items => {
     if (active() && state.favorites === favorites) {
       state.favorites = items

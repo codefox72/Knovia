@@ -44,6 +44,24 @@ function gate(t) {
 
 test('workspace navigation', { timeout: 90000 }, async t => {
   const { request, create, add, next, last, open } = await workspace(t)
+  await t.test('unchanged directories revalidate and reuse the tree while new entries refresh it', async t => {
+    const { page, link, document } = await open(t)
+    const original = await link(last).elementHandle()
+    const treeResponse = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/pages')
+    const same = treeResponse()
+    await link(next).click()
+    await document(next).waitFor()
+    const reply = await same
+    assert.equal(reply.status(), 304)
+    assert.equal(reply.headers().etag, (await reply.request().allHeaders())['if-none-match'])
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.ok(await original.evaluate(node => node.isConnected))
+    const added = await add('新加入目录')
+    const changed = treeResponse()
+    await link(last).click()
+    assert.equal((await changed).status(), 200)
+    await link(added).waitFor()
+  })
   await t.test('clean navigation checks the destination and keeps its live sync without reading the old page', async t => {
     const { page, current, reads, link, document } = await open(t)
     const checked = page.waitForResponse(res => res.url().endsWith(next.path) && reads.filter(p => p === next.path).length === 2)

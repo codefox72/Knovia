@@ -379,7 +379,9 @@ func (s *Server) pages(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	write(w, 200, pages)
+	// Revalidate only the fully authorized projection, including abilities.
+	// The caller serializes it after releasing this read transaction.
+	write(w, 200, revalidatableJSON{pages})
 	return nil
 }
 func nextPageID(tx *sql.Tx) (int64, error) {

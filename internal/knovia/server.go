@@ -285,6 +285,32 @@ type jsonResponse struct {
 	value  any
 }
 
+// A private client may keep one snapshot in memory. The API still sends
+// no-store, and the endpoint must authenticate and materialize every request.
+type revalidatableJSON struct{ value any }
+
+func (v revalidatableJSON) send(w http.ResponseWriter, r *http.Request) int {
+	var body bytes.Buffer
+	if err := json.NewEncoder(&body).Encode(v.value); err != nil {
+		http.Error(w, http.StatusText(500), 500)
+		return 500
+	}
+	tag := fmt.Sprintf(`"%x"`, sha256.Sum256(body.Bytes()))
+	w.Header().Set("ETag", tag)
+	for item := range strings.SplitSeq(r.Header.Get("If-None-Match"), ",") {
+		if candidate := strings.TrimPrefix(strings.TrimSpace(item), "W/"); candidate == tag || candidate == "*" {
+			w.WriteHeader(http.StatusNotModified)
+			return http.StatusNotModified
+		}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if _, err := body.WriteTo(w); err != nil {
+		log.Printf("response: %v", err)
+	}
+	return http.StatusOK
+}
+
 func write(w http.ResponseWriter, status int, v any) {
 	if result, ok := w.(*jsonResponse); ok {
 		result.status, result.value = status, v
@@ -357,6 +383,10 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 			return
 		}
 		if jsonResult {
+			if v, ok := result.value.(revalidatableJSON); ok {
+				s.observe(pattern, v.send(w, r), time.Since(start))
+				return
+			}
 			s.observe(pattern, result.status, time.Since(start))
 			if result.status != 0 {
 				write(w, result.status, result.value)

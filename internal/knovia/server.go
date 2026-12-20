@@ -525,6 +525,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("DELETE /api/spaces/{id}/trash", true, s.emptyTrash)
 	s.rawRoute("GET /api/spaces/{id}/export", true, s.exportSpace)
 	s.route("GET /api/pages", true, s.pages)
+	s.route("POST /api/recent-pages/resolve", true, s.resolveRecentPages)
 	s.route("POST /api/pages", true, s.createPage)
 	s.route("GET /api/pages/{id}", true, s.getPage)
 	s.route("POST /api/page-link-titles", true, s.pageLinkTitles)

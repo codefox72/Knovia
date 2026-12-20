@@ -406,3 +406,124 @@ test('dashboard invitation preserves current decisions on refocus and saves the 
   await tab.keyboard.press('Escape')
   await count(modal, 0)
 })
+
+// Hold the next save and focus check independently. The test controls which
+// response wins while the server retains the real invitation and decisions.
+async function holdInvitationSave({ tab, box, path }) {
+  const gates = { PATCH: Promise.withResolvers(), GET: Promise.withResolvers() }
+  await tab.route('**' + path, async route => {
+    const method = route.request().method()
+    const gate = gates[method]
+    if (!gate) return route.continue()
+    delete gates[method]
+    const action = await gate.promise
+    await action(route)
+  })
+  async function hold(method, start) {
+    const gate = gates[method]
+    const sent = tab.waitForRequest(req => req.url().endsWith(path) && req.method() === method)
+    await start()
+    const request = await sent
+    return async action => {
+      gate.resolve(action)
+      return (await request.response())?.finished()
+    }
+  }
+  const save = await hold('PATCH', () => box.locator('button[type=submit]').click())
+  const check = await hold('GET', () => tab.evaluate(() => window.dispatchEvent(new Event('focus'))))
+  await box.waitFor({ state: 'hidden' })
+  return { save, check }
+}
+
+test('dashboard save failure keeps choices for explicit retry in both focus check orders', async t => {
+  const fixture = await shareChapters(t)
+  const { tab, modal, box, path } = fixture
+  await modal.locator('[data-kind=shareInvite] button').click()
+  const attempts = []
+  tab.on('request', req => {
+    if (req.method() === 'PATCH' && req.url().endsWith(path)) attempts.push(req.postDataJSON())
+  })
+  for (const [decision, outcome] of [['approved', '已同意'], ['withdrawn', '已撤回']]) {
+    const choice = box.locator('input[value=' + decision + ']')
+    await choice.check()
+    const { save, check } = await holdInvitationSave(fixture)
+    const fail = () => save(route => route.fulfill({ status: 500, json: { error: '保存暂时失败' } }))
+    if (decision === 'approved') {
+      await check(route => route.continue())
+      await choice.waitFor()
+      await fail()
+    } else {
+      await fail()
+      await box.locator('form:not([data-busy])').waitFor({ state: 'attached' })
+      assert.ok(await box.isHidden())
+      await check(route => route.continue())
+    }
+    const error = box.getByRole('alert').filter({ hasText: /重试/ })
+    await error.waitFor()
+    assert.ok(await choice.isChecked())
+    assert.equal(attempts.length, 1)
+    await box.getByRole('button', { name: '重试', exact: true }).click()
+    await box.getByText(outcome, { exact: true }).waitFor()
+    assert.equal(await error.count(), 0)
+    assert.deepEqual(attempts, [attempts[0], attempts[0]])
+    attempts.length = 0
+  }
+})
+
+test('dashboard save failure cannot revive a superseded invitation or transfer choices', async t => {
+  const fixture = await shareChapters(t)
+  const { modal, box, invite } = fixture
+  await modal.locator('[data-kind=shareInvite] button').click()
+  await box.locator('input[value=declined]').check()
+  const { save, check } = await holdInvitationSave(fixture)
+  await invite(1)
+  await save(route => route.fulfill({ status: 500, json: { error: '保存暂时失败' } }))
+  await box.locator('form:not([data-busy])').waitFor({ state: 'attached' })
+  assert.ok(await box.isHidden())
+  await check(route => route.continue())
+  await box.getByText(expired).waitFor()
+  assert.doesNotMatch(await box.innerText(), /chapter|重试|失败/)
+  assert.equal(await box.locator('input, button').count(), 0)
+})
+
+test('dashboard save rejection overrides a delayed authorized response and success stays saved', async t => {
+  const fixture = await shareChapters(t)
+  const { tab, modal, box } = fixture
+  await modal.locator('[data-kind=shareInvite] button').click()
+  for (const status of [403, 404, 409, 200]) {
+    await box.locator('input[value=declined]').check()
+    const { save, check } = await holdInvitationSave(fixture)
+    const older = await tab.request.get(fixture.path)
+    assert.ok(older.ok())
+    if (status === 200) await save(route => route.continue())
+    else await save(route => route.fulfill({ status, json: { error: '已失效' } }))
+    const message = box.getByText(status === 200 ? '已拒绝' : expired, { exact: true })
+    await message.waitFor()
+    await check(route => route.fulfill({ response: older }))
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+    assert.ok(await message.isVisible())
+    assert.equal(await box.locator('input, button').count(), 0)
+    if (status !== 200) await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  }
+})
+
+test('dashboard save transport failure allows an explicit retry and checks for a lost success', async t => {
+  const { tab, modal, box, path } = await shareChapters(t)
+  await modal.locator('[data-kind=shareInvite] button').click()
+  const choice = box.locator('input[value=declined]')
+  await choice.check()
+  let attempts = 0
+  await tab.route('**' + path, async route => {
+    if (route.request().method() !== 'PATCH') return route.continue()
+    if (++attempts === 2) assert.ok((await route.fetch()).ok())
+    await route.abort()
+  })
+  await box.getByRole('button', { name: '保存授权决定' }).click()
+  await box.getByRole('alert').filter({ hasText: /重试/ }).waitFor()
+  assert.equal(attempts, 1)
+  assert.ok(await choice.isChecked())
+  await box.getByRole('button', { name: '重试', exact: true }).click()
+  await box.getByText('已拒绝', { exact: true }).waitFor()
+  assert.equal(await box.locator('form').count(), 0)
+  assert.equal(attempts, 2)
+})

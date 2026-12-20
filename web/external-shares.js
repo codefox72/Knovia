@@ -534,6 +534,7 @@ export function shareInvitationDetails(id, expected) {
         }
       }
       if (!decisions.length) return
+      saveError.remove()
       const current = ++version
       try {
         const saved = await api(path, { method: 'PATCH', body: { invitationId: invitation.invitationId, decisions } })
@@ -542,9 +543,24 @@ export function shareInvitationDetails(id, expected) {
         void refreshShareBadge()
         notice(t('授权决定已保存'))
       } catch (error) {
-        if (current === version) failed(error)
+        // A focus check may have advanced the read version while keeping
+        // this exact form. Never transfer its error to a replacement.
+        if (!editor.isConnected) return
+        if (!expected || (error.status && error.status < 500)) {
+          ++version // A delayed GET cannot undo an authorization rejection.
+          failed(error)
+          return
+        }
+        // A lost response can follow a successful write. Read the result
+        // before offering to retry, without repeating the mutation.
+        if (!error.status) await load()
+        if (!editor.isConnected) return
+        submit.before(saveError)
+        saveError.textContent = t('暂时无法完成操作，请稍后重试。')
+        submit.textContent = t('重试')
       }
     }, [list], t('保存授权决定'))
+    const saveError = e('p', { role: 'alert' })
     const submit = editor.querySelector('[type=submit]')
     submit.disabled = true
     editor.addEventListener('change', () => { submit.disabled = !list.querySelector('input:checked:not([value=""])') })

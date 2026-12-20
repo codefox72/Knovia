@@ -2,6 +2,7 @@ import { api, button, dialog, element as e, field, htmlView, input } from './dom
 import { t } from './i18n.js'
 import { presets, visibilityOptions } from './space-access.js'
 import { recheckTemplateAccess } from './template-access.js'
+import { bytes } from './storage.js'
 import './templates.css'
 
 const pages = [
@@ -15,8 +16,13 @@ const branches = [
   ['testing', t('04 测试管理')], ['operations', t('05 部署运维')], ['handover', t('06 项目交付')],
 ]
 
+export function templateFiles(result) {
+  return e('p', {}, t`复制 ${result.fileCount} 个附件`, ' · ', bytes(result.fileBytes))
+}
+
 export function treePreview(result, open) {
   return e('div', {},
+    result.fileCount ? templateFiles(result) : null,
     result.starterPages?.length ? e('p', {}, e('strong', {}, t('起始页面模板')), ' · ', result.starterPages.join(' · ')) : null,
     result.starterDirectories?.length ? e('p', {}, e('strong', {}, t('起始目录模板')), ' · ', result.starterDirectories.join(' · ')) : null,
     e('div', { class: 'template-tree' }, result.pages.map(item => e('details', { open },
@@ -24,14 +30,18 @@ export function treePreview(result, open) {
         item.tags ? e('small', {}, ' · ' + item.tags) : null), htmlView(item.html)))))
 }
 
-export function templates(target, done, manageable = false) {
+export function templates(target, done, manageable = false, managedSpaces = []) {
   const newSpace = !target.space
   const body = e('div', { class: 'template-picker' })
   const modal = dialog(t('从模板创建'), body)
   modal.classList.add('template-catalog')
   const query = `?userId=${target.userId}` + (newSpace ? '' : '&parent=' + target.parent)
-  const pagePath = `/api/spaces/${target.space}/templates` + query
-  const treePath = (newSpace ? '/api/space-templates' : `/api/spaces/${target.space}/directory-templates`) + query
+  let pagePath, treePath
+  const source = e('select', { name: 'librarySpace' },
+    managedSpaces.map(item => e('option', { value: item.id, selected: item.id === target.space }, item.name)))
+  const libraries = manageable && managedSpaces.length > 1 ? field(t('模板来源空间'), source) : null
+  source.addEventListener('change', library)
+  let foreign
   modal.invalidateTemplate = () => recheckTemplateAccess(modal)
   const search = input('query', { type: 'search', 'aria-label': t('搜索模板'), placeholder: t('搜索模板') })
   const list = e('div')
@@ -59,8 +69,14 @@ export function templates(target, done, manageable = false) {
     const current = ++generation
     custom = []
     trees = []
+    const space = libraries ? Number(source.value) : target.space
+    foreign = space !== target.space
+    const suffix = query + (foreign ? '&forSpace=' + target.space : '')
+    pagePath = `/api/spaces/${space}/templates` + suffix
+    treePath = (newSpace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`) + suffix
     modal.templateAccessPath = newSpace ? treePath : pagePath
     body.replaceChildren(search, list)
+    if (libraries) body.prepend(libraries)
     async function manage(tree) {
       const module = tree ? await import('./tree-templates.js') : await import('./page-templates.js')
       if (!modal.open || current !== generation) return
@@ -75,7 +91,7 @@ export function templates(target, done, manageable = false) {
     const actions = e('div', { class: 'template-choices' },
       newSpace ? null : button(t('管理页面模板'), () => manage(false)),
       button(newSpace ? t('管理空间模板') : t('管理目录模板'), () => manage(true)))
-    if (manageable) body.append(actions)
+    if (manageable && !foreign) body.append(actions)
     search.focus()
     filter()
     modal.invalidateTemplate = () => recheckTemplateAccess(modal)
@@ -86,6 +102,7 @@ export function templates(target, done, manageable = false) {
       trees = []
       entered.clear()
       actions.remove()
+      libraries?.remove()
       filter()
     }
     function libraryFailure(reason) {
@@ -115,7 +132,9 @@ export function templates(target, done, manageable = false) {
     list.replaceChildren()
     const query = search.value.trim().toLowerCase()
     const groups = newSpace ? [[t('工作区的空间模板'), trees], [t('空间模板'), spaces]] : [
-      [t('本空间的页面模板'), custom], [t('本空间的目录模板'), trees], [t('页面模板'), pages], [t('目录模板'), directories],
+      [foreign ? t('页面模板') : t('本空间的页面模板'), custom],
+      [foreign ? t('目录模板') : t('本空间的目录模板'), trees],
+      ...(foreign ? [] : [[t('页面模板'), pages], [t('目录模板'), directories]]),
     ]
     for (const [heading, entries] of groups) {
       const matches = heading.toLowerCase().includes(query) ? entries : entries.filter(([, label]) => label.toLowerCase().includes(query))
@@ -130,7 +149,7 @@ export function templates(target, done, manageable = false) {
   function choose(template, title, customPage) {
     generation++
     const tree = customPage?.branches
-    modal.templateAccessPath = newSpace || tree ? treePath : pagePath
+    modal.templateAccessPath = (newSpace || tree ? treePath : pagePath) + (customPage ? '&selection=' + customPage.id : '')
     const values = entered.get(template) || new Map()
     if (customPage) entered.set(template, values)
     const variables = (customPage?.fields || []).map(({ label, required, limit, default: initial }, i) => {
@@ -151,6 +170,7 @@ export function templates(target, done, manageable = false) {
       : branches.map(([key, text]) => e('label', { class: 'check-line' },
         input(key, { type: 'checkbox', checked: true }), text))
     const count = e('output', { 'aria-live': 'polite' })
+    const missing = e('small', { role: 'alert', hidden: true }, t('有链接指向未选中的分支，请重新勾选。'))
     const omitted = new Set()
     if (tree) sections.forEach((row, i) => {
       row.firstChild.addEventListener('input', event => {
@@ -175,6 +195,15 @@ export function templates(target, done, manageable = false) {
         return sum + Number(selected[depth])
       }, tree ? 0 : 2)
       count.textContent = t`预计 ${total} 个页面`
+      if (!tree) return
+      const selectedBranch = i => sections[i].firstChild.checked
+      const included = tree.filter((_, i) => selectedBranch(i))
+      const fileCount = included.reduce((sum, node) => sum + (node.fileCount || 0), 0)
+      if (tree.some(node => node.fileCount)) {
+        const size = included.reduce((sum, node) => sum + (node.fileBytes || 0), 0)
+        count.textContent += ' · ' + t`复制 ${fileCount} 个附件` + ' · ' + bytes(size)
+      }
+      missing.hidden = !included.some(node => node.requires?.some(index => !selectedBranch(index)))
     }
     if (tree || template === 'project') recount()
     const fields = e('fieldset', {},
@@ -186,7 +215,7 @@ export function templates(target, done, manageable = false) {
       ].filter(Boolean).join(' · ')), target.introduction ? e('p', {}, target.introduction) : null) : null,
       customPage ? variables.map(({ label, control }) => field(label, control)) : newSpace ? null : field(label, name),
       tree && !newSpace ? field(t('目录名称（留空沿用根页标题）'), name) : null,
-      tree ? e('fieldset', { class: 'template-branches' }, e('legend', {}, t('选择分支')), sections, count) : null,
+      tree ? e('fieldset', { class: 'template-branches' }, e('legend', {}, t('选择分支')), sections, count, missing) : null,
       template === 'project' ? e('fieldset', { class: 'template-choices' }, e('legend', {}, t('选择分支')), sections, count) : null,
       e('button', { type: 'submit' }, t('预览创建内容')))
     const preview = e('div', { class: 'template-preview', 'aria-live': 'polite' })
@@ -262,6 +291,7 @@ export function templates(target, done, manageable = false) {
           }
         }
         if (tree && !newSpace) command.name = name.value.trim()
+        if (foreign) command.librarySpace = Number(source.value)
         command.version = customPage.version
         command.values = Object.fromEntries(variables.map(({ label, control }) => [label, control.value.trim()]))
       } else if (!newSpace) command.name = name.value.trim()
@@ -296,7 +326,9 @@ export function templates(target, done, manageable = false) {
             visibilityOptions.find(([key]) => key === result.visibility)?.[1], access,
             result.sharing ? t('允许有分享权限的成员发起站外分享') : t('站外分享已关闭'),
           ].join(' · ')),
-          e('small', {}, newSpace ? t('新空间由你管理，使用创建表单中的权限和站外分享设置。') : t('按目标位置继承权限，未附带文件。')),
+          e('small', {}, newSpace ? t('新空间由你管理，使用创建表单中的权限和站外分享设置。')
+            : result.fileCount ? t('附件将独立复制，沿用目标位置的权限。') : t('按目标位置继承权限，未附带文件。')),
+          foreign ? e('p', { class: 'template-sharing' }, t('即将跨空间复制。请核对目标空间的可见范围并清除敏感内容。')) : null,
           result.shared ? e('p', { class: 'template-sharing' }, t('现有站外链接将允许访客阅读本次创建的所有页面。')) : null,
           treePreview(result, !!customPage), confirm].filter(Boolean))
         message.scrollIntoView({ block: 'nearest' })

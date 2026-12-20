@@ -1,4 +1,14 @@
 export default {
+  "有链接指向未选中的分支，请重新勾选。": "A link points to an excluded branch. Select that branch again.",
+  "另存为目录模板": "Save as folder template",
+  "模板来源空间": "Template source space",
+  "撤销编辑": "Undo edit",
+  "使用富文本": "Use rich text",
+  "编辑富文本": "Edit rich text",
+  "来自已保存的正式页。请清除敏感内容。任务将重置，不带入指派和提醒。": "From the published page. Remove sensitive details. Tasks start unchecked with no assignments or reminders.",
+  "复制 {0} 个附件": "Copy {0} attachments",
+  "附件将独立复制，沿用目标位置的权限。": "Each file will be copied independently and inherit access at the destination.",
+  "即将跨空间复制。请核对目标空间的可见范围并清除敏感内容。": "This copy goes to another space. Review who can see it and remove sensitive content before confirming.",
   "选择目录": "Choose folder",
   "原搜索范围包含多项，请重新选择提问范围。": "Your search has multiple selections. Choose a scope for this question.",
   "提问": "Ask",
@@ -2306,7 +2316,8 @@ export default {
   "已读取保存的正式页文本。请在发布前清除敏感内容。": "Loaded text from the saved official page. Remove sensitive content before publishing.",
   "模板名称": "Template name",
   "模板正文": "Template body",
-  "标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。行首用 #、##、### 或 - 加空格设置标题或列表。": "Use {{date}}, {{user}}, {{space}} or {{variable name}} in the title and body. Start a line with #, ##, ### or - followed by a space for headings or lists.",
+  "标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。": "Use {{date}}, {{user}}, {{space}} or {{variable name}} in the title and body.",
+  "行首用 #、##、### 或 - 加空格设置标题或列表。": "Start a line with #, ##, ### or - followed by a space for headings or lists.",
   "保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。": "Only space administrators can see saved drafts. After you publish, members who can create pages can use this version.",
   "本空间的页面模板": "Page templates in this space",
   "请检查必填项、长度和花括号": "Check required values and length. Braces are not allowed.",
@@ -2333,6 +2344,7 @@ export default {
 }
 
 export const singular = {
+  "复制 {0} 个附件": "Copy {0} attachment",
   "待办任务 {0} 项": "{0} open task",
   "将影响 {0} 份固定交付清单，相关章节和文件将停止共享。": "This affects {0} fixed manifest. Its affected chapters and files will stop being shared.",
   "最长有效期为 {0} 天。": "Links can last up to {0} day.",

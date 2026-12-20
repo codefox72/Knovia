@@ -24,6 +24,7 @@ type pageTemplateText struct {
 	Title  string              `json:"title"`
 	Body   string              `json:"body"`
 	Fields []pageTemplateField `json:"fields"`
+	Rich   bool                `json:"rich,omitempty"`
 	Source int64               `json:"source,omitempty"`
 }
 
@@ -64,7 +65,7 @@ func expandTemplate(text string, values map[string]string) (string, error) {
 }
 
 func (d pageTemplateText) render(user, space, date string, supplied map[string]string, sample bool) (templateNode, error) {
-	page := templateNode{parent: -1}
+	page := templateNode{parent: -1, rich: d.Rich, source: d.Source}
 	if d.Name == "" || !templateLine(d.Name, 80) || d.Title == "" || !templateLine(d.Title, 240) || utf8.RuneCountInString(d.Body) > 16000 ||
 		strings.IndexFunc(d.Body, func(r rune) bool { return r != '\n' && r != '\t' && unicode.IsControl(r) }) >= 0 {
 		return page, invalidTemplateText
@@ -105,6 +106,18 @@ func (d pageTemplateText) render(user, space, date string, supplied map[string]s
 	page.Title = strings.TrimSpace(title)
 	if err != nil || page.Title == "" || !templateLine(page.Title, 240) || strings.Contains(page.Title, "{{") || strings.Contains(page.Title, "}}") {
 		return page, invalidTemplateText
+	}
+	if d.Rich {
+		page.HTML, err = richTemplateHTML(d.Body, pageLinkSite{}, values)
+		// Standalone starters must remain self-contained even if never bound
+		// to an initial page when the workspace package is published.
+		if d.Source == 0 && (len(attachmentIDs(page.HTML)) > 0 || len(indexedPageLinks(page.HTML)) > 0) {
+			return page, invalidRichTemplate
+		}
+		if err == nil {
+			page.HTML, err = materializeCopyBlocks(Page{ID: d.Source, HTML: page.HTML})
+		}
+		return page, err
 	}
 	var body strings.Builder
 	list := false

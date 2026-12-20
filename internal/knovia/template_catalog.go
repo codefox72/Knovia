@@ -15,6 +15,8 @@ type templateNode struct {
 	Tags   string `json:"tags,omitempty"`
 	Depth  int    `json:"depth"`
 	parent int
+	source int64
+	rich   bool
 }
 
 type templateBranch struct {
@@ -48,7 +50,7 @@ func (c templateCommand) builtin(u User, date, space string) ([]templateNode, er
 		if parent >= 0 {
 			depth = pages[parent].Depth + 1
 		}
-		pages = append(pages, templateNode{title, body, tags, depth, parent})
+		pages = append(pages, templateNode{Title: title, HTML: body, Tags: tags, Depth: depth, parent: parent})
 		return len(pages) - 1
 	}
 	sections := func(items ...string) string {
@@ -134,6 +136,9 @@ func (c templateCommand) builtin(u User, date, space string) ([]templateNode, er
 
 func (node templateNode) content(pages []templateNode, index int, first int64) string {
 	body := node.HTML
+	if node.rich && node.source != 0 {
+		return body
+	}
 	for i, child := range pages {
 		if child.parent != index {
 			continue

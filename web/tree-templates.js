@@ -1,11 +1,11 @@
 import { button, element as e, field, input } from './dom.js'
 import { t } from './i18n.js'
 import { templateFields, templateLibrary, templateStatus } from './page-templates.js'
-import { treePreview } from './templates.js'
+import { templateBody } from './rich-template-body.js'
+import { treePreview, templateFiles } from './templates.js'
 
 const templateName = value => input('name', { required: true, maxlength: 80, value })
 const pageTitle = value => input('title', { required: true, maxlength: 240, value })
-const pageBody = value => e('textarea', { rows: 3, maxlength: 16000 }, value)
 
 // Each item owns its descendants. Moving it moves the branch as a unit.
 // Flatten only when submitting so sibling order and depth stay in sync.
@@ -15,12 +15,12 @@ function branchEditor(nodes, multiple, choices, changed) {
   function add(parent, depth, data = {}) {
     const root = !multiple && !depth
     const title = pageTitle(data.title)
-    const body = pageBody(data.body)
+    const body = templateBody(data, changed)
     const tags = input('tags', { maxlength: 1000, value: data.tags, placeholder: t('多个标签用逗号分隔') })
     const optional = input('optional', { type: 'checkbox', checked: data.optional })
     const children = e('div', { class: 'template-node-list' })
     const binding = e('select', { name: 'binding' })
-    const bodyField = field(t('模板正文'), body)
+    const bodyField = body
     const heading = e('summary')
     const group = e('details', { class: 'template-node', open: true })
     group.refreshBinding = initial => {
@@ -39,7 +39,7 @@ function branchEditor(nodes, multiple, choices, changed) {
       binding.setCustomValidity(binding.value === 'stale' ? t('版本已变化，请重新选择') : '')
       title.required = !binding.value
       title.placeholder = binding.value ? t('留空沿用页面模板标题') : ''
-      bodyField.hidden = body.disabled = !!binding.value
+      bodyField.hidden = !!binding.value
       heading.textContent = title.value.trim() || (binding.value && binding.selectedOptions[0]?.textContent) || t('未命名页面')
     }
     group.refreshBinding(true)
@@ -82,14 +82,18 @@ function branchEditor(nodes, multiple, choices, changed) {
         root ? null : [
           button(t('上移'), () => { if (group.previousElementSibling) move(group.previousElementSibling) }),
           button(t('下移'), () => { if (group.nextElementSibling) move(group.nextElementSibling.nextElementSibling) }),
-          button(t('移除分支'), () => { group.remove(); changed() }),
+          button(t('移除分支'), () => {
+            group.querySelectorAll('.template-body').forEach(node => node.destroy?.())
+            group.remove()
+            changed()
+          }),
         ])), children)
     group.titleInput = title
     group.childNodesList = children
     group.readTree = () => {
       const item = choices().find(item => item.key === binding.value)
       return [{ depth, title: title.value.trim(), tags: tags.value, optional: optional.checked,
-        body: item ? '' : body.value, pageId: item?.pageId, version: item?.version, starter: item?.starter },
+        ...(item ? { body: '' } : { ...body.read(), source: data.source }), pageId: item?.pageId, version: item?.version, starter: item?.starter },
       ...read(children)]
     }
     parent.append(group)
@@ -106,10 +110,10 @@ function branchEditor(nodes, multiple, choices, changed) {
   }
 }
 
-export function manageTreeTemplates({ space, parent, userId }, pages) {
+export function manageTreeTemplates({ space, parent, userId }, pages, source) {
   const workspace = !space
   return templateLibrary({
-    path: workspace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`, userId,
+    path: workspace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`, userId, source,
     title: workspace ? t('管理空间模板') : t('管理目录模板'),
     createLabel: workspace ? t('新建空间模板') : t('新建目录模板'),
   }, (record, { content, error, library, request, submit }) => {
@@ -153,13 +157,14 @@ export function manageTreeTemplates({ space, parent, userId }, pages) {
       const label = templateName(data.name)
       const fields = templateFields(data.fields, changed)
       const title = pageTitle(data.title)
-      const body = pageBody(data.body)
+      const body = templateBody(data, changed)
       const tree = directory && branchEditor(data.nodes, false, choices, changed)
       const row = e('fieldset', { class: 'template-starter' },
         e('legend', {}, directory ? t('起始目录模板') : t('起始页面模板')),
         field(t('模板名称'), label), fields.controls,
-        directory ? tree.controls : [field(t('页面标题'), title), field(t('模板正文'), body)],
+        directory ? tree.controls : [field(t('页面标题'), title), body],
         button(t('移除起始模板'), () => {
+          row.querySelectorAll('.template-body').forEach(node => node.destroy?.())
           row.remove()
           if (!directory) refreshBindings()
           changed()
@@ -168,7 +173,7 @@ export function manageTreeTemplates({ space, parent, userId }, pages) {
       row.key = String(++nextKey)
       row.readStarter = () => ({
         name: label.value.trim(), fields: fields.read(),
-        ...(directory ? { nodes: tree.read() } : { title: title.value.trim(), body: body.value }),
+        ...(directory ? { nodes: tree.read() } : { title: title.value.trim(), ...body.read() }),
       })
       const list = directory ? starterDirs : starterPages
       list.append(row)
@@ -202,8 +207,10 @@ export function manageTreeTemplates({ space, parent, userId }, pages) {
       }
       if (record.version) preview.append(button(workspace ? t('停用空间模板') : t('停用目录模板'), () => change('disable')))
     }
+    if (source || draft.nodes?.some(node => node.source)) form.append(e('small', {}, t('来自已保存的正式页。请清除敏感内容。任务将重置，不带入指派和提醒。')))
+    if (!id && record.preview?.fileCount) form.append(templateFiles(record.preview))
     form.append(field(t('模板名称'), name),
-      e('small', {}, t('标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。行首用 #、##、### 或 - 加空格设置标题或列表。')))
+      e('small', {}, t('标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。')))
     form.append(e('div', { class: 'template-node-list' }, variables.controls),
       e('h3', {}, t('页面结构')),
       e('small', {}, t('默认保留所有页面。勾选可选分支，创建时可跳过该页及其子页。绑定模板后，发布时固定所选版本及变量。')),

@@ -28,12 +28,14 @@ const pageTemplateSchema = `
  CREATE UNIQUE INDEX IF NOT EXISTS page_template_names ON page_templates(space_id,name);`
 
 type pageTemplateRecord struct {
-	Disabled bool             `json:"disabled,omitempty"`
-	ID       int64            `json:"id"`
-	Revision int64            `json:"revision"`
-	Version  int64            `json:"version"`
-	Draft    pageTemplateText `json:"draft"`
-	Preview  templateNode     `json:"preview"`
+	FileCount int              `json:"fileCount,omitempty"`
+	FileBytes int64            `json:"fileBytes,omitempty"`
+	Disabled  bool             `json:"disabled,omitempty"`
+	ID        int64            `json:"id"`
+	Revision  int64            `json:"revision"`
+	Version   int64            `json:"version"`
+	Draft     pageTemplateText `json:"draft"`
+	Preview   templateNode     `json:"preview"`
 }
 
 type pageTemplateSummary struct {
@@ -45,10 +47,10 @@ type pageTemplateSummary struct {
 	Fields   []pageTemplateField `json:"fields,omitempty"`
 }
 
-func listPageTemplates(tx *sql.Tx, space int64, manage bool) ([]pageTemplateSummary, error) {
-	query := `SELECT id,published_name,version,0,0,fields FROM page_templates WHERE space_id=? AND version>0 ORDER BY published_name`
+func (s *Server) listPageTemplates(tx *sql.Tx, u User, space int64, manage bool) ([]pageTemplateSummary, error) {
+	query := `SELECT id,published_name,version,0,0,fields,published FROM page_templates WHERE space_id=? AND version>0 ORDER BY published_name`
 	if manage {
-		query = `SELECT id,name,version,revision,disabled,'[]' FROM page_templates WHERE space_id=? ORDER BY name`
+		query = `SELECT id,name,version,revision,disabled,'[]',draft FROM page_templates WHERE space_id=? ORDER BY name`
 	}
 	rows, err := tx.Query(query, space)
 	if err != nil {
@@ -58,8 +60,17 @@ func listPageTemplates(tx *sql.Tx, space int64, manage bool) ([]pageTemplateSumm
 	list := []pageTemplateSummary{}
 	for rows.Next() {
 		var row pageTemplateSummary
-		var fields string
-		if err = rows.Scan(&row.ID, &row.Name, &row.Version, &row.Revision, &row.Disabled, &fields); err != nil {
+		var fields, data string
+		if err = rows.Scan(&row.ID, &row.Name, &row.Version, &row.Revision, &row.Disabled, &fields, &data); err != nil {
+			return nil, err
+		}
+		var page pageTemplateText
+		if err = json.Unmarshal([]byte(data), &page); err != nil {
+			return nil, err
+		}
+		if err = s.checkTreeSources(tx, u, space, []treeNode{{Source: page.Source, Body: page.Body}}); err == sql.ErrNoRows {
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(fields), &row.Fields); err != nil {
@@ -80,7 +91,7 @@ func readPageTemplate(tx *sql.Tx, space, id int64) (pageTemplateRecord, error) {
 	return r, err
 }
 
-func (record *pageTemplateRecord) sample(tx *sql.Tx, u User, space int64, required bool) error {
+func (s *Server) samplePage(record *pageTemplateRecord, tx *sql.Tx, u User, space int64, required bool) error {
 	var name string
 	if err := tx.QueryRow("SELECT name FROM active_spaces WHERE id=?", space).Scan(&name); err != nil {
 		return err
@@ -91,8 +102,19 @@ func (record *pageTemplateRecord) sample(tx *sql.Tx, u User, space int64, requir
 	if !required && (err == invalidTemplateText || err == invalidTemplateField) {
 		return nil
 	}
-	record.Preview = page
-	return err
+	if err != nil {
+		return err
+	}
+	plan := templatePlan{Pages: []templateNode{page}}
+	if err = s.prepareTemplate(tx, u, space, &plan); err != nil {
+		return err
+	}
+	if err = plan.previewContent(); err != nil {
+		return err
+	}
+	record.Preview = plan.Pages[0]
+	record.FileCount, record.FileBytes = plan.FileCount, plan.FileBytes
+	return nil
 }
 
 func (s *Server) templateSource(tx *sql.Tx, u User, space, source int64) (Page, error) {
@@ -123,16 +145,32 @@ func (s *Server) getPageTemplates(w http.ResponseWriter, r *http.Request, u User
 	if manage {
 		err = requireSpaceManagement(tx, u, space)
 	} else {
-		_, err = s.bulkTarget(tx, u, bulkDestination{Space: space, Parent: parseID(q.Get("parent"))})
+		err = s.templateDestination(tx, r, u, space)
 	}
 	if err != nil {
 		return err
 	}
-	if r.Method == http.MethodHead {
+	if r.Method == http.MethodHead && !q.Has("selection") && !q.Has("edit") && !q.Has("source") {
 		write(w, 200, nil)
 		return nil
 	}
 	if q.Has("source") {
+		if q.Has("rich") {
+			d, plan, err := s.captureTemplate(tx, r, u, space, parseID(q.Get("source")), false)
+			if err != nil {
+				return err
+			}
+			n := d.Nodes[0]
+			if q.Get("rich") == "auto" && plainTemplateParagraph.MatchString(n.Body) {
+				n.Body, err = templateSourceText(n.Body)
+				if err != nil {
+					return err
+				}
+				n.Rich = false
+			}
+			write(w, 200, pageTemplateRecord{Draft: pageTemplateText{Source: n.Source, Name: n.Title, Title: n.Title, Rich: n.Rich, Body: n.Body}, FileCount: plan.FileCount, FileBytes: plan.FileBytes})
+			return nil
+		}
 		page, err := s.templateSource(tx, u, space, parseID(q.Get("source")))
 		if err != nil {
 			return err
@@ -155,15 +193,27 @@ func (s *Server) getPageTemplates(w http.ResponseWriter, r *http.Request, u User
 		if err != nil {
 			return err
 		}
-		if err = record.sample(tx, u, space, false); err != nil {
+		if err = s.checkTreeSources(tx, u, space, []treeNode{{Source: record.Draft.Source, Body: record.Draft.Body}}); err != nil {
+			return err
+		}
+		if err = s.samplePage(&record, tx, u, space, false); err != nil {
 			return err
 		}
 		write(w, 200, record)
 		return nil
 	}
-	list, err := listPageTemplates(tx, space, manage)
+	list, err := s.listPageTemplates(tx, u, space, manage)
 	if err != nil {
 		return err
+	}
+	if q.Has("selection") {
+		for _, item := range list {
+			if checkTemplateSelection(r, item.ID) {
+				write(w, 200, nil)
+				return nil
+			}
+		}
+		return sql.ErrNoRows
 	}
 	write(w, 200, list)
 	return nil
@@ -247,6 +297,12 @@ func (s *Server) changePageTemplate(tx *sql.Tx, u User, space int64, c templateC
 			return record, invalidTemplate
 		}
 		record.Draft = *c.Draft
+		if record.Draft.Rich {
+			record.Draft.Body, err = richTemplateHTML(record.Draft.Body, pageLinkSite{}, nil)
+			if err != nil {
+				return record, err
+			}
+		}
 		record.Draft.Name = strings.TrimSpace(record.Draft.Name)
 		record.Draft.Title = strings.TrimSpace(record.Draft.Title)
 	}
@@ -255,7 +311,7 @@ func (s *Server) changePageTemplate(tx *sql.Tx, u User, space int64, c templateC
 			return record, err
 		}
 	}
-	if err = record.sample(tx, u, space, c.Action != "disable"); err != nil {
+	if err = s.samplePage(&record, tx, u, space, c.Action != "disable"); err != nil {
 		return record, err
 	}
 	record.Revision++
@@ -297,12 +353,12 @@ func (s *Server) changePageTemplate(tx *sql.Tx, u User, space int64, c templateC
 	return record, err
 }
 
-func (c templateCommand) templatePages(tx *sql.Tx, u User, date, space string) ([]templateNode, error) {
+func (s *Server) templatePages(tx *sql.Tx, u User, c templateCommand, date, space string) ([]templateNode, error) {
 	if c.Version == 0 {
 		return c.builtin(u, date, space)
 	}
 	var data string
-	err := tx.QueryRow("SELECT published FROM page_templates WHERE space_id=? AND id=? AND version=?", c.Space, parseID(strings.TrimPrefix(c.Template, "custom:")), c.Version).Scan(&data)
+	err := tx.QueryRow("SELECT published FROM page_templates WHERE space_id=? AND id=? AND version=?", c.library(), parseID(strings.TrimPrefix(c.Template, "custom:")), c.Version).Scan(&data)
 	if err == sql.ErrNoRows {
 		return nil, staleTemplate
 	}
@@ -311,6 +367,9 @@ func (c templateCommand) templatePages(tx *sql.Tx, u User, date, space string) (
 	}
 	var d pageTemplateText
 	if err = json.Unmarshal([]byte(data), &d); err != nil {
+		return nil, err
+	}
+	if err = s.checkTreeSources(tx, u, c.library(), []treeNode{{Source: d.Source, Body: d.Body}}); err != nil {
 		return nil, err
 	}
 	page, err := d.render(u.Name, space, date, c.Values, false)

@@ -35,3 +35,10 @@
 .template-picker fieldset.template-starter { border: 1px solid var(--rule); border-radius: 8px; padding: 10px; }
 .template-starter legend { padding-inline: 5px; }
 .template-picker .template-tree small { overflow-wrap: anywhere; }
+.template-body { display: grid; min-width: 0; gap: 6px; }
+.template-body[hidden] { display: none; }
+.template-body > .prose { min-width: 0; padding: 8px; border: 1px solid var(--rule); border-radius: 6px; max-height: 38dvh; overflow: auto; font-size: 14px; }
+.template-body .tiptap { min-height: 6em; padding: 8px; border-radius: 4px; }
+.template-body [data-template-link], .template-body [data-page-ref] { text-decoration: underline; }
+.template-picker select[name=librarySpace] { min-width: 0; width: 100%; padding: 8px; color: var(--ink); background: var(--layer); border: 1px solid var(--rule); border-radius: 6px; }
+.template-picker :is(.template-tree, .template-preview, .prose) { min-width: 0; max-width: 100%; }

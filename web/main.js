@@ -1251,7 +1251,8 @@ async function fromTemplate(parent = 0) {
   const route = state.route
   const { templates } = await import('./templates.js')
   if (route === state.route) templates({ space: state.space, parent, userId: state.user.id }, created => visit(created.root),
-    state.spaces.some(space => space.id === state.space && space.manageable))
+    state.spaces.some(space => space.id === state.space && space.manageable),
+    state.spaces.filter(space => space.manageable && !space.frozen))
 }
 
 async function createPage(parent = 0) {
@@ -1843,6 +1844,12 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       await state.controller?.sync()
       const { managePageTemplates } = await import('./page-templates.js')
       if (route === state.route) managePageTemplates({ space: page.space, userId: state.user.id }, page.id)
+    }) : null,
+    page.managePermissions && can(page, 'copy') && !page.restricted ? button(t('另存为目录模板'), async () => {
+      const route = state.route
+      await state.controller?.sync()
+      const { manageTreeTemplates } = await import('./tree-templates.js')
+      if (route === state.route) manageTreeTemplates({ space: page.space, userId: state.user.id, parent: 0 }, [], page.id)
     }) : null,
     can(page, 'create') ? button(t('创建子页面'), () => createPage(page.id)) : null,
     can(page, 'move') && (!page.restricted || page.managePermissions) ? button(t('移动页面'), () => movePage(page)) : null,

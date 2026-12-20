@@ -1,4 +1,7 @@
 {
+  "模板含不支持的格式、提及、嵌入或链接。仅可引用模板内的页面、段落和正式附件。": {"en":"Unsupported formatting, mention, embed or link. Use only pages, blocks and published attachments in this template.","zh-TW":"範本含不支援的格式、提及、嵌入或連結。僅可引用範本內的頁面、段落和正式附件。"},
+  "模板内的链接缺少目标页面或段落，请恢复分支或移除链接": {"en":"A linked page or block is missing. Restore the branch or remove the link.","zh-TW":"範本內的連結缺少目標頁面或段落，請還原分支或移除連結"},
+  "模板附件不可用，请检查源页或改选模板": {"en":"A template attachment is unavailable. Check the source page or choose another template.","zh-TW":"範本附件無法使用，請檢查來源頁面或改選範本"},
   "新建空间": {"en":"New space","zh-TW":"建立空間"},
   "系统名称": {"en":"System name","zh-TW":"系統名稱"},
   "系统上线": {"en":"System launch","zh-TW":"系統上線"},

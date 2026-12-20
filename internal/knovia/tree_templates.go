@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -40,9 +41,12 @@ type treeTemplateRecord struct {
 }
 
 type treeBranch struct {
-	Title    string `json:"title"`
-	Depth    int    `json:"depth"`
-	Optional bool   `json:"optional,omitempty"`
+	FileCount int    `json:"fileCount,omitempty"`
+	FileBytes int64  `json:"fileBytes,omitempty"`
+	Requires  []int  `json:"requires,omitempty"`
+	Title     string `json:"title"`
+	Depth     int    `json:"depth"`
+	Optional  bool   `json:"optional,omitempty"`
 }
 
 type treeSummary struct {
@@ -50,10 +54,42 @@ type treeSummary struct {
 	Branches []treeBranch `json:"branches,omitempty"`
 }
 
-func listTreeTemplates(tx *sql.Tx, space int64, manage bool) ([]treeSummary, error) {
-	query := `SELECT summary FROM tree_templates WHERE space_id IS nullif(?,0) AND version>0 ORDER BY published_name`
+// Summaries expose only positions in this package, never the original
+// page or file identities. Preview and commit recompute all dependencies.
+func (plan templatePlan) branches(nodes []treeNode) []treeBranch {
+	branches := make([]treeBranch, len(nodes))
+	for i, n := range nodes {
+		branches[i] = treeBranch{Title: n.Title, Depth: n.Depth, Optional: n.Optional}
+		if !n.Rich {
+			continue
+		}
+		for link := range indexedPageLinks(n.Body) {
+			target, ok := plan.targets[link.id]
+			if ok && target >= 0 && target != i {
+				branches[i].Requires = append(branches[i].Requires, target)
+			}
+		}
+	}
+	for _, file := range plan.files {
+		branches[file.index].FileCount++
+		branches[file.index].FileBytes += file.size
+		for _, i := range file.uses {
+			if i != file.index {
+				branches[i].Requires = append(branches[i].Requires, file.index)
+			}
+		}
+	}
+	for i, b := range branches {
+		slices.Sort(b.Requires)
+		branches[i].Requires = slices.Compact(b.Requires)
+	}
+	return branches
+}
+
+func (s *Server) listTreeTemplates(tx *sql.Tx, u User, space int64, manage bool) ([]treeSummary, error) {
+	query := `SELECT summary,published FROM tree_templates WHERE space_id IS nullif(?,0) AND version>0 ORDER BY published_name`
 	if manage {
-		query = `SELECT json_object('id',id,'name',name,'revision',revision,'version',version,'disabled',json(iif(disabled,'true','false'))) FROM tree_templates WHERE space_id IS nullif(?,0) ORDER BY name`
+		query = `SELECT json_object('id',id,'name',name,'revision',revision,'version',version,'disabled',json(iif(disabled,'true','false'))),draft FROM tree_templates WHERE space_id IS nullif(?,0) ORDER BY name`
 	}
 	rows, err := tx.Query(query, space)
 	if err != nil {
@@ -62,12 +98,21 @@ func listTreeTemplates(tx *sql.Tx, space int64, manage bool) ([]treeSummary, err
 	defer rows.Close()
 	out := []treeSummary{}
 	for rows.Next() {
-		var data string
+		var data, body string
 		var item treeSummary
-		if err = rows.Scan(&data); err != nil {
+		if err = rows.Scan(&data, &body); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(data), &item); err != nil {
+			return nil, err
+		}
+		var tree treeDraft
+		if err = json.Unmarshal([]byte(body), &tree); err != nil {
+			return nil, err
+		}
+		if err = s.checkTreeSources(tx, u, space, tree.Nodes); err == sql.ErrNoRows {
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		out = append(out, item)
@@ -85,7 +130,7 @@ func readTreeTemplate(tx *sql.Tx, space, id int64) (treeTemplateRecord, error) {
 	return rec, err
 }
 
-func (rec *treeTemplateRecord) sample(tx *sql.Tx, u User, space int64) (treeDraft, error) {
+func (s *Server) sampleTree(rec *treeTemplateRecord, tx *sql.Tx, u User, space int64) (treeDraft, error) {
 	name := u.lang.text("新建空间")
 	if space > 0 {
 		if err := tx.QueryRow("SELECT name FROM active_spaces WHERE id=?", space).Scan(&name); err != nil {
@@ -93,6 +138,12 @@ func (rec *treeTemplateRecord) sample(tx *sql.Tx, u User, space int64) (treeDraf
 		}
 	}
 	compiled, preview, err := rec.Draft.compile(tx, u, space, name, templateDate(time.Now()))
+	if err == nil {
+		err = s.prepareTemplate(tx, u, space, &preview)
+	}
+	if err == nil {
+		err = preview.previewContent()
+	}
 	if err == nil {
 		rec.Preview = preview
 	}
@@ -121,25 +172,29 @@ func (s *Server) getTreeTemplates(w http.ResponseWriter, r *http.Request, u User
 		return err
 	}
 	defer tx.Rollback()
-	manage := q.Has("manage") || q.Has("edit")
+	manage := q.Has("manage") || q.Has("edit") || q.Has("source")
 	if manage {
 		err = verifyManagementScope(tx, r, u, space)
 	} else if err = verifyAccountSession(tx, r, u.ID, false); err == nil {
 		if space == 0 {
 			err = checkNewSpace(tx, u)
 		} else {
-			parent := parseID(q.Get("parent"))
-			if q.Has("parent") && (parent < 0 || strconv.FormatInt(parent, 10) != q.Get("parent")) {
-				return invalidTemplate
-			}
-			_, err = s.bulkTarget(tx, u, bulkDestination{Space: space, Parent: parent})
+			err = s.templateDestination(tx, r, u, space)
 		}
 	}
 	if err != nil {
 		return err
 	}
-	if r.Method == http.MethodHead {
+	if r.Method == http.MethodHead && !q.Has("selection") && !q.Has("edit") && !q.Has("source") {
 		write(w, 200, nil)
+		return nil
+	}
+	if q.Has("source") {
+		d, plan, err := s.captureTemplate(tx, r, u, space, parseID(q.Get("source")), true)
+		if err != nil {
+			return err
+		}
+		write(w, 200, treeTemplateRecord{Draft: d, Preview: templatePlan{FileCount: plan.FileCount, FileBytes: plan.FileBytes}})
 		return nil
 	}
 	if q.Has("edit") {
@@ -147,8 +202,11 @@ func (s *Server) getTreeTemplates(w http.ResponseWriter, r *http.Request, u User
 		if err != nil {
 			return err
 		}
+		if err = s.checkTreeSources(tx, u, space, rec.Draft.Nodes); err != nil {
+			return err
+		}
 		// A disabled or updated child must not strand a manager's draft.
-		if _, err = rec.sample(tx, u, space); err != nil {
+		if _, err = s.sampleTree(&rec, tx, u, space); err != nil {
 			if _, recoverable := err.(problem); !recoverable {
 				return err
 			}
@@ -156,9 +214,18 @@ func (s *Server) getTreeTemplates(w http.ResponseWriter, r *http.Request, u User
 		write(w, 200, rec)
 		return nil
 	}
-	list, err := listTreeTemplates(tx, space, manage)
+	list, err := s.listTreeTemplates(tx, u, space, manage)
 	if err != nil {
 		return err
+	}
+	if q.Has("selection") {
+		for _, item := range list {
+			if checkTemplateSelection(r, item.ID) {
+				write(w, 200, nil)
+				return nil
+			}
+		}
+		return sql.ErrNoRows
 	}
 	write(w, 200, list)
 	return nil
@@ -193,7 +260,7 @@ func (s *Server) updateTreeTemplate(w http.ResponseWriter, r *http.Request, u Us
 		object = "spaceTemplate"
 	}
 	action := object + "." + c.Action
-	rec, err := changeTreeTemplate(tx, u, space, c)
+	rec, err := s.changeTreeTemplate(tx, u, space, c)
 	if err != nil {
 		if _, ok := err.(problem); ok {
 			finish()
@@ -212,7 +279,7 @@ func (s *Server) updateTreeTemplate(w http.ResponseWriter, r *http.Request, u Us
 	return nil
 }
 
-func changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChange) (treeTemplateRecord, error) {
+func (s *Server) changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChange) (treeTemplateRecord, error) {
 	var rec treeTemplateRecord
 	var err error
 	if c.ID != 0 {
@@ -231,6 +298,15 @@ func changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChange) (treeTemp
 	}
 	if c.Draft != nil {
 		rec.Draft = *c.Draft
+		for i, node := range rec.Draft.Nodes {
+			if !node.Rich {
+				continue
+			}
+			rec.Draft.Nodes[i].Body, err = richTemplateHTML(node.Body, pageLinkSite{}, nil)
+			if err != nil {
+				return rec, err
+			}
+		}
 		rec.Draft.Name = strings.TrimSpace(rec.Draft.Name)
 	}
 	rec.Revision++
@@ -238,20 +314,21 @@ func changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChange) (treeTemp
 		if rec.Version == 0 {
 			return rec, staleTemplateDraft
 		}
+		if err = s.checkTreeSources(tx, u, space, rec.Draft.Nodes); err != nil {
+			return rec, err
+		}
 		rec.Disabled, rec.Version = true, 0
 		_, err = tx.Exec(`UPDATE tree_templates SET revision=?,version=0,disabled=1,published=NULL,published_name='',summary=NULL WHERE id=?`, rec.Revision, c.ID)
 		return rec, err
 	}
-	compiled, err := rec.sample(tx, u, space)
+	compiled, err := s.sampleTree(&rec, tx, u, space)
 	if err != nil {
 		return rec, err
 	}
 	if c.Action == "publish" {
 		rec.Disabled, rec.Version = false, rec.Revision
 		summary := treeSummary{pageTemplateSummary: pageTemplateSummary{ID: c.ID, Name: compiled.Name, Version: rec.Version, Fields: compiled.Fields}}
-		for _, n := range compiled.Nodes {
-			summary.Branches = append(summary.Branches, treeBranch{n.Title, n.Depth, n.Optional})
-		}
+		summary.Branches = rec.Preview.branches(compiled.Nodes)
 		data, err := json.Marshal(compiled)
 		if err != nil {
 			return rec, err
@@ -286,10 +363,10 @@ func changeTreeTemplate(tx *sql.Tx, u User, space int64, c treeChange) (treeTemp
 	return rec, err
 }
 
-func (c templateCommand) treePages(tx *sql.Tx, u User, date, space string, plan *templatePlan) ([]templateNode, error) {
+func (s *Server) treePages(tx *sql.Tx, u User, c templateCommand, date, space string, plan *templatePlan) ([]templateNode, error) {
 	_, raw, _ := strings.Cut(c.Template, ":")
 	var data string
-	err := tx.QueryRow("SELECT published FROM tree_templates WHERE space_id IS nullif(?,0) AND id=? AND version=?", c.Space, parseID(raw), c.Version).Scan(&data)
+	err := tx.QueryRow("SELECT published FROM tree_templates WHERE space_id IS nullif(?,0) AND id=? AND version=?", c.library(), parseID(raw), c.Version).Scan(&data)
 	if err == sql.ErrNoRows {
 		return nil, staleTemplate
 	}
@@ -298,6 +375,9 @@ func (c templateCommand) treePages(tx *sql.Tx, u User, date, space string, plan 
 	}
 	var d treeDraft
 	if err = json.Unmarshal([]byte(data), &d); err != nil {
+		return nil, err
+	}
+	if err := s.checkTreeSources(tx, u, c.library(), d.Nodes); err != nil {
 		return nil, err
 	}
 	plan.addStarters(d.starterTemplates)

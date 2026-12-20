@@ -36,6 +36,7 @@ var staleTemplate = problem{409, "模板或目标位置已变化，请重新预�
 var replayTemplate = errors.New("template request already committed")
 
 type templateCommand struct {
+	LibrarySpace int64             `json:"librarySpace,omitempty"`
 	Version      int64             `json:"version,omitempty"`
 	Values       map[string]string `json:"values,omitempty"`
 	UserID       int64             `json:"userId"`
@@ -66,6 +67,9 @@ func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u 
 	c.Name = strings.TrimSpace(c.Name)
 	kind, raw, custom := strings.Cut(c.Template, ":")
 	if len(c.Token) > 160 || utf8.RuneCountInString(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 || strings.Contains(c.Name, "{{") {
+		return invalidTemplate
+	}
+	if c.LibrarySpace != 0 && (!custom || c.createsSpace() || c.LibrarySpace <= 0 || c.LibrarySpace == c.Space) {
 		return invalidTemplate
 	}
 	if custom {
@@ -103,6 +107,10 @@ func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u 
 }
 
 type templatePlan struct {
+	FileCount          int   `json:"fileCount,omitempty"`
+	FileBytes          int64 `json:"fileBytes,omitempty"`
+	files              []templateFile
+	targets            map[int64]int
 	StarterPages       []string `json:"starterPages,omitempty"`
 	StarterDirectories []string `json:"starterDirectories,omitempty"`
 	starters           starterTemplates
@@ -174,12 +182,20 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 		}
 		plan.Shared = len(shares) > 0
 	}
+	if c.LibrarySpace != 0 {
+		if err := requireSpaceManagement(tx, u, c.LibrarySpace); err != nil {
+			return plan, err
+		}
+		if err := requireSpaceManagement(tx, u, c.Space); err != nil {
+			return plan, err
+		}
+	}
 	var pages []templateNode
 	var err error
 	if c.Version != 0 && (c.directory() || c.createsSpace()) {
-		pages, err = c.treePages(tx, u, templateDate(issued), space, &plan)
+		pages, err = s.treePages(tx, u, c, templateDate(issued), space, &plan)
 	} else {
-		pages, err = c.templatePages(tx, u, templateDate(issued), space)
+		pages, err = s.templatePages(tx, u, c, templateDate(issued), space)
 	}
 	if err != nil {
 		return plan, err
@@ -217,6 +233,12 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 		}
 	}
 	plan.Pages = pages
+	if err = s.prepareTemplate(tx, u, c.library(), &plan); err != nil {
+		return plan, err
+	}
+	if plan.FileCount > 0 && !allowed(tx, u, c.Parent, c.Space, "upload") {
+		return plan, sql.ErrNoRows
+	}
 	c.Token = ""
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
 	if err = json.NewEncoder(mac).Encode([]any{"template.v1", nonce, c, plan, scope, shares, plan.starters}); err != nil {
@@ -244,15 +266,31 @@ func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request, u User)
 	if err != nil {
 		return err
 	}
-	plan.previewContent()
+	if err = plan.previewContent(); err != nil {
+		return err
+	}
 	write(w, 200, plan)
 	return nil
 }
 
-func (plan *templatePlan) previewContent() {
+func (plan *templatePlan) previewContent() error {
 	for i, n := range plan.Pages {
+		if n.rich {
+			body, err := inertTemplateHTML(plan.Pages, i, plan.targets)
+			if err != nil {
+				return err
+			}
+			n.HTML = body
+		}
 		plan.Pages[i].HTML = n.content(plan.Pages, i, 0)
 	}
+	return nil
+}
+func (c templateCommand) library() int64 {
+	if c.LibrarySpace != 0 {
+		return c.LibrarySpace
+	}
+	return c.Space
 }
 
 // The same check runs before reservation and in the final transaction. Two
@@ -342,6 +380,9 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 	defer s.storageWork.RUnlock()
 	b := bulkBatch{s: s, indexTags: c.createsSpace() || c.directory() && c.Version != 0, pages: make([]bulkPage, len(plan.Pages))}
 	defer b.close()
+	if err = plan.materialize(r, &b, c.Space, u.ID, first); err != nil {
+		return err
+	}
 	created := time.Now().Unix()
 	for i, n := range plan.Pages {
 		if err = r.Context().Err(); err != nil {

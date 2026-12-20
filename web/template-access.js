@@ -5,8 +5,9 @@ import { appPath, watchStatus } from './dom.js'
 export async function recheckTemplateAccess(modal) {
   if (!modal?.open || !modal.templateAccessPath) return
   try {
-    const response = await fetch(appPath(modal.templateAccessPath), { method: 'HEAD' })
-    if (modal.open && [401, 403, 404].includes(response.status)) {
+    const path = modal.templateAccessPath
+    const response = await fetch(appPath(path), { method: 'HEAD' })
+    if (modal.open && path === modal.templateAccessPath && [401, 403, 404].includes(response.status)) {
       if (modal.revokeTemplate) modal.revokeTemplate()
       else modal.close()
     }

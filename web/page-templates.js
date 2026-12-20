@@ -1,6 +1,8 @@
 import { api, button, dialog, element as e, field, htmlView, input, notice } from './dom.js'
 import { t } from './i18n.js'
 import { recheckTemplateAccess } from './template-access.js'
+import { templateBody } from './rich-template-body.js'
+import { templateFiles } from './templates.js'
 import './templates.css'
 
 export function templateStatus(record) {
@@ -46,6 +48,8 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
   modal.templateAccessPath = listPath
   modal.invalidateTemplate = () => recheckTemplateAccess(modal)
   let pending = false
+  const release = () => content.querySelectorAll('.template-body').forEach(node => node.destroy?.())
+  modal.addEventListener('close', release)
   async function request(url, render, body) {
     if (pending || !modal.open) return
     pending = true
@@ -71,6 +75,8 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
   }
   function library() {
     return request(listPath, rows => {
+      release()
+      modal.templateAccessPath = listPath
       const create = button(createLabel, () => edit({ draft: {} }), { class: 'primary' })
       content.replaceChildren(create, ...rows.map(row => e('div', { class: 'template-row' },
         button(row.name, () => request(listPath + '&edit=' + row.id, edit)), e('small', {}, templateStatus(row)))))
@@ -78,9 +84,12 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
     })
   }
   function edit(record) {
+    release()
+    modal.templateAccessPath = record.id ? listPath + '&edit=' + record.id : sourcePath
     renderEditor(record, { content, error, library, request, submit: body => request(path, edit, body) })
   }
-  if (source) request(listPath + '&source=' + source, edit)
+  const sourcePath = source ? listPath + '&source=' + source + '&rich=auto' : listPath
+  if (source) request(sourcePath, edit)
   else library()
   return modal
 }
@@ -92,7 +101,7 @@ export function managePageTemplates({ space, userId }, source) {
     const { id, revision, draft } = record
     const name = input('name', { required: true, maxlength: 80, value: draft.name })
     const title = input('title', { required: true, maxlength: 240, value: draft.title })
-    const body = e('textarea', { rows: 6, maxlength: 16000 }, draft.body)
+    const body = templateBody(draft, changed, true)
     const variables = templateFields(draft.fields, changed)
     const preview = e('section', { class: 'template-preview', 'aria-live': 'polite' })
     const save = e('button', { type: 'submit', class: 'primary' }, t('保存模板草稿'))
@@ -104,7 +113,7 @@ export function managePageTemplates({ space, userId }, source) {
     function change(action) {
       const data = { userId, id, revision, action }
       if (action === 'draft') data.draft = {
-        name: name.value, title: title.value, body: body.value, source: draft.source,
+        name: name.value, title: title.value, ...body.read(), source: draft.source,
         fields: variables.read(),
       }
       return submit(data)
@@ -112,6 +121,7 @@ export function managePageTemplates({ space, userId }, source) {
     if (id) {
       save.disabled = true
       preview.append(e('h3', {}, t('草稿预览')))
+      if (record.fileCount) preview.append(templateFiles(record))
       if (record.preview.title) {
         preview.append(e('small', {}, t('未填写的必填变量以变量名示例显示。')),
           e('h3', {}, record.preview.title), htmlView(record.preview.html))
@@ -124,9 +134,10 @@ export function managePageTemplates({ space, userId }, source) {
     }
     content.replaceChildren(button(t('返回模板列表'), library),
       e('form', { class: 'form', oninput: changed, onsubmit: event => { event.preventDefault(); change('draft') } },
-        draft.source ? e('small', {}, t('已读取保存的正式页文本。请在发布前清除敏感内容。')) : null,
-        field(t('模板名称'), name), field(t('页面标题'), title), field(t('模板正文'), body),
-        e('small', {}, t('标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。行首用 #、##、### 或 - 加空格设置标题或列表。')),
+        draft.source ? e('small', {}, t('来自已保存的正式页。请清除敏感内容。任务将重置，不带入指派和提醒。')) : null,
+        !id && record.fileCount ? templateFiles(record) : null,
+        field(t('模板名称'), name), field(t('页面标题'), title), body,
+        e('small', {}, t('标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。')),
         variables.controls, e('small', {}, t('保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。')), save),
       preview)
     if (id) preview.scrollIntoView({ block: 'nearest' })

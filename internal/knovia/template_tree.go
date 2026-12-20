@@ -12,6 +12,8 @@ import (
 // an arbitrary parent can enter the package. A binding replaces the body and
 // supplies the default title. Only the draft retains the live reference.
 type treeNode struct {
+	Source   int64  `json:"source,omitempty"`
+	Rich     bool   `json:"rich,omitempty"`
 	Depth    int    `json:"depth"`
 	Optional bool   `json:"optional,omitempty"`
 	Title    string `json:"title"`
@@ -43,7 +45,7 @@ var staleBinding = problem{409, "绑定的页面模板已变化。请刷新页�
 
 func (node treeNode) binding(tx *sql.Tx, space int64, starters map[string]pageTemplateText) (pageTemplateText, error) {
 	var page pageTemplateText
-	if node.Body != "" {
+	if node.Body != "" || node.Rich || node.Source != 0 {
 		return page, invalidTree
 	}
 	if node.Starter != "" {
@@ -82,6 +84,9 @@ func (tree templateTree) resolve(tx *sql.Tx, space int64, starters map[string]pa
 			return tree, invalidTree
 		}
 		previous = n.Depth
+		if space == 0 && n.Source != 0 {
+			return tree, invalidTree
+		}
 		n.Title = strings.TrimSpace(n.Title)
 		if n.PageID != 0 || n.Version != 0 || n.Starter != "" {
 			page, err := n.binding(tx, space, starters)
@@ -96,7 +101,7 @@ func (tree templateTree) resolve(tx *sql.Tx, space int64, starters map[string]pa
 			if n.Title == "" {
 				n.Title = page.Title
 			}
-			n.Body = page.Body
+			n.Body, n.Rich, n.Source = page.Body, page.Rich, page.Source
 			n.PageID, n.Version, n.Starter = 0, 0, ""
 		}
 		if !templateLine(n.Tags, 1000) || strings.ContainsAny(n.Tags, "{}") {
@@ -138,7 +143,7 @@ func (tree templateTree) render(user, space, date string, c templateCommand, sam
 		if n.Depth < 0 || n.Depth >= len(parents) {
 			return nil, invalidTree
 		}
-		text := pageTemplateText{Name: tree.Name, Title: n.Title, Body: n.Body, Fields: tree.Fields}
+		text := pageTemplateText{Name: tree.Name, Title: n.Title, Body: n.Body, Fields: tree.Fields, Source: n.Source, Rich: n.Rich}
 		page, err := text.render(user, space, date, c.Values, sample)
 		if err != nil {
 			return nil, err
@@ -211,7 +216,7 @@ func (d treeDraft) compile(tx *sql.Tx, u User, space int64, name, date string) (
 		return d, plan, err
 	}
 	plan.addStarters(d.starterTemplates)
-	plan.previewContent()
+
 	return d, plan, nil
 }
 
@@ -250,11 +255,11 @@ func (s *Server) installStarters(tx *sql.Tx, u User, space int64, starters start
 			node.PageID, node.Version, node.Starter = p.ID, p.Version, ""
 			tree.Nodes[i] = node
 		}
-		draft, err := changeTreeTemplate(tx, u, space, treeChange{Action: "draft", Draft: &treeDraft{templateTree: tree}})
+		draft, err := s.changeTreeTemplate(tx, u, space, treeChange{Action: "draft", Draft: &treeDraft{templateTree: tree}})
 		if err != nil {
 			return err
 		}
-		if _, err = changeTreeTemplate(tx, u, space, treeChange{Action: "publish", ID: draft.ID, Revision: draft.Revision}); err != nil {
+		if _, err = s.changeTreeTemplate(tx, u, space, treeChange{Action: "publish", ID: draft.ID, Revision: draft.Revision}); err != nil {
 			return err
 		}
 	}

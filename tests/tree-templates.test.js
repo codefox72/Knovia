@@ -36,6 +36,7 @@ test('a directory binds a page version, reorders optional branches and reuses on
   await click(picker, '管理目录模板')
   const editor = modal(tab, '管理目录模板')
   await click(editor, '新建目录模板')
+  assert.doesNotMatch(await editor.innerText(), /null|undefined/)
   await input(editor, '模板名称').fill('每周检查')
   const title = input(editor, '页面标题')
   await title.first().fill('{{系统}} 周报')

@@ -106,6 +106,25 @@ function watchDialog(modal, refresh) {
   }, { once: true })
 }
 
+export function reportTaskCompletion({ pageId, block, revision, epoch }) {
+  return api(taskPath(pageId) + '/feedback', { method: 'POST', body: { block, revision, epoch } })
+}
+
+export function taskRow(item, today, open, report, context) {
+  const locate = button([context, e('strong', {}, taskName(item)), e('small', {}, item.title)], open)
+  const feedback = !item.canFeedback ? null : button(t('提交完成反馈'), async () => {
+    feedback.disabled = true
+    try { await report() } finally { feedback.disabled = false }
+  }, { 'data-task-feedback': true })
+  const overdue = item.due && item.due < today
+  const date = item.due === today ? t('今天') : overdue ? t('已逾期') + ' · ' + item.due : due(item)
+  return e('article', { 'data-task-block': item.block },
+    locate, e('div', { class: 'task-status' },
+      e('span', { class: overdue ? 'task-late' : '' }, date),
+      !item.canCheck && !item.canFeedback ? e('span', {}, t('当前没有有效空间管理员，暂时只能阅读。')) :
+        item.feedback ? e('span', {}, t('待编辑者确认')) : feedback || e('span', {}, item.review ? t('在草稿中勾选') : t('在正文勾选'))))
+}
+
 export function showMyTasks(open) {
   const list = e('div', { class: 'my-tasks' })
   const modal = dialog(t('我的任务'), list)
@@ -116,34 +135,19 @@ export function showMyTasks(open) {
     try {
       const { items, today, count } = await api('/api/tasks')
       if (!active()) return
-      const rows = items.map(item => {
-        const { pageId, block, revision, epoch } = item
-        const locate = button([e('strong', {}, taskName(item)), e('small', {}, item.title)], async () => {
-          // A still-readable page may no longer contain this assignment.
-          const latest = await api('/api/tasks')
-          if (!active()) return
-          if (!latest.items.some(task => task.pageId === pageId && task.block === block)) {
-            notice(stale().message)
-            return refresh()
-          }
-          modal.close()
-          return open(pageId, block)
-        })
-        const feedback = item.canCheck ? null : button(t('提交完成反馈'), async () => {
-          feedback.disabled = true
-          try {
-            await api(taskPath(pageId) + '/feedback', { method: 'POST', body: { block, revision, epoch } })
-          } finally {
-            if (active()) await refresh()
-          }
-        }, { 'data-task-feedback': true })
-        const overdue = item.due && item.due < today
-        const date = item.due === today ? t('今天') : overdue ? t('已逾期') + ' · ' + item.due : due(item)
-        return e('article', { 'data-task-block': block },
-          locate, e('div', { class: 'task-status' },
-            e('span', { class: overdue ? 'task-late' : '' }, date),
-            item.feedback ? e('span', {}, t('待编辑者确认')) : feedback || e('span', {}, item.review ? t('在草稿中勾选') : t('在正文勾选'))))
-      })
+      const rows = items.map(item => taskRow(item, today, async () => {
+        // A still-readable page may no longer contain this assignment.
+        const latest = await api('/api/tasks')
+        if (!active()) return
+        if (!latest.items.some(task => task.pageId === item.pageId && task.block === item.block)) {
+          notice(stale().message)
+          return refresh()
+        }
+        modal.close()
+        return open(item.pageId, item.block)
+      }, async () => {
+        try { await reportTaskCompletion(item) } finally { if (active()) await refresh() }
+      }))
       list.replaceChildren(e('div', { class: 'task-count' }, count ? t`待办任务 ${count} 项` : t('暂无待办任务'),
         button(t('刷新'), refresh)), ...rows)
     } catch (error) {

@@ -52,7 +52,7 @@ function spaceUpdateDetail(detail) {
   return t(detail)
 }
 
-function notificationLabel(alert) {
+export function notificationLabel(alert) {
   const { Title: title, Detail: detail } = alert
   const actor = userName(alert.Actor, alert.actorSuspended)
   switch (alert.Kind) {

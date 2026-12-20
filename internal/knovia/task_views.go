@@ -9,19 +9,21 @@ import (
 )
 
 type taskView struct {
+	cycle int64
 	taskPlan
 	taskBody
-	PageID   int64  `json:"pageId"`
-	SpaceID  int64  `json:"spaceId"`
-	Revision int64  `json:"revision"`
-	Epoch    int64  `json:"epoch"`
-	Title    string `json:"title"`
-	Block    string `json:"block"`
-	CanCheck bool   `json:"canCheck"`
-	Feedback bool   `json:"feedback"`
-	Name     string `json:"name,omitempty"`
-	Action   string `json:"action,omitempty"`
-	Review   bool   `json:"review,omitempty"`
+	PageID      int64  `json:"pageId"`
+	SpaceID     int64  `json:"spaceId"`
+	Revision    int64  `json:"revision"`
+	Epoch       int64  `json:"epoch"`
+	Title       string `json:"title"`
+	Block       string `json:"block"`
+	CanCheck    bool   `json:"canCheck"`
+	CanFeedback bool   `json:"canFeedback,omitempty"`
+	Feedback    bool   `json:"feedback"`
+	Name        string `json:"name,omitempty"`
+	Action      string `json:"action,omitempty"`
+	Review      bool   `json:"review,omitempty"`
 }
 
 type taskMember struct {
@@ -42,38 +44,55 @@ func (s *Server) myPageTasks(w http.ResponseWriter, r *http.Request, u User) err
 	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT p.id,p.space_id,p.title,p.revision,p.epoch,t.block,t.text,t.due,t.remind,
+	result, err := assignedTasks(tx, u)
+	if err != nil {
+		return err
+	}
+	write(w, 200, map[string]any{"items": result, "count": len(result), "today": time.Now().Format(time.DateOnly)})
+	return nil
+}
+
+func assignedTasks(tx *sql.Tx, u User) ([]taskView, error) {
+	rows, err := tx.Query(`SELECT c.id,p.id,p.space_id,p.title,p.revision,p.epoch,t.block,t.text,t.due,t.remind,
  f.cycle IS NOT NULL, EXISTS(SELECT 1 FROM page_review_settings WHERE page_id=p.id)
  FROM published_tasks t JOIN pages p ON p.id=t.page_id
  JOIN task_cycles c ON c.page_id=t.page_id AND c.block=t.block AND c.active=1
  LEFT JOIN task_feedback f ON f.cycle=c.id
  WHERE t.assignee=? AND t.done=0 AND `+taskActive+` ORDER BY t.due='',t.due,p.id,t.block`, u.ID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
+	// Rights are identical for every assignment on a page within this
+	// authenticated read transaction. Never retain them across snapshots.
+	type access struct{ read, edit, feedback bool }
+	checked := map[int64]access{}
 	result := []taskView{}
 	for rows.Next() {
 		var v taskView
-		if err = rows.Scan(&v.PageID, &v.SpaceID, &v.Title, &v.Revision, &v.Epoch, &v.Block, &v.Text, &v.Due, &v.Remind, &v.Feedback, &v.Review); err != nil {
-			return err
+		if err = rows.Scan(&v.cycle, &v.PageID, &v.SpaceID, &v.Title, &v.Revision, &v.Epoch, &v.Block, &v.Text, &v.Due, &v.Remind, &v.Feedback, &v.Review); err != nil {
+			return nil, err
 		}
-		read, edit, err := checkedPageRights(tx, u, v.PageID, v.SpaceID)
-		if err != nil {
-			return err
+		rights, ok := checked[v.PageID]
+		if !ok {
+			rights.read, rights.edit, err = checkedPageRights(tx, u, v.PageID, v.SpaceID)
+			if err != nil {
+				return nil, err
+			}
+			rights.feedback = rights.read && !rights.edit && spaceHasManager(tx, v.SpaceID)
+			checked[v.PageID] = rights
 		}
-		if !read {
+		if !rights.read {
 			continue
 		}
-		v.CanCheck = edit
+		v.CanCheck, v.CanFeedback = rights.edit, rights.feedback
 		v.Assignee = u.ID
 		result = append(result, v)
 	}
 	if err = rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	write(w, 200, map[string]any{"items": result, "count": len(result), "today": time.Now().Format(time.DateOnly)})
-	return nil
+	return result, nil
 }
 
 func taskMembers(tx *sql.Tx, p Page) ([]taskMember, error) {

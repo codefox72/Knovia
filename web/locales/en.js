@@ -1,4 +1,12 @@
 export default {
+  "待我修改": "Needs my changes",
+  "我的工作台": "My dashboard",
+  "待我处理": "To do",
+  "暂无待处理事项": "Nothing to do",
+  "暂无进行中的事项": "Nothing in progress",
+  "暂无未读通知": "No unread notifications",
+  "仅显示最近 100 条未读通知。": "Showing the latest 100 unread notifications.",
+  "事项已处理或权限已变化。": "This item was handled or access changed.",
   "指派任务": "Assign task",
   "改派任务": "Reassign task",
   "取消指派": "Remove assignment",

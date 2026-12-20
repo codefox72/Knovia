@@ -198,6 +198,13 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   const loading = loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })
   const route = state.route
   if (!await loading || route !== state.route) return false
+  const restore = history.state?.dashboard
+  if (restore && restore.workspaceScope === workspaceScope && !url.searchParams.has('settings')) {
+    const entry = { ...history.state }
+    delete entry.dashboard
+    history.replaceState(entry, '')
+    return openDashboard(restore)
+  }
   // A stale last-space preference can make loadWorkspace repair the URL.
   // Consume the inbox flag on this navigation only, keeping the repair.
   if (url.searchParams.get('notifications') === '1') {
@@ -616,7 +623,9 @@ function renderWorkspace() {
     () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
   const settingsButton = button([icon('settings'), t('设置')], () => showSettings(compactSettings() ? 'home' : 'profile'),
     { class: 'sidebar-item has-icon' })
-  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, space ? search : null, settingsButton)
+  const dashboard = button([icon('list'), t('我的工作台')], () => openDashboard(),
+    { class: 'sidebar-item has-icon', 'data-dashboard': true, 'aria-haspopup': 'dialog' })
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, dashboard, space ? search : null, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const reuse = state.page && !state.page.deleted && previousTree?.dataset.scope === `${state.space}:${state.trash}`
@@ -1162,7 +1171,8 @@ async function refreshSpaceAccess() {
       for (const dialog of document.querySelectorAll('dialog[open]')) {
         // Template fields are user input. Clear the privileged preview and
         // require a new server check while preserving the entered values.
-        if (dialog.invalidateTemplate) dialog.invalidateTemplate()
+        if (dialog.refreshDashboard) dialog.refreshDashboard()
+        else if (dialog.invalidateTemplate) dialog.invalidateTemplate()
         else if (!dialog.hasAttribute('data-space-creation')) dialog.close()
       }
       view.replaceChildren()
@@ -1926,6 +1936,40 @@ async function showAccessRequests(options) {
   const route = state.route
   const { accessRequests } = await import('./page-access.js')
   if (route === state.route) return accessRequests(options)
+}
+
+async function openDashboard(restore) {
+  const route = state.route
+  const { showDashboard } = await import('./dashboard.js')
+  if (route !== state.route || $('.personal-dashboard[open]')) return
+  showDashboard({
+    user: state.user.id, recent: state.recent, updateContinueReading,
+    openAccess: showAccessRequests, openNotification,
+    async openReview(item, modal) {
+      const page = await api('/api/pages/' + item.pageId)
+      if (!modal.open || page.archivedAt || page.deleted) return
+      return showPageReview(page, state.user, {
+        ...pageReviewOptions(page), draftId: item.id,
+        roundId: ['pending', 'approved'].includes(item.status) ? item.roundId : undefined,
+        returnedRoundId: item.status === 'returned' ? item.roundId : undefined,
+        afterChange: () => {
+          if (state.page?.id === page.id) return loadWorkspace(page.id, page.space)
+        },
+      })
+    },
+    async open(item, scope) {
+      if (item.kind === 'recent') return continueReading(item.id)
+      if (item.kind === 'task') return locateTask(item.pageId, item.block)
+      if (item.kind === 'invite' || item.kind === 'manager') return visit(0, state.space, false, 'invites')
+      if (item.kind === 'apply') {
+        if (scope === 'initiated') return visit(0, state.space, false, 'discover')
+        if (await visit(0, item.spaceId) && state.space === item.spaceId) return showSettings('managed')
+        return
+      }
+      const kind = { feedback: 'pageFeedback', verification: 'pageVerification' }[item.kind] || item.kind
+      return openNotification({ Kind: kind, Page: item.pageId, Space: item.spaceId, Request: item.id })
+    },
+  }, restore)
 }
 
 async function locateTask(id, block) {

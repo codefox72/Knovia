@@ -726,6 +726,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/access-requests/{id}/preview", true, s.reviewPageAccess)
 	s.route("POST /api/access-requests/{id}/decision", true, s.reviewPageAccess)
 	s.route("GET /api/tasks", true, s.myPageTasks)
+	s.route("GET /api/dashboard", true, s.dashboard)
 	s.route("GET /api/pages/{id}/tasks", true, s.pageTasks)
 	s.route("POST /api/pages/{id}/tasks/feedback", true, s.taskFeedback)
 	s.route("GET /api/pages/{id}/feedback", true, s.pageFeedback)

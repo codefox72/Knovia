@@ -94,6 +94,8 @@ When **This review only** ends in publication, a temporary draft owner who can s
 
 ## Delivery and privacy
 
+- [Archiving a page](workspace.en.md#archiving-and-restoring-pages) pauses watch digests, verification reminders and new feedback on that page. Pending reports leave the queue until the page is restored. Knovia then checks current ownership and access before displaying open items again. Canceled digests are not replayed. Recipients may still have messages that were already delivered.
+
 - Knovia combines replies posted close together in one discussion. Watched pages produce one daily email per person at midnight Beijing time the next day, only when updates exist. Ordinary edits, autosaves and individual approvals do not each send email.
 - Collaboration emails direct recipients to sign in. They exclude draft contents, comment text, applicant email addresses, public links and passwords. Before displaying notifications or sending pending tasks, Knovia rechecks access and task status. Completed or expired tasks no longer generate email.
 - If SMTP, sender address or site URL is missing, preferences explain that members can save their choices now and start receiving email once the service is configured.

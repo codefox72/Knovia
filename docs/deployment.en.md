@@ -427,6 +427,8 @@ The default retention period is 180 days. Workspace administrators can preview a
 
 ## Upgrades
 
+If a workspace has archived pages or chapters excluded from shares by archiving, some older versions stop at startup with `Knovia data requires an archive-aware version`. Use a version that supports archiving or follow the full rollback procedure below. Earlier releases may lack this safeguard.
+
 **Never run an older binary on an upgraded data directory.** Older versions may ignore link deadlines, guest verification, fixed versions or the workspace identity set during recovery. For example, an older binary may treat a fixed delivery as a live link and expose later changes to the text and attachments. Older binaries cannot detect every incompatibility automatically.
 
 Stop the service and save the previous executable, configuration and a full copy of the data directory together. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. For fixed deliveries, compare the titles, chapter order and file contents with the original delivery.

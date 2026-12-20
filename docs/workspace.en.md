@@ -137,6 +137,21 @@ Space managers can open Maintenance center from the space overview. It starts wi
 
 Each batch checks up to 50 candidates. Select Check more pages to continue. The count covers distinct matches found so far. Open a page by its title and manage verification under Page details. Checks never archive or delete content automatically.
 
+### Archiving and restoring pages
+
+Space managers can archive a finished project while keeping internal links available for reference. Archived pages retain their content, hierarchy, history, permissions and files. They still count toward storage and have no automatic removal date.
+
+1. Open **More → Archive page** in the tree or use the page menu.
+2. Select **This page only** or **Entire branch**. Review the pages, unfinished tasks and affected shares. Publish or discard any review drafts first. Ask active editors to save their work.
+3. Confirm any task pauses and changes to sharing, then select **Confirm archive**. Changing the scope clears your confirmation. Preview again if the content, permissions or shares have changed.
+4. To restore, follow the original link or select **Archived** in **Maintenance center** and open the page. Select **Restore from archive**, check the scope and choose **Confirm restore**. Restoring a branch applies only to pages in that branch archived in the same operation. Earlier archives remain separate.
+
+For example, an operations handbook has two chapters, Deployment and Rollback. Deployment has a child page called Checks. If you archive Deployment alone, members with access can still work on Checks. Its parent appears as **Archived parent** only to members allowed to see it. Archived pages stay out of default search. The original internal link allows reading and file downloads subject to current permissions.
+
+If the handbook shared all three chapters, archiving Deployment removes both Deployment and Checks from that link. Rollback remains available. A link starting at Deployment itself is revoked. This applies to both live and fixed shares. **Restoring a page does not reopen its former public links.** Set up sharing again and obtain the necessary approvals.
+
+Restored pages keep their position and use current permissions. Older editing sessions cannot overwrite them. Use the account panel to export local drafts. Copy unsaved Markdown separately before reloading. See [delivery and privacy](notifications.en.md#delivery-and-privacy) for paused notifications. Recovering an archived page from Trash keeps it archived. Before confirming permanent removal, check the affected archive, history, retained version and share counts.
+
 ### Checking broken links
 
 In Maintenance center, select **Check broken links**. The check covers published links to pages, paragraphs and attachments in the space. It processes up to 16 source pages and 64 references at a time. An empty batch may have more batches after it. The report shows issues and skipped checks. Readers receive no notifications. External URLs only receive a local format check.

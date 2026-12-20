@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 
-export async function testWorkspace(t, { backupTarget = false, identityProviders = [] } = {}) {
+export async function testWorkspace(t, { backupTarget = false, identityProviders = [], basePath = '' } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-nav-'))
   let server
   t.after(async () => {
@@ -23,6 +23,7 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
   const baseURL = 'http://' + address
   const destination = backupTarget ? join(await realpath(dir), 'backups') : undefined
   const args = ['-listen', address]
+  if (basePath) args.push('-base-path', basePath)
   let dataDir = backupTarget ? join(dir, 'data') : dir
   if (backupTarget || identityProviders.length) {
     if (backupTarget) await mkdir(destination, { mode: 0o700 })
@@ -49,7 +50,7 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
       const remaining = Math.ceil(deadline - performance.now())
       if (remaining <= 0) throw new Error(`Knovia startup timed out after 30s at ${baseURL}\n${log}`)
       const signal = AbortSignal.timeout(Math.min(1000, remaining))
-      const ready = await fetch(baseURL + '/api/session', { signal }).then(async res => {
+      const ready = await fetch(baseURL + basePath + '/api/session', { signal }).then(async res => {
         await res.text()
         return res.ok
       }).catch(() => false)
@@ -84,6 +85,6 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
     assert.equal(response.status(), 201, await response.text())
     return response.json()
   }
-  await create('/api/setup', { defaultLanguage: 'zh-CN', name: '作者', email: 'author@example.test', password: 'navigation test password' })
+  await create(basePath + '/api/setup', { defaultLanguage: 'zh-CN', name: '作者', email: 'author@example.test', password: 'navigation test password' })
   return { browser, baseURL, context, request, create, destination, backup }
 }

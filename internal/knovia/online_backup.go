@@ -58,7 +58,7 @@ func (s *Server) OnlineBackup(ctx context.Context, destination string) (err erro
 		return err
 	}
 	defer snapshot.db.Close()
-	if err = checkBackupTree(snapshot.db); err != nil {
+	if err = checkBackupTree(ctx, snapshot.db); err != nil {
 		return err
 	}
 	return snapshot.publishBackup(ctx, snapshot.database, destination, true)
@@ -169,8 +169,8 @@ func (s *Server) copyBackupObjects(ctx context.Context, snapshot *Server) error 
 	defer source.Close()
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT o.kind,o.oid,CASE WHEN o.kind='document' THEN o.page_id ELSE 0 END,
  EXISTS(SELECT 1 FROM deleted_space_files d WHERE d.kind=o.kind AND
- d.id=CASE WHEN o.kind='document' THEN CAST(o.page_id AS TEXT) ELSE o.oid END)
- FROM (`+storageManifest+`) o`)
+ d.id=CASE WHEN o.kind='document' THEN CAST(o.page_id AS TEXT) ELSE o.oid END),s.bytes
+ FROM (`+storageManifest+`) o LEFT JOIN storage_objects s ON s.kind=o.kind AND s.oid=o.oid`)
 	if err != nil {
 		return err
 	}
@@ -179,7 +179,8 @@ func (s *Server) copyBackupObjects(ctx context.Context, snapshot *Server) error 
 		var kind, id string
 		var page int64
 		var queued bool
-		if err = rows.Scan(&kind, &id, &page, &queued); err != nil {
+		var stored sql.NullInt64
+		if err = rows.Scan(&kind, &id, &page, &queued, &stored); err != nil {
 			return err
 		}
 		if queued {
@@ -188,6 +189,7 @@ func (s *Server) copyBackupObjects(ctx context.Context, snapshot *Server) error 
 		if !documentVersion.MatchString(id) {
 			return errors.New("invalid backup object ID")
 		}
+		var names []string
 		switch kind {
 		case "document":
 			if page < 1 {
@@ -197,17 +199,22 @@ func (s *Server) copyBackupObjects(ctx context.Context, snapshot *Server) error 
 			if err = os.MkdirAll(filepath.Join(dir, path), 0700); err != nil {
 				return err
 			}
-			for _, name := range []string{"page.md", "state.json"} {
-				if err = stageBackupFile(ctx, source, dir, filepath.Join(path, name)); err != nil {
-					return err
-				}
-			}
+			names = []string{filepath.Join(path, "page.md"), filepath.Join(path, "state.json")}
 		case "upload":
-			if err = stageBackupFile(ctx, source, dir, filepath.Join("uploads", id)); err != nil {
-				return err
-			}
+			names = []string{filepath.Join("uploads", id)}
 		default:
 			return errors.New("invalid backup object")
+		}
+		var size uint64
+		for _, name := range names {
+			n, err := stageBackupFile(ctx, source, dir, name)
+			if err != nil {
+				return err
+			}
+			size += uint64(n)
+		}
+		if err = checkStoredBytes(stored, size); err != nil {
+			return err
 		}
 	}
 	if err = rows.Err(); err != nil {
@@ -247,35 +254,35 @@ func (s *Server) snapshotDatabase(ctx context.Context, filename, destinationDir 
 	return err
 }
 
-func stageBackupFile(ctx context.Context, source *os.Root, dir, name string) error {
+func stageBackupFile(ctx context.Context, source *os.Root, dir, name string) (int64, error) {
 	info, err := source.Lstat(name)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return fmt.Errorf("invalid backup source %q", name)
+		return 0, fmt.Errorf("invalid backup source %q", name)
 	}
 	in, err := source.Open(name)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer in.Close()
 	if err = backupRoom(dir, info.Size()); err != nil {
-		return err
+		return 0, err
 	}
 	out, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	size, err := io.Copy(out, cancelableReader{ctx, in})
 	closeErr := out.Close()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if size != info.Size() {
-		return io.ErrUnexpectedEOF
+		return 0, io.ErrUnexpectedEOF
 	}
-	return closeErr
+	return size, closeErr
 }
 
 // Reclaimers can run concurrently. A backup pauses admission and waits only

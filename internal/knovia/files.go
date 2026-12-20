@@ -547,7 +547,7 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 
 func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	return serveExportZip(ctx, w, releaseDocuments, name, func(archive *zip.Writer) error {
-		return s.writeReadingArchive(ctx, archive, "", pages, markdown, includeAttachments, u, site)
+		return s.writeReadingArchive(ctx, archive, readingSource{}, pages, markdown, includeAttachments, u, site)
 	})
 }
 
@@ -579,12 +579,23 @@ type archiveEntries interface {
 	Create(string) (io.Writer, error)
 }
 
-func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+// The zero value uses the request's loaded pages and download rights.
+type readingSource struct {
+	root       string
+	html       func(Page) (string, error)
+	attachment func(reader, string) (attachment, error)
+}
+
+func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries, source readingSource, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	q := exportQueries{ctx, s.db}
+	root := source.root
 	byID := make(map[int64]Page, len(pages))
 	files, err := s.collectExportAttachments(q, u, pages, includeAttachments)
 	if err != nil {
 		return err
+	}
+	if files != nil {
+		files.lookup = source.attachment
 	}
 	for _, page := range pages {
 		byID[page.ID] = page
@@ -635,6 +646,12 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 			return err
 		}
 		prefix := strings.Repeat("../", strings.Count(filename, "/"))
+		if source.html != nil {
+			item.HTML, err = source.html(item)
+			if err != nil {
+				return err
+			}
+		}
 		documentHTML, err := lookup.project(item.HTML)
 		if err != nil {
 			return err
@@ -670,6 +687,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 }
 
 type exportAttachments struct {
+	lookup func(reader, string) (attachment, error)
 	server *Server
 	q      reader
 	user   User
@@ -714,7 +732,13 @@ func (set *exportAttachments) reference(parsed *url.URL, original, prefix string
 	}
 	name, ok := set.names[id]
 	if !ok {
-		file, err := set.server.attachmentAccess(set.q, id, set.user)
+		var file attachment
+		var err error
+		if set.lookup != nil {
+			file, err = set.lookup(set.q, id)
+		} else {
+			file, err = set.server.attachmentAccess(set.q, id, set.user)
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			set.names[id] = ""

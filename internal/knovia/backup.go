@@ -2,11 +2,13 @@ package knovia
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -19,7 +21,7 @@ func (s *Server) Backup(destination string) error {
 		return errBackupBusy
 	}
 	defer s.backupMu.Unlock()
-	if err := checkBackupTree(s.db); err != nil {
+	if err := checkBackupTree(context.Background(), s.db); err != nil {
 		return err
 	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(destination))
@@ -102,7 +104,7 @@ func (s *Server) publishBackup(ctx context.Context, snapshot, destination string
 			return err
 		}
 	}
-	pages, err := s.list(q, "SELECT "+pageFields+" FROM pages WHERE deleted=0 AND space_id IN (SELECT id FROM active_spaces) ORDER BY id")
+	pages, err := backupReadingPages(q)
 	if err != nil {
 		return err
 	}
@@ -110,7 +112,8 @@ func (s *Server) publishBackup(ctx context.Context, snapshot, destination string
 	if err != nil {
 		return err
 	}
-	if err = s.writeReadingArchive(ctx, archive, "reading/", pages, true, true, User{Admin: true}, site); err != nil {
+	source := readingSource{root: "reading/", html: s.backupReadingHTML, attachment: backupReadingAttachment}
+	if err = s.writeReadingArchive(ctx, archive, source, pages, true, true, User{Admin: true}, site); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {
@@ -143,4 +146,53 @@ func (s *Server) publishBackup(ctx context.Context, snapshot, destination string
 		return err
 	}
 	return syncDirectory(filepath.Dir(destination))
+}
+
+// Keep only what the path and title lookups need. The snapshot stays
+// immutable until publication, so each document can be read on demand.
+func backupReadingPages(q reader) ([]Page, error) {
+	rows, err := q.Query(`SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,d.version
+ FROM pages p JOIN page_documents d ON d.page_id=p.id
+ WHERE p.deleted=0 AND p.space_id IN (SELECT id FROM active_spaces) ORDER BY p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pages []Page
+	for rows.Next() {
+		var p Page
+		if err := rows.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.document); err != nil {
+			return nil, err
+		}
+		pages = append(pages, p)
+	}
+	return pages, rows.Err()
+}
+
+func (s *Server) backupReadingHTML(p Page) (string, error) {
+	if p.ID < 1 || !documentVersion.MatchString(p.document) {
+		return "", errors.New("invalid backup document pointer")
+	}
+	data, err := os.ReadFile(filepath.Join(s.documents, strconv.FormatInt(p.ID, 10), p.document, "state.json"))
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		HTML string `json:"html"`
+	}
+	if err = json.Unmarshal(data, &doc); err != nil {
+		return "", err
+	}
+	return doc.HTML, nil
+}
+
+// A private backup can resolve referenced originals even when their former
+// page or space no longer exists. Browser exports keep attachmentAccess.
+func backupReadingAttachment(q reader, id string) (attachment, error) {
+	file := attachment{id: id}
+	err := q.QueryRow(`SELECT name,mime FROM files WHERE id=?1
+ UNION ALL SELECT name,mime FROM retained_files WHERE id=?1
+ UNION ALL SELECT name,mime FROM detached_files WHERE id=?1
+ UNION ALL SELECT name,mime FROM review_draft_files WHERE id=?1 LIMIT 1`, id).Scan(&file.name, &file.mime)
+	return file, err
 }

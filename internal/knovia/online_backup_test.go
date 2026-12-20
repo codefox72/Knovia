@@ -281,6 +281,11 @@ func TestOnlineBackupRejectsDamage(t *testing.T) {
 }
 
 func TestOnlineBackupCancelDuringReclamation(t *testing.T) {
+	t.Run("cancel", func(t *testing.T) { testBackupCancellation(t, false) })
+	t.Run("close", func(t *testing.T) { testBackupCancellation(t, true) })
+}
+
+func testBackupCancellation(t *testing.T, shutdown bool) {
 	f := setupFixture(t)
 	s := f.app
 	dir := t.TempDir()
@@ -307,7 +312,20 @@ func TestOnlineBackupCancelDuringReclamation(t *testing.T) {
 	if err := s.OnlineBackup(ctx, filepath.Join(dir, "second.zip")); err == nil {
 		t.Fatal("concurrent backup succeeded")
 	}
-	cancel()
+	if shutdown {
+		closed := make(chan error, 1)
+		go func() { closed <- s.Close() }()
+		select {
+		case err := <-closed:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("Close did not cancel the waiting backup")
+		}
+	} else {
+		cancel()
+	}
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) {
@@ -322,5 +340,190 @@ func TestOnlineBackupCancelDuringReclamation(t *testing.T) {
 	s.reclamation.end()
 	if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 		t.Fatalf("unexpected destination contents %v %v", files, err)
+	}
+}
+
+func TestBackupRejectsTruncatedObjects(t *testing.T) {
+	f := setupFixture(t)
+	s := f.app
+	p := f.page(1, 0, "published")
+	var file map[string]string
+	f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, "note.txt", []byte("content")), &file)
+	var version string
+	if err := s.db.QueryRow("SELECT version FROM page_documents WHERE page_id=?", p.ID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	good := filepath.Join(dir, "previous.zip")
+	if err := s.OnlineBackup(t.Context(), good); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kind, path := range map[string]string{
+		"upload":   filepath.Join(s.uploads, file["id"]),
+		"document": filepath.Join(s.documents, fmt.Sprint(p.ID), version, "page.md"),
+	} {
+		t.Run(kind, func(t *testing.T) {
+			contents, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() {
+				if err := os.WriteFile(path, contents, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}()
+			// A legacy package lacks a manifest, but may still carry the storage ledger.
+			corrupt := backupVariant(t, good, func(name string, data []byte) (string, []byte) {
+				if name == "manifest.json" {
+					return "", nil
+				}
+				if name == "data/uploads/"+file["id"] && kind == "upload" || strings.HasSuffix(name, "/"+version+"/page.md") && kind == "document" {
+					return name, data[:1]
+				}
+				return name, data
+			})
+			if report, err := VerifyBackup(corrupt); err == nil || report.Stage != "content" {
+				t.Errorf("accepted truncated package: %+v %v", report, err)
+			}
+			if err = os.Truncate(path, 1); err != nil {
+				t.Fatal(err)
+			}
+			for name, backup := range map[string]func(string) error{
+				"online":  func(dest string) error { return s.OnlineBackup(t.Context(), dest) },
+				"stopped": s.Backup,
+			} {
+				target := filepath.Join(dir, kind+"-"+name+".zip")
+				if err := backup(target); err == nil {
+					t.Errorf("%s backup accepted a truncated %s", name, kind)
+				}
+				if _, err := os.Stat(target); !os.IsNotExist(err) {
+					t.Errorf("%s backup published %s with missing bytes", name, kind)
+				}
+			}
+			if current, err := os.ReadFile(good); err != nil || !bytes.Equal(current, original) {
+				t.Fatal("previous backup changed")
+			}
+		})
+	}
+}
+
+func TestBackupChecksCancelQueuedQuery(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	for name, check := range map[string]func(context.Context) error{
+		"tree":     func(ctx context.Context) error { return checkBackupTree(ctx, db) },
+		"database": func(ctx context.Context) error { return checkBackupDatabase(ctx, db, &BackupReport{}) },
+		"content":  func(ctx context.Context) error { return checkBackupContent(ctx, db, nil, &BackupReport{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			held, err := db.Conn(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			before := db.Stats().WaitCount
+			done := make(chan error, 1)
+			go func() { done <- check(ctx) }()
+			timeout := time.After(2 * time.Second)
+			for db.Stats().WaitCount == before {
+				select {
+				case <-timeout:
+					t.Fatal("query never queued")
+				case <-time.After(time.Millisecond):
+				}
+			}
+			cancel()
+			select {
+			case err := <-done:
+				if !errors.Is(err, context.Canceled) {
+					t.Fatalf("expected cancellation, got %v", err)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("query ignored cancellation while waiting for the only connection")
+			}
+		})
+	}
+}
+
+func TestBackupReadingRetainedAttachment(t *testing.T) {
+	f := setupFixture(t)
+	f.allowDefaultPages(f.addAccountTestMember(), "edit")
+	var private Space
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "private"}, &private)
+	owner := f.page(private.ID, 0, "owner")
+	page := f.page(1, 0, "link")
+	var file map[string]string
+	f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, "retained.txt", []byte("kept")), &file)
+	f.request(f.admin, "PUT", page.api(), 200, saveInput{Title: page.Title, HTML: `<a href="` + file["url"] + `#section">read</a>`, Body: "read"}, &page)
+	f.request(f.admin, "PATCH", owner.api(), 200, map[string]bool{"deleted": true}, nil)
+	f.request(f.admin, "DELETE", owner.api(), 200, nil, nil)
+	var retained bool
+	if err := f.app.db.QueryRow("SELECT EXISTS(SELECT 1 FROM retained_files WHERE id=?)", file["id"]).Scan(&retained); err != nil || !retained {
+		t.Fatal("not retained", err)
+	}
+	// An ordinary export of the referring page still requires download
+	// rights in the private space where the retained file originated.
+	name := "files/" + file["id"] + "/retained.txt"
+	f.request(f.member, "GET", file["url"], 404, nil, nil)
+	data := f.request(f.member, "GET", page.api()+"/export?format=markdown&zip=1&attachments=1", 200, nil, nil)
+	ordinary, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = fs.Stat(ordinary, name); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("ordinary export leaked private file: %v", err)
+	}
+	dest := filepath.Join(t.TempDir(), "retained.zip")
+	if err := f.app.OnlineBackup(t.Context(), dest); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	md, err := fs.ReadFile(z, fmt.Sprintf("reading/pages/%d.md", page.ID))
+	if err != nil || !strings.Contains(string(md), "../"+name+"#section") {
+		t.Errorf("reading link %q: %v", md, err)
+	}
+	content, err := fs.ReadFile(z, "reading/"+name)
+	if err != nil || string(content) != "kept" {
+		t.Errorf("retained bytes %q: %v", content, err)
+	}
+}
+
+func TestBackupReadingKeepsOnlyMetadata(t *testing.T) {
+	f := setupFixture(t)
+	page := f.page(1, 0, "title")
+	f.request(f.admin, "PUT", page.api(), 200, saveInput{Title: page.Title, Body: "text", HTML: "<p>text</p>", State: strings.Repeat("YWFh", 64<<10)}, &page)
+	pages, err := backupReadingPages(f.app.db)
+	if err != nil || len(pages) != 1 || pages[0].document == "" {
+		t.Fatal("missing reading metadata", err)
+	}
+	if pages[0].HTML != "" || pages[0].Body != "" || pages[0].State != "" {
+		t.Fatal("reading inventory retained page content")
+	}
+	dest := filepath.Join(t.TempDir(), "reading.zip")
+	if err := f.app.OnlineBackup(t.Context(), dest); err != nil {
+		t.Fatal(err)
+	}
+	z, err := zip.OpenReader(dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer z.Close()
+	md, err := fs.ReadFile(z, fmt.Sprintf("reading/pages/%d.md", page.ID))
+	if err != nil || !strings.Contains(string(md), "text") {
+		t.Fatalf("reading content %q: %v", md, err)
 	}
 }

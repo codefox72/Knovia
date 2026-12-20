@@ -145,7 +145,7 @@ func verifyBackupContext(ctx context.Context, filename string, drill *RestoreDri
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	if err = checkBackupDatabase(db, &report); err != nil {
+	if err = checkBackupDatabase(ctx, db, &report); err != nil {
 		return report, err
 	}
 	report.Stage = "content"
@@ -244,11 +244,25 @@ func copyBackupEntry(dst io.Writer, input io.Reader, size uint64) error {
 	return nil
 }
 
+func backupQueryError(ctx context.Context, message string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return errors.New(message)
+}
+
+func checkStoredBytes(stored sql.NullInt64, actual uint64) error {
+	if stored.Valid && (stored.Int64 < 0 || uint64(stored.Int64) != actual) {
+		return errors.New("stored object size differs from the database")
+	}
+	return nil
+}
+
 // Every page, including trash, belongs to a rooted tree in its own space.
 // Check before constructing the offline reading paths as well as on restore.
-func checkBackupTree(db *sql.DB) error {
+func checkBackupTree(ctx context.Context, db *sql.DB) error {
 	var id int64
-	err := db.QueryRow(`WITH RECURSIVE tree(id,space_id) AS (
+	err := db.QueryRowContext(ctx, `WITH RECURSIVE tree(id,space_id) AS (
   SELECT id,space_id FROM pages WHERE parent_id IS NULL
   UNION SELECT p.id,p.space_id FROM pages p JOIN tree t ON p.parent_id=t.id AND p.space_id=t.space_id
  ) SELECT id FROM pages WHERE id NOT IN (SELECT id FROM tree) LIMIT 1`).Scan(&id)
@@ -256,41 +270,41 @@ func checkBackupTree(db *sql.DB) error {
 		return nil
 	}
 	if err != nil {
-		return errors.New("unsupported page schema")
+		return backupQueryError(ctx, "unsupported page schema")
 	}
 	return fmt.Errorf("invalid page tree at page %d", id)
 }
 
-func checkBackupDatabase(db *sql.DB, report *BackupReport) error {
+func checkBackupDatabase(ctx context.Context, db *sql.DB, report *BackupReport) error {
 	var status string
-	if err := db.QueryRow("PRAGMA integrity_check").Scan(&status); err != nil || status != "ok" {
-		return errors.New("database integrity check failed")
+	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&status); err != nil || status != "ok" {
+		return backupQueryError(ctx, "database integrity check failed")
 	}
 	var invalid bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil || invalid {
-		return errors.New("database foreign key check failed")
+	if err := db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil || invalid {
+		return backupQueryError(ctx, "database foreign key check failed")
 	}
 	if report.Site != "" {
 		var site string
-		if err := db.QueryRow("SELECT site FROM backup_identity WHERE singleton=1").Scan(&site); err != nil || site != report.Site {
-			return errors.New("snapshot site mismatch")
+		if err := db.QueryRowContext(ctx, "SELECT site FROM backup_identity WHERE singleton=1").Scan(&site); err != nil || site != report.Site {
+			return backupQueryError(ctx, "snapshot site mismatch")
 		}
 	}
-	if err := checkBackupTree(db); err != nil {
+	if err := checkBackupTree(ctx, db); err != nil {
 		return err
 	}
-	if err := db.QueryRow("SELECT count(*) FROM pages").Scan(&report.Pages); err != nil {
-		return errors.New("unsupported page schema")
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM pages").Scan(&report.Pages); err != nil {
+		return backupQueryError(ctx, "unsupported page schema")
 	}
 	var id int64
 	var kind string
-	err := db.QueryRow(`SELECT 'page',id FROM pages WHERE id NOT IN (SELECT page_id FROM page_documents)
+	err := db.QueryRowContext(ctx, `SELECT 'page',id FROM pages WHERE id NOT IN (SELECT page_id FROM page_documents)
 	UNION ALL SELECT 'history',id FROM history WHERE id NOT IN (SELECT history_id FROM history_documents) LIMIT 1`).Scan(&kind, &id)
 	if err == nil {
 		return fmt.Errorf("missing version pointer for %s %d", kind, id)
 	}
 	if err != sql.ErrNoRows {
-		return errors.New("unsupported document schema")
+		return backupQueryError(ctx, "unsupported document schema")
 	}
 	return nil
 }
@@ -299,34 +313,46 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 	uploads := make(map[string]bool)
 	// Older backups predate reviews. The draft tables were introduced
 	// together, and retained rounds arrived in a subsequent release.
-	var drafts, draftFiles, rounds bool
-	if err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='page_review_drafts'),
+	var drafts, draftFiles, rounds, storage bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='page_review_drafts'),
 	 EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='review_draft_files'),
-	 EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='page_review_rounds')`).Scan(&drafts, &draftFiles, &rounds); err != nil || drafts != draftFiles || rounds && !drafts || report.Site != "" && !rounds {
-		return errors.New("unsupported review schema")
+	 EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='page_review_rounds'),
+	 EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='storage_objects')`).Scan(&drafts, &draftFiles, &rounds, &storage); err != nil || drafts != draftFiles || rounds && !drafts || report.Site != "" && !rounds {
+		return backupQueryError(ctx, "unsupported review schema")
 	}
 	query := "SELECT id FROM files UNION SELECT id FROM retained_files UNION SELECT id FROM detached_files"
 	if drafts {
 		query += " UNION SELECT id FROM review_draft_files"
 	}
-	rows, err := db.QueryContext(ctx, query)
+	// Legacy databases may predate accounting. Only compare registered
+	// objects, keeping a genuine zero-byte upload distinct from missing metadata.
+	sizes := "storage_objects"
+	if !storage {
+		sizes = "(SELECT NULL AS kind,NULL AS oid,NULL AS bytes WHERE 0)"
+	}
+	rows, err := db.QueryContext(ctx, "SELECT u.id,s.bytes FROM ("+query+") u LEFT JOIN "+sizes+" s ON s.kind='upload' AND s.oid=u.id")
 	if err != nil {
-		return errors.New("unsupported upload schema")
+		return backupQueryError(ctx, "unsupported upload schema")
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var id string
-		if err = rows.Scan(&id); err != nil || !documentVersion.MatchString(id) {
+		var stored sql.NullInt64
+		if err = rows.Scan(&id, &stored); err != nil || !documentVersion.MatchString(id) {
 			return errors.New("invalid upload identifier")
 		}
-		if files["data/uploads/"+id] == nil {
+		file := files["data/uploads/"+id]
+		if file == nil {
 			return fmt.Errorf("missing upload %s", id)
+		}
+		if err = checkStoredBytes(stored, file.UncompressedSize64); err != nil {
+			return err
 		}
 		report.Uploads++
 		uploads[id] = true
 	}
 	if rows.Err() != nil {
-		return errors.New("upload inventory failed")
+		return backupQueryError(ctx, "upload inventory failed")
 	}
 	// A user can paste an already broken URL. Report it separately from a
 	// registered attachment whose original is missing from the archive.
@@ -336,15 +362,16 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 		}
 		return checkBackupLinks(source, uploads, report)
 	}
-	versions, err := db.QueryContext(ctx, liveDocuments)
+	versions, err := db.QueryContext(ctx, "SELECT d.page_id,d.version,s.bytes FROM ("+liveDocuments+") d LEFT JOIN "+sizes+" s ON s.kind='document' AND s.oid=d.version")
 	if err != nil {
-		return errors.New("unsupported version schema")
+		return backupQueryError(ctx, "unsupported version schema")
 	}
 	defer versions.Close()
 	for versions.Next() {
 		var id int64
 		var version string
-		if err = versions.Scan(&id, &version); err != nil || id < 1 || !documentVersion.MatchString(version) {
+		var stored sql.NullInt64
+		if err = versions.Scan(&id, &version, &stored); err != nil || id < 1 || !documentVersion.MatchString(version) {
 			return errors.New("invalid document pointer")
 		}
 		dir := fmt.Sprintf("data/documents/%d/%s/", id, version)
@@ -352,8 +379,12 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 		if err = readBackupJSON(ctx, files[dir+"state.json"], &content); err != nil || content.Format != 1 {
 			return fmt.Errorf("missing or invalid state for page %d", id)
 		}
-		if md := files[dir+"page.md"]; md == nil || md.UncompressedSize64 == 0 {
+		md := files[dir+"page.md"]
+		if md == nil || md.UncompressedSize64 == 0 {
 			return fmt.Errorf("missing Markdown for page %d", id)
+		}
+		if err = checkStoredBytes(stored, md.UncompressedSize64+files[dir+"state.json"].UncompressedSize64); err != nil {
+			return err
 		}
 		if err := checkLinks(content.HTML); err != nil {
 			return fmt.Errorf("page %d: %w", id, err)
@@ -361,7 +392,7 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 		report.Versions++
 	}
 	if versions.Err() != nil {
-		return errors.New("version inventory failed")
+		return backupQueryError(ctx, "version inventory failed")
 	}
 	if !drafts {
 		return nil
@@ -372,7 +403,7 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 	}
 	reviews, err := db.QueryContext(ctx, query)
 	if err != nil {
-		return errors.New("unsupported review schema")
+		return backupQueryError(ctx, "unsupported review schema")
 	}
 	defer reviews.Close()
 	for reviews.Next() {
@@ -385,7 +416,7 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 		}
 	}
 	if reviews.Err() != nil {
-		return errors.New("review inventory failed")
+		return backupQueryError(ctx, "review inventory failed")
 	}
 	return nil
 }

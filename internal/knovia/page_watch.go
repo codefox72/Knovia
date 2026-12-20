@@ -106,6 +106,9 @@ func (s *Server) setPageWatch(w http.ResponseWriter, r *http.Request, user User)
 	if err != nil {
 		return err
 	}
+	if page.ArchivedAt != 0 {
+		return sql.ErrNoRows
+	}
 	var start, stop string
 	target := page.ID
 	switch input.Scope {

@@ -119,7 +119,7 @@ func refreshTagLinks(tx *sql.Tx, space int64) error {
 
 func listSpaceTags(tx *sql.Tx, space int64) ([]tagSummary, error) {
 	rows, err := tx.Query(`SELECT display,count(*),min(page_id) FROM page_tag_links
- JOIN pages p ON p.id=page_id WHERE p.space_id=? AND p.deleted=0 GROUP BY tag_key ORDER BY tag_key`, space)
+ JOIN pages p ON p.id=page_id WHERE p.space_id=? AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) GROUP BY tag_key ORDER BY tag_key`, space)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +148,7 @@ func previewSpaceTags(tx *sql.Tx, space int64, in tagCommand) (tagPreview, error
 		out.Operation = "remove"
 	} else if source != target {
 		err := tx.QueryRow(`SELECT display FROM page_tag_links JOIN pages ON pages.id=page_id
-   WHERE space_id=? AND deleted=0 AND tag_key=? ORDER BY page_id LIMIT 1`, space, target).Scan(&out.To)
+   WHERE space_id=? AND deleted=0 AND pages.id NOT IN (SELECT page_id FROM page_archives) AND tag_key=? ORDER BY page_id LIMIT 1`, space, target).Scan(&out.To)
 		if err == nil {
 			out.Operation = "merge"
 		} else if err != sql.ErrNoRows {
@@ -156,7 +156,7 @@ func previewSpaceTags(tx *sql.Tx, space int64, in tagCommand) (tagPreview, error
 		}
 	}
 	rows, err := tx.Query(`SELECT p.id,p.revision,p.title,p.tags,t.display FROM page_tag_links t JOIN pages p ON p.id=t.page_id
-  WHERE p.space_id=? AND p.deleted=0 AND t.tag_key=? ORDER BY p.id`, space, source)
+  WHERE p.space_id=? AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND t.tag_key=? ORDER BY p.id`, space, source)
 	if err != nil {
 		return out, err
 	}
@@ -188,7 +188,7 @@ func previewSpaceTags(tx *sql.Tx, space int64, in tagCommand) (tagPreview, error
 	if !in.Remove {
 		var existing int
 		if err = tx.QueryRow(`SELECT count(*),json_group_array(page_id ORDER BY page_id) FROM page_tag_links
-	     JOIN pages p ON p.id=page_id WHERE p.space_id=? AND p.deleted=0 AND tag_key=?`, space, target).Scan(&existing, &destination); err != nil {
+	     JOIN pages p ON p.id=page_id WHERE p.space_id=? AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND tag_key=?`, space, target).Scan(&existing, &destination); err != nil {
 			return out, err
 		}
 		out.Total = out.Affected

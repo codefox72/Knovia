@@ -39,7 +39,7 @@ func (s *Server) resolveRecentPages(w http.ResponseWriter, r *http.Request, user
 	}
 	rows, err := tx.QueryContext(r.Context(), `SELECT p.id,p.title,p.space_id,s.name
 		FROM (SELECT value AS id,min(key) AS pos FROM json_each(?) GROUP BY value) recent
-		JOIN pages p ON p.id=recent.id AND p.deleted=0
+		JOIN pages p ON p.id=recent.id AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives)
 		JOIN spaces s ON s.id=p.space_id ORDER BY recent.pos`, string(ids))
 	if err != nil {
 		return err

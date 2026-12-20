@@ -289,6 +289,9 @@ func checkBackupTree(ctx context.Context, db *sql.DB) error {
 }
 
 func checkBackupDatabase(ctx context.Context, db *sql.DB, report *BackupReport) error {
+	if err := checkWorkspaceReader(ctx, db); err != nil {
+		return backupQueryError(ctx, "unsupported workspace schema")
+	}
 	var status string
 	if err := db.QueryRowContext(ctx, "PRAGMA integrity_check").Scan(&status); err != nil || status != "ok" {
 		return backupQueryError(ctx, "database integrity check failed")

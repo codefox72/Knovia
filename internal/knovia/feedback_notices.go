@@ -21,7 +21,7 @@ func feedbackOwner(q reader, p Page) (int64, error) {
 func feedbackNoticeVisible(q reader, u User, a notification) (bool, error) {
 	var status string
 	var readerID int64
-	err := q.QueryRow("SELECT status,reader_id FROM page_feedback WHERE id=? AND page_id=?", a.Request, a.Page).Scan(&status, &readerID)
+	err := q.QueryRow("SELECT status,reader_id FROM page_feedback WHERE id=? AND page_id=? AND page_id NOT IN (SELECT page_id FROM page_archives)", a.Request, a.Page).Scan(&status, &readerID)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
@@ -96,7 +96,7 @@ func refreshPageFeedback(tx *sql.Tx, p Page) error {
 // Closed results are never reissued after a loss of access.
 func refreshFeedbackAccess(tx *sql.Tx, space int64, scope verificationScope) error {
 	query := `SELECT DISTINCT p.id,p.space_id FROM page_feedback f JOIN pages p ON p.id=f.page_id JOIN active_spaces s ON s.id=p.space_id
- WHERE p.deleted=0 AND f.kind<>'helpful'`
+ WHERE p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND f.kind<>'helpful'`
 	var args []any
 	if space != 0 {
 		query += " AND p.space_id=?"

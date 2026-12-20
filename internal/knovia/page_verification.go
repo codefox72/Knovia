@@ -81,7 +81,7 @@ const verificationWarning = 7 * 86400
 // Missing membership is an ordinary loss of eligibility. A current member
 // referencing a missing role is a failed lookup, not permission to drop mail.
 func verificationEligible(q reader, u User, page, space int64) (bool, error) {
-	ops, _, err := memberAbilities(q, u, page, space)
+	ops, _, err := underlyingAbilities(q, u, page, space)
 	if err == sql.ErrNoRows {
 		_, _, err = spaceAccess(q, u, space)
 		if err == sql.ErrNoRows {
@@ -97,6 +97,9 @@ func verificationEligible(q reader, u User, page, space int64) (bool, error) {
 // Legacy fingerprints omitted Yjs and sometimes the search text. Trust
 // those confirmations only while the exact pinned document is still live.
 func readVerification(q reader, p Page, user int64, now int64) (pageVerification, error) {
+	if p.ArchivedAt != 0 {
+		return pageVerification{Status: "off", Current: p.Revision}, nil
+	}
 	v := pageVerification{Status: "off", Current: p.Revision, CanManage: p.ManagePermissions}
 	var enabled bool
 	err := q.QueryRow(`SELECT o.enabled,o.revision,coalesce(o.owner_id,0),coalesce(u.name,''),o.days,o.fixed_date,o.due_at,
@@ -333,7 +336,7 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 	if err != nil {
 		return err
 	}
-	if in.Action != "confirm" && !p.ManagePermissions || in.Action == "confirm" && (u.ID != v.OwnerID || !p.Writable) {
+	if p.ArchivedAt != 0 || in.Action != "confirm" && !p.ManagePermissions || in.Action == "confirm" && (u.ID != v.OwnerID || !p.Writable) {
 		return sql.ErrNoRows
 	}
 	if in.Revision == nil || *in.Revision != v.Revision {

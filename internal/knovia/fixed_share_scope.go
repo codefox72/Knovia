@@ -203,9 +203,9 @@ func (item shareRecord) projectedPage(s *Server, q reader, id int64) (Page, erro
 		return s.publishedPage(q, id)
 	}
 	var p Page
-	err := q.QueryRow(`SELECT f.page_id,f.epoch,h.revision,f.version FROM fixed_share_pages f
+	err := q.QueryRow(`SELECT f.page_id,f.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=f.page_id AND a.epoch=f.epoch),h.revision,f.version FROM fixed_share_pages f
  JOIN history h ON h.id=f.history_id AND h.page_id=f.page_id JOIN history_documents d ON d.history_id=h.id AND d.version=f.version
- WHERE f.share_id=? AND f.page_id=?`, item.ID, id).Scan(&p.ID, &p.Epoch, &p.Revision, &p.document)
+ WHERE f.share_id=? AND f.page_id=?`, item.ID, id).Scan(&p.ID, &p.Epoch, &p.blockEpoch, &p.Revision, &p.document)
 	if err == nil && s.loadPage(&p) != nil {
 		return Page{}, sql.ErrNoRows
 	}

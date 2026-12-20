@@ -16,6 +16,9 @@ var mergedIDs = regexp.MustCompile("^" + blockPattern + "( " + blockPattern + ")
 // A title-only change advances the revision and creates new version files.
 // Only a change in the body or a replacement epoch invalidates legacy links.
 func legacyBlockSeed(p Page) string {
+	if p.blockEpoch.Valid {
+		p.Epoch = p.blockEpoch.Int64
+	}
 	return digest(fmt.Sprintf("legacy/%d/%d/%s", p.ID, p.Epoch, p.HTML))[:24]
 }
 

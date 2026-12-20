@@ -195,7 +195,7 @@ func (s *Server) pageTagSuggestions(w http.ResponseWriter, r *http.Request, u Us
 		return err
 	}
 	query := normalizePageTag(r.URL.Query().Get("q"))
-	rows, err := tx.Query("SELECT id,space_id,tags FROM pages WHERE deleted=0 AND id<>? AND tags<>'' ORDER BY id", p.ID)
+	rows, err := tx.Query("SELECT id,space_id,tags FROM pages WHERE deleted=0 AND id<>? AND id NOT IN (SELECT page_id FROM page_archives) AND tags<>'' ORDER BY id", p.ID)
 	if err != nil {
 		return err
 	}

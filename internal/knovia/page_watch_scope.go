@@ -112,7 +112,7 @@ func watchStatus(q reader, p Page, user User) (pageWatchStatus, error) {
 		return status, err
 	}
 	rows, err := q.Query(pageAncestors+`SELECT p.id,p.title FROM ancestors a JOIN page_tree_watches w ON a.id=w.page_id
-        JOIN pages p ON a.id=p.id WHERE a.depth>0 AND p.deleted=0 AND w.user_id=? ORDER BY a.depth`, p.ID, user.ID)
+        JOIN pages p ON a.id=p.id WHERE a.depth>0 AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND w.user_id=? ORDER BY a.depth`, p.ID, user.ID)
 	if err != nil {
 		return status, err
 	}

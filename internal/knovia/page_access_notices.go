@@ -60,7 +60,7 @@ func refreshPageAccess(tx *sql.Tx, space int64, scope verificationScope) error {
 		if err = rows.Scan(&item.ID, &item.Page, &item.Space, &item.Requester, &item.Operation, &item.Status); err != nil {
 			return err
 		}
-		ops, _, err := memberAbilities(tx, User{ID: item.Requester}, item.Page, item.Space)
+		ops, _, err := underlyingAbilities(tx, User{ID: item.Requester}, item.Page, item.Space)
 		if err != nil && err != sql.ErrNoRows {
 			return err
 		}

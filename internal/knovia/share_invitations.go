@@ -23,9 +23,9 @@ type shareCandidate struct {
 
 func readShareCandidates(q reader, item shareRecord, user User) ([]shareCandidate, error) {
 	rows, err := q.Query(`WITH RECURSIVE tree(id,parent,depth) AS (
-		SELECT id,parent_id,1 FROM pages WHERE parent_id=? AND space_id=? AND deleted=0
+		SELECT id,parent_id,1 FROM pages WHERE parent_id=? AND space_id=? AND deleted=0 AND id NOT IN (SELECT page_id FROM page_archives)
 		UNION ALL SELECT p.id,p.parent_id,t.depth+1 FROM tree t JOIN pages p ON p.parent_id=t.id
-			WHERE p.space_id=? AND p.deleted=0
+			WHERE p.space_id=? AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives)
 	)
 	SELECT t.id,t.parent,t.depth,p.title,coalesce(u.id,0),coalesce(u.name,''),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id),CASE WHEN ? AND g.page_id IS NOT NULL THEN 'included' ELSE coalesce(c.state,'available') END
 	FROM tree t JOIN pages p ON p.id=t.id

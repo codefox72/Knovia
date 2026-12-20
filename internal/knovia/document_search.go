@@ -527,7 +527,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		refs, err := tx.QueryContext(r.Context(), `SELECT p.id, coalesce(d.version=r.version,0)
 			FROM document_attachment_refs r JOIN pages p ON p.id=r.page_id
 			LEFT JOIN page_documents d ON d.page_id=p.id
-			WHERE r.file_id=? AND p.space_id=? AND p.deleted=0 AND
+			WHERE r.file_id=? AND p.space_id=? AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND
 			(d.version=r.version OR EXISTS(SELECT 1 FROM history h JOIN history_documents hd
 				ON hd.history_id=h.id WHERE h.page_id=p.id AND hd.version=r.version))`, file, space)
 		if err != nil {
@@ -550,7 +550,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		}
 		return false, refs.Err()
 	}
-	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
+	const filter = ` WHERE pages.deleted=0 AND pages.id NOT IN (SELECT page_id FROM page_archives) AND (?=0 OR pages.space_id=?)
 		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
 	collect := func(fields, from string, attachments bool) error {
 		if filters.options != "" && len(options) == filters.optionLimit {

@@ -300,7 +300,7 @@ func handoverSummary(q reader, user User, a *notification, detail bool) error {
  SELECT id FROM ancestors JOIN page_restrictions ON page_id=id ORDER BY depth LIMIT 1),0))
  FROM verification_transfers t JOIN page_owners o ON o.page_id=t.page_id
  JOIN pages p ON p.id=t.page_id WHERE t.alert_id=? AND o.owner_id=? AND `+currentTransfer+`
- AND p.deleted=0 AND p.space_id=? ORDER BY p.id`, detail, a.ID, user.ID, a.Space)
+ AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND p.space_id=? ORDER BY p.id`, detail, a.ID, user.ID, a.Space)
 	if err != nil {
 		return err
 	}

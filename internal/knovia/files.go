@@ -60,7 +60,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
 func (s *Server) uploadReviewDraftFile(w http.ResponseWriter, r *http.Request, u User) error {
 	page, draft := pageID(r), parseID(r.URL.Query().Get("draftId"))
 	return s.receiveAttachment(w, r, u, page, func(q reader) error {
-		if p, err := s.live(q, u, page, false); err != nil || !spaceHasManager(q, p.Space) || (p.Writable && !p.Abilities.Has("upload")) {
+		if p, err := s.live(q, u, page, false); err != nil || p.ArchivedAt != 0 || !spaceHasManager(q, p.Space) || (p.Writable && !p.Abilities.Has("upload")) {
 			return sql.ErrNoRows
 		}
 		return reviewDraftUploadAccess(q, u, page, draft)
@@ -869,6 +869,11 @@ func importDoc(filename string, b []byte) (importEntry, bool, error) {
 }
 
 func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) error {
+	// This endpoint imports at the space root. Never silently redirect an
+	// explicit parent destination (including a read-only archive) to the root.
+	if parent := r.URL.Query().Get("parent"); parent != "" && parent != "0" {
+		return sql.ErrNoRows
+	}
 	space := parseID(r.URL.Query().Get("space"))
 	if !can(s.db, u, space, true) {
 		return sql.ErrNoRows

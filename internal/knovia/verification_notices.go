@@ -47,6 +47,10 @@ func publishVerification(tx *sql.Tx, p Page, prepared []byte) error {
 
 func verificationNoticeVisible(q reader, user User, a notification) (bool, error) {
 	p := Page{ID: a.Page, Space: a.Space}
+	var archived bool
+	if err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_archives WHERE page_id=?)", p.ID).Scan(&archived); err != nil || archived {
+		return false, err
+	}
 	v, err := readVerification(q, p, user.ID, time.Now().Unix())
 	if err != nil || v.Status == "off" || a.Request != v.Revision {
 		return false, err
@@ -186,7 +190,7 @@ type verificationScope struct {
 
 func refreshVerificationAccess(tx *sql.Tx, space int64, scope verificationScope) error {
 	query := `SELECT p.id,p.space_id FROM page_owners o JOIN pages p ON p.id=o.page_id
- JOIN active_spaces s ON s.id=p.space_id WHERE o.enabled=1 AND p.deleted=0`
+ JOIN active_spaces s ON s.id=p.space_id WHERE o.enabled=1 AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives)`
 	var args []any
 	if space != 0 {
 		query += " AND p.space_id=?"
@@ -262,7 +266,7 @@ func (s *Server) processVerificationReminders(ctx context.Context, now int64) (b
 	// Avoid taking the writer while there is no work. The indexed timestamp
 	// is also the restart cursor, advanced in the same transaction as the notice.
 	const due = `SELECT o.page_id,p.space_id FROM page_owners o JOIN pages p ON p.id=o.page_id JOIN active_spaces s ON s.id=p.space_id
- WHERE o.remind_at>0 AND o.remind_at<=? AND o.enabled=1 AND p.deleted=0 ORDER BY o.remind_at LIMIT 1`
+ WHERE o.remind_at>0 AND o.remind_at<=? AND o.enabled=1 AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) ORDER BY o.remind_at LIMIT 1`
 	var p Page
 	err := s.readers.QueryRowContext(ctx, due, now).Scan(&p.ID, &p.Space)
 	if err == sql.ErrNoRows {

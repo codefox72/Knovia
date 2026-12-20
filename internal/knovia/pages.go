@@ -13,6 +13,7 @@ import (
 )
 
 type Page struct {
+	ArchivedAt         int64     `json:"archivedAt,omitempty"`
 	Abilities          abilities `json:"abilities,omitempty"`
 	CanDelete          bool      `json:"canDelete,omitempty"`
 	CanPurgeDirectly   bool      `json:"canPurgeDirectly,omitempty"`
@@ -52,6 +53,7 @@ type Page struct {
 	HasReviewRecords   bool      `json:"hasReviewRecords,omitempty"`
 	ReviewEnabled      bool      `json:"reviewEnabled,omitempty"`
 	document           string
+	blockEpoch         sql.NullInt64
 
 	Verification *pageVerification `json:"verification,omitempty"`
 }
@@ -62,8 +64,9 @@ const creationFields = `coalesce((SELECT created FROM page_creation WHERE page_i
 	coalesce((SELECT u.name FROM page_creation c JOIN users u ON u.id=c.creator_id WHERE c.page_id=pages.id),''),
 	EXISTS(SELECT 1 FROM page_creation c JOIN account_details a ON a.user_id=c.creator_id WHERE c.page_id=pages.id AND a.avatar IS NOT NULL),
 	EXISTS(SELECT 1 FROM page_creation c JOIN suspended_users s ON s.user_id=c.creator_id WHERE c.page_id=pages.id)`
-const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashFields + "," + creationFields
-const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0,0"
+const archivedField = ",coalesce((SELECT archived_at FROM page_archives WHERE page_id=pages.id),0)"
+const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashFields + "," + creationFields + archivedField + ",(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=pages.id AND a.epoch=pages.epoch)"
+const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0,0" + archivedField + ",NULL"
 
 type scanner interface{ Scan(...any) error }
 type reader interface {
@@ -73,7 +76,7 @@ type reader interface {
 
 func scanPage(row scanner) (Page, error) {
 	var p Page
-	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar, &p.CreatorSuspended)
+	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar, &p.CreatorSuspended, &p.ArchivedAt, &p.blockEpoch)
 	return p, err
 }
 
@@ -106,7 +109,7 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 	}
 	projectPageParent(q, u, &p)
 	// Keep the original page-settings response useful to authenticated clients.
-	if !p.Deleted {
+	if !p.Deleted && p.ArchivedAt == 0 {
 		if err := loadPageVerification(q, &p, u.ID); err != nil {
 			return err
 		}
@@ -143,7 +146,10 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	if err != nil {
 		return p, err
 	}
-	ops, manager, err := memberAbilities(q, u, id, p.Space)
+	ops, manager, err := underlyingAbilities(q, u, id, p.Space)
+	if !p.Deleted && p.ArchivedAt != 0 {
+		ops = limitFrozenAbilities(ops, true)
+	}
 	if err != nil {
 		return p, err
 	}
@@ -159,6 +165,9 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	p.Abilities = ops
 	p.Writable = ops.Has("edit")
 	p.ManagePermissions = manager
+	if !p.Deleted && manager && p.ArchivedAt != 0 {
+		p.CanDelete = true
+	}
 	if !p.Deleted && ops.Has("create") {
 		var own bool
 		if err = q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_creation WHERE page_id=? AND creator_id=?)", id, u.ID).Scan(&own); err != nil {
@@ -411,6 +420,9 @@ func (s *Server) pages(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	// Revalidate only the fully authorized projection, including abilities.
 	// The caller serializes it after releasing this read transaction.
+	if !trash {
+		pages = archiveTree(pages)
+	}
 	write(w, 200, revalidatableJSON{pages})
 	return nil
 }
@@ -560,6 +572,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	p, err := s.access(tx, u, pageID(r), false)
 	if err != nil {
 		return err
+	}
+	if !p.Deleted && p.ArchivedAt != 0 && (!p.ManagePermissions || change.Deleted == nil || !*change.Deleted || change != (pageChange{Deleted: change.Deleted})) {
+		return sql.ErrNoRows
 	}
 	if !p.ManagePermissions && !spaceHasManager(tx, p.Space) {
 		return sql.ErrNoRows
@@ -947,6 +962,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		p.Epoch++
+		p.blockEpoch = sql.NullInt64{}
 	}
 	var verifying bool
 	if err = tx.QueryRow(`UPDATE pages SET body=?,title=?,revision=revision+1,epoch=?,updated=unixepoch() WHERE id=?

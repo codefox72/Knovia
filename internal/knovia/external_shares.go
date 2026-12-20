@@ -910,10 +910,10 @@ func (item shareRecord) liveChapters(q reader, pageIDs string, downloads map[int
 		FROM branches b JOIN pages p ON p.parent_id=b.id AND p.space_id=?2 AND p.deleted=0
 		LEFT JOIN page_creation pc ON pc.page_id=p.id
 		LEFT JOIN `+grants+` g ON g.share_id=?4 AND g.page_id=p.id
-		WHERE (?5='' OR p.id IN (SELECT value FROM json_each(nullif(?5,''))))
+		WHERE p.id NOT IN (SELECT page_id FROM page_archives) AND (?5='' OR p.id IN (SELECT value FROM json_each(nullif(?5,''))))
 		AND ((?6 AND g.page_id IS NOT NULL) OR (
 			pc.creator_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM suspended_users su WHERE su.user_id=pc.creator_id)
-			AND ((pc.creator_id=?3 AND (NOT ?7 OR g.page_id IS NOT NULL)) OR EXISTS(
+			AND ((pc.creator_id=?3 AND (g.page_id IS NOT NULL OR (NOT ?7 AND NOT EXISTS(SELECT 1 FROM archive_share_exclusions WHERE share_id=?4 AND page_id=p.id)))) OR EXISTS(
 				SELECT 1 FROM share_page_consents c WHERE c.share_id=?4 AND c.page_id=p.id AND c.author_id=pc.creator_id AND c.state='approved'))))
 	) SELECT p.id,p.parent_id,p.title,coalesce(u.id,0),coalesce(u.admin,0),b.direct,EXISTS(SELECT 1 FROM page_restrictions WHERE page_id=p.id)
 	FROM branches b JOIN pages p ON p.id=b.id LEFT JOIN page_creation pc ON pc.page_id=p.id

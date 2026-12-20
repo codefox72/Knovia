@@ -28,6 +28,7 @@ import { searchBeforeRestore, showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
 import { verificationBadge } from './page-verification.js'
 import './page-feedback.css'
+import './page-archive.css'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
@@ -402,6 +403,23 @@ function ancestors(page, pages = state.pages) {
   return chain
 }
 
+function archiveAction(page) {
+  if (page.deleted || !state.spaces.some(space => space.id === page.space && space.manageable)) return null
+  return button(page.archivedAt ? t('恢复归档') : t('归档页面'), async () => {
+    const route = state.route
+    if (!await flushEditor({ route, close: false })) return
+    const { showArchive } = await import('./page-archive.js')
+    if (route !== state.route) return
+    return showArchive(page, state.user.id, () => {
+      if (route === state.route) return loadWorkspace(state.page?.id, page.space)
+    })
+  }, { 'aria-haspopup': 'dialog' })
+}
+
+function treeTitle(page) {
+  return page.archivedAt && !page.deleted ? t('已归档的上级') : page.title
+}
+
 function pageTree() {
   const rows = new Map()
   const pagesByID = new Map(state.pages.map(page => [page.id, page]))
@@ -455,7 +473,7 @@ function pageTree() {
   }
   function makeRow(page, level) {
     const current = page.id === state.page?.id
-    const label = renamed.get(page.id) ?? (current ? state.page.title : page.title)
+    const label = page.archivedAt ? treeTitle(page) : renamed.get(page.id) ?? (current ? state.page.title : page.title)
     const pending = pendingVisit && pendingVisit.navigation === state.navigation && pendingVisit.id === page.id
     if (pending) $('.tree-link.active', tree)?.classList.remove('active')
     const link = button(label, () => visit(page.id, 0, state.trash), {
@@ -475,7 +493,7 @@ function pageTree() {
       : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
     const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${label}下新建子页面` }) : null
     const actions = !state.trash ? iconButton('more', t`${label}的页面操作`, () => {
-      popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
+      popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true)), archiveAction(page)])
     }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
     const indent = Math.min(level, 10) * 14
     const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
@@ -528,7 +546,7 @@ function pageTree() {
   const tree = e('nav', { class: 'page-tree', tabindex: 0, 'data-scope': `${state.space}:${state.trash}`,
     'aria-label': state.trash ? t('回收站') : t('页面树') })
   tree.updateTitle = (id, label) => {
-    if (!pagesByID.has(id)) return
+    if (!pagesByID.has(id) || pagesByID.get(id).archivedAt) return
     if (pagesByID.get(id).title !== label) renamed.set(id, label)
     else renamed.delete(id)
     const link = $(`.tree-link[data-page="${id}"]`, tree)
@@ -564,7 +582,7 @@ function updateContinueReading() {
 }
 
 function saveReadingPosition() {
-  if (!state.page || state.trash || state.page.deleted || !$('.document .tiptap') || state.source?.panel?.hidden === false) return
+  if (!state.page || state.trash || state.page.deleted || state.page.archivedAt || !$('.document .tiptap') || state.source?.panel?.hidden === false) return
   const range = readingRange()
   if (!state.recent.enabled()) return
   state.recent.position(state.page.id, range ? window.scrollY / range : 0, readingPosition(state.controller))
@@ -668,7 +686,7 @@ function renderWorkspace() {
   void refreshNotifications()
   if (state.page) {
     const updatePath = renderPage(body, state.page, space)
-    if (!state.page.deleted && !state.trash) {
+    if (!state.page.deleted && !state.page.archivedAt && !state.trash) {
       requestAnimationFrame(() => {
         if (workspace.isConnected && !document.hidden) state.recent.visit(state.page)
       })
@@ -744,7 +762,7 @@ async function pageFeedback(pageId, { block, id } = {}) {
   const controller = state.controller
   const userId = state.user.id
   const active = () => controller === state.controller && state.page?.id === pageId && state.user.id === userId
-  if (!controller || !active() || state.page.deleted || !state.source?.panel.hidden) return
+  if (!controller || !active() || state.page.deleted || state.page.archivedAt || !state.source?.panel.hidden) return
   const { showPageFeedback } = await import('./page-feedback.js')
   if (!active()) return
   const source = controller.sourceState()
@@ -840,7 +858,7 @@ function exportSpaceMenu(space) {
 
 function renderOverview(host, space) {
   document.title = space?.name ? `${space.name} · Knovia` : 'Knovia'
-  const byRecent = [...state.pages].sort((a, b) => b.updated - a.updated || b.id - a.id)
+  const byRecent = state.pages.filter(page => state.trash || !page.archivedAt).sort((a, b) => b.updated - a.updated || b.id - a.id)
   const updated = page => e('time', { datetime: new Date(page.updated * 1000).toISOString() }, time(page.updated))
   const pageRows = (pages, open) => e('ul', {}, pages.map(page => e('li', {},
     button([icon('file'), e('span', {}, page.title)], () => open(page.id)), updated(page))))
@@ -854,7 +872,7 @@ function renderOverview(host, space) {
   function dashboard() {
     const lastID = readLastPage(localStorage, basePath, state.user.id, space.id)
     const recorded = state.recent.entries().some(entry => entry.id === lastID)
-    const last = recorded && state.pages.find(page => page.id === lastID)
+    const last = recorded && byRecent.find(page => page.id === lastID)
     const openDraft = async item => {
       await visit(item.pageId, space.id)
       if (state.page?.id === item.pageId) await showPageReview(state.page, state.user, { ...pageReviewOptions(state.page), draftId: item.draftId })
@@ -927,6 +945,10 @@ function shortDialog(title, body) {
   return modal
 }
 
+function archivedDependencies(scope) {
+  return scope.archived ? e('p', {}, t`已归档 ${scope.archived} 页 · 历史版本 ${scope.versions} · 保留版本 ${scope.retained} · 关联分享 ${scope.shares}`) : null
+}
+
 async function confirmPageRemoval(page, permanent = false) {
   const path = pageAPI(page, '/permanent')
   if (permanent) {
@@ -961,6 +983,7 @@ async function confirmPageRemoval(page, permanent = false) {
   const details = permanent ? [
     e('p', {}, t`将永久删除「${scope.title}」及其子页面，共 ${scope.pages} 页。`),
     scope.others ? e('p', {}, t`其中 ${scope.others} 页由其他成员创建，无需他们确认。`) : null,
+    archivedDependencies(scope),
     scope.fixedShares ? e('p', {}, t`将影响 ${scope.fixedShares} 份固定交付清单，相关章节和文件将停止共享。`) : null,
     e('p', {}, t('此操作会撤销相关分享，跳过回收站，且无法恢复。')),
   ] : [
@@ -972,7 +995,11 @@ async function confirmPageRemoval(page, permanent = false) {
       e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close(), { autofocus: true }), confirm)))
 }
 
-function confirmTrashDeletion(space, page) {
+async function confirmTrashDeletion(space, page) {
+  const route = state.route
+  const scope = await api(`/api/spaces/${space.id}/trash/preview?userId=${state.user.id}` + (page ? '&pageId=' + page.id : ''))
+  if (route !== state.route || state.space !== space.id) return
+  const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
   const name = input('name', { required: true })
   const password = input('password', { type: 'password', required: true })
   const path = page ? pageAPI(page) : `/api/spaces/${space.id}/trash`
@@ -980,17 +1007,21 @@ function confirmTrashDeletion(space, page) {
     if (confirm.disabled) return
     confirm.disabled = true
     try {
-      await put(path, page ? undefined : { name: name.value, password: password.value }, 'DELETE')
+      await put(path + '?preview=' + scope.preview, page ? undefined : { name: name.value, password: password.value }, 'DELETE')
       modal.close()
       await visit(0, space.id, true)
       notice(page ? t('页面已永久删除') : t('回收站已清空'))
+    } catch (failure) {
+      error.textContent = failure.message
+      if (failure.status === 409) confirm.hidden = true
     } finally {
       confirm.disabled = false
     }
   }, { class: 'danger' })
   const modal = shortDialog(page ? t('永久删除页面') : t('清空回收站'), e('div', { class: 'destructive-dialog' },
     e('p', {}, page ? t`将永久删除「${page.title}」及其回收站内的子页面。` : t`将永久删除「${space.name}」回收站内的所有页面。`),
-    page ? null : [field(t('空间名称'), name), field(t('当前密码'), password)],
+    archivedDependencies(scope),
+    page ? null : [field(t('空间名称'), name), field(t('当前密码'), password)], error,
     e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), confirm)))
   return modal
 }
@@ -1438,7 +1469,7 @@ function renderPage(host, page, space) {
   function updatePath() {
     for (const node of path) node.remove()
     path = ancestors(page).flatMap(parent => [e('span', { 'aria-hidden': 'true' }, '/'),
-      button(parent.title, () => visit(parent.id, 0, state.trash), { title: parent.title })])
+      button(treeTitle(parent), () => visit(parent.id, 0, state.trash), { title: treeTitle(parent) })])
     separator.before(...path)
   }
   const header = e('header', { class: 'topbar' },
@@ -1453,8 +1484,10 @@ function renderPage(host, page, space) {
       !page.deleted && can(page, 'share') && space.sharing ? button([icon('link'), t('分享')], () => managePageShare(state.page), { class: 'has-icon', title: t('站外分享'), 'aria-haspopup': 'dialog' }) : null,
       more))
   updatePath()
-  state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
-  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, heading, byline)
+  state.reviewBanner = !page.deleted && !page.archivedAt ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
+  const banner = !page.deleted && page.archivedAt ? e('div', { class: 'archive-banner' },
+    e('span', {}, t`已于 ${time(page.archivedAt)} 归档，仅可阅读。`), archiveAction(page)) : null
+  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, banner, state.reviewBanner?.element, heading, byline)
   // Title, ProseMirror and Markdown all use the same navigation guard.
   doc.addEventListener('compositionstart', () => doc.toggleAttribute('data-composing', true))
   doc.addEventListener('compositionend', () => doc.toggleAttribute('data-composing', false))
@@ -1513,7 +1546,7 @@ function renderPage(host, page, space) {
           staleReload = button(t('重新加载'), () => loadWorkspace(page.id), { hidden: true })
           mode.before(staleReload)
           state.source.refresh()
-          notice(t('页面已恢复，源码草稿仍可复制。'))
+          notice(remote.archivedAt ? t('页面已归档，源码草稿仍可复制。') : t('页面已恢复，源码草稿仍可复制。'))
           return
         }
         const restoreSearch = searchBeforeRestore(state.controller?.editor)
@@ -1551,9 +1584,9 @@ function renderPage(host, page, space) {
     source.toggle.prepend(icon('code'))
     state.source = source
     more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
-    doc.append(...[tools?.actions, editorHost, selection, source.panel, feedback].filter(Boolean))
+    doc.append(...[tools?.actions, editorHost, selection, source.panel, page.archivedAt ? null : feedback].filter(Boolean))
     controller.blockLinks = mountBlockLinks(controller.editor.view.dom, pageURL(page.id), controller.blocks, controller.highlightBlock,
-      block => pageFeedback(page.id, { block }))
+      page.archivedAt ? null : block => pageFeedback(page.id, { block }))
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
@@ -1653,7 +1686,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const attachments = live ? button(t('附件'), toggleAttachments) : null
   const details = live ? button(t('页面详情'), toggleDetails) : null
   const history = can(page, 'history') ? button(t('版本历史'), () => showHistory(page)) : null
-  const watch = live ? pageWatchAction(pageAPI(page, '/watch'), state.user.id) : null
+  const watch = live && !page.archivedAt ? pageWatchAction(pageAPI(page, '/watch'), state.user.id) : null
   const review = [
     page.canManageReview ? button(page.reviewEnabled ? t('审阅设置') : t('启用审阅发布'),
       () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
@@ -1669,7 +1702,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       const current = dialog(t('我的权限'), [e('strong', {}, origin[source.sourceType]), e('p', {}, operationNames(abilities)),
         e('div', { class: 'actions end-actions' },
           button(t('访问申请'), () => { current.close(); return showAccessRequests({ page: page.id }) }),
-          abilities.includes('edit') ? null : button(t('申请编辑'), async () => {
+          page.archivedAt || abilities.includes('edit') ? null : button(t('申请编辑'), async () => {
             const { requestAccess } = await import('./page-access.js')
             if (current.open && state.page === page) {
               current.close()
@@ -1681,6 +1714,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
   const management = live ? [
+    archiveAction(page),
     page.managePermissions ? button(t('访问申请'), () => showAccessRequests({ page: page.id })) : null,
     can(page, 'create') ? button(t('从模板创建'), () => fromTemplate(page.id)) : null,
     page.managePermissions && can(page, 'copy') && !page.restricted ? button(t('另存为页面模板'), async () => {
@@ -2013,7 +2047,7 @@ function importDialog(spaceID) {
 
 function showSearch(query, initialTag = '', showRecent = false, restore) {
   const activeSpace = restore?.space ?? (initialTag ? 0 : state.space)
-  return showDocumentSearch({ query, initialTag, activeSpace, spaces: state.spaces, pages: state.pages,
+  return showDocumentSearch({ query, initialTag, activeSpace, spaces: state.spaces, pages: state.pages.filter(page => !page.archivedAt),
     openPage: openSearchResult, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent, restore })
 }
 

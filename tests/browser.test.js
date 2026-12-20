@@ -28,6 +28,33 @@ async function until(check, message) {
   throw new Error(message, { cause: error })
 }
 
+async function checkSidebarMenu(page, labels) {
+  const menu = page.getByRole('menu', { name: '侧栏页面操作' })
+  await menu.waitFor()
+  assert.equal(await menu.getByRole('menuitem').count(), labels.length)
+  const bounds = await menu.boundingBox()
+  const { width, height } = page.viewportSize()
+  assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height)
+  let bottom = bounds.y
+  let content = 0
+  for (const name of labels) {
+    const item = menu.getByRole('menuitem', { name, exact: true })
+    const box = await item.boundingBox()
+    assert.ok(box.height > 0 && box.height < 45)
+    assert.ok(box.y >= bottom && box.x >= bounds.x && box.x + box.width <= bounds.x + bounds.width)
+    assert.ok(await item.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    bottom = box.y + box.height
+    content += box.height
+  }
+  // The remaining space fits the border, padding and gap, never a blank row.
+  assert.ok(bottom <= bounds.y + bounds.height && bounds.height - content < 15)
+  if (labels.length === 1) assert.ok(bounds.height < 45)
+  const zipItem = menu.getByRole('menuitem', { name: '导出页面', exact: true })
+  assert.equal(await zipItem.locator('svg').count(), 1)
+  assert.ok((await zipItem.boundingBox()).height < 30)
+  return zipItem
+}
+
 async function resaveDrawing(page, path, kind, ready, save) {
   const diagram = page.locator(`.tiptap [data-kind="${kind}"]`)
   async function persistedSource() {
@@ -153,6 +180,9 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await until(async () => (await two.request.get('/api/spaces/directory')).ok(), 'sign in')
   await acceptSpace(two.request, 1)
   await b.goto(a.url())
+  await b.getByRole('button', { name: '合作页面的页面操作', exact: true }).click()
+  await checkSidebarMenu(b, ['导出页面'])
+  await b.keyboard.press('Escape')
   const editorB = b.locator('.tiptap')
   await b.getByRole('switch', { name: '编辑模式' }).click()
   await b.locator('.tiptap[contenteditable=true]').waitFor()
@@ -726,11 +756,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await page.getByRole('button', { name: '导航', exact: true }).click()
     const tree = page.getByRole('navigation', { name: '页面树' })
     await tree.getByRole('button', { name: '长文档的页面操作', exact: true }).click()
-    const sidebarMenu = page.getByRole('menu', { name: '侧栏页面操作' })
-    const zipItem = sidebarMenu.getByRole('menuitem', { name: '导出页面', exact: true })
-    assert.equal(await zipItem.locator('svg').count(), 1)
-    assert.ok((await sidebarMenu.boundingBox()).height < 45)
-    assert.ok((await zipItem.boundingBox()).height < 30)
+    const zipItem = await checkSidebarMenu(page, ['导出页面', '归档页面'])
     await zipItem.click()
     const exportModal = page.getByRole('dialog', { name: '导出页面', exact: true })
     assert.equal(await exportModal.getByRole('combobox', { name: '文件格式' }).textContent(), 'Markdown')

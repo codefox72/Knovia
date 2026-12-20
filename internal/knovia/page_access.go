@@ -164,10 +164,12 @@ func (s *Server) requestPageAccess(w http.ResponseWriter, r *http.Request, u Use
 }
 
 func (item *pageAccessItem) submit(tx *sql.Tx, withdraw bool) error {
-	if err := tx.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", item.Page).Scan(&item.Space); err != nil {
+	// Archiving pauses editing without taking away the existing grant.
+	if err := tx.QueryRow(`SELECT space_id FROM pages WHERE id=? AND deleted=0
+ AND (? OR id NOT IN (SELECT page_id FROM page_archives))`, item.Page, withdraw || item.Operation != "edit").Scan(&item.Space); err != nil {
 		return err
 	}
-	ops, _, err := memberAbilities(tx, User{ID: item.Requester}, item.Page, item.Space)
+	ops, _, err := underlyingAbilities(tx, User{ID: item.Requester}, item.Page, item.Space)
 	if err != nil {
 		return err
 	}
@@ -262,7 +264,7 @@ func (s *Server) listPageAccess(w http.ResponseWriter, r *http.Request, u User) 
 }
 
 func (item *pageAccessItem) project(tx *sql.Tx, actor User) error {
-	ops, _, err := memberAbilities(tx, User{ID: item.Requester}, item.Page, item.Space)
+	ops, _, err := underlyingAbilities(tx, User{ID: item.Requester}, item.Page, item.Space)
 	if err != nil {
 		return err
 	}

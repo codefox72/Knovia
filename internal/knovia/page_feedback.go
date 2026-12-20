@@ -71,7 +71,7 @@ func (f *feedbackItem) scan(row scanner) error {
 func (f *feedbackItem) project(tx *sql.Tx, p Page, user int64, handler bool) error {
 	f.Title = p.Title
 	f.Mine = f.reader == user
-	f.CanHandle = handler && (f.Status == "pending" || f.Status == "processing")
+	f.CanHandle = p.ArchivedAt == 0 && handler && (f.Status == "pending" || f.Status == "processing")
 	f.Changed = p.Revision != f.Source || p.document != f.document
 	if f.Changed && p.Abilities.Has("history") {
 		return tx.QueryRow(`SELECT coalesce((SELECT h.id FROM history h JOIN history_documents d ON d.history_id=h.id
@@ -175,7 +175,7 @@ func (s *Server) changeFeedback(w http.ResponseWriter, r *http.Request, u User) 
 	if err != nil {
 		return err
 	}
-	if !spaceHasManager(tx, p.Space) {
+	if p.ArchivedAt != 0 || !spaceHasManager(tx, p.Space) {
 		return sql.ErrNoRows
 	}
 	handler, err := feedbackOwner(tx, p)

@@ -56,7 +56,7 @@ func (s *Server) listFeedback(w http.ResponseWriter, r *http.Request, u User, wo
 		// Filter trash *before* the limit. A busy trashed page must never
 		// hide older active work in the same space.
 		query += `f.space_id=? AND f.handler IN (?,?) AND EXISTS(
-         SELECT 1 FROM pages p WHERE p.id=f.page_id AND p.deleted=0 AND p.space_id=f.space_id)`
+         SELECT 1 FROM pages p WHERE p.id=f.page_id AND p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND p.space_id=f.space_id)`
 		fallback := u.ID
 		if manager {
 			fallback = 0
@@ -82,7 +82,7 @@ func (s *Server) listFeedback(w http.ResponseWriter, r *http.Request, u User, wo
 		}
 		handler = owner == u.ID || owner == 0 && page.ManagePermissions
 		out.Current, out.Epoch = page.Revision, page.Epoch
-		out.CanSubmit = spaceHasManager(tx, page.Space)
+		out.CanSubmit = page.ArchivedAt == 0 && spaceHasManager(tx, page.Space)
 		query += "f.page_id=?"
 		args = []any{page.ID}
 		if handler {

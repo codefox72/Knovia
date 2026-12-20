@@ -114,7 +114,7 @@ func saveShortcuts(tx *sql.Tx, site pageLinkSite, space int64, current, next []s
 		}
 		if !existing[item.PageID] {
 			var active bool
-			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pages WHERE id=? AND space_id=? AND deleted=0)", item.PageID, space).Scan(&active); err != nil {
+			if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pages WHERE id=? AND space_id=? AND deleted=0 AND id NOT IN (SELECT page_id FROM page_archives))", item.PageID, space).Scan(&active); err != nil {
 				return err
 			}
 			if !active {
@@ -202,7 +202,7 @@ func (s *Server) spaceShortcuts(w http.ResponseWriter, r *http.Request, user Use
 	}
 	for _, item := range items {
 		if item.PageID != 0 {
-			err := tx.QueryRow("SELECT title FROM pages WHERE id=? AND space_id=? AND deleted=0", item.PageID, space).Scan(&item.Title)
+			err := tx.QueryRow("SELECT title FROM pages WHERE id=? AND space_id=? AND deleted=0 AND id NOT IN (SELECT page_id FROM page_archives)", item.PageID, space).Scan(&item.Title)
 			if err != nil && err != sql.ErrNoRows {
 				return err
 			}

@@ -44,7 +44,7 @@ type shareRenderer struct {
 
 func (s *Server) publishedPage(q reader, id int64) (Page, error) {
 	var p Page
-	err := q.QueryRow(`SELECT p.id,p.html,p.body,p.epoch,p.revision,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.id=? AND p.deleted=0`, id).Scan(&p.ID, &p.HTML, &p.Body, &p.Epoch, &p.Revision, &p.document)
+	err := q.QueryRow(`SELECT p.id,p.html,p.body,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),p.revision,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.id=? AND p.deleted=0`, id).Scan(&p.ID, &p.HTML, &p.Body, &p.Epoch, &p.blockEpoch, &p.Revision, &p.document)
 	if err == nil {
 		err = s.loadPage(&p)
 	}

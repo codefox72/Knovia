@@ -155,6 +155,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	}
 	// A single pooled connection serializes short write transactions.
 	db.SetMaxOpenConns(1)
+	if err = checkWorkspaceReader(context.Background(), db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	source, err := schema.ReadFile("schema.sql")
 	if err == nil {
 		_, err = db.Exec(string(source) + documentSearchSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
@@ -173,6 +177,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	}
 	if err == nil {
 		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive)
+	}
+	if err == nil {
+		err = upgradePageArchive(db)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -463,7 +470,8 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
+	case "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
+		"POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
 		"POST /api/pages/{id}/access-requests", "DELETE /api/pages/{id}/access-requests",
 		"POST /api/access-requests/{id}/preview", "POST /api/access-requests/{id}/decision",
 		"POST /api/pages/{id}/feedback", "PUT /api/pages/{id}/feedback",
@@ -622,6 +630,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("GET /api/spaces/{id}/feedback", true, s.spaceFeedback)
 	s.route("GET /api/spaces/{id}/maintenance", true, s.maintenance)
+	s.route("POST /api/spaces/{id}/archive/preview", true, s.pageArchive(true))
+	s.route("POST /api/spaces/{id}/archive", true, s.pageArchive(false))
 	s.route("GET /api/spaces/{id}/link-check", true, s.linkCheck)
 	s.route("POST /api/spaces/{id}/batch-tags/preview", true, s.previewBatchTags)
 	s.route("POST /api/spaces/{id}/batch-tags", true, s.confirmBatchTags)
@@ -698,6 +708,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/spaces/{id}/deletion", true, s.spaceDeletionPolicy)
 	s.route("POST /api/spaces/{id}/deletion", true, s.requestSpaceDeletion)
 	s.route("DELETE /api/spaces/{id}/deletion/{request}", true, s.cancelSpaceDeletion)
+	s.route("GET /api/spaces/{id}/trash/preview", true, s.previewTrash)
 	s.route("DELETE /api/spaces/{id}/trash", true, s.emptyTrash)
 	s.rawRoute("GET /api/spaces/{id}/export", true, s.exportSpace)
 	s.route("GET /api/pages", true, s.pages)

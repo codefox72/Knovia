@@ -397,7 +397,7 @@ func (s *Server) reviewPage(tx *sql.Tx, r *http.Request, u User, requireDraftAcc
 		return Page{}, User{}, err
 	}
 	page, err := s.live(tx, user, pageID(r), false)
-	if err == nil && r.Method != http.MethodGet && !spaceHasManager(tx, page.Space) {
+	if err == nil && r.Method != http.MethodGet && (page.ArchivedAt != 0 || !spaceHasManager(tx, page.Space)) {
 		return Page{}, User{}, sql.ErrNoRows
 	}
 	if err == nil && requireDraftAccess {
@@ -743,6 +743,10 @@ func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPag
 	// block identities. Never infer positions from a different revision.
 	initial := draft.Revision <= 1 && p.Revision == draft.BaseRevision
 	publishedEpoch := p.Epoch
+	if p.blockEpoch.Valid {
+		publishedEpoch = p.blockEpoch.Int64
+		p.blockEpoch = sql.NullInt64{}
+	}
 	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
 	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated

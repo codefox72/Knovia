@@ -10,6 +10,7 @@ import (
 )
 
 type pagePurgePreview struct {
+	archiveDependencies
 	FixedShares int    `json:"fixedShares,omitempty"`
 	Title       string `json:"title"`
 	Pages       int    `json:"pages"`
@@ -72,6 +73,14 @@ func (s *Server) pagePurgeScope(tx *sql.Tx, u User, id int64) (pagePurgePreview,
 	if err := encoder.Encode(dependencies); err != nil {
 		return scope, err
 	}
+	impact, archiveState, err := archivePurgeScope(tx, p.Space, id, u.ID, false)
+	if err != nil {
+		return scope, err
+	}
+	scope.archiveDependencies = impact
+	if err = encoder.Encode(archiveState); err != nil {
+		return scope, err
+	}
 	scope.Preview = hex.EncodeToString(mac.Sum(nil))
 	return scope, rows.Err()
 }
@@ -126,6 +135,15 @@ func (s *Server) purgeLivePage(w http.ResponseWriter, r *http.Request, u User) e
 	}
 	if _, err = tx.Exec("INSERT INTO space_events(space_id,actor,subject,action) SELECT space_id,?,id,'purgePage' FROM pages WHERE id=?", u.ID, id); err != nil {
 		return err
+	}
+	if scope.Archived > 0 {
+		var space int64
+		if err = tx.QueryRow("SELECT space_id FROM pages WHERE id=?", id).Scan(&space); err != nil {
+			return err
+		}
+		if err = auditArchivePurge(tx, u.ID, space, id); err != nil {
+			return err
+		}
 	}
 	if err = purgePages(tx, subtree, "deleted=0 AND id IN (SELECT id FROM tree)", id, &u); err != nil {
 		return err

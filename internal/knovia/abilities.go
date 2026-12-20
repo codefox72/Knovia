@@ -68,6 +68,20 @@ func spaceHasManager(q reader, space int64) bool {
 }
 
 func memberAbilities(q reader, u User, page, space int64) (abilities, bool, error) {
+	ops, manager, err := underlyingAbilities(q, u, page, space)
+	if err != nil || page == 0 || !ops.Has("read") {
+		return ops, manager, err
+	}
+	var archived bool
+	if err = q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_archives WHERE page_id=?)", page).Scan(&archived); err != nil {
+		return nil, false, err
+	}
+	return limitFrozenAbilities(ops, archived), manager, nil
+}
+
+// Eligibility and rule inheritance are independent of the archive status
+// of the page on which the rule was defined.
+func underlyingAbilities(q reader, u User, page, space int64) (abilities, bool, error) {
 	base, manager, err := spaceAccess(q, u, space)
 	if err != nil {
 		return nil, false, err
@@ -126,7 +140,7 @@ func checkBranch(q reader, u User, root int64, op string, own bool) error {
 	}
 	for _, p := range pages {
 		ops, manager, err := memberAbilities(q, u, p[0], p[1])
-		if err != nil || !ops.Has(op) || (own && !manager && p[2] != u.ID) {
+		if err != nil || (!ops.Has(op) && !(manager && own && op == "create")) || (own && !manager && p[2] != u.ID) {
 			return sql.ErrNoRows
 		}
 	}

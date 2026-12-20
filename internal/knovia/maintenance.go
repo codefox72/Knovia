@@ -64,7 +64,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	reason := q.Get("reason")
 	switch reason {
-	case "", "attention", "handover", "pending", "soon", "expired", "owned", "all", "missing", "stale", "empty":
+	case "", "attention", "handover", "pending", "soon", "expired", "owned", "all", "missing", "stale", "empty", "archived":
 	default:
 		return invalidSearchFilters
 	}
@@ -110,6 +110,11 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
           ) SELECT 1 FROM ancestors WHERE id=?3) END
         FROM pages p LEFT JOIN page_owners o ON o.page_id=p.id AND o.enabled=1
         LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.deleted=0 AND p.space_id=?1`
+	if reason == "archived" {
+		query += " AND p.id IN (SELECT page_id FROM page_archives)"
+	} else {
+		query += " AND p.id NOT IN (SELECT page_id FROM page_archives)"
+	}
 	args := []any{space, reason == "all" || reason == "empty", dir}
 	if q.Has("selected") {
 		// A conflict can leave checked pages beyond the first scan. Recheck
@@ -178,6 +183,11 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 			item.Reasons = append(item.Reasons, "missing")
 		}
 		if owner != "" && !strings.Contains(searchKey(item.Owner), owner) {
+			continue
+		}
+		if reason == "archived" {
+			item.Reasons = []string{"archived"}
+			result.Items = append(result.Items, item)
 			continue
 		}
 		if item.Updated <= cutoff {

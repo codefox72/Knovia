@@ -1,0 +1,24 @@
+.archive-banner {
+  display: flex;
+  gap: 8px 16px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  margin-bottom: 18px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--wash);
+  font-size: .9rem;
+}
+.archive-dialog { overflow-wrap: anywhere; }
+.archive-dialog p { line-height: 1.55; margin: 0 0 12px; }
+.archive-dialog fieldset { min-width: 0; display: flex; flex-wrap: wrap; column-gap: 18px; border: 0; padding: 0; margin: 0; }
+.archive-dialog legend, .archive-dialog [role=status] { padding: 0; font-weight: 600; }
+.archive-dialog fieldset + p { font-size: .9em; color: var(--muted); }
+.archive-dialog label { display: flex; align-items: baseline; gap: 8px; padding: 10px 0; cursor: pointer; }
+.archive-dialog input { flex: none; width: 16px; height: 16px; margin: 0; }
+.archive-dialog ul { margin: 4px 0 12px; padding-inline-start: 20px; }
+.archive-dialog li { padding: 3px 0; }
+.archive-dialog .actions { flex-wrap: wrap; margin-top: 12px; }
+@media print { .archive-banner button { display: none; } }

@@ -481,7 +481,7 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 	if err != nil {
 		return m, err
 	}
-	rows, err := tx.Query(liveCopyTree+`SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,p.sort,p.tags,p.revision,p.epoch,coalesce(d.version,''),
+	rows, err := tx.Query(liveCopyTree+`SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,p.sort,p.tags,p.revision,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),
         CASE WHEN d.version IS NULL THEN p.html ELSE '' END, CASE WHEN d.version IS NULL THEN p.body ELSE '' END
         FROM tree JOIN pages p USING(id) LEFT JOIN page_documents d ON d.page_id=p.id ORDER BY p.id`, root)
 	if err != nil {
@@ -490,7 +490,7 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 	defer rows.Close()
 	for rows.Next() {
 		var p Page
-		if err := rows.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Tags, &p.Revision, &p.Epoch, &p.document, &p.HTML, &p.Body); err != nil {
+		if err := rows.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Tags, &p.Revision, &p.Epoch, &p.blockEpoch, &p.document, &p.HTML, &p.Body); err != nil {
 			return m, err
 		}
 		m.pages = append(m.pages, p)

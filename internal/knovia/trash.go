@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/hmac"
 	"database/sql"
 	"net/http"
 )
@@ -94,6 +95,7 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 	}
 
 	id := pageID(r)
+	space, root := id, int64(0)
 	prefix := ""
 	filter := "space_id=? AND deleted=1"
 	if all {
@@ -111,8 +113,21 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 		if !page.Deleted {
 			return problem{409, "请先移入回收站"}
 		}
+		space, root = page.Space, id
 		prefix = subtree
 		filter = "id IN (SELECT id FROM tree) AND deleted=1"
+	}
+	impact, expected, err := archivePurgeScope(tx, space, root, u.ID, true)
+	if err != nil {
+		return err
+	}
+	if preview := r.URL.Query().Get("preview"); (impact.Archived != 0 || preview != "") && !hmac.Equal([]byte(preview), []byte(expected)) {
+		return problem{409, "页面或子页面已变化，请重新确认删除范围"}
+	}
+	if impact.Archived != 0 {
+		if err = auditArchivePurge(tx, u.ID, space, root); err != nil {
+			return err
+		}
 	}
 	if err = purgePages(tx, prefix, filter, id, &u); err != nil {
 		return err

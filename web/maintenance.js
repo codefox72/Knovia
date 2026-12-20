@@ -8,7 +8,7 @@ import './maintenance.css'
 const reasons = {
   attention: t('待交接或已到期'), all: t('所有维护原因'), handover: t('待交接'),
   owned: t('已启用复核'), expired: t('已到期'), soon: t('即将到期'), pending: t('待确认'),
-  missing: t('未设负责人'), stale: t('180 天未更新'), empty: t('正文为空'),
+  archived: t('已归档'), missing: t('未设负责人'), stale: t('180 天未更新'), empty: t('正文为空'),
 }
 const states = { ...reasons, valid: t('有效') }
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
@@ -18,7 +18,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
   const reason = select('reason', Object.entries(reasons), { 'aria-label': t('维护原因') })
   const directory = select('directory', [], { 'aria-label': t('所在目录') })
   const parents = new Set(pages.map(page => page.parent))
-  const branches = pages.filter(page => parents.has(page.id))
+  const branches = pages.filter(page => !page.archivedAt && parents.has(page.id))
   const hint = input('hint', { type: 'search', placeholder: t('目录名称或 #编号'), 'aria-label': t('搜索目录') })
   const updateChoices = () => {
     const query = hint.value.trim().toLowerCase()
@@ -77,6 +77,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
     selection.textContent = t`已选 ${selected.size} / 100 页`
   }
   function selectPage(item) {
+    if (item.reasons.includes('archived')) return null
     if (item.reasons.includes('missing')) unowned.add(item.id)
     toolbar.hidden = false
     const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${item.title}」` + ' #' + item.id })

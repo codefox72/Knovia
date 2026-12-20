@@ -116,11 +116,11 @@ func (b *linkBatch) resolve(ref linkReference) (string, error) {
 	var p Page
 	p.ID = ref.page
 	var retained bool
-	err := b.s.readers.QueryRowContext(b.ctx, `SELECT p.deleted,p.epoch,coalesce(d.version,''),
+	err := b.s.readers.QueryRowContext(b.ctx, `SELECT p.deleted,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),
  CASE WHEN d.page_id IS NULL AND ?3 THEN p.html ELSE '' END,
  coalesce(t.expires_at>unixepoch(),1)
  FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id LEFT JOIN page_trash t ON t.page_id=p.id
- WHERE p.id=?1 AND p.space_id=?2`, ref.page, b.space, ref.kind == "anchor").Scan(&p.Deleted, &p.Epoch, &p.document, &p.HTML, &retained)
+ WHERE p.id=?1 AND p.space_id=?2`, ref.page, b.space, ref.kind == "anchor").Scan(&p.Deleted, &p.Epoch, &p.blockEpoch, &p.document, &p.HTML, &retained)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "unavailable", nil
 	}
@@ -242,7 +242,7 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 	}
 	// Seek on live_pages_by_space. Release the read transaction before
 	// touching files or parsing any HTML. No save or cleanup lock is held.
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.title,p.revision,p.epoch,coalesce(d.version,''),CASE WHEN d.page_id IS NULL THEN p.html ELSE '' END
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.title,p.revision,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),CASE WHEN d.page_id IS NULL THEN p.html ELSE '' END
  FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
  WHERE p.space_id=? AND p.deleted=0 AND p.id<=? ORDER BY p.id DESC LIMIT ?`, space, cursor.id, linkPageLimit+1)
 	if err != nil {
@@ -252,7 +252,7 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 	var sources []Page
 	for rows.Next() {
 		var p Page
-		if err = rows.Scan(&p.ID, &p.Title, &p.Revision, &p.Epoch, &p.document, &p.HTML); err != nil {
+		if err = rows.Scan(&p.ID, &p.Title, &p.Revision, &p.Epoch, &p.blockEpoch, &p.document, &p.HTML); err != nil {
 			return err
 		}
 		sources = append(sources, p)

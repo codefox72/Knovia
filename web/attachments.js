@@ -50,10 +50,10 @@ function documentAttachments(html) {
   return [...ids]
 }
 
-async function metadata(ids, signal) {
+async function metadata(ids, signal, textMatch) {
   const files = []
   for (let start = 0; start < ids.length; start += 100) {
-    files.push(...await api('/api/files/metadata', { method: 'POST', body: ids.slice(start, start + 100), signal }))
+    files.push(...await api('/api/files/metadata' + (textMatch ? '?currentText=1' : ''), { method: 'POST', body: ids.slice(start, start + 100), signal }))
   }
   return files
 }
@@ -72,7 +72,7 @@ function archiveDownloadOnly(file) {
 }
 
 function downloadLink(file, compact = false) {
-  return e('a', { class: 'attachment-save', href: appPath(`/files/${file.id}?download=1`), download: file.name,
+  return e('a', { class: 'attachment-save', href: appPath(`/files/${file.id}?download=1${file.textMatch ? '&currentText=1' : ''}`), download: file.name,
     'aria-label': compact ? t`下载 ${file.name}` : null }, icon('download'), compact ? t('下载') : t('下载原文件'))
 }
 
@@ -166,7 +166,9 @@ async function renderAttachment(file, stage, signal, modal) {
       media.load()
     }, { once: true })
   }
-  media.src = appPath('/files/' + file.id + '?preview=1')
+  const page = kind === 'pdf' && file.textMatch?.page
+  media.src = appPath('/files/' + file.id + '?preview=1' + (file.textMatch ? '&currentText=1' : '')) +
+    (page ? '#page=' + page : '')
 }
 
 // Resolve the file type on demand. Only one row in a list may own a preview.
@@ -185,7 +187,7 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
     onChange?.(false)
     return true
   }
-  function fileButton(file, { label = file.name, attrs, openPage } = {}) {
+  function fileButton(file, { label = file.name, attrs, openPage, textMatch } = {}) {
     const trigger = button(label, async () => {
       const collapse = active?.trigger === trigger
       const rowTop = active && viewport ? trigger.getBoundingClientRect().top : null
@@ -208,11 +210,15 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
       onChange?.(true)
       const reveal = () => panel.parentElement?.scrollIntoView({ block: 'nearest' })
       try {
-        const info = file.mime && !openPage ? file : (await metadata([file.id], signal))[0]
+        const info = file.mime && !openPage ? file : (await metadata([file.id], signal, textMatch))[0]
         if (signal.aborted || !panel.isConnected) return
         if (!info || info.id !== file.id) {
           if (onUnavailable) return onUnavailable()
           throw new Error(t('附件不存在或无权访问。'))
+        }
+        if (textMatch) {
+          info.textMatch = textMatch
+          stage.before(textMatch.note())
         }
         if (openPage) {
           controls.prepend(downloadLink(info, true),
@@ -229,7 +235,7 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
         } else if (info.preview) {
           controls.prepend(button([icon('resize'), t('放大预览')], () => {
             stage.querySelector('video, audio')?.pause()
-            previewAttachment(info.id, info)
+            previewAttachment(info.id, info, onUnavailable, signal)
           }, { class: 'inline-enlarge' }))
         }
         await renderAttachment(info, stage, signal)
@@ -244,7 +250,7 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
   return { fileButton, close }
 }
 
-function previewAttachment(id, info) {
+function previewAttachment(id, info, onUnavailable, owner) {
   const title = e('h2', {}, t('附件预览'))
   const details = e('small')
   const mark = e('span', { class: 'preview-file-icon', 'aria-hidden': 'true' }, icon('file'))
@@ -257,9 +263,25 @@ function previewAttachment(id, info) {
   modal.addEventListener('close', () => { request.abort(); modal.remove() }, { once: true })
   document.body.append(modal)
 
-  const detailsRequest = info ? Promise.resolve([info]) : metadata([id], request.signal)
+  if (info?.textMatch) {
+    owner.addEventListener('abort', () => {
+      request.abort()
+      if (modal.open) modal.close()
+      else modal.remove()
+    }, { once: true, signal: request.signal })
+  }
+  const detailsRequest = info && !info.textMatch ? Promise.resolve([info]) : metadata([id], request.signal, info?.textMatch)
   detailsRequest.then(async ([file]) => {
-    if (!modal.isConnected) return
+    if (!modal.isConnected || request.signal.aborted) return
+    if (info?.textMatch) {
+      if (!file) {
+        modal.remove()
+        onUnavailable?.()
+        return
+      }
+      file.textMatch = info.textMatch
+      stage.before(info.textMatch.note())
+    }
     if (file && archiveDownloadOnly(file)) {
       modal.remove()
       downloadAttachment(`/files/${file.id}`)

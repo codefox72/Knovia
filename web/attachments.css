@@ -138,3 +138,10 @@ dialog.attachment-panel:not(.side-panel)[open] {
 .attachment-uploads { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
 .attachment-uploads > div { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
 .attachment-uploads button { color: var(--tone); }
+
+.attachment-match {
+  display: grid; gap: 3px; min-width: 0; max-height: 22dvh; overflow: auto;
+  padding: 8px 12px; font-size: 13px; overflow-wrap: anywhere;
+  border-inline-start: 3px solid var(--tone); background: var(--layer);
+}
+.attachment-match small { color: var(--muted); }

@@ -112,7 +112,7 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error {
-	metadata, err := s.attachmentAccess(s.db, r.PathValue("id"), u)
+	metadata, err := s.attachmentRequestAccess(r, u, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -258,7 +258,7 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 			continue
 		}
 		seen[id] = true
-		metadata, err := s.attachmentAccess(s.db, id, u)
+		metadata, err := s.attachmentRequestAccess(r, u, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}

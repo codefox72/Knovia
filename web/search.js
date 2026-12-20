@@ -5,6 +5,7 @@ import { icon } from './icons.js'
 import { filterCount, searchValues, showSearchFilters } from './search-filters.js'
 import { attachmentListPreview } from './attachments.js'
 import { verificationLabel } from './page-verification.js'
+import { attachmentReason, matchLocation } from './attachment-matches.js'
 import './search.css'
 
 const updatedDate = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
@@ -22,10 +23,10 @@ function searchPattern(query) {
   return escaped.length ? new RegExp(`(${escaped.join('|')})`, 'iu') : null
 }
 
-function excerpt(body, pattern) {
+function excerpt(body, pattern, lead = 32) {
   const text = (body || '').replace(/\s+/gu, ' ').trim()
   const index = pattern ? text.search(pattern) : -1
-  const start = index > 32 ? Math.max(0, Array.from(text.slice(0, index)).length - 32) : 0
+  const start = index > lead ? Math.max(0, Array.from(text.slice(0, index)).length - lead) : 0
   const characters = Array.from(text)
   const end = start + 125
   return `${start ? '…' : ''}${characters.slice(start, end).join('')}${end < characters.length ? '…' : ''}`
@@ -158,9 +159,16 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   function storageChanged(event) {
     if (showRecent && recent.owns(event.key)) refreshHistory()
   }
+  let hasTextResult = false
+  function recheckMatches(event) {
+    if (modal.open && hasTextResult && (event.type === 'focus' || !document.hidden)) update(0, true)
+  }
+  window.addEventListener('focus', recheckMatches)
+  document.addEventListener('visibilitychange', recheckMatches)
   window.addEventListener('storage', storageChanged)
 
   function update(delay = 160, pageChange = false) {
+    hasTextResult = false
     if (!restore && !pageChange) cursors = []
     if (pageChange) term.focus()
     pagination.hidden = true
@@ -234,6 +242,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     }
     if (!active()) return
 
+    hasTextResult = hits.some(hit => hit.match?.source === 'attachmentContent')
     const keyword = values.get('q')
     const filtered = Boolean(keyword || values.get('tag') || filterCount(state))
     const pattern = searchPattern(keyword)
@@ -245,17 +254,27 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       const path = [hit.path?.join(' › ') || resultPath(hit, currentPages, spaceNames), file && hit.title].filter(Boolean).join(' › ')
       const key = resultKey(hit)
       const pathID = path ? `document-search-path-${key}` : null
-      const preview = excerpt(hit.body, pattern)
+      const location = file && matchLocation(hit.match)
+      const preview = excerpt(hit.body, pattern, location && viewport.clientWidth < 520 ? 6 : 32)
+      const detail = location || (file && attachmentReason(file.reason))
+      const detailID = detail ? `document-search-file-${key}` : null
+      const textMatch = location && {
+        page: hit.match.page,
+        note: () => e('div', { class: 'attachment-match' },
+          e('strong', {}, location), e('span', {}, highlight(hit.body, pattern)),
+          e('small', {}, t('如未自动定位，请在预览中查找高亮文字。'))),
+      }
       const updated = hit.updated ? new Date(hit.updated * 1000) : null
       const alias = hit.match?.source === 'pageAlias' || hit.match?.source === 'attachmentAlias' ? hit.match.text : ''
       const aliasID = alias ? `document-search-alias-${key}` : null
-      const descriptionIDs = [pathID, aliasID].filter(Boolean).join(' ')
+      const descriptionIDs = [pathID, aliasID, detailID].filter(Boolean).join(' ')
       const label = [
         e('span', { class: 'document-search-page-icon' }, icon(file ? 'clip' : 'file')),
         e('span', { class: 'document-search-copy' },
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
           e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
           alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? t('附件别名 · ') : t('页面别名 · '), highlight(alias, pattern)) : null,
+          detail ? e('span', { class: 'document-search-path', id: detailID, title: detail }, detail) : null,
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, state.titleOnly ? null : pattern)) : null,
           hit.verification ? e('span', { class: 'document-search-path' }, verificationLabel(hit.verification)) : null,
           file ? e('span', { class: 'document-search-path' }, t`上传者 · ${hit.creator || t('未记录')}`) : null),
@@ -275,7 +294,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
         modal.close()
         return hit.entry ? continueReading(hit.id) : openPage(hit.id, target)
       }
-      return file ? attachments.fileButton(file, { label, attrs, openPage: visit }) : button(label, visit, attrs)
+      return file ? attachments.fileButton(file, { label, attrs, openPage: visit, textMatch }) : button(label, visit, attrs)
     })
     results.replaceChildren(...rows.map((row, index) => {
       const hit = hits[index]
@@ -348,6 +367,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     }
   })
   modal.addEventListener('close', () => {
+    window.removeEventListener('focus', recheckMatches)
+    document.removeEventListener('visibilitychange', recheckMatches)
     window.removeEventListener('storage', storageChanged)
     clearTimeout(timer)
     pending?.abort()

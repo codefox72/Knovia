@@ -78,6 +78,7 @@ type Server struct {
 	verificationDone    chan struct{}
 	trashDone           chan struct{}
 	attachmentIndexDone chan struct{}
+	attachmentTextDone  chan struct{}
 	stopHistory         context.CancelFunc
 	basePath            string
 	secureCookie        bool
@@ -285,6 +286,11 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("open read pool: %w", err)
 	}
+	if _, err = db.Exec(attachmentTextSchema); err != nil {
+		s.readers.Close()
+		db.Close()
+		return nil, fmt.Errorf("initialize attachment search: %w", err)
+	}
 	s.routes(assets)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopHistory = cancel
@@ -298,6 +304,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	s.historyDone = make(chan struct{})
 	s.attachmentIndexDone = make(chan struct{})
 	go s.backfillAttachments(ctx)
+	s.attachmentTextDone = make(chan struct{})
+	go s.runAttachmentText(ctx)
 	s.trashDone = make(chan struct{})
 	go s.runTrashCleanup(ctx)
 	s.verificationDone = make(chan struct{})
@@ -336,6 +344,7 @@ func (s *Server) Close() error {
 		<-s.verificationDone
 		<-s.trashDone
 		<-s.attachmentIndexDone
+		<-s.attachmentTextDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
 	})
 	return err
@@ -668,6 +677,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/admin/backups", true, s.backupSettings)
 	s.route("PUT /api/admin/backups", true, s.backupSettings)
 	s.route("POST /api/admin/backups/run", true, s.backupSettings)
+	s.route("GET /api/admin/attachment-index", true, s.attachmentTextAdmin)
+	s.route("POST /api/admin/attachment-index", true, s.attachmentTextAdmin)
 	s.route("GET /api/admin/audit", true, s.auditCenter)
 	s.rawRoute("POST /api/admin/audit/export", true, s.auditCenter)
 	s.route("POST /api/admin/audit/retention", true, s.auditRetention)

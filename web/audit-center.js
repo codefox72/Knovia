@@ -12,6 +12,9 @@ const workspaceActions = {
   'identity.login': t('第三方登录'), 'identity.link': t('绑定账号'), 'identity.unlink': t('解除绑定'),
   'backup.restore': t('恢复工作区备份'), 'backup.mail.resume': t('继续投递恢复前的邮件'), 'backup.mail.discard': t('丢弃恢复前的邮件'),
   'backup.settings': t('修改备份计划'), 'backup.request': t('请求立即备份'), 'backup.run': t('执行备份'),
+  'attachment.index.enable': t('启用全文检索'), 'attachment.index.disable': t('停用全文检索'),
+  'attachment.index.clear': t('清空附件索引'), 'attachment.index.rebuild': t('重建附件索引'),
+  'attachment.index.retry': t('重试附件提取'),
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {

@@ -46,7 +46,7 @@ function decodeText(bytes, partial) {
 export async function textAttachmentPreview(file, signal) {
   const limit = previewKiB * 1024
   const partial = file.size > limit
-  const response = await fetchAttachment(`/files/${file.id}?preview=1`, {
+  const response = await fetchAttachment(`/files/${file.id}?preview=1${file.textMatch ? '&currentText=1' : ''}`, {
     signal, headers: partial ? { Range: `bytes=0-${limit - 1}` } : {},
   })
   const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, limit)

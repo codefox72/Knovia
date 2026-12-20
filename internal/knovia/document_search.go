@@ -168,13 +168,18 @@ func (s *Server) saveDocumentAliases(w http.ResponseWriter, r *http.Request, u U
 }
 
 type documentSearchMatch struct {
-	Source string `json:"source"`
-	Text   string `json:"text,omitempty"`
+	Line      int    `json:"line,omitempty"`
+	Page      int    `json:"page,omitempty"`
+	Paragraph int    `json:"paragraph,omitempty"`
+	Heading   string `json:"heading,omitempty"`
+	Source    string `json:"source"`
+	Text      string `json:"text,omitempty"`
 }
 
 type documentSearchAttachment struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	Reason string `json:"reason,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
 }
 
 type documentSearchHit struct {
@@ -185,6 +190,7 @@ type documentSearchHit struct {
 	rank       int
 	nameTerms  int
 	aliasTerms int
+	bodyStart  int
 	creatorID  int64
 }
 
@@ -262,7 +268,10 @@ func (h *documentSearchHit) match(terms []string, exact string, aliases []string
 	if titleOnly && slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(nameKey, term) }) {
 		return false
 	}
-	body := normalizedSearchText(h.Body)
+	body := h.Body
+	if h.Attachment == nil { // Extracted attachment text is already normalized.
+		body = normalizedSearchText(body)
+	}
 	bodyKey := strings.ToLower(body)
 	aliasKeys := make([]string, len(aliases))
 	aliasHits := make([]int, len(aliases))
@@ -296,6 +305,7 @@ func (h *documentSearchHit) match(terms []string, exact string, aliases []string
 	if bodyStart >= 0 {
 		bodyStart = utf8.RuneCountInString(bodyKey[:bodyStart])
 	}
+	h.bodyStart = bodyStart
 	h.Body = searchSnippet(body, bodyStart)
 	alias, best := "", 0
 	for i, count := range aliasHits {
@@ -552,6 +562,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 	}
 	const filter = ` WHERE pages.deleted=0 AND pages.id NOT IN (SELECT page_id FROM page_archives) AND (?=0 OR pages.space_id=?)
 		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
+	var content textCandidates
 	collect := func(fields, from string, attachments bool) error {
 		if filters.options != "" && len(options) == filters.optionLimit {
 			return nil
@@ -611,7 +622,15 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 					return err
 				}
 			}
-			if !hit.match(terms, exact, aliases, titleOnly) {
+			if attachments {
+				ok, err := s.matchAttachmentText(tx, u, content, &hit, terms, exact, aliases, titleOnly)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+			} else if !hit.match(terms, exact, aliases, titleOnly) {
 				continue
 			}
 			if filters.after != nil && filters.compare(hit, *filters.after) <= 0 {
@@ -697,6 +716,12 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		}
 	}
 	if filters.attachments {
+		if !titleOnly {
+			content, err = attachmentCandidates(tx, terms)
+			if err != nil {
+				return err
+			}
+		}
 		fields := listFields + `,coalesce((SELECT aliases FROM file_search_aliases WHERE file_id=f.file),'[]'),f.file,f.name`
 		from := `pages JOIN (SELECT id AS file,page_id AS owner,name FROM files) f ON f.owner=pages.id`
 		if paged {

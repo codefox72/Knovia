@@ -1,0 +1,265 @@
+package knovia
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"golang.org/x/net/html"
+	"local/knovia/internal/attachmenttext"
+)
+
+//go:embed attachment_text.sql
+var attachmentTextSchema string
+
+const textParserVersion = 1
+
+func (s *Server) runAttachmentText(ctx context.Context) {
+	defer close(s.attachmentTextDone)
+	// The workspace lock guarantees that any previous worker is gone.
+	_, _ = s.db.ExecContext(ctx, "UPDATE attachment_text_jobs SET lease=0 WHERE lease<>0")
+	defer s.db.Exec("UPDATE attachment_text_jobs SET lease=0 WHERE lease<>0")
+	timer := time.NewTimer(100 * time.Millisecond)
+	defer timer.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timer.C:
+		}
+		delay := time.Second
+		if more, err := s.attachmentTextStep(ctx); err == nil && more {
+			delay = 60 * time.Millisecond
+		}
+		timer.Reset(delay)
+	}
+}
+
+func (s *Server) attachmentTextStep(ctx context.Context) (bool, error) {
+	var enabled bool
+	var maxMiB, revision int
+	if err := s.readers.QueryRowContext(ctx, "SELECT enabled,max_mib,revision FROM attachment_text_settings").Scan(&enabled, &maxMiB, &revision); err != nil {
+		return false, err
+	}
+	if s.diskRoom(32<<20) != nil {
+		return false, nil
+	}
+	// Interleave source discovery and extraction. Even a continuous stream
+	// of new versions must not starve previously queued documents.
+	var more bool
+	var err error
+	if enabled {
+		more, err = s.indexTextSource(ctx)
+		if err != nil {
+			return false, err
+		}
+		var id int64
+		var file, name string
+		err = s.readers.QueryRowContext(ctx, `SELECT j.id,j.file_id,f.name
+           FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id
+           WHERE status='pending' AND lease<=unixepoch() AND parser=?
+           AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=j.file_id)
+           ORDER BY lease,j.id LIMIT 1`, textParserVersion).Scan(&id, &file, &name)
+		if err == nil {
+			return s.extractAttachment(ctx, id, file, name, maxMiB, revision)
+		}
+		if err != sql.ErrNoRows {
+			return false, err
+		}
+	}
+	// Discovery scans stay on the read pool. Don't rescan the entire set
+	// for every file; feed batches into a small indexed pending queue.
+	if changed, err := s.reconcileTextJobs(ctx, enabled, revision); changed || err != nil {
+		return changed, err
+	}
+	return more, nil
+}
+
+func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision int) (bool, error) {
+	var stale int64
+	err := s.readers.QueryRowContext(ctx, `SELECT id FROM attachment_text_jobs j
+        WHERE parser<>? OR NOT EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=j.file_id) LIMIT 1`, textParserVersion).Scan(&stale)
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM attachment_text_jobs WHERE id=? AND (parser<>? OR
+            NOT EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=attachment_text_jobs.file_id))`, stale, textParserVersion)
+		return true, err
+	}
+	if err != sql.ErrNoRows {
+		return false, err
+	}
+	err = s.readers.QueryRowContext(ctx, `SELECT rowid FROM attachment_text_fts
+        WHERE rowid NOT IN (SELECT id FROM attachment_text_jobs) LIMIT 1`).Scan(&stale)
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, "DELETE FROM attachment_text_fts WHERE rowid=?", stale)
+		return true, err
+	}
+	if err != sql.ErrNoRows {
+		return false, err
+	}
+	if !enabled {
+		return false, nil
+	}
+	rows, err := s.readers.QueryContext(ctx, `SELECT file_id FROM current_attachment_text c WHERE
+        NOT EXISTS (SELECT 1 FROM attachment_text_jobs j WHERE j.file_id=c.file_id) LIMIT 16`)
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	var batch []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return false, err
+		}
+		batch = append(batch, id)
+	}
+	if err = rows.Err(); err != nil || len(batch) == 0 {
+		return false, err
+	}
+	data, err := json.Marshal(batch)
+	if err != nil {
+		return false, err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO attachment_text_jobs(file_id,parser)
+        SELECT value,? FROM json_each(?)
+        WHERE (SELECT enabled AND revision=? FROM attachment_text_settings)
+        AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=value)`, textParserVersion, string(data), revision)
+	return true, err
+}
+
+func (s *Server) extractAttachment(ctx context.Context, id int64, file, name string, maxMiB, revision int) (bool, error) {
+	var attempt int
+	err := s.db.QueryRowContext(ctx, `UPDATE attachment_text_jobs SET lease=unixepoch()+60,attempts=attempts+1
+  WHERE id=? AND status='pending' AND lease<=unixepoch()
+  AND (SELECT enabled AND revision=? FROM attachment_text_settings) RETURNING attempts`, id, revision).Scan(&attempt)
+	if err != nil {
+		return false, err
+	}
+	// No SQL transaction or publication lock while reading or parsing a file.
+	content, digest := s.readAttachmentText(ctx, file, name, maxMiB)
+	status := "skipped"
+	marks := ""
+	switch content.Reason {
+	case "":
+		status = "success"
+		data, err := json.Marshal(content.Marks)
+		if err != nil {
+			return false, err
+		}
+		marks = string(data)
+	case "invalid", "failed", "timeout", "missing":
+		status = "failed"
+	}
+	if err := s.diskRoom(32 << 20); err != nil {
+		return false, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	changed, err := tx.Exec(`UPDATE attachment_text_jobs SET status=?,reason=?,digest=?,body=?,marks=?,bytes=?,lease=0
+  WHERE id=? AND parser=? AND attempts=? AND status='pending' AND lease>0
+  AND (SELECT enabled AND max_mib=? FROM attachment_text_settings)
+  AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=attachment_text_jobs.file_id)`,
+		status, content.Reason, digest, content.Text, marks, len(content.Text)+len(marks), id, textParserVersion, attempt, maxMiB)
+	if err != nil {
+		return false, err
+	}
+	n, err := changed.RowsAffected()
+	if err != nil || n == 0 {
+		return false, err
+	}
+	if status == "success" {
+		if _, err = tx.Exec("INSERT INTO attachment_text_fts(rowid,value) VALUES(?,?)", id, strings.ToLower(content.Text)); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
+}
+
+func (s *Server) readAttachmentText(ctx context.Context, id, name string, maxMiB int) (attachmenttext.Result, string) {
+	if !documentVersion.MatchString(id) {
+		return attachmenttext.Result{Reason: "invalid"}, ""
+	}
+	f, err := os.Open(filepath.Join(s.uploads, id))
+	if err != nil {
+		return attachmenttext.Result{Reason: "missing"}, ""
+	}
+	defer f.Close()
+	limit := min(maxMiB<<20, attachmenttext.MaxInput)
+	data, err := io.ReadAll(io.LimitReader(cancelableReader{ctx, f}, int64(limit)+1))
+	if err != nil {
+		return attachmenttext.Result{Reason: "failed"}, ""
+	}
+	if len(data) > limit {
+		return attachmenttext.Result{Reason: "limit"}, ""
+	}
+	sum := sha256.Sum256(data)
+	return attachmenttext.Extract(ctx, strings.ToLower(filepath.Ext(name)), data), hex.EncodeToString(sum[:])
+}
+
+func (s *Server) indexTextSource(ctx context.Context) (bool, error) {
+	var page int64
+	var version string
+	err := s.readers.QueryRowContext(ctx, `SELECT r.page_id,r.version FROM document_attachment_refs r
+  JOIN page_documents d USING(page_id,version)
+  LEFT JOIN attachment_text_links l USING(page_id,version,file_id)
+  WHERE l.file_id IS NULL ORDER BY r.page_id LIMIT 1`).Scan(&page, &version)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	s.documentWrites.RLock()
+	doc, err := s.loadDocument(page, version)
+	s.documentWrites.RUnlock()
+	// Record negative links for an unreadable immutable version. A later
+	// publication or an explicit rebuild re-evaluates the document.
+	if err != nil {
+		doc.HTML = ""
+	}
+	var links []string
+	tok := html.NewTokenizer(strings.NewReader(doc.HTML))
+	for {
+		kind := tok.Next()
+		if kind == html.ErrorToken {
+			break
+		}
+		if kind != html.StartTagToken && kind != html.SelfClosingTagToken {
+			continue
+		}
+		node := tok.Token()
+		for _, a := range node.Attr {
+			if !(node.Data == "a" && a.Key == "href" || node.Data == "img" && a.Key == "src" || a.Key == "data-local-url") {
+				continue
+			}
+			u, err := url.Parse(strings.TrimSpace(a.Val))
+			if err != nil || u.Scheme != "" || u.Host != "" {
+				continue
+			}
+			if id := attachmentReference(u); id != "" && (u.Path == "/files/"+id || u.Path == s.basePath+"/files/"+id) {
+				links = append(links, id)
+			}
+		}
+	}
+	data, err := json.Marshal(links)
+	if err != nil {
+		return false, err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO attachment_text_links(page_id,version,file_id,direct)
+  SELECT r.page_id,r.version,r.file_id,coalesce(r.file_id IN (SELECT value FROM json_each(?)),0)
+  FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
+  WHERE r.page_id=? AND r.version=? AND (SELECT enabled FROM attachment_text_settings)`, string(data), page, version)
+	return true, err
+}

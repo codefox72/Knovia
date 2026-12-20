@@ -2341,7 +2341,7 @@ async function renderSettings(key, focus = false) {
   const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['integrations', t('私信集成'), 'bell'], ['group-hooks', t('群推送授权'), 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['integrations', t('私信集成'), 'bell'], ['group-hooks', t('群推送授权'), 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail'], ['attachment-index', t('附件全文检索'), 'search']]])
   }
   if (managedSpaces.length) {
     groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])

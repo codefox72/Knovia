@@ -14,7 +14,7 @@ const assets = {
 }
 
 export async function officeAttachmentPreview(file, signal) {
-  const response = await fetchAttachment(`/files/${file.id}?download=1`, { signal })
+  const response = await fetchAttachment(`/files/${file.id}?download=1${file.textMatch ? '&currentText=1' : ''}`, { signal })
   const bytes = await response.arrayBuffer()
   const format = file.name.split('.').at(-1).toLowerCase()
   const [script, style] = assets[format].map(url => new URL(url, document.baseURI).href)

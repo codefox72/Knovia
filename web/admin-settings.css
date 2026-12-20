@@ -287,3 +287,14 @@
 .quota-input { position: relative; display: block; }
 .quota-input input { width: 100%; }
 .quota-input small { position: absolute; top: 50%; transform: translateY(-50%); right: 28px; pointer-events: none; color: var(--muted); }
+
+.attachment-index-actions, .attachment-index-jobs li {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 8px;
+}
+.attachment-index-jobs { list-style: none; margin: 0; padding: 0; }
+.attachment-index-jobs li { border-bottom: 1px solid var(--rule); }
+.attachment-index-jobs li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.attachment-index-jobs small { display: block; color: var(--muted); margin-top: 2px; }
+.attachment-index-actions button, .attachment-index-jobs button {
+  border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; font-size: 13px;
+}

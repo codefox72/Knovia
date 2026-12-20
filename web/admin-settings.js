@@ -134,6 +134,10 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   const systemViews = {
     system: [t('系统设置'), loadSystemSettings],
     storage: [t('存储管理'), node => loadStorage(node, directory)],
+    'attachment-index': [t('附件全文检索'), async node => {
+      const { loadAttachmentIndex } = await import('./attachment-index.js')
+      await loadAttachmentIndex(node, currentUserID)
+    }],
     snapshots: [t('快照设置'), loadHistorySettings],
     backups: [t('自动备份'), async node => {
       const { loadBackupSettings } = await import('./backup-settings.js')

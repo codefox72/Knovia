@@ -15,8 +15,20 @@ test('settings issue, rotate and revoke a one-time credential in a prefixed work
   const spec = await request.get('/wiki/assets/openapi.json')
   assert.equal(spec.status(), 200)
   const { paths, security } = await spec.json()
-  assert.deepEqual(Object.keys(paths).sort(), ['/api/v1/files/{id}', '/api/v1/pages/{id}', '/api/v1/search', '/api/v1/spaces'])
-  assert.ok(Object.values(paths).every(path => Object.keys(path).join() === 'get'))
+  assert.deepEqual(Object.fromEntries(Object.entries(paths).map(([path, ops]) => [path, Object.keys(ops).sort()])), {
+    '/api/v1/files/{id}': ['get'], '/api/v1/search': ['get'], '/api/v1/spaces': ['get'],
+    '/api/v1/pages': ['post'], '/api/v1/pages/{id}': ['get', 'put'],
+    '/api/v1/pages/{id}/drafts': ['post'], '/api/v1/pages/{id}/files': ['post'],
+  })
+  assert.ok(paths['/api/v1/pages/{id}'].get.responses[200].headers.ETag)
+  for (const [operation, header] of [
+    [paths['/api/v1/pages'].post, 'Idempotency-Key'], [paths['/api/v1/pages/{id}'].put, 'If-Match'],
+    [paths['/api/v1/pages/{id}/drafts'].post, 'If-Match'],
+  ]) {
+    assert.ok(operation.parameters.some(p => p.in === 'header' && p.name === header && p.required))
+    assert.ok(operation.requestBody.content['application/json'])
+  }
+  assert.ok(paths['/api/v1/pages/{id}/files'].post.requestBody.content['multipart/form-data'])
   assert.ok(security.length > 0)
   await page.setViewportSize({ width: 320, height: 680 })
   await page.getByLabel('用途', { exact: true }).fill('Nightly sync')
@@ -149,4 +161,56 @@ test('rotating after leaving one space reveals a new credential without reloadin
   assert.equal(await access(first), 401)
   assert.deepEqual(await access(next), [retained])
   assert.equal(navigations, 0)
+})
+
+test('explicit API write scopes, audit and failure alerts are localized on mobile', async t => {
+  const { context, request } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(6000)
+  await page.setViewportSize({ width: 360, height: 740 })
+  await page.goto('/?settings=api-access')
+  const button = name => page.getByRole('button', { name, exact: true })
+  await button('启用开放 API').click()
+  await button('停用开放 API').waitFor()
+  await page.goto('/?settings=tokens')
+  const labels = {
+    'zh-CN': ['新建纯文本页面', '更新纯文本页面', '编辑和提交审阅草稿', '上传附件'],
+    'zh-TW': ['新增純文字頁面', '更新純文字頁面', '編輯和提交審閱草稿', '上傳附件'],
+    en: ['Create plain text pages', 'Update plain text pages', 'Edit and submit review drafts', 'Upload attachment'],
+  }
+  for (const label of labels['zh-CN']) {
+    const control = page.getByRole('checkbox', { name: label, exact: true })
+    assert.equal(await control.isChecked(), false)
+    await control.check()
+  }
+  await page.getByLabel('用途', { exact: true }).fill('Synthetic writer')
+  await page.locator('input[name=space]').first().check()
+  await button('创建凭证').click()
+  const token = await page.getByLabel('完整凭证', { exact: true }).inputValue()
+  await button('已保存').click()
+  const headers = { Authorization: 'Bearer ' + token, 'Idempotency-Key': 'sample-123' }
+  const created = await request.post('/api/v1/pages', { headers, data: { space: 1, title: 'Sample' } })
+  assert.equal(created.status(), 201)
+  const { id } = await created.json()
+  const url = '/api/v1/pages/' + id
+  const stale = await request.put(url, { headers: { Authorization: headers.Authorization, 'If-Match': '"stale"' }, data: { body: 'unsaved' } })
+  assert.equal(stale.status(), 412)
+  for (const [language, action] of [['en', 'Update page via API'], ['zh-CN', 'API 更新页面'], ['zh-TW', 'API 更新頁面']]) {
+    assert.ok((await request.put('/api/account/preferences', { data: { theme: 'light', language } })).ok())
+    await page.goto('/?settings=tokens')
+    for (const name of labels[language]) {
+      assert.equal(await page.getByRole('checkbox', { name, exact: true }).isChecked(), false)
+      await page.locator('.api-access article').getByText(name, { exact: false }).waitFor()
+    }
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+    await page.goto('/?settings=audit')
+    await page.locator('.audit-center summary').filter({ hasText: action }).first().waitFor()
+    await page.goto('/')
+    await page.locator('.workspace-nav-controls button:visible').first().click()
+    await page.locator('[data-notification-bell]').click()
+    const failure = page.locator('.inbox-body [data-key^=apiFailure]')
+    const text = await failure.textContent()
+    assert.ok(text.includes(action) && text.includes('412'))
+    assert.ok(!text.includes('unsaved') && !text.includes('sample-123'))
+  }
 })

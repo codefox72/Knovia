@@ -14,7 +14,7 @@
   "每个模板库最多可保存 100 个模板": {"en":"Each library can hold up to 100 templates.","zh-TW":"每個範本庫最多可儲存 100 個範本"},
   "API 设置或凭证已变化，请刷新后重试": {"en":"API settings or credentials changed. Refresh and try again.","zh-TW":"API 設定或憑證已變更，請重新整理後再試"},
   "工作区未启用开放 API": {"en":"API access is disabled for this workspace.","zh-TW":"工作區未啟用開放 API"},
-  "请填写用途，选择 1–30 个空间、只读操作及一年内的到期时间": {"en":"Enter a purpose, select 1–30 spaces and read-only actions, and set an expiry within 365 days.","zh-TW":"請填寫用途，選取 1–30 個空間、唯讀操作及一年內的到期時間"},
+  "请填写用途，选择 1–30 个空间、读取权限及一年内的到期时间": {"en":"Enter a purpose, select 1–30 spaces and read access, and set an expiry within 365 days.","zh-TW":"請填寫用途，選取 1–30 個空間、讀取權限及一年內的到期時間"},
   "每个账号最多可有 10 个有效 API 凭证": {"en":"Each account can have up to 10 active API credentials.","zh-TW":"每個帳號最多可有 10 個有效 API 憑證"},
   "页面任务有新动态": {"en":"Page task update","zh-TW":"頁面任務有新動態"},
   "登录查看页面任务": {"en":"Sign in to see the page task","zh-TW":"登入查看頁面任務"},

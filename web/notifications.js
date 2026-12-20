@@ -1,5 +1,6 @@
 import { t, locale } from './i18n.js'
 import { $, api, appPath, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
+import { apiFailureDetail } from './api-activity.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
 import { expiryTime } from './share-expiry.js'
@@ -59,7 +60,7 @@ export function notificationLabel(alert) {
     case 'apiCreated': return t`已创建 API 凭证 #${alert.Request}，${expiryTime(alert.To)} 到期`
     case 'apiRotated': return t`已轮换 API 凭证 #${alert.Request}，${expiryTime(alert.To)} 到期`
     case 'apiRevoked': return t`已撤销 API 凭证 #${alert.Request}，原到期时间为 ${expiryTime(alert.To)}`
-    case 'apiFailure': return t`API 凭证 #${alert.Request} 调用失败（${detail}），${expiryTime(alert.To)} 到期`
+    case 'apiFailure': return t`API 凭证 #${alert.Request} 调用失败（${apiFailureDetail(detail)}），${expiryTime(alert.To)} 到期`
     case 'identityLinked': return t`已绑定 ${title} 账号`
     case 'identityUnlinked': return t`已解除 ${title} 绑定`
     case 'providerDisabled': return t`${title} 登录已停用`

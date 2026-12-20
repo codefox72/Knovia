@@ -391,7 +391,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
-			s.serveReadAPI(w, r)
+			s.serveAPI(w, r)
 			return
 		}
 		if r.Method != "GET" && r.Method != "HEAD" {

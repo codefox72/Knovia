@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -41,33 +42,46 @@ END;
 `
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
-	page := pageID(r)
-	return s.receiveAttachment(w, r, u, page, func(q reader) error {
-		p, err := s.live(q, u, page, false)
-		if err == nil && !p.Abilities.Has("upload") {
-			return sql.ErrNoRows
-		}
-		if err != nil {
-			return err
-		}
-		return requireDirectPageEdit(q, page)
-	}, func(tx *sql.Tx, file attachment) error {
-		_, err := tx.Exec("INSERT INTO files VALUES(?,?,?,?)", file.id, page, file.name, file.mime)
-		return err
-	})
+	return s.receiveAttachment(w, r, u, pageID(r), 0, nil)
 }
 
 func (s *Server) uploadReviewDraftFile(w http.ResponseWriter, r *http.Request, u User) error {
-	page, draft := pageID(r), parseID(r.URL.Query().Get("draftId"))
-	return s.receiveAttachment(w, r, u, page, func(q reader) error {
-		if p, err := s.live(q, u, page, false); err != nil || p.ArchivedAt != 0 || !spaceHasManager(q, p.Space) || (p.Writable && !p.Abilities.Has("upload")) {
-			return sql.ErrNoRows
+	draft := parseID(r.URL.Query().Get("draftId"))
+	if draft <= 0 {
+		return sql.ErrNoRows
+	}
+	return s.receiveAttachment(w, r, u, pageID(r), draft, nil)
+}
+
+// The same target and permission checks run before accepting any bytes and
+// again under the writer that takes ownership of the staged file.
+func (s *Server) uploadTarget(q reader, u User, page, draft int64, api *apiRequest) (int64, error) {
+	p, err := s.live(q, u, page, false)
+	if err != nil {
+		return 0, err
+	}
+	if api != nil && !slices.Contains(api.Spaces, p.Space) {
+		return 0, sql.ErrNoRows
+	}
+	if draft == 0 {
+		if !p.Abilities.Has("upload") {
+			return 0, sql.ErrNoRows
 		}
-		return reviewDraftUploadAccess(q, u, page, draft)
-	}, func(tx *sql.Tx, file attachment) error {
-		_, err := tx.Exec("INSERT INTO review_draft_files(id,draft_id,name,mime) VALUES(?,?,?,?)", file.id, draft, file.name, file.mime)
-		return err
-	})
+		return p.Space, requireDirectPageEdit(q, page)
+	}
+	if p.ArchivedAt != 0 || !spaceHasManager(q, p.Space) || p.Writable && !p.Abilities.Has("upload") {
+		return 0, sql.ErrNoRows
+	}
+	if api != nil {
+		current, err := activePageReviewDraft(q, page)
+		if err != nil {
+			return 0, err
+		}
+		if current.ID != draft || current.BaseRevision != p.Revision {
+			return 0, sql.ErrNoRows
+		}
+	}
+	return p.Space, reviewDraftUploadAccess(q, u, page, draft)
 }
 
 func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, error) {

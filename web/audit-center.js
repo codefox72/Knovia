@@ -1,5 +1,6 @@
 import { api, appPath, button, downloadFile, element as e, field, form, input, watchStatus } from './dom.js'
 import { locale, t } from './i18n.js'
+import { apiActions } from './api-activity.js'
 import { select } from './select.js'
 import './audit-center.css'
 
@@ -10,8 +11,7 @@ const workspaceActions = {
   'templateSubmission.approve': t('通过模板副本'), 'templateSubmission.reject': t('拒绝模板副本'),
   'spaceTemplate.draft': t('保存空间模板草稿'), 'spaceTemplate.publish': t('发布空间模板'), 'spaceTemplate.disable': t('停用空间模板'),
   'api.enable': t('启用开放 API'), 'api.disable': t('停用开放 API'), 'api.create': t('创建凭证'), 'api.rotate': t('轮换凭证'), 'api.revoke': t('撤销凭证'),
-  'api.spaces': t('API 空间列表'), 'api.search': t('API 搜索'), 'api.page': t('API 阅读页面'), 'api.export': t('API 导出 Markdown'),
-  'api.file': t('API 文件下载'), 'api.request': t('API 请求'),
+  ...apiActions,
   ...groupActions, 'groupHook.save': t('保存群推送授权'), 'groupHook.delete': t('删除群推送授权'),
   'identity.test': t('测试连接'), 'identity.enable': t('启用登录'), 'identity.disable': t('停用登录'),
   'identity.login': t('第三方登录'), 'identity.link': t('绑定账号'), 'identity.unlink': t('解除绑定'),

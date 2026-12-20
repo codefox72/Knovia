@@ -689,6 +689,13 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 	if err != nil {
 		return err
 	}
+	if err := s.startReviewDraft(tx, page, user); err != nil {
+		return err
+	}
+	return writePageReviewStatus(w, tx, page, user, 201)
+}
+
+func (s *Server) startReviewDraft(tx *sql.Tx, page Page, user User) error {
 	enabled, err := pageReviewEnabled(tx, page.ID)
 	if err != nil {
 		return err
@@ -723,7 +730,7 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 	if err = s.storeInline(tx, "draft", draftID, page.ID, page.Space, 0, int64(len(page.Title)+len(page.HTML)+len(page.Body)+len(page.State))); err != nil {
 		return err
 	}
-	return writePageReviewStatus(w, tx, page, user, 201)
+	return nil
 }
 
 type reviewDraftPage struct {
@@ -848,14 +855,28 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		write(w, 409, data)
 		return nil
 	}
-	taskChanged, err := updateDraftTasks(tx, page, draft, data, in.saveInput)
+	changed, err := s.reviseReviewDraft(tx, page, user, draft, &data, in.saveInput)
 	if err != nil {
 		return err
 	}
+	if changed {
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		s.draftCollab.publish(draft.ID, savedRevisionNotice(data.Page, in.saveInput))
+	}
+	write(w, 200, data)
+	return nil
+}
+
+func (s *Server) reviseReviewDraft(tx *sql.Tx, page Page, user User, draft reviewDraft, data *reviewDraftPage, in saveInput) (bool, error) {
+	taskChanged, err := updateDraftTasks(tx, page, draft, *data, in)
+	if err != nil {
+		return false, err
+	}
 	changed := taskChanged || data.Title != in.Title || data.HTML != in.HTML || data.Body != in.Body || data.State != in.State
 	if !changed && !in.Source {
-		write(w, 200, data)
-		return nil
+		return false, nil
 	}
 	if in.Source || in.State == "" && (data.State != "" || data.HTML != in.HTML || data.Body != in.Body) {
 		draft.Epoch++
@@ -864,25 +885,20 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		updated=unixepoch() WHERE id=? RETURNING revision,updated`, in.Title, in.HTML, in.Body, in.State, draft.Epoch, draft.ID).
 		Scan(&draft.Revision, &draft.Updated)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if changed {
 		if err = s.storeInline(tx, "draft", draft.ID, data.ID, data.Space, 0, int64(len(in.Title)+len(in.HTML)+len(in.Body)+len(in.State))); err != nil {
-			return err
+			return false, err
 		}
 		if _, err = tx.Exec("INSERT OR IGNORE INTO page_review_editors VALUES(?,?)", draft.ID, user.ID); err != nil {
-			return err
+			return false, err
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
 	}
 	data.Title, data.HTML, data.Body, data.State = in.Title, in.HTML, in.Body, in.State
 	data.Epoch, data.Revision, data.Updated = draft.Epoch, draft.Revision, draft.Updated
 	data.BlockSeed = legacyBlockSeed(data.Page)
-	s.draftCollab.publish(draft.ID, savedRevisionNotice(data.Page, in.saveInput))
-	write(w, 200, data)
-	return nil
+	return true, nil
 }
 
 func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {

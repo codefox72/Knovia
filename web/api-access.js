@@ -2,7 +2,11 @@ import { api, appPath, button, element as e, field, form, input, notice, watchSt
 import { t, locale } from './i18n.js'
 import './api-access.css'
 
-const actions = { read: t('读取与搜索页面'), download: t('搜索与下载附件'), export: t('导出 Markdown') }
+const writes = {
+  create: t('新建纯文本页面'), update: t('更新纯文本页面'),
+  draft: t('编辑和提交审阅草稿'), upload: t('上传附件'),
+}
+const actions = { read: t('读取与搜索页面'), download: t('搜索与下载附件'), export: t('导出 Markdown'), ...writes }
 const stamp = value => new Date(value * 1000).toLocaleString(locale)
 function localTime(days) {
   const date = new Date(Date.now() + days * 86400000)
@@ -42,6 +46,8 @@ function newCredential(spaces, create) {
     choices,
     e('fieldset', {}, e('legend', {}, t('操作')), option(actions.read, 'read', { checked: true, disabled: true }),
       option(actions.download, 'download'), option(actions.export, 'export')),
+    e('fieldset', {}, e('legend', {}, t('写入操作（按需选择）')),
+      ...Object.entries(writes).map(([key, label]) => option(label, key))),
     field(t('到期时间（本地时间）'), input('expires', { type: 'datetime-local', required: true, min: localTime(0), max: localTime(365), value: localTime(30) })),
     error,
   ], t('创建凭证'))
@@ -107,7 +113,7 @@ export async function showAPIAccess(host, admin) {
   const error = e('p', { role: 'alert' })
   const panel = e('section', { class: 'settings-panel api-access', 'aria-label': title },
     e('h1', {}, title), secret, error,
-    e('p', {}, t('只读凭证仅能访问所选空间内本人当前可读的正式内容。每个凭证每分钟最多请求 60 次。'), ' ',
+    e('p', {}, t('凭证默认只读，权限受所选空间和你当前的权限限制。每个凭证每分钟最多请求 60 次。'), ' ',
       e('a', { href: appPath('/assets/openapi.json'), download: 'openapi.json' }, t('下载 OpenAPI 定义'))),
     section)
   host.replaceChildren(panel)

@@ -22,19 +22,22 @@ import (
 // request IDs and arbitrary paths are never audit fields or error messages.
 type apiRequest struct {
 	apiScope
-	user                    User
-	id, expires             int64
-	hash, requestID, action string
-	data                    any
-	file                    *os.File
-	name                    string
-	size                    int64
-	recheck                 func(*sql.Tx) error
+	user                         User
+	id, expires                  int64
+	hash, requestID, action      string
+	spaces, actions, allow, etag string
+	committed                    int
+	data                         any
+	file                         *os.File
+	name                         string
+	size                         int64
+	recheck                      func(*sql.Tx) error
 }
 
 var apiCodes = map[int]string{
 	400: "invalid_request", 401: "invalid_token", 404: "not_found", 405: "method_not_allowed",
-	413: "request_too_large", 429: "rate_limited", 500: "internal_error",
+	409: "conflict", 412: "precondition_failed", 413: "request_too_large", 422: "unsupported_content",
+	428: "precondition_required", 429: "rate_limited", 500: "internal_error", 503: "server_busy", 507: "insufficient_storage",
 }
 
 func apiStatus(err error) int {
@@ -42,7 +45,7 @@ func apiStatus(err error) int {
 	switch {
 	case err == nil:
 		return 200
-	case errors.Is(err, sql.ErrNoRows):
+	case errors.Is(err, sql.ErrNoRows), errors.As(err, &p) && p.code == 403:
 		return 404
 	case errors.As(err, &p) && apiCodes[p.code] != "":
 		return p.code
@@ -51,7 +54,7 @@ func apiStatus(err error) int {
 	}
 }
 
-func (s *Server) serveReadAPI(w http.ResponseWriter, r *http.Request) {
+func (s *Server) serveAPI(w http.ResponseWriter, r *http.Request) {
 	a := apiRequest{requestID: rand.Text(), action: "api.request"}
 	w.Header().Set("X-Request-ID", a.requestID)
 	status := 429
@@ -61,19 +64,22 @@ func (s *Server) serveReadAPI(w http.ResponseWriter, r *http.Request) {
 	} else {
 		err := s.authorizeAPI(w, r, &a)
 		if err == nil {
-			err = s.readAPI(r, &a)
+			err = s.dispatchAPI(w, r, &a)
 		}
 		if a.file != nil {
 			defer a.file.Close()
 		}
-		status = s.finishAPI(r, &a, apiStatus(err))
+		status = a.committed
+		if status == 0 {
+			status = s.finishAPI(r, &a, apiStatus(err))
+		}
 	}
-	if status != 200 {
+	if status >= 400 {
 		if status == 401 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
 		}
 		if status == 405 {
-			w.Header().Set("Allow", "GET")
+			w.Header().Set("Allow", a.allow)
 		}
 		write(w, status, map[string]string{"code": apiCodes[status], "requestId": a.requestID})
 		return
@@ -85,7 +91,10 @@ func (s *Server) serveReadAPI(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.CopyN(w, a.file, a.size)
 		return
 	}
-	write(w, 200, a.data)
+	if a.etag != "" {
+		w.Header().Set("ETag", a.etag)
+	}
+	write(w, status, a.data)
 }
 
 func (s *Server) authorizeAPI(w http.ResponseWriter, r *http.Request, a *apiRequest) error {
@@ -95,7 +104,6 @@ func (s *Server) authorizeAPI(w http.ResponseWriter, r *http.Request, a *apiRequ
 		return invalid
 	}
 	a.hash = digest(value)
-	var spaces, actions string
 	var start, calls int64
 	// Charge before search and file work. One serialized update enforces the
 	// per-token window across concurrent requests, rotations and restarts.
@@ -105,7 +113,7 @@ func (s *Server) authorizeAPI(w http.ResponseWriter, r *http.Request, a *apiRequ
 	}
 	defer tx.Rollback()
 	err = tx.QueryRow(`SELECT id,user_id,spaces,actions,expires_at,window_at,calls FROM api_tokens
- WHERE digest=? AND (SELECT enabled FROM api_settings) AND user_id NOT IN (SELECT user_id FROM suspended_users)`, a.hash).Scan(&a.id, &a.user.ID, &spaces, &actions, &a.expires, &start, &calls)
+ WHERE digest=? AND (SELECT enabled FROM api_settings) AND user_id NOT IN (SELECT user_id FROM suspended_users)`, a.hash).Scan(&a.id, &a.user.ID, &a.spaces, &a.actions, &a.expires, &start, &calls)
 	if err == sql.ErrNoRows {
 		return invalid
 	}
@@ -116,7 +124,7 @@ func (s *Server) authorizeAPI(w http.ResponseWriter, r *http.Request, a *apiRequ
 	if a.expires <= now {
 		return invalid
 	}
-	if err = a.decode(spaces, actions); err != nil {
+	if err = a.decode(a.spaces, a.actions); err != nil {
 		return err
 	}
 	if !a.Actions.Has("read") || len(a.Spaces) == 0 || slices.Contains(a.Spaces, 0) {
@@ -134,6 +142,19 @@ func (s *Server) authorizeAPI(w http.ResponseWriter, r *http.Request, a *apiRequ
 	return tx.Commit()
 }
 
+// Also pin the owner and scope to those used during admission. The final
+// check runs under the same writer as the read projection or mutation.
+func (a *apiRequest) active(q reader) error {
+	var ok bool
+	err := q.QueryRow(`SELECT EXISTS(SELECT 1 FROM api_tokens WHERE id=? AND user_id=? AND digest=?
+ AND spaces=? AND actions=? AND expires_at>unixepoch() AND (SELECT enabled FROM api_settings)
+ AND user_id NOT IN (SELECT user_id FROM suspended_users))`, a.id, a.user.ID, a.hash, a.spaces, a.actions).Scan(&ok)
+	if err == nil && !ok {
+		return problem{401, ""}
+	}
+	return err
+}
+
 // Serialize the last authorization check and audit with pending revocations.
 // Return materialized JSON (or an already-open file) after releasing SQLite.
 func (s *Server) finishAPI(r *http.Request, a *apiRequest, status int) int {
@@ -143,18 +164,12 @@ func (s *Server) finishAPI(r *http.Request, a *apiRequest, status int) int {
 	}
 	defer tx.Rollback()
 	if status == 200 {
-		var active bool
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM api_tokens WHERE id=? AND digest=? AND expires_at>unixepoch()
- AND (SELECT enabled FROM api_settings) AND user_id NOT IN (SELECT user_id FROM suspended_users))`, a.id, a.hash).Scan(&active)
-		if err != nil {
-			return 500
+		if err = a.active(tx); err == nil {
+			err = a.recheck(tx)
 		}
-		if !active {
-			status = 401
-		} else {
-			status = apiStatus(a.recheck(tx))
-		}
+		status = apiStatus(err)
 	}
+
 	result := "success"
 	if status >= 500 {
 		result = "failed"
@@ -177,9 +192,6 @@ func (s *Server) finishAPI(r *http.Request, a *apiRequest, status int) int {
 }
 
 func (s *Server) readAPI(r *http.Request, a *apiRequest) error {
-	if r.Method != "GET" {
-		return problem{405, ""}
-	}
 	if r.ContentLength != 0 || len(r.TransferEncoding) > 0 || len(r.URL.RawQuery) > 8192 {
 		return problem{413, ""}
 	}
@@ -293,13 +305,16 @@ func (s *Server) apiPage(r *http.Request, a *apiRequest, id int64, markdown bool
 	} else if body == "" {
 		body = plain(p.HTML)
 	}
+	if !markdown {
+		a.etag = apiPageTag(p)
+	}
 	a.data = map[string]any{"id": p.ID, "space": p.Space, "title": p.Title, "updated": p.Updated, "revision": p.Revision, "body": body}
 	a.recheck = func(tx *sql.Tx) error {
 		latest, err := s.live(tx, a.user, id, false)
 		if err != nil {
 			return err
 		}
-		if latest.Space != p.Space || latest.ArchivedAt != 0 || latest.Revision != p.Revision || latest.document != p.document || latest.Title != p.Title || markdown && !latest.Abilities.Has("export") {
+		if latest.ArchivedAt != 0 || apiPageTag(latest) != apiPageTag(p) || markdown && !latest.Abilities.Has("export") {
 			return sql.ErrNoRows
 		}
 		return nil

@@ -462,45 +462,12 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	if in.Parent == 0 && !can(tx, u, in.Space, true) {
-		return sql.ErrNoRows
-	}
-	if in.Parent != 0 {
-		parent, err := s.live(tx, u, in.Parent, false)
-		if err != nil {
-			return err
-		}
-		if !parent.Abilities.Has("create") {
-			return sql.ErrNoRows
-		}
-		if parent.Space != in.Space {
-			return problem{400, "上级页面必须位于同一空间"}
-		}
-	}
-	if strings.TrimSpace(in.Title) == "" {
-		in.Title = u.lang.text("未命名页面")
-	}
-	in.ID, err = nextPageID(tx)
-	if err != nil {
+	if err = s.authorizePageCreation(tx, u, in.Space, in.Parent); err != nil {
 		return err
 	}
-	in.Creator, in.Created = u.Name, time.Now().Unix()
-	if _, err = tx.Exec(`INSERT INTO pages(id,space_id,parent_id,title,sort,updated) VALUES(?,?,nullif(?,0),?,?,?)`, in.ID, in.Space, in.Parent, in.Title, in.Created, in.Created); err != nil {
-		return err
-	}
-	if err = recordPageCreation(tx, in.ID, u.ID, in.Created); err != nil {
-		return err
-	}
-	if err = s.storePage(tx, Page{ID: in.ID, Title: in.Title}); err != nil {
-		return err
-	}
-	if err = s.queueGroupEvent(tx, in.ID, "published"); err != nil {
-		return err
-	}
-	if err = recordNewPageWatches(tx, in, in.Created, 0); err != nil {
-		return err
-	}
-	if err = shareNewChapters(tx, in.Space, in.Parent, []int64{in.ID}); err != nil {
+	// The browser creates an empty page. Editing remains a separate request.
+	in = Page{Space: in.Space, Parent: in.Parent, Title: in.Title}
+	if err = s.insertNewPage(tx, u, &in); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -513,6 +480,59 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	write(w, 201, created)
 	return nil
 }
+
+var invalidPageParent = problem{400, "上级页面必须位于同一空间"}
+
+func (s *Server) authorizePageCreation(tx *sql.Tx, u User, space, parentID int64) error {
+	if parentID == 0 && !can(tx, u, space, true) {
+		return sql.ErrNoRows
+	}
+	if parentID != 0 {
+		parent, err := s.live(tx, u, parentID, false)
+		if err != nil {
+			return err
+		}
+		if !parent.Abilities.Has("create") {
+			return sql.ErrNoRows
+		}
+		if parent.Space != space {
+			return invalidPageParent
+		}
+	}
+	return nil
+}
+
+func (s *Server) insertNewPage(tx *sql.Tx, u User, in *Page) error {
+	if strings.TrimSpace(in.Title) == "" {
+		in.Title = u.lang.text("未命名页面")
+	}
+	var err error
+	in.ID, err = nextPageID(tx)
+	if err != nil {
+		return err
+	}
+	in.Creator, in.Created = u.Name, time.Now().Unix()
+	if _, err = tx.Exec(`INSERT INTO pages(id,space_id,parent_id,title,body,sort,updated) VALUES(?,?,nullif(?,0),?,?,?,?)`, in.ID, in.Space, in.Parent, in.Title, in.Body, in.Created, in.Created); err != nil {
+		return err
+	}
+	if err = recordPageCreation(tx, in.ID, u.ID, in.Created); err != nil {
+		return err
+	}
+	if err = s.storePage(tx, *in); err != nil {
+		return err
+	}
+	if err = s.queueGroupEvent(tx, in.ID, "published"); err != nil {
+		return err
+	}
+	if err = recordNewPageWatches(tx, *in, in.Created, 0); err != nil {
+		return err
+	}
+	if err = shareNewChapters(tx, in.Space, in.Parent, []int64{in.ID}); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Server) getPage(w http.ResponseWriter, r *http.Request, u User) error {
 	s.documentWrites.RLock()
 	defer s.documentWrites.RUnlock()
@@ -892,6 +912,28 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if _, err := base64.StdEncoding.DecodeString(in.State); err != nil {
 		return problem{400, "协作状态格式无效"}
 	}
+	return s.savePageVersion(w, r, u, pageID(r), in, nil)
+}
+
+// Resolve the authenticated editor at both preflight and commit. Session
+// headers are never a fallback when a bearer has been revoked or narrowed.
+func (s *Server) savePageVersion(w http.ResponseWriter, r *http.Request, u User, id int64, in saveInput, api *apiRequest) error {
+	target := func(tx *sql.Tx) (Page, error) {
+		if api != nil {
+			if err := api.active(tx); err != nil {
+				return Page{}, err
+			}
+			p, err := s.apiWritePage(tx, api, id, true)
+			if err == nil {
+				err = apiCheckTag(r, p)
+			}
+			return p, err
+		}
+		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+			return Page{}, err
+		}
+		return s.live(tx, u, id, true)
+	}
 	s.documentWrites.RLock()
 	defer s.documentWrites.RUnlock()
 	// Queue once for a consistent, cancelable preflight. The shared document
@@ -901,17 +943,19 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer snapshot.Rollback()
-	if err = verifyAccountSession(snapshot, r, u.ID, u.Admin); err != nil {
-		return err
-	}
-	p, err := s.live(snapshot, u, pageID(r), true)
+	p, err := target(snapshot)
 	if err != nil {
 		return err
 	}
 	if err = requireDirectPageEdit(snapshot, p.ID); err != nil {
 		return err
 	}
-	if p.Revision != in.Revision || p.Epoch != in.Epoch {
+	if api != nil {
+		in.Revision, in.Epoch = p.Revision, p.Epoch
+		if in.Title == "" {
+			in.Title = p.Title
+		}
+	} else if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, r, 409, snapshot, u, p)
 	}
 	projectPageParent(snapshot, u, &p)
@@ -933,6 +977,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
+	if api != nil && !apiPlainPage(p) {
+		return apiUnsupported
+	}
 	previousTasks := p.tasks
 	plans, after, err := in.prepareTasks(previousTasks)
 	if err != nil {
@@ -947,6 +994,16 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	contentChanged := !maps.Equal(plans, previousTasks) || p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
+		if api != nil {
+			api.pageResult(p)
+			api.recheck = func(tx *sql.Tx) error {
+				if _, err := target(tx); err != nil {
+					return err
+				}
+				return requireDirectPageEdit(tx, id)
+			}
+			return nil
+		}
 		p.BlockSeed = legacyBlockSeed(p)
 		writeSavedPage(w, r, p, submitted)
 		return nil
@@ -986,10 +1043,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer finish()
-	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
-		return err
-	}
-	p, err = s.live(tx, u, p.ID, true)
+	p, err = target(tx)
 	if err != nil {
 		return err
 	}
@@ -1052,6 +1106,11 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}
 	projectPageParent(tx, u, &p)
+	if api != nil {
+		if err = api.auditWrite(tx, http.StatusOK); err != nil {
+			return err
+		}
+	}
 	unpublished = false
 	if err = tx.Commit(); err != nil {
 		return err
@@ -1064,6 +1123,12 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		s.wakeHistory()
 	}
 	s.collab.publish(p.ID, savedRevisionNotice(p, in))
+	if api != nil {
+		p.document = version
+		api.pageResult(p)
+		api.committed = http.StatusOK
+		return nil
+	}
 	writeSavedPage(w, r, p, submitted)
 	return nil
 }

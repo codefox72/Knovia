@@ -1,7 +1,7 @@
 package knovia
 
 import (
-	"database/sql"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -59,8 +59,9 @@ func (s *Server) releaseReservation(id string) {
 	}
 }
 
-func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u User, page int64, authorize func(reader) error, insert func(*sql.Tx, attachment) error) error {
-	if err := authorize(s.readers); err != nil {
+func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u User, page, draft int64, api *apiRequest) error {
+	space, err := s.uploadTarget(s.readers, u, page, draft, api)
+	if err != nil {
 		return err
 	}
 	select {
@@ -69,17 +70,13 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 	default:
 		return problem{503, "上传服务繁忙，请稍后重试"}
 	}
-	var space int64
-	if err := s.readers.QueryRowContext(r.Context(), "SELECT space_id FROM pages WHERE id=?", page).Scan(&space); err != nil {
-		return err
-	}
 	r.Body = maxRequestBody(w, r.Body, maxFile+65536)
 	reader, err := r.MultipartReader()
 	if err != nil {
 		return problem{400, "请选择一个文件"}
 	}
 	part, err := reader.NextPart()
-	if err != nil || part.FileName() == "" || len(part.FileName()) > 1024 {
+	if err != nil || part.FileName() == "" || len(part.FileName()) > 1024 || api != nil && part.FormName() != "file" {
 		return problem{400, "请选择一个文件"}
 	}
 	id, err := token()
@@ -126,6 +123,9 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 			n += count
 		}
 		eof := readErr == io.EOF
+		if api != nil && (size+int64(n) > maxFile || errors.As(readErr, new(*http.MaxBytesError))) {
+			return problem{413, ""}
+		}
 		if readErr != nil && !eof || size+int64(n) > maxFile {
 			return problem{400, "附件最大 20 MiB"}
 		}
@@ -143,6 +143,11 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 		}
 		if eof {
 			break
+		}
+	}
+	if api != nil {
+		if _, err = reader.NextPart(); err != io.EOF {
+			return apiInvalid
 		}
 	}
 	if err = out.Sync(); err != nil {
@@ -166,13 +171,14 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+	if api != nil {
+		if err = api.active(tx); err != nil {
+			return err
+		}
+	} else if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	if err = authorize(tx); err != nil {
-		return err
-	}
-	if err = tx.QueryRow("SELECT space_id FROM pages WHERE id=?", page).Scan(&space); err != nil {
+	if space, err = s.uploadTarget(tx, u, page, draft, api); err != nil {
 		return err
 	}
 	if err = checkFileSize(tx, size); err != nil {
@@ -181,7 +187,12 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 	if _, err = tx.Exec("DELETE FROM storage_objects WHERE kind='reserved' AND oid=?", id); err != nil {
 		return err
 	}
-	if err = insert(tx, attachment{id: id, name: part.FileName(), mime: kind}); err != nil {
+	if draft != 0 {
+		_, err = tx.Exec("INSERT INTO review_draft_files(id,draft_id,name,mime) VALUES(?,?,?,?)", id, draft, part.FileName(), kind)
+	} else {
+		_, err = tx.Exec("INSERT INTO files VALUES(?,?,?,?)", id, page, part.FileName(), kind)
+	}
+	if err != nil {
 		return err
 	}
 	if err = putObject(tx, "upload", id, page, space, u.ID, size); err != nil {
@@ -195,11 +206,21 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 			return err
 		}
 	}
+	if api != nil {
+		if err = api.auditWrite(tx, http.StatusCreated); err != nil {
+			return err
+		}
+	}
 	attempted = true
 	if err = tx.Commit(); err != nil {
 		return err
 	}
 	committed = true
+	if api != nil {
+		api.committed = http.StatusCreated
+		api.data = map[string]string{"id": id, "name": part.FileName(), "mime": kind}
+		return nil
+	}
 	write(w, 201, map[string]string{"id": id, "url": "/files/" + id, "name": part.FileName(), "mime": kind})
 	return nil
 }

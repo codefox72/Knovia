@@ -31,6 +31,11 @@ CREATE TABLE IF NOT EXISTS api_tokens (
  window_at INTEGER NOT NULL DEFAULT 0, calls INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS api_credentials_by_member ON api_tokens(user_id);
+CREATE TABLE IF NOT EXISTS api_page_creations (
+ token_id INTEGER NOT NULL REFERENCES api_tokens ON DELETE CASCADE,
+ key_digest TEXT NOT NULL, payload_digest TEXT NOT NULL, page_id INTEGER NOT NULL,
+ PRIMARY KEY(token_id,key_digest)
+);
 CREATE TRIGGER IF NOT EXISTS reset_restored_api AFTER INSERT ON restore_generation BEGIN
  DELETE FROM api_tokens;
  UPDATE api_settings SET enabled=0,revision=revision+1;
@@ -217,13 +222,13 @@ func (s *Server) apiCredentials(w http.ResponseWriter, r *http.Request, u User) 
 func (in *apiCredentialInput) validate(tx *sql.Tx, u User) error {
 	now := time.Now().Unix()
 	in.Purpose = strings.TrimSpace(in.Purpose)
-	invalid := problem{400, "请填写用途，选择 1–30 个空间、只读操作及一年内的到期时间"}
+	invalid := problem{400, "请填写用途，选择 1–30 个空间、读取权限及一年内的到期时间"}
 	if in.Purpose == "" || utf8.RuneCountInString(in.Purpose) > 100 || strings.ContainsFunc(in.Purpose, unicode.IsControl) || credentialValue.MatchString(in.Purpose) ||
 		in.ExpiresAt <= now || in.ExpiresAt > now+365*86400 || len(in.Spaces) < 1 || len(in.Spaces) > 30 || !in.Actions.Has("read") {
 		return invalid
 	}
 	for i, op := range in.Actions {
-		if !slices.Contains([]string{"read", "download", "export"}, op) || slices.Contains(in.Actions[:i], op) {
+		if !slices.Contains([]string{"read", "download", "export", "create", "update", "draft", "upload"}, op) || slices.Contains(in.Actions[:i], op) {
 			return invalid
 		}
 	}
@@ -283,7 +288,7 @@ func (s *Server) changeAPICredential(w http.ResponseWriter, r *http.Request, u U
 	if id != 0 {
 		var rev int64
 		// Rotation replaces only the secret. Keep the stored scope even
-		// after a membership change and check live access on every read.
+		// after a membership change and check live access on every request.
 		if err = tx.QueryRow("SELECT revision,expires_at FROM api_tokens WHERE id=? AND user_id=?", id, u.ID).Scan(&rev, &in.ExpiresAt); err != nil {
 			return err
 		}

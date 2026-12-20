@@ -63,8 +63,15 @@ func staticFiles(assets fs.FS) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
+		if strings.HasSuffix(name, "/index.html") {
+			fallback.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasSuffix(name, "/") {
+			name += "index.html"
+		}
 		entry, ok := index[name]
-		if !ok || strings.HasSuffix(name, "/index.html") {
+		if !ok {
 			fallback.ServeHTTP(w, r)
 			return
 		}
@@ -91,14 +98,18 @@ func serveGzip(w http.ResponseWriter, r *http.Request, files http.FileSystem, na
 		return false
 	}
 	defer f.Close()
-	info, err := f.Stat()
-	if err != nil {
-		return false
-	}
-	h := w.Header()
-	h.Set("Content-Encoding", "gzip")
-	h.Set("Content-Length", strconv.FormatInt(info.Size(), 10))
-	h.Set("ETag", strconv.Quote(tag))
-	http.ServeContent(w, r, name, time.Time{}, f)
+	w.Header().Set("ETag", strconv.Quote(tag))
+	http.ServeContent(gzipResponse{w}, r, name, time.Time{}, f)
 	return true
+}
+
+// Let ServeContent set the compressed length and finish precondition checks
+// before advertising a body encoding. In particular 304 and 412 are empty.
+type gzipResponse struct{ http.ResponseWriter }
+
+func (w gzipResponse) WriteHeader(status int) {
+	if status == http.StatusOK {
+		w.Header().Set("Content-Encoding", "gzip")
+	}
+	w.ResponseWriter.WriteHeader(status)
 }

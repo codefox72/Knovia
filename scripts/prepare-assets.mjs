@@ -46,7 +46,20 @@ export function prepareAssets(root) {
     if (!index[name]) throw new Error(`Missing Vite asset: ${name}`)
   }
   if (!manifest['index.html']?.isEntry) throw new Error('Missing Vite entry point')
+  index['index.html'] = { tag: digest(readFileSync(join(root, 'index.html'))) }
   writeFileSync(join(root, 'static.json'), JSON.stringify(index))
   // Vite's intermediate manifest can contain absolute paths on the build host.
   unlinkSync(viteIndex)
+}
+
+// Verify on the build machine, before embedding. Startup only parses the index.
+export function verifyAssets(root) {
+  const index = JSON.parse(readFileSync(join(root, 'static.json'), 'utf8'))
+  if (!index['index.html']) throw new Error('Missing index.html in build manifest')
+  for (const [path, asset] of Object.entries(index)) {
+    if (digest(readFileSync(join(root, path))) !== asset.tag) throw new Error(`Stale asset: ${path}`)
+    if (asset.gzip && digest(readFileSync(join(root, 'gzip', asset.gzip))) !== asset.gzip) {
+      throw new Error(`Stale gzip asset: ${path}`)
+    }
+  }
 }

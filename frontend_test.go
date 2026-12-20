@@ -81,7 +81,7 @@ func TestEmbeddedAssets(t *testing.T) {
 		t.Fatalf("entry JS and CSS: %d gzip bytes, limit 500 KB", total)
 	}
 	t.Logf("entry JS and CSS: %d gzip bytes", total)
-	for _, path := range []string{"assets/drawio/js/PreConfig.js", "assets/office/viewer.html", "assets/knovia-192.png"} {
+	for _, path := range []string{"assets/drawio/?embed=1", "assets/drawio/js/PreConfig.js", "assets/office/viewer.html", "assets/knovia-192.png"} {
 		r := request(path, "gzip", "")
 		if r.Code != 200 || r.Header().Get("Cache-Control") != "no-cache" || r.Header().Get("ETag") == "" || request(path, "gzip", r.Header().Get("ETag")).Code != 304 {
 			t.Fatalf("fixed URL %q must revalidate: %v", path, r.Header())

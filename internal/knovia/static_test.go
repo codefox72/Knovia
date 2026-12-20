@@ -38,6 +38,14 @@ func TestStaticVariants(t *testing.T) {
 			t.Errorf("%v: got %d, %q, %v", tt, w.Code, w.Body.String(), w.Header())
 		}
 	}
+	precondition := httptest.NewRequest(http.MethodGet, "/assets/file.js", nil)
+	precondition.Header.Set("Accept-Encoding", "gzip")
+	precondition.Header.Set("If-Match", `"old"`)
+	res := httptest.NewRecorder()
+	serve.ServeHTTP(res, precondition)
+	if res.Code != 412 || res.Header().Get("Content-Length") != "" || res.Header().Get("Content-Encoding") != "" {
+		t.Errorf("empty precondition response: %d %v", res.Code, res.Header())
+	}
 	delete(files, "gzip/encoded")
 	r := httptest.NewRequest(http.MethodGet, "/assets/file.js", nil)
 	r.Header.Set("Accept-Encoding", "gzip")

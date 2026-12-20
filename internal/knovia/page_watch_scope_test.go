@@ -169,17 +169,12 @@ func TestScopeWatchChecksRightsAtEventAndDelivery(t *testing.T) {
 	}
 }
 
-func TestScopeWatchImportOneVisibleSummaryAndMail(t *testing.T) {
-	f := setupFixture(t)
-	id := f.addAccountTestMember()
-	f.allowDefaultPages(id, "view")
-	root := f.page(1, 0, "空间")
-	watchScope(f, root, "space", true)
-	box := f.configureAccountMail()
-	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
+func importWatchPages(f *fixture, count int) {
+	f.t.Helper()
+	t := f.t
 	var archive bytes.Buffer
 	z := zip.NewWriter(&archive)
-	for i := range 3 {
+	for i := range count {
 		part, err := z.Create(fmt.Sprintf("机密页%d.md", i))
 		if err != nil {
 			t.Fatal(err)
@@ -192,6 +187,17 @@ func TestScopeWatchImportOneVisibleSummaryAndMail(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "POST", "/api/import?space=1", 201, uploadBody(t, "导入.zip", archive.Bytes()), nil)
+}
+
+func TestScopeWatchImportOneVisibleSummaryAndMail(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "view")
+	root := f.page(1, 0, "空间")
+	watchScope(f, root, "space", true)
+	box := f.configureAccountMail()
+	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
+	importWatchPages(f, 3)
 	var pages []Page
 	f.request(f.admin, "GET", "/api/pages?space=1", 200, nil, &pages)
 	if len(pages) != 4 {
@@ -226,6 +232,9 @@ func TestScopeWatchUpgradeKeepsDirectWatchAndQueuedMail(t *testing.T) {
 	f.request(f.member, "PUT", p.api()+"/watch", 200, map[string]bool{"watching": true}, nil)
 	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
 	version := capturePageWatchEdit(f, &p, "升级前已保存", time.Now().Add(24*time.Hour))
+	removed := f.page(1, 0, "升级前已删除")
+	watchScope(f, removed, "page", true)
+	capturePageWatchEdit(f, &removed, "作废", time.Now().Add(24*time.Hour))
 	// Restore the original digest shape and triggers as on a prior install.
 	if _, err := f.app.db.Exec(`DROP TRIGGER leave_space_watches;
         DROP TRIGGER trash_page_watches; DROP TRIGGER trash_space_watches;
@@ -236,6 +245,7 @@ func TestScopeWatchUpgradeKeepsDirectWatchAndQueuedMail(t *testing.T) {
         ALTER TABLE page_watch_digests DROP COLUMN added;`); err != nil {
 		t.Fatal(err)
 	}
+	f.request(f.admin, "PATCH", removed.api(), 200, map[string]bool{"deleted": true}, nil)
 	for range 2 {
 		if err := f.app.Close(); err != nil {
 			t.Fatal(err)
@@ -251,6 +261,11 @@ func TestScopeWatchUpgradeKeepsDirectWatchAndQueuedMail(t *testing.T) {
 		if !status.Page || !status.Watching {
 			t.Fatalf("lost old watch: %+v", status)
 		}
+	}
+	f.request(f.admin, "PATCH", removed.api(), 200, map[string]bool{"deleted": false}, nil)
+	var queued int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE kind='pageWatch' AND user_id=?", id).Scan(&queued); err != nil || queued != 1 {
+		t.Fatalf("mail revived on restore: %v, queued %d", err, queued)
 	}
 	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": false}, nil)
 	releaseWatches(f)
@@ -342,4 +357,131 @@ func TestScopeWatchTemplatePublicationIsNotAnImport(t *testing.T) {
 	if alerts := watchInbox(f); len(alerts) != 1 || alerts[0].Page != result.Root || alerts[0].Detail != "added" {
 		t.Fatalf("template should be a new child: %+v", alerts)
 	}
+}
+
+func TestScopeWatchExpectedAccount(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "view")
+	path := f.page(1, 0, "账号切换").api() + "/watch"
+	f.request(f.member, "GET", path+"?userId=1", 404, nil, nil)
+	f.request(f.member, "PUT", path, 404, map[string]any{"userId": 1, "scope": "space", "watching": true}, nil)
+	var status scopeWatchResponse
+	f.request(f.member, "GET", fmt.Sprintf("%s?userId=%d", path, id), 200, nil, &status)
+	if status.Watching {
+		t.Fatal("stale tab changed the current user")
+	}
+	f.request(f.member, "PUT", path, 200, map[string]bool{"watching": true}, &status)
+	if !status.Page {
+		t.Fatal("legacy subscriber without account id failed")
+	}
+}
+
+func TestScopeWatchRetryImportAfterFirstItemLost(t *testing.T) {
+	for _, action := range []string{"delete", "mute", "revoke"} {
+		t.Run(action, func(t *testing.T) {
+			f := setupFixture(t)
+			user := f.addAccountTestMember()
+			f.allowDefaultPages(user, "view")
+			watchScope(f, f.page(1, 0, "空间"), "space", true)
+			f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
+			importWatchPages(f, 2)
+			// The digest has become available but its first SMTP attempt
+			// failed. Keep retries off the background worker during this test.
+			tx, err := f.app.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err = tx.Exec(`UPDATE page_watch_digests SET available_at=unixepoch()-1;
+                UPDATE notification_outbox SET attempts=1,due=unixepoch()+3600 WHERE kind='pageWatch'`); err != nil {
+				t.Fatal(err)
+			}
+			var first Page
+			if err = tx.QueryRow("SELECT page_id FROM page_watch_digests ORDER BY id LIMIT 1").Scan(&first.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			switch action {
+			case "delete":
+				f.request(f.admin, "PATCH", first.api(), 200, map[string]bool{"deleted": true}, nil)
+			case "mute":
+				watchScope(f, first, "mute", true)
+			case "revoke":
+				setPermissionRows(f, first, "none")
+			}
+			d := delivery{kind: "pageWatch", user: user}
+			if err = f.app.db.QueryRow("SELECT id,alert_id FROM notification_outbox WHERE user_id=? AND kind='pageWatch'", user).Scan(&d.id, &d.alert); err != nil {
+				t.Fatal(err)
+			}
+			ids, _, items, err := f.app.deliveryBatch(t.Context(), d)
+			if err != nil || len(ids) != 1 || len(items) != 1 || items[0].Request != 1 || items[0].Detail != "import" {
+				t.Fatalf("lost retry: ids=%v, alerts=%+v, err=%v", ids, items, err)
+			}
+			var opened notification
+			f.request(f.member, "GET", fmt.Sprintf("/api/notifications/pageWatch/%d", items[0].ID), 200, nil, &opened)
+			if opened.Request != 1 || opened.Page != 0 || opened.Title != "知识库" {
+				t.Fatalf("invalid retry link %+v", opened)
+			}
+		})
+	}
+}
+
+func TestScopeWatchFirstEditOnNextDayIsAnUpdate(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "view")
+	source := f.page(1, 0, "原文档")
+	capturePageWatchEdit(f, &source, "已有正文", time.Now())
+	watchScope(f, source, "space", true)
+	empty := f.page(1, 0, "新建空页")
+	var copied Page
+	f.request(f.admin, "POST", source.api()+"/copy", 201, bulkDestination{Space: 1}, &copied)
+	if _, err := f.app.db.Exec("UPDATE page_watch_digests SET day='2020-01-01',available_at=1"); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []Page{empty, copied} {
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Revision: p.Revision, HTML: "<p>首次编辑</p>"}, nil)
+	}
+	releaseWatches(f)
+	alerts := watchInbox(f)
+	if len(alerts) != 4 {
+		t.Fatal(alerts)
+	}
+	for _, alert := range alerts {
+		if (alert.Day == "2020-01-01") != (alert.Detail == "added") || alert.From != 0 || alert.To != 0 {
+			t.Fatalf("unexpected first-edit digest: %+v", alert)
+		}
+	}
+}
+
+func TestScopeWatchPrunesOnlyChangedPageOrBranch(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "view")
+	root := f.page(1, 0, "目录")
+	watchScope(f, root, "tree", true)
+	first := f.page(1, root.ID, "甲")
+	_ = f.page(1, root.ID, "乙")
+	other := f.page(1, 0, "其他目录")
+	watchScope(f, other, "tree", true)
+	_ = f.page(1, other.ID, "范围外")
+	// A stale row elsewhere in the same space must never be examined or
+	// changed by a mute or an unsubscribe in this branch.
+	if _, err := f.app.db.Exec("DELETE FROM page_tree_watches WHERE page_id=?", other.ID); err != nil {
+		t.Fatal(err)
+	}
+	check := func(n int) {
+		t.Helper()
+		var count int
+		if err := f.app.db.QueryRow("SELECT count(*) FROM page_watch_digests WHERE user_id=?", id).Scan(&count); err != nil || count != n {
+			t.Fatalf("unrelated page touched: %v, got %d digests, want %d", err, count, n)
+		}
+	}
+	watchScope(f, first, "mute", true)
+	check(2)
+	watchScope(f, root, "tree", false)
+	check(1)
 }

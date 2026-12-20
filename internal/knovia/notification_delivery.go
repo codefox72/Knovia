@@ -121,8 +121,17 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, string
 	if err != nil {
 		return nil, "", nil, err
 	}
-	items, err := queryNotifications(ctx, tx, user, false, 0,
-		" WHERE kind=?4 AND id IN (SELECT value FROM json_each(?5)) ORDER BY id", d.kind, string(filter))
+	matches := "id IN (SELECT value FROM json_each(?5))"
+	if d.kind == "pageWatch" {
+		// The inbox uses one stable ID per import. Its first page can lose
+		// eligibility during a retry while another page is still queued.
+		// Match the batch via any remaining reference. watchNotification
+		// rechecks all pages before returning the count and inbox link.
+		matches = `(` + matches + ` OR (detail='import' AND request IN (
+            SELECT batch FROM page_watch_digests WHERE user_id=?1 AND batch<>0
+            AND id IN (SELECT value FROM json_each(?5)))))`
+	}
+	items, err := queryNotifications(ctx, tx, user, false, 0, " WHERE kind=?4 AND "+matches+" ORDER BY id", d.kind, string(filter))
 	if err != nil {
 		return nil, "", nil, err
 	}

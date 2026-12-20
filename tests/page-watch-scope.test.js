@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { inviteSpace } from './space-access.js'
+import { memberInviter } from './smtp-inbox.js'
 import { testWorkspace } from './test-workspace.js'
 
 test('watch scopes show inherited sources and preserve them when a page is muted', async t => {
@@ -10,7 +12,7 @@ test('watch scopes show inherited sources and preserve them when a page is muted
   page.setDefaultTimeout(5000)
   const reads = []
   page.on('request', request => {
-    if (request.url().endsWith('/watch') && request.method() === 'GET') reads.push(request.url())
+    if (new URL(request.url()).pathname.endsWith('/watch') && request.method() === 'GET') reads.push(request.url())
   })
   const panel = page.getByRole('dialog', { name: '关注范围' })
   async function open(id) {
@@ -42,4 +44,46 @@ test('watch scopes show inherited sources and preserve them when a page is muted
   await toggle('整个空间', false)
   await panel.getByRole('status').filter({ hasText: /仍.*产品指南/ }).waitFor()
   assert.equal(reads.length, 3, 'one read per opening, no double fetch')
+})
+
+test('an old watch panel cannot read or change another user’s settings after switching accounts', async t => {
+  const { context, create, browser, request, baseURL } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '两名读者' })
+  const path = '/api/pages/' + doc.id + '/watch'
+  const email = 'reader@example.test'
+  const password = 'watch viewer password'
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add({ name: '第二位读者', email, password })
+  const guest = await browser.newContext({ baseURL })
+  assert.ok((await guest.request.post('/api/login', { data: { email, password } })).ok())
+  await inviteSpace(request, guest.request, 1, users.find(user => user.email === email).id)
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  await tab.goto('/?page=' + doc.id)
+  const more = tab.getByRole('button', { name: '更多', exact: true })
+  await more.click()
+  await tab.getByRole('menuitem', { name: '关注页面', exact: true }).click()
+  const panel = tab.getByRole('dialog', { name: '关注范围' })
+  await panel.waitFor()
+  const hold = Promise.withResolvers()
+  await tab.route('**/api/session', async route => {
+    await hold.promise
+    await route.continue()
+  })
+  try {
+    await context.clearCookies()
+    await context.addCookies(await guest.cookies())
+    const response = method => tab.waitForResponse(r => new URL(r.url()).pathname === path && r.request().method() === method)
+    const put = response('PUT')
+    await panel.getByRole('checkbox', { name: '整个空间' }).click()
+    assert.equal((await put).status(), 404)
+    await panel.getByRole('alert').waitFor()
+    assert.equal((await (await guest.request.get(path)).json()).watching, false)
+    await tab.keyboard.press('Escape')
+    const get = response('GET')
+    await more.click()
+    assert.equal((await get).status(), 404)
+  } finally {
+    hold.resolve()
+  }
 })

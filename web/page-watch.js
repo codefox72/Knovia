@@ -2,10 +2,10 @@ import { t } from './i18n.js'
 import { api, button, dialog, element as e, input, notice } from './dom.js'
 import { icon } from './icons.js'
 
-export function pageWatchAction(path) {
+export function pageWatchAction(path, userId) {
   const label = e('span', {}, t('关注页面'))
   // The menu's state and its action share one read, even on a fast click.
-  const current = api(path)
+  const current = api(path + '?userId=' + userId)
   void current.then(status => {
     if (!status.inherited && status.watching) label.textContent = t('取消关注')
   }).catch(() => {})
@@ -13,14 +13,14 @@ export function pageWatchAction(path) {
     const status = await current
     if (!status.inherited) {
       // Support servers on the original page-only API during upgrades.
-      const { watching } = await api(path, { method: 'PUT', body: { watching: !status.watching } })
+      const { watching } = await api(path, { method: 'PUT', body: { userId, watching: !status.watching } })
       return notice(watching ? t('已关注页面') : t('已取消关注'))
     }
-    showWatchScopes(path, status)
+    showWatchScopes(path, status, userId)
   }, { 'aria-haspopup': 'dialog' })
 }
 
-function showWatchScopes(path, status) {
+function showWatchScopes(path, status, userId) {
   const scopes = [
     ['page', t('仅此页')], ['tree', t('此页及子页')], ['space', t('整个空间')], ['muted', t('静音此页')],
   ]
@@ -53,7 +53,7 @@ function showWatchScopes(path, status) {
     for (const label of toggles) label.firstElementChild.disabled = true
     try {
       const body = scope === 'muted' ? { muted: watching } : { scope, watching }
-      status = await api(path, { method: 'PUT', body })
+      status = await api(path, { method: 'PUT', body: { userId, ...body } })
       render(!watching && scope !== 'muted')
     } catch (error) {
       render(false)

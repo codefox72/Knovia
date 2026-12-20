@@ -42,13 +42,25 @@ func (s *Server) registerPageWatchRoutes() {
 	s.route("PUT /api/pages/{id}/watch", true, s.setPageWatch)
 }
 
+// Older single-page clients omit userId. A scoped menu binds both the read
+// and the write to the account which opened it, even if the cookie changes.
+func verifyWatchSession(tx *sql.Tx, r *http.Request, user User, expected *int64) error {
+	if expected != nil && *expected != user.ID {
+		return sql.ErrNoRows
+	}
+	if ids, ok := r.URL.Query()["userId"]; ok && (len(ids) != 1 || parseID(ids[0]) != user.ID) {
+		return sql.ErrNoRows
+	}
+	return verifyAccountSession(tx, r, user.ID, user.Admin)
+}
+
 func (s *Server) getPageWatch(w http.ResponseWriter, r *http.Request, user User) error {
 	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
+	if err = verifyWatchSession(tx, r, user, nil); err != nil {
 		return err
 	}
 	page, err := s.live(tx, user, pageID(r), false)
@@ -68,6 +80,7 @@ func (s *Server) getPageWatch(w http.ResponseWriter, r *http.Request, user User)
 
 func (s *Server) setPageWatch(w http.ResponseWriter, r *http.Request, user User) error {
 	var input struct {
+		UserID   *int64 `json:"userId"`
 		Watching *bool  `json:"watching"`
 		Muted    *bool  `json:"muted"`
 		Scope    string `json:"scope"`
@@ -86,7 +99,7 @@ func (s *Server) setPageWatch(w http.ResponseWriter, r *http.Request, user User)
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
+	if err = verifyWatchSession(tx, r, user, input.UserID); err != nil {
 		return err
 	}
 	page, err := s.live(tx, user, pageID(r), false)
@@ -127,13 +140,8 @@ func (s *Server) setPageWatch(w http.ResponseWriter, r *http.Request, user User)
 		removing = *input.Watching
 	}
 	if removing {
-		// The original API keeps already delivered notices on unwatch.
-		// Record that boundary before cancelling any outstanding delivery.
-		if _, err = tx.Exec(`UPDATE page_watch_digests SET retained=1 WHERE user_id=? AND retained=0
-            AND available_at<=unixepoch() AND page_id IN (SELECT id FROM pages WHERE space_id=?)`, user.ID, page.Space); err != nil {
-			return err
-		}
-		if err = pruneWatchDeliveries(tx, page.Space, user.ID); err != nil {
+		target := watchPruneTarget{space: page.Space, page: page.ID, user: user.ID, scope: input.Scope}
+		if err = pruneWatchDeliveries(tx, target); err != nil {
 			return err
 		}
 	}
@@ -201,14 +209,14 @@ func recordPageWatchSnapshot(tx *sql.Tx, pageID int64) error {
 		return err
 	}
 	day, availableAt := pageWatchDay(created)
-	if _, err = tx.Exec(`INSERT INTO page_watch_digests(page_id,user_id,day,available_at,from_history_id,to_history_id,added)
-        SELECT page_id,user_id,?,?,CASE WHEN compare THEN ? END,?,? FROM page_watch_pending
+	if _, err = tx.Exec(`INSERT INTO page_watch_digests(page_id,user_id,day,available_at,from_history_id,to_history_id)
+        SELECT page_id,user_id,?,?,CASE WHEN compare THEN ? END,? FROM page_watch_pending
         WHERE page_id=? AND EXISTS(SELECT 1 FROM pages WHERE id=? AND deleted=0)
         ON CONFLICT(user_id,page_id,day) DO UPDATE SET
         to_history_id=excluded.to_history_id,updates=updates+1,
         from_history_id=CASE WHEN excluded.from_history_id=page_watch_digests.to_history_id THEN page_watch_digests.from_history_id END
         WHERE coalesce(page_watch_digests.to_history_id,0)<excluded.to_history_id`,
-		day, availableAt, from, to, !from.Valid, pageID, pageID); err != nil {
+		day, availableAt, from, to, pageID, pageID); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("UPDATE page_watches SET last_history_id=? WHERE page_id=? AND last_history_id<?", to, pageID, to); err != nil {

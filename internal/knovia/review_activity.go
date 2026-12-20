@@ -128,7 +128,7 @@ func canResolveReviewBlock(q reader, user User, page Page, author, round int64) 
 // Permission and membership writers call this in their existing transaction.
 // A zero space denotes a workspace-wide change such as account suspension.
 func refreshAccessDependents(tx *sql.Tx, space int64) error {
-	if err := pruneWatchDeliveries(tx, space, 0); err != nil {
+	if err := pruneWatchDeliveries(tx, watchPruneTarget{space: space}); err != nil {
 		return err
 	}
 	return refreshBlockedReviews(tx, space)

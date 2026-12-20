@@ -1533,7 +1533,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const attachments = live ? button(t('附件'), toggleAttachments) : null
   const details = live ? button(t('页面详情'), toggleDetails) : null
   const history = can(page, 'history') ? button(t('版本历史'), () => showHistory(page)) : null
-  const watch = live ? pageWatchAction(pageAPI(page, '/watch')) : null
+  const watch = live ? pageWatchAction(pageAPI(page, '/watch'), state.user.id) : null
   const review = [
     page.canManageReview ? button(page.reviewEnabled ? t('审阅设置') : t('启用审阅发布'),
       () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,

@@ -80,7 +80,7 @@ func upgradePageWatches(db *sql.DB) error {
         SELECT w.page_id,w.user_id FROM page_watches w JOIN history_pending p ON p.page_id=w.page_id`); err != nil {
 			return err
 		}
-		if err = pruneWatchDeliveries(tx, 0, 0); err != nil {
+		if err = pruneWatchDeliveries(tx, watchPruneTarget{}); err != nil {
 			return err
 		}
 	}
@@ -137,6 +137,9 @@ func watchStatus(q reader, p Page, user User) (pageWatchStatus, error) {
 }
 
 func activePageWatch(q reader, user User, p Page) (bool, error) {
+	if p.Deleted {
+		return false, nil
+	}
 	read, _, err := checkedPageRights(q, user, p.ID, p.Space)
 	if err != nil || !read {
 		return false, err
@@ -188,15 +191,52 @@ func stagePageWatchEdit(tx *sql.Tx, p Page, pending bool) error {
 	return nil
 }
 
-// Access and subscription writers invalidate only unfinished deliveries.
-// Already delivered inbox entries keep their original IDs and read state.
-func pruneWatchDeliveries(tx *sql.Tx, space, user int64) error {
+// Permission changes can cover every user in a space, while a subscription
+// change applies only to one user and the requested page, branch or space.
+type watchPruneTarget struct {
+	space, user, page int64
+	scope             string
+}
+
+func (t watchPruneTarget) condition() (string, []any) {
+	if t.user == 0 {
+		if t.space == 0 {
+			return "1", nil
+		}
+		return "d.page_id IN (SELECT id FROM pages WHERE space_id=?1)", []any{t.space}
+	}
+	switch t.scope {
+	case "space":
+		return "d.user_id=?1 AND d.page_id IN (SELECT id FROM pages WHERE space_id=?2)", []any{t.user, t.space}
+	case "tree":
+		// Keep the recursive row first so SQLite probes (space_id,parent_id)
+		// for the current parent instead of walking the space at every step.
+		return `d.user_id=?1 AND d.page_id IN (
+            WITH RECURSIVE branch(id) AS (VALUES(?2) UNION ALL
+                SELECT p.id FROM branch b CROSS JOIN pages p WHERE p.space_id=?3 AND p.parent_id=b.id)
+            SELECT id FROM branch)`, []any{t.user, t.page, t.space}
+	default:
+		return "d.user_id=?1 AND d.page_id=?2", []any{t.user, t.page}
+	}
+}
+
+// Filter before each UNION so changing a page does not materialize the
+// workspace's pending notifications. Reuse the same bounds for old digests.
+func pruneWatchDeliveries(tx *sql.Tx, target watchPruneTarget) error {
+	condition, args := target.condition()
+	if target.user != 0 {
+		// Keep notices already delivered before a voluntary unsubscribe.
+		if _, err := tx.Exec(`UPDATE page_watch_digests AS d SET retained=1
+            WHERE d.retained=0 AND d.available_at<=unixepoch() AND `+condition, args...); err != nil {
+			return err
+		}
+	}
 	rows, err := tx.Query(`WITH targets(page_id,user_id) AS (
-        SELECT page_id,user_id FROM page_watch_pending
-        UNION SELECT page_id,user_id FROM page_watch_digests WHERE available_at>unixepoch()
-        UNION SELECT d.page_id,d.user_id FROM notification_outbox o JOIN page_watch_digests d ON o.alert_id=d.id WHERE o.kind='pageWatch'
-    ) SELECT p.id,p.space_id,t.user_id FROM targets t JOIN pages p ON p.id=t.page_id
-      WHERE (?=0 OR p.space_id=?) AND (?=0 OR t.user_id=?)`, space, space, user, user)
+        SELECT d.page_id,d.user_id FROM page_watch_pending d WHERE `+condition+`
+        UNION SELECT d.page_id,d.user_id FROM page_watch_digests d WHERE d.available_at>unixepoch() AND `+condition+`
+        UNION SELECT d.page_id,d.user_id FROM page_watch_digests d JOIN notification_outbox o
+            ON o.user_id=d.user_id AND o.kind='pageWatch' AND o.alert_id=d.id WHERE `+condition+`
+    ) SELECT p.id,p.space_id,p.deleted,t.user_id FROM targets t JOIN pages p ON p.id=t.page_id`, args...)
 	if err != nil {
 		return err
 	}
@@ -205,7 +245,7 @@ func pruneWatchDeliveries(tx *sql.Tx, space, user int64) error {
 	for rows.Next() {
 		var p Page
 		var id int64
-		if err = rows.Scan(&p.ID, &p.Space, &id); err != nil {
+		if err = rows.Scan(&p.ID, &p.Space, &p.Deleted, &id); err != nil {
 			return err
 		}
 		valid, err := activePageWatch(tx, User{ID: id}, p)
@@ -223,8 +263,8 @@ func pruneWatchDeliveries(tx *sql.Tx, space, user int64) error {
 		for _, query := range []string{
 			`DELETE FROM page_watch_pending WHERE page_id=? AND user_id=?`,
 			`DELETE FROM page_watch_digests WHERE page_id=? AND user_id=? AND available_at>unixepoch()`,
-			`DELETE FROM notification_outbox WHERE kind='pageWatch' AND alert_id IN
-             (SELECT id FROM page_watch_digests WHERE page_id=? AND user_id=?)`,
+			`DELETE FROM notification_outbox WHERE kind='pageWatch' AND user_id=?2 AND alert_id IN
+             (SELECT id FROM page_watch_digests WHERE page_id=?1 AND user_id=?2)`,
 		} {
 			if _, err = tx.Exec(query, item[0], item[1]); err != nil {
 				return err

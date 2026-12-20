@@ -114,9 +114,20 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
     }
   }
   function onRefresh(refresh) {
-    modal.refreshTemplate = () => {
-      if (pending) refreshAfterRequest = true
-      else return refresh?.()
+    modal.refreshTemplate = async function update() {
+      if (pending) {
+        refreshAfterRequest = true
+        return
+      }
+      if (!refresh) return
+      // Refreshing binding choices in place must preserve the reason the
+      // last save failed. A new editor or a fresher error takes priority.
+      const warning = !error.hidden && error.textContent
+      await refresh()
+      if (warning && !revoked && modal.refreshTemplate === update && error.hidden) {
+        error.textContent = warning
+        error.hidden = false
+      }
     }
   }
   function library() {

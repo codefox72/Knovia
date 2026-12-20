@@ -104,7 +104,8 @@ export function readingHistory(storage, path, userID, now = Date.now) {
   const key = `${prefix}recent-pages${path}:${userID}`
   const lastPrefix = lastPageKey(path, userID, '')
   const maxAge = 30 * 86400000
-  const enabled = () => readID(storage, key + ':off') !== 1
+  let paused = false
+  const enabled = () => !paused && readID(storage, key + ':off') !== 1
   const write = items => saveID(storage, key, JSON.stringify(items.slice(0, 50)))
 
   function pointers() {
@@ -168,9 +169,22 @@ export function readingHistory(storage, path, userID, now = Date.now) {
 
   return {
     entries, enabled, clear,
+    owns(name) { return name === null || name === key || name === key + ':off' },
     setEnabled(value) {
-      saveID(storage, key + ':off', value ? 0 : 1)
-      if (!value) clear()
+      // Make space for the opt-out flag before writing it. Stay paused in
+      // this tab even if storage is completely unavailable.
+      paused = true
+      try {
+        if (value) storage.removeItem(key + ':off')
+        else {
+          forget()
+          storage.removeItem(key)
+          storage.setItem(key + ':off', '1')
+        }
+        const saved = (storage.getItem(key + ':off') === '1') === !value
+        paused = !saved
+        return saved
+      } catch { return false }
     },
     visit({ id, space }) {
       if (!enabled()) return

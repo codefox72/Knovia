@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, iconButton, input } from './dom.js'
+import { api, button, dialog, element as e, iconButton, input, notice } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
 import { attachmentListPreview } from './attachments.js'
@@ -57,7 +57,7 @@ function visitTime(entry) {
 }
 
 export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces, pages, openPage,
-  recent, user, continueReading, showRecent = false }) {
+  recent, user, continueReading, updateContinueReading, showRecent = false }) {
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
@@ -71,7 +71,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     update(0)
   }, { class: 'icon-button document-search-clear', hidden: !query })
   const scope = select('space', [[0, t('全部空间')], ...spaceNames])
-  scope.value = String(spaceNames.has(activeSpace) ? activeSpace : 0)
+  scope.value = String(!showRecent && spaceNames.has(activeSpace) ? activeSpace : 0)
   const tag = input('tag', { value: initialTag, placeholder: t('任意标签'), autocomplete: 'off' })
   const searchBox = e('div', { class: 'document-search-input' }, icon('search'), term, clear)
   const filters = e('div', { class: 'document-search-filters' }, filter(t('空间'), scope), filter(t('标签'), tag))
@@ -80,8 +80,11 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const updates = button(t('最近更新'), () => selectRecent(false))
   const visits = button(t('最近访问'), () => selectRecent(true))
   const tabs = e('div', { class: 'search-history-tabs' }, updates, visits)
-  const clearHistory = button(t('清空记录'), () => { recent.clear(); refreshHistory() })
-  const toggleHistory = button('', () => { recent.setEnabled(!recent.enabled()); refreshHistory() })
+  const clearHistory = button(t('清空全部空间记录'), () => { recent.clear(); refreshHistory() })
+  const toggleHistory = button('', () => {
+    if (!recent.setEnabled(!recent.enabled())) notice(t('当前标签页已暂停记录，浏览器无法保存此设置。'))
+    refreshHistory()
+  })
   const actions = e('div', { class: 'search-history-controls' }, clearHistory, toggleHistory)
   const statusBar = e('div', { class: 'document-search-summary' }, description, tabs, actions, status)
   const message = e('div', { class: 'document-search-message' })
@@ -109,10 +112,14 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   }
 
   function refreshHistory() {
-    const last = document.querySelector('.home-continue [data-resume]')
-    if (last && !recent.entries().some(item => item.id === Number(last.dataset.resume))) last.remove()
+    updateContinueReading()
     update(0)
   }
+
+  function storageChanged(event) {
+    if (showRecent && recent.owns(event.key)) refreshHistory()
+  }
+  window.addEventListener('storage', storageChanged)
 
   function update(delay = 160) {
     clearTimeout(timer)
@@ -163,6 +170,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
         }) : []
         if (!active()) return
         recent.prune(requested, new Set(labels.map(item => item.id)))
+        updateContinueReading()
         const current = new Map(recent.entries().map(item => [item.id, item]))
         hits = labels.filter(item => current.has(item.id) && (!Number(scope.value) || item.space === Number(scope.value)))
           .map(item => ({ ...item, path: [item.spaceName], entry: current.get(item.id) }))
@@ -265,6 +273,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     }
   })
   modal.addEventListener('close', () => {
+    window.removeEventListener('storage', storageChanged)
     clearTimeout(timer)
     pending?.abort()
     attachments.close()

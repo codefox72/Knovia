@@ -70,6 +70,9 @@ export async function openWorkspace(session, savedPreferences, details) {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
   state.recent = readingHistory(localStorage, basePath, state.user.id)
+  window.addEventListener('storage', event => {
+    if (state.recent.owns(event.key)) updateContinueReading()
+  })
   window.addEventListener('pagehide', saveReadingPosition)
   state.version = session.version
   state.defaultLanguage = session.defaultLanguage
@@ -482,6 +485,11 @@ function pageTree() {
 
 function readingRange() {
   return Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+}
+
+function updateContinueReading() {
+  const last = $('.home-continue [data-resume]')
+  if (last && !state.recent.entries().some(item => item.id === Number(last.dataset.resume))) last.remove()
 }
 
 function saveReadingPosition() {
@@ -1788,7 +1796,7 @@ function importDialog(spaceID) {
 
 function showSearch(query, initialTag = '', showRecent = false) {
   return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages,
-    openPage: visit, recent: state.recent, user: state.user.id, continueReading, showRecent })
+    openPage: visit, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent })
 }
 
 async function showHistory(page, range = {}) {

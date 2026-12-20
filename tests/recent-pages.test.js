@@ -39,6 +39,12 @@ test('recent pages store IDs and positions, expire and stay isolated by account 
   now += 31 * 86400000
   assert.deepEqual(recent.entries(), [])
   assert.equal(readLastPage(storage, '/docs', 1, 5), 0)
+  recent.visit({ id: 62, space: 5 })
+  const write = storage.setItem
+  storage.setItem = (key, value) => {
+    if (key.endsWith(':off') && entries.has('knovia-last-page/docs:1:5')) throw new Error('full')
+    write(key, value)
+  }
   recent.setEnabled(false)
   recent.visit({ id: 91, space: 4 })
   assert.deepEqual(recent.entries(), [])
@@ -91,6 +97,35 @@ test('recent pages restore reading progress and can be paused and cleared', asyn
   await page.locator('.tiptap').waitFor()
   await recent()
   await results.getByText(first.title).waitFor()
-  await page.getByRole('button', { name: '清空记录' }).click()
+  await page.getByRole('button', { name: '清空全部空间记录' }).click()
   await page.getByText('暂无访问记录').waitFor()
+})
+
+test('dashboard recent history spans spaces and drops unavailable titles from Continue reading', async t => {
+  const { context, create } = await testWorkspace(t)
+  const other = await create('/api/spaces', { name: '另一空间', defaultRole: 'view' })
+  const here = await create('/api/pages', { space: 1, title: '临时权限页面' })
+  const there = await create('/api/pages', { space: other.id, title: '跨空间页面' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(4000)
+  for (const doc of [there, here]) {
+    await page.goto('/?page=' + doc.id)
+    await page.locator('.tiptap').waitFor()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+  await page.goto('/?space=1')
+  const resume = page.locator('.home-continue [data-resume]')
+  await resume.waitFor()
+  await page.route('**/api/recent-pages/resolve', async route => {
+    const response = await route.fetch()
+    await route.fulfill({ response, json: (await response.json()).filter(hit => hit.id !== here.id) })
+  })
+  await page.locator('.home-continue').getByRole('button', { name: '最近访问' }).click()
+  await page.getByRole('dialog').getByText(there.title, { exact: true }).waitFor()
+  assert.equal(await resume.count(), 0)
+  const sibling = await context.newPage()
+  await sibling.goto('/?space=1')
+  await sibling.locator('.home-continue').getByRole('button', { name: '最近访问' }).click()
+  await sibling.getByRole('button', { name: '清空全部空间记录' }).click()
+  await page.getByRole('dialog').getByText('暂无访问记录').waitFor()
 })

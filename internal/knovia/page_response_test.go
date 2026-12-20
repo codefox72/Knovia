@@ -80,3 +80,32 @@ func TestPageResponseEncoding(t *testing.T) {
 		t.Fatal(rec.Code, rec.Header())
 	}
 }
+
+func TestPageResponsePreservesExcludedResponses(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, byteRange, encoding string
+		deleted                           bool
+	}{
+		{name: "range", method: "GET", byteRange: "bytes=0-40"},
+		{name: "head", method: "HEAD"},
+		{name: "trash", method: "GET", deleted: true},
+		{name: "already encoded", method: "GET", encoding: "br"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, "/api/pages/1", nil)
+			req.Header.Set("Accept-Encoding", "gzip")
+			req.Header.Set("X-Knovia-Workspace", "knovia.1.")
+			if tc.byteRange != "" {
+				req.Header.Set("Range", tc.byteRange)
+			}
+			w := httptest.NewRecorder()
+			if tc.encoding != "" {
+				w.Header().Set("Content-Encoding", tc.encoding)
+			}
+			page := Page{HTML: strings.Repeat("abc", 4096), Deleted: tc.deleted}
+			if sendCompressedPage(w, req, page) || w.Body.Len() != 0 || w.Header().Get("Content-Encoding") != tc.encoding {
+				t.Fatal(w.Header(), w.Body.Len())
+			}
+		})
+	}
+}

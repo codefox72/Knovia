@@ -182,6 +182,39 @@ Merge these options into the JSON file read by `-config`. Keep either provider o
 
 If you cancel authorization, the provider is unavailable or the identity has no local link, Knovia preserves the validated internal destination. Sign in locally to continue. Page permissions still apply. See [account notices and verified mailboxes](notifications.en.md) for delivery rules.
 
+## Mattermost direct messages
+
+An operator can provision multiple connections. A workspace administrator approves who can use them and which spaces and events they cover. Each member verifies a recipient and opts into one connection. The default configuration leaves forwarding off.
+
+1. Create an incoming webhook using a dedicated service account. [Mattermost documents](https://docs.mattermost.com/developer/webhooks-incoming) how a `channel` of `@username` delivers a direct message between the webhook creator and the recipient. Restrict access to the service account. Use a separate account for verification. If the site enforces a fixed channel, leave the policy in place and keep this connection disabled.
+2. Supply the complete HTTPS addresses through `KNOVIA_MM_HQ` and `KNOVIA_MM_DELIVERY` in the service environment. Merge the following array into the JSON configuration, replacing the example hosts. Use a unique `key` per connection and only the environment variable name in `url_env`. Keep the credential-bearing URLs out of source control, pages and logs.
+
+```json
+{
+  "mattermost_webhooks": [
+    {
+      "key": "hq",
+      "name": "HQ Mattermost",
+      "host": "chat.example.org",
+      "url_env": "KNOVIA_MM_HQ"
+    },
+    {
+      "key": "delivery",
+      "name": "Delivery Mattermost",
+      "host": "chat.delivery.example.org",
+      "url_env": "KNOVIA_MM_DELIVERY",
+      "private_ip": "10.40.0.12"
+    }
+  ]
+}
+```
+
+3. Match the URL host and any explicit port in `host`. Use HTTPS with the Mattermost `/hooks/…` path under the optional site prefix. For an internal service, pin the destination with `private_ip` on the host. The certificate must still match the hostname. A missing referenced environment variable or an invalid destination prevents startup.
+4. Restart Knovia. In **Settings → System → Direct message integrations**, test each connection with your own username and confirm the code arrived in the expected direct message. Select members, groups, spaces and notification types. Personal quota alerts require separate permission because they have no space. Enable the connection and select **Preview access**. Review the number of eligible members and deliveries to be cancelled before confirming.
+5. Have two test members [verify their accounts and opt in](notifications.en.md#mattermost-direct-messages). Reply to just one member in an allowed space. Check both inboxes and recipients. Test an unselected event, an excluded space, pause and revocation. Verify actual delivery on your Mattermost instance before general use.
+
+Changing a credential or destination invalidates the previous approval. Queued messages stay off the new target. Review and reauthorize connections and member bindings after restoring a backup. Direct messages contain a generic alert. If the mail settings contain a site origin, Knovia adds `base_path` and a link to the authenticated inbox. Without an origin, delivery still works with text alone.
+
 ## Storage and retention
 
 In **Settings → Storage**, configure workspace capacity, default quotas, warning percentage and the attachment limit. The defaults are 5 GiB per person, 20 GiB per space, 20 MiB per attachment and an 80% warning. Strong warnings start at 90%. The workspace has no logical cap until configured. Set one for the actual volume, leaving space for the database, backups and other services. A quota of 0 means unlimited. Custom quotas in the member and space lists take precedence until reset. Members see their own usage in **Profile**.

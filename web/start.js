@@ -1,7 +1,7 @@
 import './style.css'
 import './entry.css'
 import { t } from './i18n.js'
-import { $, api, appPath, documentPath, element as e } from './dom.js'
+import { $, api, appPath, bindWorkspace, documentPath, element as e } from './dom.js'
 import { auth, brand } from './auth.js'
 import { migrateBrowserStorage } from './local-storage.js'
 
@@ -28,6 +28,7 @@ async function boot() {
     auth(app, session, new URLSearchParams(location.hash.slice(1)))
     return
   }
+  bindWorkspace(session)
   const [workspace, preferences, details] = await Promise.all([
     warm || import('./main.js'),
     api('/api/account/preferences').catch(() => null),

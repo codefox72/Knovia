@@ -17,24 +17,45 @@ export async function testWorkspace(t, { backupTarget = false } = {}) {
   await new Promise(resolve => listener.close(resolve))
   const baseURL = 'http://' + address
   const destination = backupTarget ? join(await realpath(dir), 'backups') : undefined
-  const args = ['-listen', address, '-data', backupTarget ? join(dir, 'data') : dir]
+  const args = ['-listen', address]
+  let dataDir = backupTarget ? join(dir, 'data') : dir
   if (backupTarget) {
     await mkdir(destination, { mode: 0o700 })
     const config = join(dir, 'config.json')
     await writeFile(config, JSON.stringify({ backup_directories: { vault: destination } }))
     args.push('-config', config)
   }
-  const server = spawn(binary, args, { cwd: dir })
-  t.after(async () => {
+  let server
+  async function stop() {
     if (server.exitCode === null && server.signalCode === null) {
       await new Promise(resolve => { server.once('exit', resolve); server.kill() })
     }
+  }
+  async function start() {
+    server = spawn(binary, [...args, '-data', dataDir], { cwd: dir })
+    for (let attempt = 0; ; attempt++) {
+      if (server.exitCode !== null || attempt >= 100) throw new Error('Knovia startup failed')
+      if (await fetch(baseURL + '/api/session').then(res => res.ok).catch(() => false)) break
+      await delay(100)
+    }
+  }
+  t.after(async () => {
+    await stop()
     await rm(dir, { recursive: true, force: true })
   })
-  for (let attempt = 0; ; attempt++) {
-    if (server.exitCode !== null || attempt >= 100) throw new Error('Knovia startup failed')
-    if (await fetch(baseURL + '/api/session').then(res => res.ok).catch(() => false)) break
-    await delay(100)
+  await start()
+  async function backup() {
+    const zip = join(destination, 'snapshot.zip')
+    await stop()
+    execFileSync(binary, ['-data', dataDir, '-backup', zip], { cwd: dir })
+    await start()
+    return async () => {
+      await stop()
+      const target = join(await mkdtemp(join(dir, 'restore-')), 'workspace')
+      execFileSync(binary, ['-restore-backup', zip, '-into', target], { cwd: dir })
+      dataDir = join(target, 'data')
+      await start()
+    }
   }
   const browser = process.env.KNOVIA_BROWSER === 'webkit'
     ? await webkit.launch()
@@ -48,5 +69,5 @@ export async function testWorkspace(t, { backupTarget = false } = {}) {
     return response.json()
   }
   await create('/api/setup', { defaultLanguage: 'zh-CN', name: '作者', email: 'author@example.test', password: 'navigation test password' })
-  return { browser, baseURL, context, request, create, destination }
+  return { browser, baseURL, context, request, create, destination, backup }
 }

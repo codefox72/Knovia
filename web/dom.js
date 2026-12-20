@@ -4,6 +4,20 @@ import { icon, menuIcon } from './icons.js'
 export const $ = (selector, root = document) => root.querySelector(selector)
 export const basePath = new URL(document.baseURI).pathname.replace(/\/$/, '')
 export const appPath = path => basePath + path
+export let workspaceScope
+export let draftStoragePath = basePath
+
+export function sessionScope(session) {
+  return `knovia.${session.user.id}.${session.workspaceGeneration || ''}`
+}
+
+// Pin to this boot. A poll can see a replacement login cookie while the
+// editor still contains unsaved changes from the previous workspace.
+export function bindWorkspace(session) {
+  workspaceScope = sessionScope(session)
+  if (session.workspaceGeneration) draftStoragePath += '@' + session.workspaceGeneration
+}
+
 export const contentURL = url => /^\/(?:files\/|share\/|\?page=)/.test(url || '') ? appPath(url) : url
 export function documentPath(url) {
   return basePath && url.startsWith(basePath + '/') ? url.slice(basePath.length) : url
@@ -115,6 +129,7 @@ export async function api(path, { method = 'GET', body, signal, snapshot } = {})
   const json = body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)
   const previous = snapshot?.current
   const headers = json ? { 'Content-Type': 'application/json' } : {}
+  if (workspaceScope && path !== '/api/session') headers['X-Knovia-Workspace'] = workspaceScope
   if (previous) headers['If-None-Match'] = previous.etag
   const response = await fetch(appPath(path), {
     method,

@@ -24,7 +24,7 @@ import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
 import { blockView, stopPreview } from './blocks.js'
 import { codeLanguages, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
-import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
+import { api, appPath, draftStoragePath, workspaceScope, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
 
 const LocalImage = Image.extend({
@@ -255,7 +255,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let closed = false
   let bumpTimer
   let cursors = []
-  const draftKey = () => `knovia-draft${basePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}`
+  const draftKey = () => `knovia-draft${draftStoragePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}`
   const doc = initialDocument(page)
   const path = draft?.path ?? `/api/pages/${page.id}`
   const collaborationPath = draft?.room ?? path
@@ -562,7 +562,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (closed) return
     const endpoint = new URL(appPath(`${collaborationPath}/collaboration`), location.href)
     endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    socket = new WebSocket(endpoint)
+    socket = new WebSocket(endpoint, workspaceScope)
     socket.addEventListener('open', sendPresence)
     socket.addEventListener('message', async event => {
       if (closed) return

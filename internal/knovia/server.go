@@ -42,6 +42,7 @@ type Server struct {
 	backups             *backupScheduler
 	offlineDrill        bool
 	database            string
+	restoreGeneration   string
 	transfers           chan struct{}
 	storageWork         sync.RWMutex
 	backupMu            sync.Mutex
@@ -207,6 +208,12 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		// file-backed workspace can synthesize empty historical versions.
 		opened = true
 		return s, nil
+	}
+	// Only a restore into a new data directory changes this value. Cache it
+	// for the lifetime of the exclusive lock, including all editor requests.
+	if err = db.QueryRow("SELECT coalesce((SELECT generation FROM restore_generation WHERE singleton=1),'')").Scan(&s.restoreGeneration); err != nil {
+		db.Close()
+		return nil, err
 	}
 	if err = s.migrateDocuments(); err != nil {
 		db.Close()
@@ -402,6 +409,29 @@ func (s *Server) rawRoute(pattern string, auth bool, f endpoint) {
 	s.registerRoute(pattern, auth, f, false)
 }
 
+// A tab keeps the account and generation it booted with. Cookies alone can
+// silently switch to a different account or a restored copy in another tab.
+// The scope grants no access. Legacy saves work until the first restore.
+func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bool {
+	scope := r.Header.Get("X-Knovia-Workspace")
+	socket := strings.HasSuffix(pattern, "/collaboration")
+	if socket {
+		scope = r.Header.Get("Sec-WebSocket-Protocol")
+	}
+	if scope != "" {
+		return scope == fmt.Sprintf("knovia.%d.%s", user.ID, s.restoreGeneration)
+	}
+	if s.restoreGeneration == "" {
+		return true
+	}
+	switch pattern {
+	case "PUT /api/pages/{id}", "PUT /api/pages/{id}/review/draft",
+		"POST /api/pages/{id}/files", "POST /api/pages/{id}/review/draft/files":
+		return false
+	}
+	return !socket && !strings.HasSuffix(pattern, "/presence")
+}
+
 func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult bool) {
 	s.mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -418,6 +448,8 @@ func (s *Server) registerRoute(pattern string, auth bool, f endpoint, jsonResult
 		if err == nil {
 			if auth && user.ID == 0 {
 				err = problem{401, "请先登录"}
+			} else if !s.matchesWorkspace(r, pattern, user) {
+				err = sql.ErrNoRows
 			} else {
 				err = f(target, r, user)
 			}
@@ -715,7 +747,8 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 		effective = fallback
 	}
 	write(w, http.StatusOK, map[string]any{
-		"defaultLanguage": fallback, "language": effective,
+		"workspaceGeneration": s.restoreGeneration,
+		"defaultLanguage":     fallback, "language": effective,
 		"ready": exists, "user": u, "siteOrigin": siteOrigin, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"signupApprovalRequired": approvalRequired,
 		"canCreateSpace":         canCreateSpace,

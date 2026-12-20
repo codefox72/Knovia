@@ -163,6 +163,7 @@ func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) err
 			return err
 		}
 		if _, err = tx.ExecContext(ctx, `DELETE FROM account_links;
+   INSERT OR REPLACE INTO restore_generation VALUES(1,lower(hex(randomblob(16))));
    DELETE FROM member_invitations;
    DELETE FROM signup_requests;
    UPDATE external_shares SET token='s_'||lower(hex(randomblob(32)));

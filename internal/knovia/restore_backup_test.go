@@ -5,10 +5,77 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestEditorScopePreservesPreUpgradeSessions(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "legacy")
+	if _, err := f.app.db.Exec("DROP TABLE restore_generation"); err != nil {
+		t.Fatal(err)
+	}
+	f.app.Close()
+	f.start()
+	var session struct {
+		WorkspaceGeneration string
+		User                User
+	}
+	f.request(f.admin, "GET", "/api/session", 200, nil, &session)
+	if session.WorkspaceGeneration != "" || session.User.ID != 1 {
+		t.Fatal("upgrade lost the active session or orphaned existing drafts")
+	}
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: "legacy tab"}, nil)
+}
+
+func TestRestoredEditorScopeFollowsAccountAndRestore(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "edit")
+	p := f.page(1, 0, "pre-backup")
+	header := func(scope string) http.Header {
+		return http.Header{"X-Knovia-Workspace": {scope}}
+	}
+	scope := func() string {
+		var session struct{ WorkspaceGeneration string }
+		f.request(f.admin, "GET", "/api/session", 200, nil, &session)
+		return "knovia.1." + session.WorkspaceGeneration
+	}
+	old := scope()
+	edit := saveInput{Title: "private", HTML: "<p>private</p>", Body: "private"}
+	f.request(f.member, "PUT", p.api(), 404, edit, nil, header(old))
+	archive := filepath.Join(t.TempDir(), "snapshot.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		target := filepath.Join(t.TempDir(), "workspace")
+		if _, err := RestoreBackupContext(t.Context(), archive, target, "dev"); err != nil {
+			t.Fatal(err)
+		}
+		f.app.Close()
+		f.dir = filepath.Join(target, "data")
+		f.start()
+		f.request(f.admin, "POST", "/api/login", 200, map[string]string{"email": "admin@example.test", "password": "admin secret"}, nil)
+		current := scope()
+		if current == old || current == "knovia.1." {
+			t.Fatal("restore reused editor scope")
+		}
+		f.app.Close()
+		f.start()
+		if current != scope() {
+			t.Fatal("restart lost editor scope")
+		}
+		f.request(f.admin, "PUT", p.api(), 404, edit, nil)
+		f.request(f.admin, "PUT", p.api(), 404, edit, nil, header(old))
+		f.request(f.admin, "PUT", p.api()+"/review/draft", 404, edit, nil, header(old))
+		f.request(f.admin, "GET", p.api()+"/collaboration", 404, nil, nil, http.Header{"Sec-Websocket-Protocol": {old}})
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: "current"}, nil, header(current))
+		old = current
+	}
+}
 
 func TestRestoreBackupQuarantinesCopy(t *testing.T) {
 	f := setupFixture(t)
@@ -163,7 +230,10 @@ func TestRestoreBackupHoldsUnflushedWatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	change := func(text string) {
-		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Revision: p.Revision, Body: text, HTML: "<p>" + text + "</p>"}, &p)
+		var session struct{ WorkspaceGeneration string }
+		f.request(f.admin, "GET", "/api/session", 200, nil, &session)
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Revision: p.Revision, Body: text, HTML: "<p>" + text + "</p>"}, &p,
+			http.Header{"X-Knovia-Workspace": {"knovia.1." + session.WorkspaceGeneration}})
 	}
 	change("before recovery")
 	var pending int

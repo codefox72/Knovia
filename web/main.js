@@ -4,7 +4,7 @@ import { homePage } from './space-home.js'
 import { spaceShortcuts } from './space-shortcuts.js'
 import { showSpaceAttachments } from './space-attachments.js'
 import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
-import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, draftStoragePath, sessionScope, workspaceScope, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { directoryWindow } from './directory-window.js'
@@ -1090,7 +1090,7 @@ async function refreshSession() {
   try {
     const session = await api('/api/session')
     if (!view.isConnected) return
-    if (session.user?.id !== state.user.id) return location.reload()
+    if (sessionScope(session) !== workspaceScope) return location.reload()
     if (!session.language || session.language === locale) void refreshSpaceAccess()
     setSpaceCreation(session.canCreateSpace ?? true)
     if (session.defaultLanguage !== state.defaultLanguage) {
@@ -1273,11 +1273,12 @@ function changePassword(host) {
     ...newPasswordFields(), error], t('保存新密码'))))
 }
 
-function exportDrafts() {
+async function exportDrafts() {
+  if (sessionScope(await api('/api/session')) !== workspaceScope) return location.reload()
   const drafts = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (isLocalDraftKey(key, basePath, state.user.id)) {
+    if (isLocalDraftKey(key, draftStoragePath, state.user.id)) {
       try { drafts.push({ page: Number(key.split(':')[2]), ...JSON.parse(localStorage.getItem(key)) }) } catch { /* skip a malformed local entry */ }
     }
   }

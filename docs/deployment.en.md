@@ -172,13 +172,15 @@ Merge these options into the JSON file read by `-config`. Keep either provider o
 - Set `identity_site` to the public HTTPS site with a path matching `base_path`. Forward the original Host and exclude callback parameters from access logs. For a root deployment, omit `base_path` and remove `/wiki` from the example URLs.
 - In mail settings, enter only the origin, such as `https://kb.example.org`. Knovia appends `/wiki` when creating email links. Include the full public path in `identity_site`.
 - Both integrations use authorization codes and PKCE S256. Complete authorization within five minutes. Server requests stay on configured endpoints and reject redirects. OIDC also checks the ID token signature, audience, expiry and nonce. Register a new key to change issuers. An existing key cannot switch identity sources.
-- Keep a working local administrator account. Go to **Settings → System → Identity and sign-in**. A test authorization creates no account or binding. Repeat the test and re-enable the provider after changing its configuration or secret.
+- Keep a working local administrator account. Go to **Settings → System → Identity and sign-in**. A test authorization creates no account or binding. Repeat the test and re-enable the provider after changing its configuration or secret. If a retest of an inactive provider fails due to a service fault, a new successful test is required before activation. Canceling authorization leaves the previous result unchanged.
 
 ### Link and disable
 
 1. Activated members sign in locally, open **Settings → Account → Sign-in methods**, confirm their password and choose an enabled provider. Check both identities on return and explicitly confirm the link.
 2. On subsequent visits, select the linked provider on the sign-in page. Renaming an account leaves its stable ID unchanged. Matching email addresses never merge or create accounts. New members follow the existing invitation or registration flow.
 3. Members can reauthenticate to unlink. Administrators can check affected member and session counts before disabling a provider. Disabling revokes its sessions and preserves local accounts and document permissions. External sessions last up to eight hours. Restoring to a new directory disables providers until retested and re-enabled. Changes at the external provider may take time to reach Knovia. Disable departing members locally as well.
+
+If you cancel authorization, the provider is unavailable or the identity has no local link, Knovia preserves the validated internal destination. Sign in locally to continue. Page permissions still apply. See [account notices and verified mailboxes](notifications.en.md) for delivery rules.
 
 ## Storage and retention
 

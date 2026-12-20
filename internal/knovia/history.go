@@ -150,16 +150,24 @@ func (s *Server) pinHistorySnapshot(tx *sql.Tx, page Page, authorID int64) error
 	return err
 }
 
+// Imported history can reuse the local revision counter. Require the exact
+// official document and title for both the UI and the snapshot write.
+const officialHistoryID = `SELECT h.id FROM history h
+ JOIN history_documents d ON d.history_id=h.id
+ JOIN page_documents p ON p.page_id=h.page_id AND p.version=d.version
+ WHERE h.page_id=pages.id AND h.revision=pages.revision AND h.title=pages.title
+ ORDER BY h.id DESC LIMIT 1`
+
 // Pinning a baseline can be triggered by a reader. Prefer the saved official
 // attribution and keep the caller as a fallback for older pages without it.
 func captureHistory(tx *sql.Tx, page, fallbackAuthor int64) error {
-	res, err := tx.Exec(`INSERT INTO history(page_id,author_id,title,html,body,state,revision)
-		SELECT id,coalesce(
+	res, err := tx.Exec(`INSERT INTO history(id,page_id,author_id,title,html,body,state,revision)
+		SELECT (SELECT latest+1 FROM history_number WHERE singleton=1),id,coalesce(
 			(SELECT author_id FROM history_pending WHERE page_id=pages.id),
 			(SELECT user_id FROM page_updates WHERE page_id=pages.id),
 			(SELECT creator_id FROM page_creation WHERE page_id=pages.id),?
 		),title,'','','',revision
-		FROM pages WHERE id=? AND NOT EXISTS(SELECT 1 FROM history WHERE page_id=pages.id AND revision=pages.revision)`, fallbackAuthor, page)
+		FROM pages WHERE id=? AND NOT EXISTS(`+officialHistoryID+`)`, fallbackAuthor, page)
 	if err != nil {
 		return err
 	}
@@ -380,6 +388,10 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		write(w, 200, versions)
 		return nil
 	}
+	var currentSnapshot int64
+	if err := tx.QueryRow("SELECT coalesce(("+officialHistoryID+"),0) FROM pages WHERE id=?", p.ID).Scan(&currentSnapshot); err != nil {
+		return err
+	}
 	var older []olderHistoryLabel
 	if from == 0 && len(versions) == 100 {
 		older, err = olderHistoryLabels(tx, p.ID, versions[len(versions)-1].ID)
@@ -408,6 +420,11 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	} else if err = json.Unmarshal([]byte(data), &editors); err != nil {
 		return err
 	}
+	// A permalink loads only its selected snapshot. Pending editors alone
+	// cannot account for intervening archived versions in a comparison.
+	if version != 0 && !versions[0].Latest {
+		complete = false
+	}
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
@@ -420,7 +437,8 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	write(w, 200, map[string]any{
-		"versions": versions, "olderLabels": older, "current": p, "currentEditors": editors, "currentEditorsComplete": complete,
+		"userId": u.ID, "versions": versions, "olderLabels": older, "current": p, "currentSnapshot": currentSnapshot,
+		"currentEditors": editors, "currentEditorsComplete": complete,
 	})
 	return nil
 }

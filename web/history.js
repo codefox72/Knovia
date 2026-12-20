@@ -314,7 +314,7 @@ function attributionRows({ names, recordedAuthors, complete }, label) {
   return rows
 }
 
-export async function showVersionHistory({ page, current, versions, olderLabels, currentEditors, currentEditorsComplete, renderContent, onRestore, onLabel, onOpenVersion, initialFrom, initialTo, version }) {
+export async function showVersionHistory({ page, current, currentSnapshot, versions, olderLabels, currentEditors, currentEditorsComplete, renderContent, onRestore, onLabel, onOpenVersion, initialFrom, initialTo, version }) {
   const snapshots = (versions ?? []).map(item => ({
     id: item.ID, revision: item.Revision, created: item.Created, author: { name: item.Author, suspended: item.authorSuspended },
     title: item.Title ?? '', html: item.HTML ?? '', body: item.Body ?? '',
@@ -327,18 +327,24 @@ export async function showVersionHistory({ page, current, versions, olderLabels,
   }
   let modal
   const error = e('p', { class: 'history-error', role: 'alert', hidden: true })
+  let request = 0
   async function openVersion(id) {
+    const sequence = ++request
+    const active = () => sequence === request && modal.open && modal.isConnected
+    if (!active()) return
     try {
-      if (await onOpenVersion(id)) modal.close()
+      if (await onOpenVersion(id, active)) modal.close()
     } catch (failure) {
+      if (!active()) return
       error.textContent = failure.message
       error.hidden = false
     }
   }
-  const saveCurrent = onLabel && !version && !initialTo && snapshots[0]?.revision !== current.revision
-    ? button(t('保存当前正式版并命名'), () => editHistoryLabel({
-      current, onLabel, onSaved: () => openVersion(),
-    }), { class: 'history-save-current' }) : null
+  const saveCurrent = onLabel && !version && !initialTo && !currentSnapshot
+    ? button(t('保存当前正式版并命名'), () => {
+      request++
+      editHistoryLabel({ current, onLabel, onSaved: ({ id }) => openVersion(id) })
+    }, { class: 'history-save-current' }) : null
   if (!snapshots.length) {
     const attribution = editingAttribution([latest])
     modal = dialog(t('版本历史'), e('div', {}, e('p', {}, t('暂无历史版本可对照。')), saveCurrent, error,
@@ -373,6 +379,7 @@ export async function showVersionHistory({ page, current, versions, olderLabels,
   const copy = page.id && !page.deleted ? button(t('复制版本链接'), () => copyVersionLink(page, snapshots[selected], status),
     { title: t('站内版本链接仍需历史查看权限。') }) : null
   const edit = onLabel ? button('', () => {
+    request++
     const snapshot = snapshots[selected]
     editHistoryLabel({ snapshot, current, onLabel, onSaved: ({ label }) => {
       snapshot.label = label
@@ -406,6 +413,7 @@ export async function showVersionHistory({ page, current, versions, olderLabels,
     e('span', {}, personName(version.author)),
   ].filter(Boolean)
   const rows = snapshots.map((version, index) => button(rowContent(version), () => {
+    request++
     selected = index
     updateTargets(compare.value)
     render()

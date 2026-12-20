@@ -128,7 +128,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	db.SetMaxOpenConns(1)
 	source, err := schema.ReadFile("schema.sql")
 	if err == nil {
-		_, err = db.Exec(string(source) + documentSearchSchema + historyLabelSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
+		_, err = db.Exec(string(source) + documentSearchSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
 	}
 	if err == nil {
 		err = upgradeExternalShares(db)
@@ -143,7 +143,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + tagSchema + templateSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)

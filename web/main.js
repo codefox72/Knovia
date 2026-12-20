@@ -1862,9 +1862,12 @@ async function openSearchResult(id, target) {
   showSearchLocation(state.controller.editor, target, state.page.revision, reopen)
 }
 
-async function showHistory(page, range = {}) {
+async function showHistory(page, range = {}, active = () => true) {
   const route = state.route
+  const userId = state.user.id
+  const currentRequest = () => active() && route === state.route && state.page?.id === page.id && userId === state.user.id
   await state.controller?.sync()
+  if (!currentRequest()) return
   const query = new URLSearchParams({ compare: '1' })
   if (range.version) query.set('version', range.version)
   if (range.initialFrom && range.initialTo) {
@@ -1872,13 +1875,13 @@ async function showHistory(page, range = {}) {
     query.set('to', range.initialTo)
   }
   const result = await api(pageAPI(page, '/history?' + query))
-  if (route !== state.route || state.page?.id !== page.id) return
+  if (!currentRequest() || (result.userId != null && result.userId !== userId)) return
   const { current } = result
   return showVersionHistory({
     page, ...result, renderContent: content, ...range,
-    onOpenVersion: version => showHistory(page, { version }),
+    onOpenVersion: (version, active) => showHistory(page, { version }, active),
     onLabel: !current.deleted && can(current, 'properties') && can(current, 'history')
-      ? change => put(pageAPI(page, '/history/label'), change, 'PUT') : undefined,
+      ? change => put(pageAPI(page, '/history/label'), { ...change, userId }, 'PUT') : undefined,
     onRestore: page.reviewEnabled || page.deleted || !can(page, 'restore') ? undefined : async id => {
       if (!(await flushEditor())) throw new Error(t('源码修改尚未保存。'))
       await put(pageAPI(page, '/restore'), { id })

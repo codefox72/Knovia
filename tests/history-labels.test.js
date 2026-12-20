@@ -77,3 +77,68 @@ test('name the official page, rename and follow its version link beyond 100 snap
   await page.getByText('该版本不存在或你没有历史查看权限。').waitFor()
   assert.equal(await history.count(), 0)
 })
+
+test('version requests follow the live dialog, the last selection and the saved snapshot ID', { timeout: 45000 }, async t => {
+  const { context, create } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '当前正式版' })
+  const path = '/api/pages/' + doc.id + '/history'
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  const snapshot = (id, title) => ({
+    ID: id, Revision: doc.revision, Created: 1770000000, Title: title, Author: '作者', HTML: '<p>' + title + '</p>',
+  })
+  let saved, gate
+  const current = { ...doc, abilities: ['read', 'history', 'properties'] }
+  await page.route('**' + path + '/label', async route => {
+    saved = route.request().postDataJSON()
+    await route.fulfill({ json: { id: 40, label: { name: saved.name, revision: 1 } } })
+  })
+  await page.route('**' + path + '?*', async route => {
+    const version = Number(new URL(route.request().url()).searchParams.get('version'))
+    if (version === 10) await gate.promise
+    const selected = version ? snapshot(version, version === 40 ? '刚保存的正式版' : '快照 ' + version)
+      : saved ? snapshot(41, '并发保存的新版本') : snapshot(30, '同修订号的导入版本')
+    await route.fulfill({ json: { userId: 1, current, currentSnapshot: saved ? 41 : 0, versions: [selected],
+      olderLabels: version ? [] : [{ ID: 10, Revision: 0, Name: '先点' }, { ID: 11, Revision: 1, Name: '后点' }] } })
+  })
+  const history = page.getByRole('dialog', { name: '版本历史', exact: true })
+  const open = async () => {
+    await page.getByRole('button', { name: '更多', exact: true }).click()
+    await page.getByRole('menuitem', { name: '版本历史' }).click()
+    await history.getByText('先点', { exact: true }).waitFor()
+  }
+  const delayFirst = async () => {
+    gate = Promise.withResolvers()
+    const requested = page.waitForRequest(request => request.url().endsWith('&version=10'))
+    await history.getByText('先点', { exact: true }).click()
+    await requested
+  }
+  const finishFirst = async () => {
+    const response = page.waitForResponse(response => response.url().endsWith('&version=10'))
+    gate.resolve()
+    await (await response).finished()
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+  await page.goto('/?page=' + doc.id)
+  await open()
+  await delayFirst()
+  await history.getByText('后点', { exact: true }).click()
+  await history.getByRole('heading', { name: '快照 11' }).waitFor()
+  await finishFirst()
+  assert.equal(await history.count(), 1)
+  assert.equal(await page.locator('.history-toolbar h3').textContent(), '快照 11')
+  await page.keyboard.press('Escape')
+  await open()
+  await delayFirst()
+  await page.keyboard.press('Escape')
+  await history.waitFor({ state: 'hidden' })
+  await finishFirst()
+  assert.equal(await history.count(), 0)
+  await open()
+  await history.getByRole('button', { name: '保存当前正式版并命名' }).click()
+  const edit = page.getByRole('dialog', { name: '命名版本' })
+  await edit.getByLabel('版本名称').fill('验收')
+  await edit.getByRole('button', { name: '保存版本名' }).click()
+  await history.getByRole('heading', { name: '刚保存的正式版' }).waitFor()
+  assert.equal(saved.userId, 1)
+})

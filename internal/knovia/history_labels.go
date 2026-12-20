@@ -12,7 +12,17 @@ import (
 
 // A label is descriptive, not a storage hold. Keep its revision after removal
 // so a stale dialog cannot recreate it or overwrite another member's edit.
+// Like space_number, the high-water mark survives purges. On upgrade, also
+// reserve IDs referenced by audit events whose snapshots no longer exist.
 const historyLabelSchema = `
+CREATE TABLE IF NOT EXISTS history_number(singleton INTEGER PRIMARY KEY CHECK(singleton=1), latest INTEGER NOT NULL);
+INSERT INTO history_number(singleton,latest)
+ SELECT 1,coalesce((SELECT max(object_id) FROM audit_events WHERE object_type='history'),0)
+ WHERE NOT EXISTS(SELECT 1 FROM history_number);
+UPDATE history_number SET latest=max(latest,(SELECT coalesce(max(id),0) FROM history)) WHERE singleton=1;
+CREATE TRIGGER IF NOT EXISTS track_history_number AFTER INSERT ON history BEGIN
+ UPDATE history_number SET latest=max(latest,new.id) WHERE singleton=1;
+END;
 CREATE TABLE IF NOT EXISTS history_labels(
  history_id INTEGER PRIMARY KEY REFERENCES history(id) ON DELETE CASCADE,
  page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -44,6 +54,7 @@ type historyLabel struct {
 }
 
 type historyLabelChange struct {
+	UserID        int64 `json:"userId"`
 	ID            int64
 	Current       *int64
 	LabelRevision int64
@@ -92,6 +103,9 @@ func (s *Server) updateHistoryLabel(w http.ResponseWriter, r *http.Request, u Us
 	if err := verifyAccountSession(tx, r, u.ID, false); err != nil {
 		return err
 	}
+	if change.UserID != u.ID {
+		return sql.ErrNoRows
+	}
 	p, err := s.live(tx, u, pageID(r), false)
 	if err != nil {
 		return err
@@ -126,7 +140,7 @@ func (s *Server) updateHistoryLabel(w http.ResponseWriter, r *http.Request, u Us
 		if err := s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 			return err
 		}
-		if err := tx.QueryRow("SELECT id FROM history WHERE page_id=? AND revision=? ORDER BY id DESC LIMIT 1", p.ID, p.Revision).Scan(&change.ID); err != nil {
+		if err := tx.QueryRow("SELECT ("+officialHistoryID+") FROM pages WHERE id=?", p.ID).Scan(&change.ID); err != nil {
 			return err
 		}
 	}

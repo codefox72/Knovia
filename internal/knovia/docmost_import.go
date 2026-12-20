@@ -440,7 +440,8 @@ func (m *docmostImporter) activity(t map[string][]docmostRow) error {
 		revision := r["version"]
 		var number int
 		_ = json.Unmarshal(revision, &number)
-		id := m.exec("INSERT INTO history(page_id,author_id,title,html,body,state,revision,created) VALUES(?,?,?,'','','',?,?)", page, user, r.str("title"), number, r.date("created_at"))
+		id := m.exec(`INSERT INTO history(id,page_id,author_id,title,html,body,state,revision,created)
+ SELECT latest+1,?,?,?,'','','',?,? FROM history_number WHERE singleton=1`, page, user, r.str("title"), number, r.date("created_at"))
 		m.exec("INSERT INTO history_documents VALUES(?,?) ON CONFLICT(history_id) DO UPDATE SET version=excluded.version", id, version)
 		if err = indexDocumentAttachments(m.tx, page, version, attachmentIDs(rendered)); err != nil {
 			return err

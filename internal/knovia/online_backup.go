@@ -281,7 +281,7 @@ func stageBackupFile(ctx context.Context, source *os.Root, dir, name string) (in
 	if err != nil {
 		return 0, err
 	}
-	size, err := io.Copy(out, cancelableReader{ctx, in})
+	size, err := copyArchiveData(ctx, out, in)
 	closeErr := out.Close()
 	if err != nil {
 		return 0, err

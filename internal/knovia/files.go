@@ -786,6 +786,18 @@ func (r cancelableReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
+// A large backup copies tens of thousands of small files twice. Keep
+// the scratch space independent of both the entry count and file size.
+var archiveCopyBuffers = sync.Pool{New: func() any { return new([32 * 1024]byte) }}
+
+func copyArchiveData(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	buf := archiveCopyBuffers.Get().(*[32 * 1024]byte)
+	defer archiveCopyBuffers.Put(buf)
+	// Hide ReaderFrom and WriterTo so even file-to-file copies check
+	// cancellation between chunks and use the supplied buffer.
+	return io.CopyBuffer(struct{ io.Writer }{dst}, cancelableReader{ctx, src}, buf[:])
+}
+
 func addArchiveFile(ctx context.Context, archive archiveEntries, name, source string) error {
 	in, err := os.Open(source)
 	if err != nil {
@@ -796,7 +808,7 @@ func addArchiveFile(ctx context.Context, archive archiveEntries, name, source st
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(entry, cancelableReader{ctx, in})
+	_, err = copyArchiveData(ctx, entry, in)
 	return err
 }
 

@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -41,10 +42,62 @@ type answerSource struct {
 
 type answerCitation struct {
 	answerSource
+	Reference  string                    `json:"reference,omitempty"`
 	Quote      string                    `json:"quote"`
 	Block      string                    `json:"block,omitempty"`
 	Attachment *documentSearchAttachment `json:"attachment,omitempty"`
 	Match      *documentSearchMatch      `json:"match,omitempty"`
+}
+
+// This comparison key binds the caller's scope to the complete published
+// source and owner snapshots. It never grants access. No question is kept.
+func (src answerSource) reference(scope answerScope) string {
+	return digest(fmt.Sprintf("%#v/%#v", scope, src))
+}
+
+func (s *Server) checkAnswerAttachment(w http.ResponseWriter, r *http.Request, u User) error {
+	var in struct {
+		answerScope
+		Page      int64  `json:"page"`
+		File      string `json:"file"`
+		Version   string `json:"version"`
+		Reference string `json:"reference"`
+	}
+	r.Body = maxRequestBody(w, r.Body, 2048)
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	if in.User != u.ID || in.Page <= 0 || in.Space < 0 || in.Directory < 0 || in.Directory != 0 && in.Space == 0 ||
+		!documentVersion.MatchString(in.File) || !documentVersion.MatchString(in.Version) || !documentVersion.MatchString(in.Reference) {
+		return sql.ErrNoRows
+	}
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	src, err := readAnswerSource(tx, u, in.answerScope, in.Page, in.File)
+	if err != nil {
+		return err
+	}
+	if src.Version != in.Version || src.reference(in.answerScope) != in.Reference {
+		return sql.ErrNoRows
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	current, err := s.answerSourcesCurrent(r, u, in.answerScope, []answerCitation{{answerSource: src}})
+	if err != nil {
+		return err
+	}
+	if !current {
+		return sql.ErrNoRows
+	}
+	write(w, http.StatusOK, map[string]bool{"current": true})
+	return nil
 }
 
 func readAnswerPage(tx *sql.Tx, u User, id int64, download bool) (answerPageStamp, error) {
@@ -76,7 +129,7 @@ func readAnswerPage(tx *sql.Tx, u User, id int64, download bool) (answerPageStam
 	return stamp, nil
 }
 
-func readAnswerSource(tx *sql.Tx, u User, in answerRequest, page int64, file string) (answerSource, error) {
+func readAnswerSource(tx *sql.Tx, u User, in answerScope, page int64, file string) (answerSource, error) {
 	p, err := readAnswerPage(tx, u, page, file != "")
 	src := answerSource{answerPageStamp: p, file: file}
 	if err != nil {
@@ -151,7 +204,7 @@ func (s *Server) answerFileCurrent(ctx context.Context, src answerSource) bool {
 	return err == nil && n == info.Size() && hex.EncodeToString(h.Sum(nil)) == src.digest
 }
 
-func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerRequest, sources []answerCitation) (bool, error) {
+func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerScope, sources []answerCitation) (bool, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	checked := map[answerSource]bool{}
@@ -296,7 +349,7 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 				}
 			}
 		}
-		src, err := readAnswerSource(tx, u, in, hit.page, hit.file)
+		src, err := readAnswerSource(tx, u, in.answerScope, hit.page, hit.file)
 		if err == sql.ErrNoRows {
 			continue
 		}
@@ -309,6 +362,17 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		} else if src.Verification == "valid" || src.Verification == "soon" {
 			hit.priority = 1
 		}
+		// Repeated references to a file share one place in the window.
+		// Keep only the best fully authorized source, including its expiry.
+		if hit.file != "" {
+			existing := slices.IndexFunc(ranked, func(item rankedAnswerSource) bool { return item.file == hit.file })
+			if existing >= 0 {
+				if compareAnswerSources(ranked[existing].rank, hit) <= 0 {
+					continue
+				}
+				ranked = slices.Delete(ranked, existing, existing+1)
+			}
+		}
 		pos, _ := slices.BinarySearchFunc(ranked, hit, func(item rankedAnswerSource, key answerRank) int { return compareAnswerSources(item.rank, key) })
 		if pos < limit {
 			if len(ranked) == limit {
@@ -318,13 +382,9 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		}
 	}
 	var sources []answerCitation
-	files := map[string]bool{}
 	for _, hit := range ranked {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
-		}
-		if files[hit.file] {
-			continue
 		}
 		doc, err := s.loadDocument(hit.ID, hit.Version)
 		if err != nil {
@@ -340,7 +400,10 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 				return nil, err
 			}
 			passages = answerFilePassages(hit.answerSource, terms, body, marks)
-			files[hit.file] = true
+			reference := hit.answerSource.reference(in.answerScope)
+			for i := range passages {
+				passages[i].Reference = reference
+			}
 		} else {
 			passages = answerPagePassages(hit.answerSource, terms, doc.HTML)
 		}

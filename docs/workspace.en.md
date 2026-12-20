@@ -109,9 +109,9 @@ Search for a title, text, alias or file. All terms must match. Use double quotes
 
 Once the operator [configures a local model](deployment.en.md#local-knowledge-base-answers), signed-in members can choose **Ask** in document search. Use regular search for title and text matches.
 
-1. Press Ctrl+K or open search and select **Ask**. Pick a space and optionally a folder. Choosing all spaces searches the spaces you can access.
+1. Press Ctrl+K or open search and select **Ask**. Pick a space and optionally a folder. A single space and folder carry over from search. If the search covered multiple spaces or folders, choose a scope before submitting. Choosing all spaces searches the spaces you can access.
 2. Enter a question such as “What should I check before rolling back?” in the question field. Press Enter or choose **Submit question**. The local model runs only after submission. It selects excerpts from current published sources. Knovia keeps no question or answer history.
-3. [Check the excerpts and their sources](images/local-answers.png). Each document citation identifies the space, page and revision and opens the matching paragraph when available. File citations include the file name and available location. Check the page or line in the preview. Move between results with the arrow keys and press Enter to open one.
+3. [Check the excerpts and their sources](images/local-answers.png). Move between results with the arrow keys and press Enter to open one. Each document citation identifies the space, page and revision and opens the matching paragraph when available. File citations include the file name and available location. Opening or enlarging a preview checks the original citing page again. If that citation is stale, submit again even if you can still open the file elsewhere.
 4. Verified material takes priority. Expired sources are excluded by default. To check an older rule, select **Include expired sources** and resubmit. Look for the expiry warning.
 
 If [sources disagree](images/local-answers-conflict.png), open each one and check its scope and dates. If the sources cannot confirm an answer or the model is unavailable, check the related sources or choose **Back to search**. Returning to the tab or changing the question or scope clears old results. If a source or permission changes while you wait, submit again.

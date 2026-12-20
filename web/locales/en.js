@@ -1,4 +1,6 @@
 export default {
+  "选择目录": "Choose folder",
+  "原搜索范围包含多项，请重新选择提问范围。": "Your search has multiple selections. Choose a scope for this question.",
   "提问": "Ask",
   "知识库问答": "Ask the knowledge base",
   "问题": "Question",

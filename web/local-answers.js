@@ -28,14 +28,17 @@ function directoryChoices(pages) {
   })
 }
 
-export function showLocalAnswers({ user, spaces, space, query, back, open }) {
+export function showLocalAnswers({ user, spaces, space, directory: initialDirectory, query, back, open }) {
   const names = new Map(spaces.map(item => [item.id, item.name]))
   const question = input('question', {
     type: 'search', value: query, 'aria-label': t('问题'), placeholder: t('向知识库提问'),
     autocomplete: 'off', spellcheck: 'false', maxlength: 512, autofocus: true,
   })
-  const scope = select('space', [[0, t('全部空间')], ...names], { 'aria-label': t('空间') })
-  scope.value = space
+  const spaceChoices = [[0, t('全部空间')], ...names]
+  if (space === null) spaceChoices.unshift(['', t('选择空间')])
+  const scope = select('space', spaceChoices, { 'aria-label': t('空间') })
+  scope.value = space ?? ''
+  const rangeHint = e('small', { role: 'alert', hidden: true }, t('原搜索范围包含多项，请重新选择提问范围。'))
   const directory = select('directory', [], { 'aria-label': t('限定目录') })
   const expired = input('includeExpired', { type: 'checkbox' })
   const run = button(t('提交问题'), submit, { class: 'primary' })
@@ -47,14 +50,14 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
   const modal = dialog(t('知识库问答'), [
     e('div', { class: 'answer-options' },
       e('small', {}, t('仅将问题与可访问的正式资料片段交给本机模型。Knovia 不保存问答记录。')),
-      e('div', { class: 'answer-scope' }, scope, directory),
+      e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
       e('label', { class: 'check-line' }, expired, t('纳入已过期的资料')),
       e('div', { class: 'answer-actions' }, question, run)),
     viewport, e('footer', {}, goBack),
   ])
   modal.classList.add('document-search-dialog', 'local-answers')
   let pending, loading
-  let directoryID = 0
+  let directoryID = initialDirectory
   const events = new AbortController()
   const { signal } = events
 
@@ -65,7 +68,8 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
     output.replaceChildren()
     status.textContent = ''
     viewport.scrollTop = 0
-    run.disabled = !question.value.trim()
+    rangeHint.hidden = Boolean(scope.value) && directoryID !== null
+    run.disabled = !rangeHint.hidden || !question.value.trim()
   }
 
   function invalidate() {
@@ -85,13 +89,15 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
       if (!modal.open || request.signal.aborted) return
       const choices = directoryChoices(pages)
       if (directoryID && !choices.some(([key]) => key === directoryID)) return modal.close()
-      directory.setChoices([[0, t('全部目录')], ...choices], directoryID)
+      choices.unshift([0, t('全部目录')])
+      if (directoryID === null) choices.unshift(['', t('选择目录')])
+      directory.setChoices(choices, directoryID ?? '')
     } catch {
       if (!request.signal.aborted && modal.open) modal.close()
     }
   }
 
-  function sourceRow(source, primary) {
+  function sourceRow(source, primary, range) {
     const file = source.attachment
     const location = matchLocation(source.match)
     const label = [
@@ -105,6 +111,11 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
     const openPage = () => { modal.close(); return open(source) }
     const textMatch = file && {
       page: source.match.page,
+      async recheck(signal) {
+        const body = { ...range, page: source.id, file: file.id, version: source.version, reference: source.reference }
+        const result = await api('/api/search/ask/attachment', { method: 'POST', body, signal })
+        return result.current === true
+      },
       note: () => e('div', { class: 'attachment-match' }, e('strong', {}, location), e('span', {}, source.quote),
         e('small', {}, t('如未自动定位，请在预览中查找高亮文字。'))),
     }
@@ -112,13 +123,13 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
   }
 
   async function submit() {
-    if (pending || !modal.open || !question.value.trim() || document.hidden) return
+    if (pending || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
     clear()
     const request = pending = new AbortController()
     run.disabled = true
     status.textContent = t('正在核对资料…')
-    const body = { user, question: question.value.trim(), space: Number(scope.value),
-      directory: directoryID, includeExpired: expired.checked }
+    const range = { user, space: Number(scope.value), directory: directoryID, includeExpired: expired.checked }
+    const body = { ...range, question: question.value.trim() }
     const active = () => modal.open && !document.hidden && !request.signal.aborted
     try {
       const result = await api('/api/search/ask', { method: 'POST', body, signal: request.signal })
@@ -129,9 +140,9 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
       if (sessionScope(session) !== workspaceScope || !session.localAnswers) return modal.close()
       status.textContent = labels[result.status]
       if (result.citations.length) output.append(e('ol', { class: 'document-search-results' },
-        result.citations.map(source => sourceRow(source, true))))
+        result.citations.map(source => sourceRow(source, true, range))))
       if (result.related.length) output.append(e('h3', {}, t('相关资料')),
-        e('ul', { class: 'document-search-results' }, result.related.map(source => sourceRow(source, false))))
+        e('ul', { class: 'document-search-results' }, result.related.map(source => sourceRow(source, false, range))))
     } catch (error) {
       if (!active()) return
       if (error.status === 401 || error.status === 404) return modal.close()
@@ -145,8 +156,15 @@ export function showLocalAnswers({ user, spaces, space, query, back, open }) {
   }
 
   question.addEventListener('input', clear)
-  scope.addEventListener('change', () => { directoryID = 0; clear(); void directories() })
-  directory.addEventListener('change', () => { directoryID = Number(directory.value); clear() })
+  scope.addEventListener('change', () => {
+    directoryID = Number(scope.value) && initialDirectory === null ? null : 0
+    clear()
+    void directories()
+  })
+  directory.addEventListener('change', () => {
+    directoryID = directory.value === '' ? null : Number(directory.value)
+    clear()
+  })
   expired.addEventListener('change', clear)
   modal.addEventListener('keydown', event => {
     if (event.isComposing || event.defaultPrevented) return

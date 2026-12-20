@@ -66,11 +66,15 @@ func configureAnswers(config *LocalAnswersConfig) (*localAnswers, error) {
 }
 
 type answerRequest struct {
-	User           int64  `json:"user"`
-	Question       string `json:"question"`
-	Space          int64  `json:"space"`
-	Directory      int64  `json:"directory"`
-	IncludeExpired bool   `json:"includeExpired"`
+	answerScope
+	Question string `json:"question"`
+}
+
+type answerScope struct {
+	User           int64 `json:"user"`
+	Space          int64 `json:"space"`
+	Directory      int64 `json:"directory"`
+	IncludeExpired bool  `json:"includeExpired"`
 }
 
 type answerResult struct {
@@ -115,7 +119,7 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 	} else if len(candidates) == 0 {
 		out.Status = "unknown"
 	} else {
-		current, err := s.answerSourcesCurrent(r, u, in, candidates)
+		current, err := s.answerSourcesCurrent(r, u, in.answerScope, candidates)
 		if err != nil {
 			return err
 		}
@@ -124,7 +128,7 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 			calls = 1
 			choice := a.choose(r.Context(), in.Question, candidates)
 			// A timeout or invalid completion must not release stale related results.
-			current, err = s.answerSourcesCurrent(r, u, in, candidates)
+			current, err = s.answerSourcesCurrent(r, u, in.answerScope, candidates)
 			if err != nil {
 				return err
 			}

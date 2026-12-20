@@ -17,11 +17,11 @@ const askEndpoint = "/api/search/ask"
 type answerOutput struct {
 	Status             string
 	Citations, Related []struct {
-		ID, Space, Revision                        int64
-		Title, Version, Quote, Block, Verification string
-		Expired                                    bool
-		Attachment                                 *documentSearchAttachment
-		Match                                      *documentSearchMatch
+		ID, Space, Revision                                   int64
+		Title, Version, Quote, Block, Verification, Reference string
+		Expired                                               bool
+		Attachment                                            *documentSearchAttachment
+		Match                                                 *documentSearchMatch
 	}
 }
 
@@ -403,5 +403,104 @@ func TestLocalAnswersRedirectAndThrottle(t *testing.T) {
 	f.request(f.admin, "GET", "/api/search?q=rollback", 200, nil, &hits)
 	if len(hits) != 1 {
 		t.Fatal("throttled keyword search")
+	}
+}
+
+func waitAnswerReferences(f *fixture, id string, count int) {
+	f.t.Helper()
+	for until := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		var refs int
+		if err := f.app.db.QueryRow("SELECT count(*) FROM current_attachment_text WHERE file_id=?", id).Scan(&refs); err != nil {
+			f.t.Fatal(err)
+		}
+		if refs == count {
+			return
+		}
+		if time.Now().After(until) {
+			f.t.Fatalf("expected %d current references, got %d", count, refs)
+		}
+	}
+}
+
+func TestLocalAnswersRecheckAttachmentCitation(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	reader := addPermissionAccount(f, "reader", space.ID)
+	owner := f.page(space.ID, 0, "Owner")
+	root := f.page(space.ID, 0, "Folder")
+	p := f.page(space.ID, root.ID, "Original")
+	var file map[string]string
+	f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, "stock.txt", []byte("Inventory check required.")), &file)
+	for _, page := range []Page{owner, p} {
+		f.request(f.admin, "PUT", page.api(), 200, saveInput{Title: page.Title, HTML: `<p><a href="` + file["url"] + `">read</a></p>`}, nil)
+	}
+	awaitTextIndex(f, 1)
+	waitAnswerReferences(f, file["id"], 2)
+	withLocalAnswers(f, func(prompt answerPrompt) string { return `{"status":"answer","ids":[1]}` })
+	in := map[string]any{"user": reader.id, "question": "inventory", "space": space.ID, "directory": root.ID}
+	var out answerOutput
+	f.request(reader.client, "POST", askEndpoint, 200, in, &out)
+	if len(out.Citations) != 1 || out.Citations[0].ID != p.ID {
+		t.Fatal(out)
+	}
+	c := out.Citations[0]
+	delete(in, "question")
+	in["version"], in["page"], in["file"], in["reference"] = c.Version, c.ID, c.Attachment.ID, c.Reference
+	endpoint := askEndpoint + "/attachment"
+	var check struct{ Current bool }
+	f.request(reader.client, "POST", endpoint, 200, in, &check)
+	if !check.Current {
+		t.Fatal("valid citation was refused")
+	}
+	for k, v := range map[string]any{"page": owner.ID, "version": strings.Repeat("a", 64), "directory": 0, "includeExpired": true, "space": 1, "reference": strings.Repeat("f", 64)} {
+		saved := in[k]
+		in[k] = v
+		f.request(reader.client, "POST", endpoint, 404, in, nil)
+		in[k] = saved
+	}
+	f.handoverPlan(p, 1)
+	f.request(reader.client, "POST", endpoint, 404, in, nil)
+	in = map[string]any{"user": reader.id, "question": "inventory", "space": space.ID, "directory": root.ID}
+	f.request(reader.client, "POST", askEndpoint, 200, in, &out)
+	in = map[string]any{"user": reader.id, "space": space.ID, "directory": root.ID, "page": p.ID, "version": c.Version, "file": file["id"], "reference": out.Citations[0].Reference}
+	f.request(reader.client, "POST", endpoint, 200, in, nil)
+	setPermissionRows(f, p, "none")
+	f.request(reader.client, "POST", endpoint, 404, in, nil)
+	f.request(reader.client, "GET", file["url"]+"?currentText=1", 200, nil, nil)
+}
+
+func TestLocalAnswersRepeatedFileCannotDisplaceConflict(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	reader := addPermissionAccount(f, "viewer", space.ID)
+	policy := answerPage(f, f.page(space.ID, 0, "Policy"), "库存无需清点。")
+	owner := f.page(space.ID, 0, "Owner")
+	var file map[string]string
+	f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, "库存.txt", []byte("库存必须清点。")), &file)
+	var best Page
+	for i := 0; i < 27; i++ {
+		p := f.page(space.ID, 0, "Reference")
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<p><a href="` + file["url"] + `">read</a></p>`}, &p)
+		if i == 0 {
+			best = p
+			f.handoverPlan(p, 1)
+			f.request(f.admin, "PUT", p.api()+"/verification", 200, map[string]any{"action": "confirm", "userId": 1, "revision": 1, "current": p.Revision}, nil)
+		}
+		if i == 26 {
+			setPermissionRows(f, p, "none")
+		}
+	}
+	awaitTextIndex(f, 1)
+	waitAnswerReferences(f, file["id"], 27)
+	withLocalAnswers(f, func(prompt answerPrompt) string {
+		if len(prompt.Sources) != 2 || prompt.Sources[0].Text != "库存必须清点。" || prompt.Sources[1].Text != "库存无需清点。" {
+			t.Errorf("lost conflicting evidence: %+v", prompt)
+		}
+		return `{"status":"conflict","ids":[1,2]}`
+	})
+	var out answerOutput
+	f.request(reader.client, "POST", askEndpoint, 200, map[string]any{"user": reader.id, "space": space.ID, "question": "库存"}, &out)
+	if out.Status != "conflict" || len(out.Citations) != 2 || out.Citations[0].ID != best.ID || out.Citations[1].ID != policy.ID {
+		t.Fatal(out)
 	}
 }

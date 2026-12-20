@@ -138,10 +138,23 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const modal = dialog(t('搜索文档'), [filters, statusBar, viewport, pagination, keyboard])
   modal.classList.add('document-search-dialog')
   modal.querySelector('header').prepend(searchBox)
-  if (ask) searchBox.after(button(t('提问'), () => ask({
-    modal, query: term.value, space: state.spaces.length === 1 ? state.spaces[0] : 0,
-    restore: { filters: state, cursors, scrollTop: viewport.scrollTop },
-  }), { class: 'document-search-ask search-filter-trigger', 'aria-haspopup': 'dialog' }))
+  if (ask) searchBox.after(button(t('提问'), async () => {
+    // A blank choice requires confirmation. Zero explicitly means all.
+    const selected = state.directories || []
+    let space = state.spaces.length > 1 ? null : state.spaces[0] || 0
+    const directory = selected.length > 1 || (space === null && selected.length) ? null : selected[0] || 0
+    if (space === 0 && directory === null) space = null
+    if (space === 0 && directory) {
+      const [page] = await api('/api/recent-pages/resolve', { method: 'POST', body: { user, ids: [directory] } })
+      if (!modal.open) return
+      if (!page || !spaceNames.has(page.space)) return notice(t('来源或权限已变更，请重新提问。'))
+      space = page.space
+    }
+    return ask({
+      modal, query: term.value, space, directory,
+      restore: { filters: state, cursors, scrollTop: viewport.scrollTop },
+    })
+  }, { class: 'document-search-ask search-filter-trigger', 'aria-haspopup': 'dialog' }))
   term.focus({ preventScroll: true })
   let rows = []
   let pending

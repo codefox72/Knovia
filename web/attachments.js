@@ -55,6 +55,9 @@ async function metadata(ids, signal, textMatch) {
   for (let start = 0; start < ids.length; start += 100) {
     files.push(...await api('/api/files/metadata' + (textMatch ? '?currentText=1' : ''), { method: 'POST', body: ids.slice(start, start + 100), signal }))
   }
+  // Both inline and enlarged previews must still match the exact cited
+  // page, even when another page independently grants access to the file.
+  if (files.length && textMatch?.recheck && !await textMatch.recheck(signal)) return []
   return files
 }
 
@@ -240,7 +243,7 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
         }
         await renderAttachment(info, stage, signal)
       } catch (error) {
-        if (!signal.aborted && onUnavailable && [401, 403, 404].includes(error.status)) return onUnavailable()
+        if (!signal.aborted && onUnavailable && (textMatch?.recheck || [401, 403, 404].includes(error.status))) return onUnavailable()
         if (!signal.aborted) previewError(stage, error)
       }
       if (!signal.aborted) reveal()
@@ -298,6 +301,10 @@ function previewAttachment(id, info, onUnavailable, owner) {
     await renderAttachment(file, stage, request.signal, modal)
   }).catch(error => {
     if (request.signal.aborted || !modal.isConnected) return
+    if (info?.textMatch?.recheck) {
+      modal.remove()
+      return onUnavailable?.()
+    }
     if (!modal.open) modal.showModal()
     previewError(stage, error)
   })

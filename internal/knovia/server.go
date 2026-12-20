@@ -496,7 +496,7 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/search/ask":
+	case "POST /api/search/ask", "POST /api/search/ask/attachment":
 		return false
 	case "POST /api/pages/{id}/tasks/feedback", "POST /api/pages/{id}/restore", "POST /api/pages/{id}/restore/preview", "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
 		"POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
@@ -801,6 +801,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.registerDocumentSearchRoutes()
 	if s.answers != nil {
 		s.route("POST /api/search/ask", true, s.askDocuments)
+		s.route("POST /api/search/ask/attachment", true, s.checkAnswerAttachment)
 	}
 	s.registerPageWatchRoutes()
 	s.registerPageReviewRoutes()

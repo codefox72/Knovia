@@ -11,6 +11,7 @@ type notification struct {
 	ID, Page, Space, Request, Created int64
 	Title, Actor, Kind                string
 	Seen                              bool
+	Updates                           int64  `json:",omitempty"`
 	From                              int64  `json:",omitempty"`
 	To                                int64  `json:",omitempty"`
 	Day                               string `json:",omitempty"`
@@ -48,9 +49,13 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		JOIN spaces s ON s.id=d.space_id JOIN users a ON a.id=d.requested_by
 		WHERE n.user_id=?1 AND ?3 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
-		SELECT n.id,p.id,p.space_id,0,n.available_at,p.title,'',0,'pageWatch',n.seen,n.from_history_id,n.to_history_id,n.day,0,0,''
+		SELECT n.id,p.id,p.space_id,iif(n.batch<>0,n.batch,n.updates),n.available_at,p.title,'',0,'pageWatch',n.seen,
+               coalesce(n.from_history_id,0),coalesce(n.to_history_id,0),n.day,0,0,
+               CASE WHEN n.batch<>0 THEN 'import' WHEN n.added THEN 'added' ELSE '' END
 		FROM page_watch_digests n JOIN pages p ON p.id=n.page_id
-		WHERE n.user_id=?1 AND p.deleted=0 AND n.available_at<=unixepoch() AND (NOT ?2 OR n.seen=0)
+		WHERE n.user_id=?1 AND n.available_at<=unixepoch() AND (NOT ?2 OR n.seen=0)
+        AND ((n.batch=0 AND p.deleted=0) OR (n.batch<>0 AND n.id=(SELECT min(d.id) FROM page_watch_digests d
+            WHERE d.user_id=n.user_id AND d.batch=n.batch AND d.batch<>0)))
 		UNION ALL
 		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,a.id IN (SELECT user_id FROM suspended_users),n.kind,n.seen,0,0,'',n.draft_id,coalesce(ar.round_id,0),coalesce(r.state,'')
 		FROM page_review_alerts n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
@@ -114,12 +119,14 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 
 func notificationVisible(q reader, user User, alert *notification) bool {
 	switch alert.Kind {
+	case "pageWatch":
+		return watchNotification(q, user, alert)
 	case "shareResult", "shareRevoked":
 		if alert.Page == 0 {
 			return true
 		}
 		fallthrough
-	case "mention", "pageWatch", "commentReply", "commentResolved", "commentReopened", "pageShared":
+	case "mention", "commentReply", "commentResolved", "commentReopened", "pageShared":
 		allowed, _ := pageRights(q, user, alert.Page, alert.Space)
 		return allowed
 	case "reviewInvite", "reviewRequest", "reviewResult":
@@ -210,7 +217,8 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 		}
 		query = "UPDATE space_deletion_notifications SET seen=1 WHERE request_id=? AND user_id=?"
 	case "pageWatch":
-		query = "UPDATE page_watch_digests SET seen=1 WHERE id=? AND user_id=? AND available_at<=unixepoch()"
+		query = `UPDATE page_watch_digests SET seen=1 WHERE user_id=?2 AND available_at<=unixepoch()
+            AND (id=?1 OR (batch<>0 AND batch=(SELECT batch FROM page_watch_digests WHERE id=?1 AND user_id=?2)))`
 	case "reviewInvite", "reviewRequest", "reviewResult":
 		query = "UPDATE page_review_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=?"
 		args = append(args, kind)

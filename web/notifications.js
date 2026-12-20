@@ -74,7 +74,12 @@ function notificationLabel(alert) {
     case 'shareRevoked': return t`「${title}」的站外分享已变更 · ${actor} · ${detail}`
     case 'spaceDeletion': return t`${actor} 申请删除空间「${alert.Title}」`
     case 'shareInvite': return t`站外分享邀请 · ${actor} 邀请你将页面加入「${alert.Title}」`
-    case 'pageWatch': return t`「${alert.Title}」的更新摘要（${alert.Day}）`
+    case 'pageWatch': {
+      if (detail === 'import') return t`「${title}」导入了 ${alert.Request} 个页面（${alert.Day}）`
+      if (detail === 'added') return t`新增「${title}」（${alert.Day}）`
+      const digest = t`「${alert.Title}」的更新摘要（${alert.Day}）`
+      return alert.Updates > 1 ? digest + ' · ' + t`${alert.Updates} 次更新` : digest
+    }
     case 'reviewInvite': return t`${actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return closedReviewLabels[detail]
       ? t`「${title}」本轮审阅已结束 · ${closedReviewLabels[detail]}` : t`${actor} 请你审阅「${title}」`
@@ -143,6 +148,9 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
         alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
       let action = notificationActions[alert.Kind]
+      if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) {
+        action = alert.Detail === 'import' ? t('打开空间') : t('打开页面')
+      }
       if (alert.Kind === 'reviewResult' && !alert.Draft) action = t('打开正式页')
       if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = t('查看审阅记录')
       if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval' || alert.Kind === 'personalQuota')) footer.append(button(action, async () => {

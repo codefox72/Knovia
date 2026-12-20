@@ -12,6 +12,7 @@ import { mountBlockLinks } from './block-links.js'
 import { documentHeadings } from './document-headings.js'
 import { printDocument, renderBlocks } from './blocks.js'
 import { editorToolbar, mountEditor, titleField } from './editor.js'
+import { pageWatchAction } from './page-watch.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
 import { leaveSpace, spaceFields, presets, summary, can, operationNames } from './space-access.js'
@@ -1526,7 +1527,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const attachments = live ? button(t('附件'), toggleAttachments) : null
   const details = live ? button(t('页面详情'), toggleDetails) : null
   const history = can(page, 'history') ? button(t('版本历史'), () => showHistory(page)) : null
-  const watch = live ? pageWatchAction(page) : null
+  const watch = live ? pageWatchAction(pageAPI(page, '/watch')) : null
   const review = [
     page.canManageReview ? button(page.reviewEnabled ? t('审阅设置') : t('启用审阅发布'),
       () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
@@ -1642,18 +1643,8 @@ function pageReviewOptions(page) {
   }
 }
 
-function pageWatchAction(page) {
-  const path = pageAPI(page, '/watch')
-  const label = e('span', {}, t('关注页面'))
-  void api(path).then(({ watching }) => { label.textContent = watching ? t('取消关注') : t('关注页面') }).catch(() => {})
-  return button([icon('bell'), label], async () => {
-    const current = await api(path)
-    const { watching } = await put(path, { watching: !current.watching }, 'PUT')
-    notice(watching ? t('已关注页面') : t('已取消关注'))
-  })
-}
-
 async function openNotification(alert) {
+  if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
   if (alert.Kind === 'personalQuota') return showSettings('profile')
   if (alert.Kind === 'memberQuota') {
@@ -1701,7 +1692,7 @@ async function openNotification(alert) {
     })
     return showReviewRecords(page, content, { draftId: alert.Draft, roundId: alert.Round, commentId })
   }
-  if (alert.Kind === 'pageWatch') return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
+  if (alert.Kind === 'pageWatch' && alert.From && alert.To && (!page.abilities || can(page, 'history'))) return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
 }
 
 function pageMenuMetadata(page) {

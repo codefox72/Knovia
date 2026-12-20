@@ -145,6 +145,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	if err == nil {
 		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + tagSchema + templateSchema)
 	}
+	if err == nil {
+		err = upgradePageWatches(db)
+	}
 	if err != nil {
 		db.Close()
 		return nil, err

@@ -162,7 +162,12 @@ func mailStillRelevant(q reader, user User, a notification) bool {
 	case "pageShared":
 		return pageSharedActive(q, a)
 	case "pageWatch":
-		return q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_watches WHERE page_id=? AND user_id=?)", a.Page, user.ID).Scan(&ok) == nil && ok
+		if a.Detail == "import" {
+			// Every page was checked by watchNotification in this transaction.
+			return a.Request > 0
+		}
+		active, err := activePageWatch(q, user, Page{ID: a.Page, Space: a.Space})
+		return err == nil && active
 	default:
 		return true
 	}
@@ -201,6 +206,16 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		case "spaceTrashed":
 			label += lang.text(" · 回收站保留 30 天。如需恢复，请联系工作区管理员。")
 		case "pageWatch":
+			switch item.Detail {
+			case "import":
+				label += fmt.Sprintf(lang.text(" · 导入了 %d 个页面"), item.Request)
+			case "added":
+				label += lang.text(" · 新增")
+			default:
+				if item.Updates > 1 {
+					label += fmt.Sprintf(lang.text(" · %d 次更新"), item.Updates)
+				}
+			}
 			label += " · " + item.Day
 		case "pageShared", "shareRevoked":
 			if item.Detail != "" {

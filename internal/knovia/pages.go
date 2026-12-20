@@ -466,6 +466,9 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = s.storePage(tx, in.ID, in.Title, "", "", ""); err != nil {
 		return err
 	}
+	if err = recordNewPageWatches(tx, in, in.Created, 0); err != nil {
+		return err
+	}
 	if err = shareNewChapters(tx, in.Space, in.Parent, []int64{in.ID}); err != nil {
 		return err
 	}
@@ -655,7 +658,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = revokeInvalidShares(tx, space); err != nil {
 			return err
 		}
-		if err = refreshBlockedReviews(tx, space); err != nil {
+		if err = refreshAccessDependents(tx, space); err != nil {
 			return err
 		}
 	}

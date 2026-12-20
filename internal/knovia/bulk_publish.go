@@ -38,6 +38,7 @@ func reservePageIDs(tx *sql.Tx, count int) (int64, error) {
 }
 
 type bulkBatch struct {
+	imported                        bool
 	s                               *Server
 	pages                           []bulkPage
 	stage                           string
@@ -293,6 +294,9 @@ func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, histo
 			}
 		}
 	}
+	if err = recordBulkPageWatches(tx, b.pages, d.Space, created, b.imported); err != nil {
+		return err
+	}
 	if d.Parent != 0 {
 		ids := make([]int64, len(b.pages))
 		for i, p := range b.pages {
@@ -346,7 +350,7 @@ func (s *Server) publishImport(r *http.Request, u User, space int64, entries []i
 	finish()
 	s.storageWork.RLock()
 	defer s.storageWork.RUnlock()
-	b := bulkBatch{s: s, sizes: map[string]int64{}, pages: make([]bulkPage, len(entries))}
+	b := bulkBatch{s: s, imported: true, sizes: map[string]int64{}, pages: make([]bulkPage, len(entries))}
 	defer b.close()
 	byPath, byStem := map[string]int64{}, map[string]int64{}
 	for i, e := range entries {

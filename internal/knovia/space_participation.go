@@ -63,7 +63,7 @@ func (s *Server) participate(w http.ResponseWriter, r *http.Request, u User) err
 	if err = participation(tx, u.ID, space, c); err != nil {
 		return err
 	}
-	if err = refreshBlockedReviews(tx, space); err != nil {
+	if err = refreshAccessDependents(tx, space); err != nil {
 		return err
 	}
 	if err = revokeInvalidShares(tx, space); err != nil {

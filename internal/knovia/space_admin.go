@@ -145,7 +145,7 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 	if change.NameOnly && change.Action == "space" {
 		return nil
 	}
-	return refreshBlockedReviews(tx, space)
+	return refreshAccessDependents(tx, space)
 }
 
 func applySpaceSettings(tx *sql.Tx, actor, space int64, change spaceSettingsChange) error {

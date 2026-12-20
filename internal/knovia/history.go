@@ -111,8 +111,17 @@ func (s *Server) recordHistoryEdit(tx *sql.Tx, previous Page, author int64) erro
 	if _, err := tx.Exec("INSERT OR IGNORE INTO history_pending_editors VALUES(?,?)", previous.ID, author); err != nil {
 		return err
 	}
+	// Bulk imports resolve their complete hierarchy at the end of publication.
+	if previous.Space != 0 {
+		if err := stagePageWatchEdit(tx, previous, pending); err != nil {
+			return err
+		}
+	}
 	if firstVersion {
-		return captureHistory(tx, previous.ID, author)
+		if err := captureHistory(tx, previous.ID, author); err != nil {
+			return err
+		}
+		return recordPageWatchSnapshot(tx, previous.ID)
 	}
 	return nil
 }
@@ -137,7 +146,8 @@ func (s *Server) pinHistorySnapshot(tx *sql.Tx, page Page, authorID int64) error
 	if changed {
 		return recordPageWatchSnapshot(tx, page.ID)
 	}
-	return nil
+	_, err = tx.Exec("DELETE FROM page_watch_pending WHERE page_id=?", page.ID)
+	return err
 }
 
 // Pinning a baseline can be triggered by a reader. Prefer the saved official
@@ -273,7 +283,9 @@ func (s *Server) flushPageHistory(ctx context.Context, now, id int64) error {
 		return err
 	}
 	if same {
-		_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", id)
+		if _, err = tx.Exec("DELETE FROM page_watch_pending WHERE page_id=?", id); err == nil {
+			_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", id)
+		}
 	} else {
 		err = captureHistory(tx, id, author)
 		if err == nil {

@@ -195,7 +195,7 @@ func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role str
 		}
 		return sql.ErrNoRows
 	}
-	if err = refreshBlockedReviews(tx, 0); err != nil {
+	if err = refreshAccessDependents(tx, 0); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -246,7 +246,7 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 			return err
 		}
 	}
-	if err = refreshBlockedReviews(tx, 0); err != nil {
+	if err = refreshAccessDependents(tx, 0); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

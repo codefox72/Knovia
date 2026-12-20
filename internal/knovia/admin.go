@@ -232,7 +232,7 @@ func (s *Server) changeGroupMembership(r *http.Request, actor, group, member int
 	if err = revokeInvalidShares(tx, 0); err != nil {
 		return err
 	}
-	if err = refreshBlockedReviews(tx, 0); err != nil {
+	if err = refreshAccessDependents(tx, 0); err != nil {
 		return err
 	}
 	return tx.Commit()

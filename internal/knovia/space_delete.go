@@ -314,7 +314,7 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 		if _, err = tx.Exec("DELETE FROM space_trash WHERE space_id=?", space); err != nil {
 			return err
 		}
-		if err = refreshBlockedReviews(tx, space); err != nil {
+		if err = refreshAccessDependents(tx, space); err != nil {
 			return err
 		}
 	}

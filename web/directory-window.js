@@ -8,7 +8,7 @@ export function directoryWindow(tree, children, expanded, current, render) {
   const list = e('div', { role: 'list', style: 'position:relative;overflow-anchor:none' })
   tree.append(list)
   const mounted = new Map()
-  let entries, positions, selected = current, dragging
+  let entries, positions, selected = current, dragging, edge
   function rebuild() {
     entries = []
     positions = new Map()
@@ -38,6 +38,7 @@ export function directoryWindow(tree, children, expanded, current, render) {
     const last = Math.min(entries.length, Math.ceil((top + tree.clientHeight) / height) + padding)
     const wanted = new Set(entries.slice(first, last))
     if (positions.has(selected)) wanted.add(positions.get(selected))
+    if (positions.has(edge)) wanted.add(positions.get(edge))
     for (const [id, row] of mounted) {
       const entry = positions.get(id)
       if (entry && (row === dragging || row.contains(document.activeElement) || row.querySelector('.tree-actions[aria-expanded=true]'))) wanted.add(entry)
@@ -82,14 +83,17 @@ export function directoryWindow(tree, children, expanded, current, render) {
   tree.addEventListener('scroll', paint, { passive: true })
   tree.addEventListener('keydown', keydown)
   tree.addEventListener('dragstart', event => { dragging = event.target.closest('.tree-row') })
-  tree.addEventListener('dragend', () => { dragging = null; paint() })
+  tree.addEventListener('dragend', () => { dragging = edge = null; paint() })
   new ResizeObserver(paint).observe(tree)
   rebuild()
   return {
     rebuild,
     lastChild(id) {
       const last = positions.get(id)?.last
-      return last == null ? null : mounted.get(entries[last].page.id)
+      if (last == null) return null
+      edge = entries[last].page.id
+      if (!mounted.has(edge)) paint()
+      return mounted.get(edge)
     },
   }
 }

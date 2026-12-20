@@ -427,6 +427,7 @@ function pageTree() {
     return { placement, parent }
   }
 
+  const renamed = new Map()
   const windowed = state.pages.length > 300
   let viewport
   function branch(parent, level = 0) {
@@ -434,8 +435,10 @@ function pageTree() {
   }
   function makeRow(page, level) {
     const current = page.id === state.page?.id
-    const link = button(page.title, () => visit(page.id, 0, state.trash), {
-      class: current ? 'active tree-link' : 'tree-link', title: page.title, 'data-page': page.id,
+    const label = renamed.get(page.id) ?? (current ? state.page.title : page.title)
+    const pending = pendingVisit && pendingVisit.navigation === state.navigation && pendingVisit.id === page.id
+    const link = button(label, () => visit(page.id, 0, state.trash), {
+      class: (pending || current && !pendingVisit) ? 'active tree-link' : 'tree-link', title: label, 'data-page': page.id,
     })
     if (current) link.setAttribute('aria-current', 'page')
     const folder = rows.has(page.id)
@@ -447,14 +450,15 @@ function pageTree() {
       if (windowed) return viewport.rebuild()
       if (expanded && !children.hasChildNodes()) children.append(...branch(page.id, level + 1))
       children.hidden = !expanded
-    }, { class: 'tree-toggle', 'aria-label': t`${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
+    }, { class: 'tree-toggle', 'aria-label': t`${label}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
       : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
-    const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
-    const actions = !state.trash ? iconButton('more', t`${page.title}的页面操作`, () => {
+    const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${label}下新建子页面` }) : null
+    const actions = !state.trash ? iconButton('more', t`${label}的页面操作`, () => {
       popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
     }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
     const indent = Math.min(level, 10) * 14
     const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
+    if (pending && pendingVisit.loading) link.after(pendingVisit.loading)
     const children = folder && !windowed ? e('div', { hidden: !expandedPages.has(page.id) },
       expandedPages.has(page.id) ? branch(page.id, level + 1) : null) : null
     row.addEventListener('dragstart', event => {
@@ -502,6 +506,22 @@ function pageTree() {
   }
   const tree = e('nav', { class: 'page-tree', tabindex: 0, 'data-scope': `${state.space}:${state.trash}`,
     'aria-label': state.trash ? t('回收站') : t('页面树') })
+  tree.updateTitle = (id, label) => {
+    if (!pagesByID.has(id)) return
+    if (pagesByID.get(id).title !== label) renamed.set(id, label)
+    else renamed.delete(id)
+    const link = $(`.tree-link[data-page="${id}"]`, tree)
+    if (!link || link.title === label) return
+    link.textContent = link.title = label
+    const row = link.parentElement
+    $('button.tree-toggle', row)?.setAttribute('aria-label', t`${label}的子页面`)
+    $('.tree-add', row)?.setAttribute('aria-label', t`在${label}下新建子页面`)
+    const actions = $('.tree-actions', row)
+    if (actions) {
+      actions.title = t`${label}的页面操作`
+      actions.setAttribute('aria-label', actions.title)
+    }
+  }
   if (windowed) viewport = directoryWindow(tree, rows, expandedPages, state.page?.id, (page, level) => makeRow(page, level)[0])
   else tree.append(...branch(0))
   tree.addEventListener('dragover', event => {
@@ -1396,12 +1416,8 @@ function renderPage(host, page, space) {
             renderWorkspace()
           })
           if (changed && detailsPanel?.panel.isConnected) void detailsPanel.refresh()
-        }
-        const link = $('.tree-link[aria-current]')
-        if (link && link.textContent !== remote.title) {
-          link.textContent = remote.title
-          link.title = remote.title
-          document.title = `${remote.title} · Knovia`
+          $('.page-tree')?.updateTitle?.(remote.id, remote.title)
+          if (host.isConnected) document.title = `${remote.title} · Knovia`
         }
       },
       onRestore: remote => {

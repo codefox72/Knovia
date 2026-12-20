@@ -88,3 +88,65 @@ test('large directories keep a bounded set of rows and reveal current pages acro
   assert.ok(await tree.locator('.tree-row').count() < 100)
   assert.deepEqual(errors, [])
 })
+
+test('a long expanded branch keeps its true drop edge and the current title across remounts', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const source = await create('/api/pages', { space: 1, title: '平级页' })
+  const folder = await create('/api/pages', { space: 1, title: '全部章节' })
+  const first = await create('/api/pages', { space: 1, parent: folder.id, title: '原始标题' })
+  const list = await (await request.get('/api/pages?space=1&trash=0')).json()
+  const item = page => list.find(row => row.id === page.id)
+  const rows = [item(source), item(folder), item(first)]
+  for (let i = 0; i < 400; i++) rows.push({ ...item(first), id: i + 20000, title: '分节' + i })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  await tab.route('**/api/pages?space=1&trash=0', route => route.fulfill({ json: rows }))
+  await tab.goto('/?page=' + first.id)
+  const tree = tab.locator('.page-tree')
+  const toggle = tree.locator('button.tree-toggle')
+  const current = tree.locator('.tree-link[aria-current]')
+  await current.waitFor()
+  const dropped = await tree.evaluate(node => {
+    const transfer = new DataTransfer()
+    const [src, parent] = node.querySelectorAll('.tree-row')
+    src.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: transfer }))
+    parent.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, dataTransfer: transfer, clientY: parent.getBoundingClientRect().bottom - 1 }))
+    const title = node.querySelector('[data-drop-placement=after] .tree-link')?.title
+    src.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: transfer }))
+    return title
+  })
+  assert.equal(dropped, '分节399')
+  await tab.getByRole('switch', { name: '编辑模式' }).click()
+  const rename = async name => {
+    const done = tab.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === '/api/pages/' + first.id)
+    await tab.locator('.page-title').fill(name)
+    assert.ok((await done).ok())
+    await tab.waitForFunction(name => document.title.startsWith(name), name)
+  }
+  await rename('展开时改名')
+  await toggle.click()
+  await toggle.click()
+  assert.equal(await current.textContent(), '展开时改名')
+  await toggle.click()
+  await rename('折叠时改名')
+  await toggle.click()
+  assert.equal(await current.textContent(), '折叠时改名')
+  assert.equal(await tree.locator('.tree-actions[aria-label*="折叠时改名"]').count(), 1)
+  const pending = Promise.withResolvers()
+  await tab.route('**/api/pages/20000', async route => {
+    await pending.promise
+    await route.fulfill({ status: 404, json: { error: '不可访问' } })
+  })
+  try {
+    await tree.locator('.tree-link[data-page="20000"]').click()
+    const feedback = tree.locator('.tree-link[data-page="20000"].active + [role=status]')
+    await feedback.waitFor()
+    await toggle.click()
+    await toggle.click()
+    await feedback.waitFor()
+  } finally {
+    pending.resolve()
+  }
+  await tree.locator('[role=status]').waitFor({ state: 'detached' })
+  assert.ok(await current.evaluate(link => link.classList.contains('active')))
+})

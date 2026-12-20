@@ -449,6 +449,12 @@ func (s *Server) searchGrantedDocuments(w http.ResponseWriter, r *http.Request, 
 	// Give the next search its turn before writing to a slow client.
 	release := sync.OnceFunc(func() { <-s.searchSlots })
 	defer release()
+	if api != nil && filters.attachments {
+		// A current file reference may need checking against its immutable
+		// document while the derived text index is unavailable.
+		s.documentWrites.RLock()
+		defer s.documentWrites.RUnlock()
+	}
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err

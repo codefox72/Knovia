@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -405,5 +406,52 @@ func TestAPINeverPersistCredentialInPurpose(t *testing.T) {
 	sessionAPI(f, f.member, "POST", tokenEndpoint, in, 400)
 	if bytes.Contains(sessionAPI(f, f.member, "GET", tokenEndpoint, nil, 200), []byte(key)) {
 		t.Fatal("credential persisted as purpose")
+	}
+}
+
+func TestAPIDownloadWaitingForDocumentLockLeavesReadPoolFree(t *testing.T) {
+	f := setupFixture(t)
+	enableAPI(f)
+	f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"userId": 1, "revision": 0, "action": "clear"}, nil)
+	p := f.page(1, 0, "Published")
+	var file map[string]string
+	f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, "File.txt", []byte("Example")), &file)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<p><a href="` + file["url"] + `">link</a></p>`}, &p)
+	key := issueAPIKey(f, "read", "download")
+	r := httptest.NewRequest("GET", "/api/v1/files/"+file["id"], nil)
+	r.Header.Set("Authorization", "Bearer "+key.Token)
+	w := httptest.NewRecorder()
+	f.app.readers.SetMaxOpenConns(1)
+	f.app.documentWrites.Lock()
+	done := make(chan struct{})
+	go func() { defer close(done); f.app.ServeHTTP(w, r) }()
+	defer func() {
+		f.app.documentWrites.Unlock()
+		<-done
+		if w.Code != 200 {
+			t.Errorf("expected download after lock released, got %d", w.Code)
+		}
+	}()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(time.Millisecond) {
+		var started bool
+		if err := f.app.db.QueryRow("SELECT calls>0 FROM api_tokens WHERE id=?", key.ID).Scan(&started); err != nil {
+			t.Fatal(err)
+		}
+		if started {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("download failed to start")
+		}
+	}
+	// The pending transfer must not monopolize the reader required by other
+	// operations while an exclusive cleanup waits for those operations.
+	for until := time.Now().Add(100 * time.Millisecond); time.Now().Before(until); time.Sleep(time.Millisecond) {
+		ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+		err := f.app.readers.PingContext(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal("blocked transfer exhausted read pool", err)
+		}
 	}
 }

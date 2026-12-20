@@ -143,6 +143,7 @@ func (g *apiFileGrant) check(tx *sql.Tx, a *apiRequest) error {
 // The reverse index also tracks literal strings. Verify a direct local link
 // in a current, readable document in the owner's space. A disabled or lagging
 // text index must not block ordinary downloads or filename searches.
+// Both callers take the document lock before borrowing a reader.
 func (s *Server) apiFileAccess(tx *sql.Tx, a *apiRequest, id string) (*apiFileGrant, error) {
 	rows, err := tx.Query(`SELECT f.name,owner.id,p.id,p.space_id,r.version,
  (SELECT direct FROM attachment_text_links l WHERE l.file_id=f.id AND l.page_id=p.id AND l.version=r.version)`+apiFileReferences, id)
@@ -160,9 +161,7 @@ func (s *Server) apiFileAccess(tx *sql.Tx, a *apiRequest, id string) (*apiFileGr
 			continue
 		}
 		if !direct.Valid {
-			s.documentWrites.RLock()
 			doc, err := s.loadDocument(g.source, g.version)
-			s.documentWrites.RUnlock()
 			if err != nil {
 				return nil, err
 			}
@@ -179,6 +178,8 @@ func (s *Server) apiFileAccess(tx *sql.Tx, a *apiRequest, id string) (*apiFileGr
 }
 
 func (s *Server) apiDownload(r *http.Request, a *apiRequest, id string) error {
+	s.documentWrites.RLock()
+	defer s.documentWrites.RUnlock()
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err

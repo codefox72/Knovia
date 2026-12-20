@@ -112,7 +112,7 @@ test('document find and replace', { timeout: 60000 }, async t => {
     assert.equal(await body.locator('details').evaluate(el => el.open), true)
   })
 
-  await t.test('a single native undo restores ten source changes including a trailing newline', async t => {
+  await t.test('a single native undo restores ten changes across multiple source lines', async t => {
     const { page, panel, find, button } = await open(t, '<p>原词</p>'.repeat(10))
     await page.locator('.source-toggle').click()
     const source = page.locator('.source-text')
@@ -140,15 +140,15 @@ test('document find and replace', { timeout: 60000 }, async t => {
     const source = page.locator('.source-text')
     await source.waitFor()
     await find('甲方')
-    await panel.getByLabel('替换为').fill('乙方')
+    await panel.getByLabel('替换为').fill('甲方代表')
     await button('替换当前').click()
-    await source.filter({ hasText: '乙方与甲方' }).waitFor()
+    await source.filter({ hasText: '甲方代表与甲方' }).waitFor()
     await page.getByText('正在保存源码…', { exact: true }).waitFor()
     if (await button('替换当前').isEnabled()) await button('替换当前').click()
     gate.resolve()
     await page.getByText('源码已保存', { exact: true }).waitFor()
     await button('替换当前').click({ timeout: 2000 })
-    await source.filter({ hasText: '乙方与乙方' }).waitFor()
+    assert.equal((await source.innerText()).trim(), '甲方代表与甲方代表')
     await page.keyboard.press('Escape')
   })
 })

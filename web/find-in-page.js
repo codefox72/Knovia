@@ -206,6 +206,7 @@ export function findInPage(controller, source) {
   }
   const observer = new MutationObserver(() => {
     if (!target.isConnected || target.closest('[hidden]')) close()
+    else if (model === getModel()) draw()
     else refresh()
   })
   observer.observe(target, { attributes: true, attributeFilter: ['contenteditable', 'hidden', 'data-saving'] })

@@ -34,6 +34,10 @@ var schema embed.FS
 //go:embed share_unavailable.html
 var shareUnavailablePage []byte
 
+// Leave room in the read pool for short operations such as checking a
+// session while two users are running full document searches.
+const maxConcurrentSearches = 2
+
 type Server struct {
 	backups             *backupScheduler
 	offlineDrill        bool
@@ -43,6 +47,7 @@ type Server struct {
 	backupMu            sync.Mutex
 	reclamation         fileReclamation
 	imports             chan struct{}
+	searchSlots         chan struct{}
 	auth                *authLimits
 	localSetupOnly      bool
 	db                  *sql.DB
@@ -192,7 +197,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		auth: auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
 		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
 		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
-		closed: make(chan struct{}), mux: http.NewServeMux(), clean: p,
+		searchSlots: make(chan struct{}, maxConcurrentSearches),
+		closed:      make(chan struct{}), mux: http.NewServeMux(), clean: p,
 		basePath: basePath, secureCookie: options.SecureCookie, version: options.Version,
 	}
 	if options.BackupOnly {
@@ -224,8 +230,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	uri.RawQuery = "mode=ro&_pragma=query_only(1)&_pragma=busy_timeout(5000)"
 	s.readers, err = sql.Open("sqlite", uri.String())
 	if err == nil {
-		s.readers.SetMaxOpenConns(2)
-		s.readers.SetMaxIdleConns(2)
+		s.readers.SetMaxOpenConns(maxConcurrentSearches + 1)
+		s.readers.SetMaxIdleConns(maxConcurrentSearches + 1)
 		err = s.readers.Ping()
 	}
 	if err != nil {

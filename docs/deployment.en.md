@@ -118,7 +118,7 @@ Trust only the last proxy, restrict access to the upstream port and have that pr
 
 Login and setup each allow a burst of five per IP and refill at 20 requests per minute. Signup and password reset emails each refill at 10 per hour. Signup verification, reset confirmation, invitation acceptance and password changes each refill at 10 per minute. These endpoints have an 8 KiB body limit. Failed logins for a normalized email share a cooldown across IPs. At 5, 7, 10 and 15 failures the delays are 30 seconds, 2 minutes, 5 minutes and 15 minutes. Success or 15 minutes of inactivity clears the count. The bounded counters are local to one process and reset on restart. Respect `Retry-After` on HTTP 429 and on HTTP 503 when all bcrypt slots are busy. The slot count is half of GOMAXPROCS rounded down, with a minimum of one.
 
-Public share pages, JSON and files use the two read-only SQLite connections. They share capacity with member reads. Limit anonymous requests, concurrent downloads and bandwidth at the edge. Exclude share tokens, query strings and cookies from logs.
+Public share pages, JSON and files share three read-only SQLite connections with member reads. Document searches use at most two at a time to leave capacity for short requests such as session checks. Limit anonymous requests, concurrent downloads and bandwidth at the edge. Exclude share tokens, query strings and cookies from logs.
 
 ## Storage and retention
 

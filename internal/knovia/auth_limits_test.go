@@ -136,18 +136,20 @@ func TestPublicShareUsesOnlyOneReader(t *testing.T) {
 	share := testShare(f, f.admin, page, false, false)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	// Hold the only writer and one of two readers. A nested pool acquisition
+	// Hold the only writer and all but one reader. A nested pool acquisition
 	// would prevent anonymous and logged-in readers from completing.
 	writer, err := f.app.db.Conn(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer writer.Close()
-	reader, err := f.app.readers.Conn(ctx)
-	if err != nil {
-		t.Fatal(err)
+	for range f.app.readers.Stats().MaxOpenConnections - 1 {
+		reader, err := f.app.readers.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer reader.Close()
 	}
-	defer reader.Close()
 	entry := httptest.NewRequestWithContext(ctx, http.MethodGet, "/share/"+share.Token, nil)
 	if err = f.app.shareEntryHeaders(httptest.NewRecorder(), entry); err != nil {
 		t.Fatal(err)

@@ -12,8 +12,8 @@ import (
 
 func TestReadPoolConfiguresEveryConnection(t *testing.T) {
 	f := setupFixture(t)
-	if f.app.db.Stats().MaxOpenConnections != 1 || f.app.readers.Stats().MaxOpenConnections != 2 {
-		t.Fatal("expected one writer and two read connections")
+	if f.app.db.Stats().MaxOpenConnections != 1 || f.app.readers.Stats().MaxOpenConnections != 3 || cap(f.app.searchSlots) != 2 {
+		t.Fatal("expected one writer, three readers and at most two concurrent searches")
 	}
 	for range f.app.readers.Stats().MaxOpenConnections {
 		conn, err := f.app.readers.Conn(t.Context())
@@ -194,5 +194,47 @@ func TestPresenceQueuedWriterRechecksCancellationAndGrants(t *testing.T) {
 				t.Fatalf("queued stale cursor was written: count=%d err=%v", count, err)
 			}
 		})
+	}
+}
+
+func TestReadPoolServesNavigationBesideTwoSearches(t *testing.T) {
+	f := setupFixture(t)
+	page := f.page(1, 0, "Navigation")
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	// Hold as many connections as two simultaneous searches. The request
+	// still needs to validate the session before opening the page.
+	for range 2 {
+		conn, err := f.app.readers.Conn(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+	}
+	req := workspaceRequest(f, f.admin, "GET", page.api(), nil).WithContext(ctx)
+	w := httptest.NewRecorder()
+	f.app.ServeHTTP(w, req)
+	if w.Code != 200 || ctx.Err() != nil {
+		t.Fatalf("navigation blocked by searches: HTTP %d %v", w.Code, ctx.Err())
+	}
+}
+
+func TestReadPoolQueuedSearchHonorsCancellation(t *testing.T) {
+	f := setupFixture(t)
+	for range cap(f.app.searchSlots) {
+		f.app.searchSlots <- struct{}{}
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req := workspaceRequest(f, f.admin, "GET", "/api/search?paged=1&q=hello", nil).WithContext(ctx)
+	err := f.app.searchDocuments(httptest.NewRecorder(), req, User{ID: 1, Admin: true})
+	if err != context.DeadlineExceeded || len(f.app.searchSlots) != 2 {
+		t.Fatalf("queued search: %v slots: %d", err, len(f.app.searchSlots))
+	}
+	<-f.app.searchSlots
+	<-f.app.searchSlots
+	f.request(f.admin, "GET", "/api/search?paged=1&q=hello", 200, nil, nil)
+	if len(f.app.searchSlots) != 0 {
+		t.Fatal("search leaked a slot")
 	}
 }

@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 )
@@ -421,6 +422,14 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			space = filters.spaces[0]
 		}
 	}
+	select {
+	case s.searchSlots <- struct{}{}:
+	case <-r.Context().Done():
+		return r.Context().Err()
+	}
+	// Give the next search its turn before writing to a slow client.
+	release := sync.OnceFunc(func() { <-s.searchSlots })
+	defer release()
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -700,6 +709,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		if err := tx.Commit(); err != nil {
 			return err
 		}
+		release()
 		write(w, http.StatusOK, options)
 		return nil
 	}
@@ -732,6 +742,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 	if err := tx.Commit(); err != nil {
 		return err
 	}
+	release()
 	if paged {
 		write(w, http.StatusOK, map[string]any{"results": result, "nextCursor": next})
 	} else {

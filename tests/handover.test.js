@@ -63,8 +63,14 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
   assert.ok((await request.put('/api/pages/' + disabled.id + '/verification', {
     data: { userId: 1, action: 'disable', revision: 1 },
   })).ok())
+  await page.route('**/api/spaces/1/maintenance?*selected=*',
+    route => route.fulfill({ status: 503, json: { error: '补查失败' } }), { times: 1 })
   await click('确认交接')
-  await modal.getByText(/请重新预览/).waitFor()
+  await modal.getByText(/请重新预览.*补查失败/).waitFor()
+  assert.doesNotMatch(await modal.innerText(), /手册乙|即将删除/)
+  assert.equal(await modal.getByRole('checkbox').count(), 0)
+  await click('查询')
+  await modal.getByRole('button', { name: '新版手册乙', exact: true }).waitFor()
   assert.equal(await modal.getByRole('button', { name: '新版手册乙', exact: true }).count(), 1)
   assert.equal(await modal.getByRole('button', { name: b.title, exact: true }).count(), 0)
   assert.doesNotMatch(await modal.innerText(), /已停用计划|即将删除/)

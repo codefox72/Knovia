@@ -34,8 +34,13 @@ test('batch tagging previews changed and unchanged pages, even with no owner, an
   assert.ok(await modal.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
   assert.equal((await tags(a.id)) || '', '')
   assert.ok((await request.patch(path(b.id), { data: { title: '新版发布清单' } })).ok())
+  await page.route('**/api/spaces/1/maintenance?*',
+    route => route.fulfill({ status: 503, json: { error: '刷新失败' } }), { times: 1 })
   await click('确认添加标签')
-  await modal.getByText(/请重新预览/).waitFor()
+  await modal.getByText(/请重新预览.*刷新失败/).waitFor()
+  assert.doesNotMatch(await modal.innerText(), /值班手册|发布清单/)
+  await click('查询')
+  await modal.getByRole('button', { name: '新版发布清单', exact: true }).waitFor()
   assert.equal((await tags(a.id)) || '', '')
   b.title = '新版发布清单'
   for (const doc of [a, b]) assert.ok(await modal.getByRole('checkbox', { name: new RegExp(doc.title) }).isChecked())

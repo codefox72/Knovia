@@ -59,6 +59,7 @@ export function showMaintenance(space, userId, pages, openPage) {
   let unavailable = 0
   let matches = 0
   let next = 0
+  let pendingSelection = null
   let filtersAtSearch = ''
   let generation = 0
   const alive = () => modal.open && !events.signal.aborted
@@ -200,11 +201,11 @@ export function showMaintenance(space, userId, pages, openPage) {
     const current = ++generation
     const params = parameters()
     const dataReason = reason.value
-    const keep = new Set()
     if (!append || params !== filtersAtSearch) {
-      if (retain || (!receipt && params === filtersAtSearch)) {
-        for (const id of selected) keep.add(id)
-      }
+      // A failed refresh leaves no stale rows on screen. Keep only IDs and
+      // the operation's eligibility check until all reads have succeeded.
+      if (params !== filtersAtSearch || (receipt && !retain)) pendingSelection = null
+      else if (selected.size) pendingSelection = { ids: new Set(selected), eligible: retain }
       next = 0
       filtersAtSearch = params
       results.clear()
@@ -215,6 +216,7 @@ export function showMaintenance(space, userId, pages, openPage) {
       unavailable = 0
       rows.replaceChildren()
     }
+    const keep = pendingSelection
     status.textContent = t('正在检查页面…')
     more.hidden = true
     submit.disabled = true
@@ -224,8 +226,8 @@ export function showMaintenance(space, userId, pages, openPage) {
       if (!alive() || generation !== current) return
       // Keep checked rows from later scans without walking the space again.
       // Each supplemental request checks up to 50 IDs against the live filters.
-      if (data.next && keep.size) {
-        const later = [...keep].filter(id => id < data.next)
+      if (data.next && keep) {
+        const later = [...keep.ids].filter(id => id < data.next)
         while (later.length) {
           const ids = later.splice(0, 50)
           const extra = await api(path + '&' + params + '&selected=' + ids.join(','), { signal: events.signal })
@@ -236,12 +238,13 @@ export function showMaintenance(space, userId, pages, openPage) {
       for (const item of data.items) {
         if (results.has(item.id)) continue
         results.add(item.id)
-        if (keep.has(item.id) && (!retain || retain(item))) selected.add(item.id)
+        if (keep?.ids.has(item.id) && (!keep.eligible || keep.eligible(item))) selected.add(item.id)
         const unknown = item.reasons.includes('unavailable')
         if (unknown) unavailable++
         if (!unknown || (dataReason === 'all' && item.reasons.length > 1)) matches++
         rows.append(render(item))
       }
+      pendingSelection = null
       next = data.next
       more.hidden = !next
       status.textContent = next ? t`已找到 ${matches} 页，仍有页面待检查`
@@ -259,7 +262,7 @@ export function showMaintenance(space, userId, pages, openPage) {
         submit.disabled = false
         updateSelection()
         if (receipt) status.textContent = receipt + ' · ' + status.textContent
-        if (retain && alive()) (selected.size ? (handover.disabled ? batchTags : handover) : submit).focus()
+        if (keep?.eligible && alive()) (selected.size ? (handover.disabled ? batchTags : handover) : submit).focus()
       }
     }
   }

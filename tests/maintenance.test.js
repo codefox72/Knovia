@@ -91,3 +91,47 @@ test('unreadable files are reported separately from pages known to be empty', as
   assert.match(status, /页面数 1/)
   assert.match(status, /无法检查正文 1 页/)
 })
+
+test('retrying handover refresh excludes disabled plans and discards pending checks after a filter change', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const docs = []
+  for (const title of ['复核中', '停用计划']) {
+    const p = await create('/api/pages', { space: 1, title })
+    docs.push(p)
+    assert.ok((await request.put('/api/pages/' + p.id + '/verification',
+      { data: { userId: 1, ownerId: 1, action: 'assign', revision: 0 } })).ok())
+  }
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/?space=1')
+  await page.getByRole('button', { name: '维护中心', exact: true }).first().click()
+  const modal = page.getByRole('dialog', { name: '维护中心' })
+  const reason = modal.getByRole('combobox', { name: '维护原因' })
+  const query = () => modal.getByRole('button', { name: '查询' }).click()
+  const check = p => modal.getByRole('checkbox', { name: new RegExp(p.title) })
+  await chooseOption(reason, 'all')
+  await query()
+  for (const p of docs) await check(p).check()
+  assert.ok((await request.put('/api/pages/' + docs[1].id + '/verification',
+    { data: { userId: 1, action: 'disable', revision: 1 } })).ok())
+  async function failOnce(message) {
+    await page.route('**/api/spaces/1/maintenance?*',
+      route => route.fulfill({ status: 503, json: { error: message } }), { times: 1 })
+  }
+  await failOnce('暂时不可用')
+  await modal.getByRole('button', { name: '批量交接' }).click()
+  await modal.getByText(/请重新预览.*暂时不可用/).waitFor()
+  await failOnce('再次失败')
+  await query()
+  await modal.getByText(/再次失败/).waitFor()
+  assert.doesNotMatch(await modal.innerText(), /复核中|停用计划/)
+  await query()
+  assert.ok(await check(docs[0]).isChecked())
+  assert.ok(!await check(docs[1]).isChecked())
+  await failOnce('查询失败')
+  await query()
+  await modal.getByText(/查询失败/).waitFor()
+  await chooseOption(reason, 'pending')
+  await query()
+  assert.ok(!await check(docs[0]).isChecked())
+})

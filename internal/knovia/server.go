@@ -296,10 +296,15 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("open read pool: %w", err)
 	}
-	if _, err = db.Exec(attachmentTextSchema + linkIndexSchema); err != nil {
+	if _, err = db.Exec(attachmentTextSchema); err != nil {
 		s.readers.Close()
 		db.Close()
 		return nil, fmt.Errorf("initialize attachment search: %w", err)
+	}
+	if _, err = db.Exec(linkIndexSchema); err != nil {
+		s.readers.Close()
+		db.Close()
+		return nil, fmt.Errorf("initialize link index: %w", err)
 	}
 	s.routes(assets)
 	ctx, cancel := context.WithCancel(context.Background())

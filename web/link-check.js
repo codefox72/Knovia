@@ -70,7 +70,10 @@ export function linkCheck(space, userId, modal, listing, signal, refresh) {
     clearTimeout(poll)
     const active = ['queued', 'running'].includes(data?.status)
     schedule.disabled = active
-    if (active) {
+    if (data?.status === 'incomplete') {
+      progress.textContent = t('部分正文暂时无法读取，后台将自动重试。')
+      poll = setTimeout(() => updateJob(false), 5000)
+    } else if (active) {
       progress.textContent = t('将在空闲时分批复查，可以关闭此窗口。')
       poll = setTimeout(() => updateJob(false), 1500)
     } else {

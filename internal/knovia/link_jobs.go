@@ -59,6 +59,22 @@ CREATE INDEX IF NOT EXISTS link_pending ON link_runs(space_id) WHERE status IN (
 CREATE TRIGGER IF NOT EXISTS forget_link_run AFTER DELETE ON spaces BEGIN
  DELETE FROM link_runs WHERE space_id=old.id;
 END;
+-- A failed read must not discard references or hold up the regular queue.
+CREATE TABLE IF NOT EXISTS link_failures(
+ page_id INTEGER PRIMARY KEY REFERENCES pages ON DELETE CASCADE, space_id INTEGER NOT NULL,
+ retry_at INTEGER NOT NULL, delay INTEGER NOT NULL DEFAULT 2
+);
+CREATE INDEX IF NOT EXISTS link_retry ON link_failures(retry_at);
+CREATE INDEX IF NOT EXISTS link_incomplete ON link_failures(space_id);
+CREATE TRIGGER IF NOT EXISTS link_failure_moved AFTER UPDATE OF space_id,deleted ON pages
+ WHEN old.space_id<>new.space_id OR new.deleted=1 BEGIN
+ DELETE FROM link_failures WHERE page_id=new.id;
+END;
+CREATE TRIGGER IF NOT EXISTS link_recovered AFTER DELETE ON link_failures BEGIN
+ UPDATE link_runs SET status='done',checked_at=unixepoch()
+ WHERE space_id IN (0,old.space_id) AND status='incomplete'
+ AND NOT EXISTS(SELECT 1 FROM link_failures f WHERE link_runs.space_id=0 OR f.space_id=link_runs.space_id);
+END;
 -- Space zero is the one-time, resumable backfill. No synchronous page walk.
 INSERT OR IGNORE INTO link_runs(space_id,manager,status) VALUES(0,0,'queued');
 `
@@ -72,7 +88,15 @@ func readLinkProgress(tx *sql.Tx, space int64) (linkProgress, error) {
 	var p linkProgress
 	err := tx.QueryRow("SELECT status,checked_at FROM link_runs WHERE space_id=?", space).Scan(&p.Status, &p.CheckedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return linkProgress{Status: "idle"}, nil
+		p.Status = "idle"
+		err = nil
+	}
+	if err == nil && (p.Status == "idle" || p.Status == "done") {
+		var failed bool
+		err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM link_failures WHERE space_id=?)", space).Scan(&failed)
+		if failed {
+			p = linkProgress{Status: "incomplete"}
+		}
 	}
 	return p, err
 }
@@ -144,7 +168,7 @@ func (s *Server) dispatchLinkRun(ctx context.Context) (bool, error) {
 	err := s.readers.QueryRowContext(ctx, `SELECT space_id,manager,cursor FROM link_runs
  WHERE status IN ('queued','running') ORDER BY space_id DESC LIMIT 1`).Scan(&space, &manager, &cursor)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return s.retryLinkRead(ctx)
 	}
 	if err != nil {
 		return false, err
@@ -191,7 +215,20 @@ func (s *Server) dispatchLinkRun(ctx context.Context) (bool, error) {
 		}
 	}
 	if len(ids) == 0 {
-		_, err = tx.Exec("UPDATE link_runs SET status='done', checked_at=unixepoch() WHERE space_id=?", space)
+		var failed bool
+		if space == 0 {
+			err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM link_failures)").Scan(&failed)
+		} else {
+			err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM link_failures WHERE space_id=?)", space).Scan(&failed)
+		}
+		if err != nil {
+			return false, err
+		}
+		if failed {
+			_, err = tx.Exec("UPDATE link_runs SET status='incomplete',checked_at=0 WHERE space_id=?", space)
+		} else {
+			_, err = tx.Exec("UPDATE link_runs SET status='done', checked_at=unixepoch() WHERE space_id=?", space)
+		}
 	} else {
 		_, err = tx.Exec("UPDATE link_runs SET status='running', cursor=? WHERE space_id=?", cursor, space)
 	}
@@ -199,4 +236,21 @@ func (s *Server) dispatchLinkRun(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	return true, tx.Commit()
+}
+
+// Let fresh saves and space scans go first. A retry goes through the normal
+// version checks, even if the document changed during the backoff.
+func (s *Server) retryLinkRead(ctx context.Context) (bool, error) {
+	var page int64
+	err := s.readers.QueryRowContext(ctx, `SELECT page_id FROM link_failures WHERE retry_at<=unixepoch()
+ ORDER BY retry_at LIMIT 1`).Scan(&page)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO link_queue(page_id,after_source)
+ SELECT page_id,-1 FROM link_failures WHERE page_id=?`, page)
+	return true, err
 }

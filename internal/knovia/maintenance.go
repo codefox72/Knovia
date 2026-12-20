@@ -244,7 +244,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 	if release != nil {
 		release()
 	}
-	if err = s.verifyMaintenanceLinks(r, u, space, result.Items); err != nil {
+	if err = s.verifyMaintenanceItems(r, u, space, result.Items); err != nil {
 		return err
 	}
 	write(w, 200, result)
@@ -258,7 +258,7 @@ const currentLinkProblem = `l.page_id=p.id AND l.revision=p.revision
  AND NOT EXISTS(SELECT 1 FROM link_queue q JOIN pages target ON target.id=q.page_id
    WHERE q.page_id=l.target_id AND q.after_source>=0 AND target.space_id=p.space_id)`
 
-func (s *Server) verifyMaintenanceLinks(r *http.Request, u User, space int64, items []maintenanceItem) error {
+func (s *Server) verifyMaintenanceItems(r *http.Request, u User, space int64, items []maintenanceItem) error {
 	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -268,16 +268,16 @@ func (s *Server) verifyMaintenanceLinks(r *http.Request, u User, space int64, it
 		return err
 	}
 	for _, item := range items {
-		if item.linkPosition == 0 {
-			continue
-		}
+		// Recheck every returned title against the live scope. Link rows
+		// additionally require the same current problem at that position.
 		var current bool
-		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pages p JOIN page_documents d ON d.page_id=p.id
-   JOIN link_references l ON l.page_id=p.id AND l.position=?
-   WHERE p.id=? AND p.space_id=? AND p.deleted=0 AND p.title=?
-    AND NOT EXISTS(SELECT 1 FROM page_archives a WHERE a.page_id=p.id)
-    AND NOT EXISTS(SELECT 1 FROM link_queue q WHERE q.page_id=p.id)
-    AND `+currentLinkProblem+`)`, item.linkPosition, item.ID, space, item.Title).Scan(&current)
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pages p
+   WHERE p.id=?1 AND p.space_id=?2 AND p.deleted=0 AND p.title=?3
+    AND EXISTS(SELECT 1 FROM page_archives a WHERE a.page_id=p.id)=?4
+    AND (?5=0 OR (NOT EXISTS(SELECT 1 FROM link_queue q WHERE q.page_id=p.id)
+      AND EXISTS(SELECT 1 FROM page_documents d JOIN link_references l ON l.page_id=d.page_id
+        WHERE d.page_id=p.id AND l.position=?5 AND `+currentLinkProblem+`))))`,
+			item.ID, space, item.Title, slices.Contains(item.Reasons, "archived"), item.linkPosition).Scan(&current)
 		if err != nil {
 			return err
 		}

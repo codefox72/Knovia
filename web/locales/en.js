@@ -544,6 +544,7 @@ export default {
   "查看链接问题": "View link issues",
   "后台复查全空间": "Recheck space in background",
   "将在空闲时分批复查，可以关闭此窗口。": "The scan runs in batches when the server is idle. You can close this window.",
+  "部分正文暂时无法读取，后台将自动重试。": "Some pages could not be read. The background check will retry.",
   "全空间复查完成": "Space recheck complete",
   "目标已归档，仍可阅读": "Archived target, still readable",
   "正式版的链接在后台分批核对。保存或升级后，列表可能稍有延迟。": "Published links are checked in the background. The list may take a moment to update after a save or upgrade.",

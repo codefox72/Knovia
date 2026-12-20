@@ -3,6 +3,8 @@ package knovia
 import (
 	"fmt"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -222,33 +224,47 @@ func TestLinkIndexConcurrentSavesMakeProgress(t *testing.T) {
 // A save or move after the list read but before the final permission check
 // invalidates the captured source, including its title and issue count.
 func TestLinkMaintenanceChangedAtHandoff(t *testing.T) {
-	f := setupFixture(t)
-	source := f.page(1, 0, "stale title")
-	f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: `<p><a href="/?page=999">missing</a></p>`}, nil)
-	path := "/api/spaces/1/maintenance?userId=1"
-	waitForLinks(t, func() bool {
-		return strings.Contains(string(f.request(f.admin, "GET", path, 200, nil, nil)), source.Title)
-	})
-	tx, err := f.app.db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tx.Rollback()
-	waits := f.app.db.Stats().WaitCount
-	w := httptest.NewRecorder()
-	req := workspaceRequest(f, f.admin, "GET", path, nil)
-	done := make(chan struct{})
-	go func() { defer close(done); f.app.ServeHTTP(w, req) }()
-	waitForLinks(t, func() bool { return f.app.db.Stats().WaitCount > waits })
-	if _, err = tx.Exec("UPDATE pages SET deleted=1 WHERE id=?", source.ID); err != nil {
-		t.Fatal(err)
-	}
-	if err = tx.Commit(); err != nil {
-		t.Fatal(err)
-	}
-	<-done
-	if w.Code != 409 || strings.Contains(w.Body.String(), source.Title) {
-		t.Fatal(w.Code, w.Body.String())
+	for _, tc := range []struct{ name, reason, change string }{
+		{"linked source deleted", "", "UPDATE pages SET deleted=1 WHERE id=?"},
+		{"archived page deleted", "archived", "UPDATE pages SET deleted=1 WHERE id=?"},
+		{"archived page restored", "archived", "DELETE FROM page_archives WHERE page_id=?"},
+		{"unowned page renamed", "missing", "UPDATE pages SET title='replacement' WHERE id=?"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setupFixture(t)
+			source := f.page(1, 0, "stale title")
+			switch tc.reason {
+			case "":
+				f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: `<p><a href="/?page=999">missing</a></p>`}, nil)
+			case "archived":
+				archivePages(f, source, false, false, 1)
+			}
+			path := "/api/spaces/1/maintenance?userId=1&reason=" + tc.reason
+			waitForLinks(t, func() bool {
+				return strings.Contains(string(f.request(f.admin, "GET", path, 200, nil, nil)), source.Title)
+			})
+			tx, err := f.app.db.Begin()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			waits := f.app.db.Stats().WaitCount
+			w := httptest.NewRecorder()
+			req := workspaceRequest(f, f.admin, "GET", path, nil)
+			done := make(chan struct{})
+			go func() { defer close(done); f.app.ServeHTTP(w, req) }()
+			waitForLinks(t, func() bool { return f.app.db.Stats().WaitCount > waits })
+			if _, err = tx.Exec(tc.change, source.ID); err != nil {
+				t.Fatal(err)
+			}
+			if err = tx.Commit(); err != nil {
+				t.Fatal(err)
+			}
+			<-done
+			if w.Code != 409 || strings.Contains(w.Body.String(), source.Title) {
+				t.Fatal(w.Code, w.Body.String())
+			}
+		})
 	}
 }
 
@@ -351,4 +367,77 @@ func TestLinkIndexBackfillAndArchiveTransitions(t *testing.T) {
 	archivePages(f, target, false, true, 1)
 	waitReason("missingAnchor")
 	check(1)
+}
+
+// An unreadable version must not look like a checked document with no
+// references. Keep the evidence and let other work finish before retrying.
+func TestLinkIndexIncompleteRetry(t *testing.T) {
+	f := setupFixture(t)
+	source := f.page(1, 0, "temporarily unreadable")
+	next := f.page(1, 0, "still readable")
+	path := "/api/spaces/1/link-check?userId=1"
+	html := `<p><span data-page-ref="823456"></span></p>`
+	f.request(f.admin, "PUT", source.api(), 200, saveInput{Title: source.Title, HTML: html}, &source)
+	var version string
+	waitForLinks(t, func() bool {
+		if err := f.app.readers.QueryRow(`SELECT coalesce((SELECT version FROM link_references WHERE page_id=? AND revision=? AND target_id=823456 AND NOT EXISTS(SELECT 1 FROM link_queue) AND EXISTS(SELECT 1 FROM link_runs WHERE space_id=0 AND status='done')),'')`, source.ID, source.Revision).Scan(&version); err != nil {
+			t.Fatal(err)
+		}
+		return version != ""
+	})
+	name := filepath.Join(f.app.documents, fmt.Sprint(source.ID), version, "state.json")
+	if err := os.Rename(name, name+".hold"); err != nil {
+		t.Fatal(err)
+	}
+	var progress linkProgress
+	f.request(f.admin, "POST", path, 202, struct{}{}, &progress)
+	waitForLinks(t, func() bool {
+		f.request(f.admin, "GET", path+"&status=1", 200, nil, &progress)
+		return progress.Status != "queued" && progress.Status != "running"
+	})
+	var kept bool
+	if err := f.app.readers.QueryRow(`SELECT EXISTS(SELECT 1 FROM link_references WHERE page_id=? AND version=? AND target_id=823456 AND reason='unavailable')`, source.ID, version).Scan(&kept); err != nil {
+		t.Fatal(err)
+	}
+	if progress.Status != "incomplete" || progress.CheckedAt != 0 || !kept {
+		t.Fatalf("unreadable document returned %+v, prior reference kept=%v", progress, kept)
+	}
+	f.request(f.admin, "PUT", next.api(), 200, saveInput{Title: next.Title, HTML: html}, nil)
+	waitForLinks(t, func() bool {
+		var indexed bool
+		if err := f.app.readers.QueryRow(`SELECT EXISTS(SELECT 1 FROM link_references WHERE page_id=? AND target_id=823456)`, next.ID).Scan(&indexed); err != nil {
+			t.Fatal(err)
+		}
+		return indexed
+	})
+	if err := os.Rename(name+".hold", name); err != nil {
+		t.Fatal(err)
+	}
+	waitForLinks(t, func() bool {
+		f.request(f.admin, "GET", path+"&status=1", 200, nil, &progress)
+		return progress.Status == "done" && progress.CheckedAt > 0
+	})
+	var got linkReport
+	f.request(f.admin, "GET", path+"&source="+fmt.Sprint(source.ID), 200, nil, &got)
+	if len(got.Items) != 1 || got.Items[0].Reason != "unavailable" {
+		t.Fatal(got)
+	}
+}
+
+func TestLinkIndexInitializationFailure(t *testing.T) {
+	f := setupFixture(t)
+	if _, err := f.app.db.Exec("DROP TABLE link_references; CREATE TABLE link_references(incompatible INTEGER)"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err := Open(filepath.Join(f.dir, "knovia.db"), nil)
+	if err == nil {
+		app.Close()
+		t.Fatal("incompatible index opened")
+	}
+	if !strings.Contains(err.Error(), "link index") {
+		t.Fatal(err)
+	}
 }

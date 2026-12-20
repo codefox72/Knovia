@@ -70,6 +70,16 @@ func (s *Server) publishLinkBatch(ctx context.Context, job linkWork, batch linkB
 			return err
 		}
 	}
+	if batch.unreadable {
+		// This attempt has no trustworthy end position. Preserve all evidence
+		// and retry separately so a corrupt file cannot block unrelated scans.
+		_, err = tx.Exec(`INSERT INTO link_failures(page_id,space_id,retry_at) VALUES(?,?,unixepoch()+2)
+   ON CONFLICT(page_id) DO UPDATE SET retry_at=unixepoch()+min(delay*2,300),delay=min(delay*2,300)`, job.ID, job.Space)
+		if err != nil {
+			return err
+		}
+		job.skip = -1
+	}
 	if job.skip >= 0 {
 		if len(batch.checked) > 0 {
 			stmt, err := tx.Prepare(`INSERT OR REPLACE INTO link_references
@@ -99,6 +109,9 @@ func (s *Server) publishLinkBatch(ctx context.Context, job linkWork, batch linkB
 				return err
 			}
 			if n < linkReferenceLimit {
+				if _, err = tx.Exec("DELETE FROM link_failures WHERE page_id=?", job.ID); err != nil {
+					return err
+				}
 				job.skip = -1
 			}
 		}

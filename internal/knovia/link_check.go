@@ -62,16 +62,17 @@ type checkedReference struct {
 }
 
 type linkBatch struct {
-	s        *Server
-	ctx      context.Context
-	space    int64
-	site     pageLinkSite
-	bytes    int
-	anchors  map[int64]map[string]bool
-	statuses map[linkReference]string
-	targets  map[int64]linkTarget
-	checked  []checkedReference
-	requests []linkReference
+	s          *Server
+	ctx        context.Context
+	space      int64
+	site       pageLinkSite
+	bytes      int
+	anchors    map[int64]map[string]bool
+	statuses   map[linkReference]string
+	targets    map[int64]linkTarget
+	checked    []checkedReference
+	requests   []linkReference
+	unreadable bool
 }
 
 // Space managers have read and download on all pages in this space. A
@@ -210,6 +211,7 @@ func (b *linkBatch) inspect(p Page, skip int, result *linkReport) error {
 		}
 	}
 	if !readable || err != nil {
+		b.unreadable = true
 		issue(linkReference{kind: "source"}, 0, "unreadable")
 	}
 	b.requests = links

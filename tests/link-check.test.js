@@ -129,3 +129,25 @@ test('maintenance shows the problem source once, opens its scoped report and sch
   }
   assert.deepEqual(errors, [])
 })
+
+test('an incomplete background scan explains the retry and allows a manual recheck', async t => {
+  const { context } = await testWorkspace(t)
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5500)
+  // Exercise the UI before a temporary disk read failure is retried. The
+  // database recovery and subsequent transition to done are tested in Go.
+  await tab.route('**/api/spaces/1/link-check?*', async route => {
+    const response = await route.fetch()
+    const data = await response.json()
+    data.progress = { status: 'incomplete', checkedAt: 0 }
+    await route.fulfill({ response, json: data })
+  }, { times: 1 })
+  await tab.goto('/?space=1')
+  await tab.getByRole('button', { name: '维护中心', exact: true }).first().click()
+  const modal = tab.getByRole('dialog', { name: '维护中心' })
+  await modal.getByRole('button', { name: '失效链接巡检' }).click()
+  await modal.getByText('部分正文暂时无法读取，后台将自动重试。').waitFor()
+  assert.doesNotMatch(await modal.innerText(), /全空间复查完成/)
+  await modal.getByRole('button', { name: '后台复查全空间' }).click()
+  await modal.getByText('全空间复查完成', { exact: false }).waitFor()
+})

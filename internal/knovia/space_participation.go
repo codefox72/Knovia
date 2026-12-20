@@ -103,6 +103,14 @@ func participation(tx *sql.Tx, actor, space int64, c spaceSettingsChange) error 
 	if len([]rune(note)) > 300 {
 		return problem{400, "说明不能超过 300 字"}
 	}
+	var before visitorScopes
+	switch c.Action {
+	case "leave", "remove", "ban", "resign":
+		before, err = (shareAccessChange{space: space, user: user}).capture(tx)
+		if err != nil {
+			return err
+		}
+	}
 	join := false
 	switch c.Action {
 	case "join":
@@ -209,13 +217,17 @@ func participation(tx *sql.Tx, actor, space int64, c spaceSettingsChange) error 
 	if err = refreshAffectedAccess(tx, space, plans); err != nil {
 		return err
 	}
-	if err = revokeInvalidShares(tx, space); err != nil {
+	if err = revokeChangedShares(tx, space, before); err != nil {
 		return err
 	}
 	return logSpaceAction(tx, space, actor, user, c.Action, "")
 }
 
 func revokeInvalidShares(tx *sql.Tx, space int64) error {
+	return revokeChangedShares(tx, space, visitorScopes{})
+}
+
+func revokeChangedShares(tx *sql.Tx, space int64, before visitorScopes) error {
 	rows, err := tx.Query(selectShare+" WHERE (?=0 OR x.space_id=?)", space, space)
 	if err != nil {
 		return err
@@ -239,6 +251,8 @@ func revokeInvalidShares(tx *sql.Tx, space int64) error {
 			if _, err = tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 				return err
 			}
+		} else if err := before.retireNarrowed(tx, item); err != nil {
+			return err
 		}
 	}
 	return nil

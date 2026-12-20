@@ -136,6 +136,14 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 			return err
 		}
 	}
+	var before visitorScopes
+	if change.Action == "space" && !change.NameOnly || change.Action == "set" && change.Set != 0 || change.Action == "deleteSet" {
+		var err error
+		before, err = (shareAccessChange{space: space}).capture(tx)
+		if err != nil {
+			return err
+		}
+	}
 	if err := applySpaceSettings(tx, actor.ID, space, change); err != nil {
 		return err
 	}
@@ -145,7 +153,7 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 			return err
 		}
 	}
-	if err := revokeInvalidShares(tx, space); err != nil {
+	if err := revokeChangedShares(tx, space, before); err != nil {
 		return err
 	}
 	if change.NameOnly && change.Action == "space" || change.Action == "profile" || change.Action == "set" && change.Set == 0 {

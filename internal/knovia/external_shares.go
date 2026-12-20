@@ -115,7 +115,9 @@ func upgradeExternalShares(db *sql.DB) error {
 		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
 		PRIMARY KEY(share_id,page_id)
 	); CREATE INDEX IF NOT EXISTS share_selected_by_page ON share_selected_chapters(page_id);
-	CREATE INDEX IF NOT EXISTS share_auto_children ON external_shares(space_id,page_id) WHERE auto_new_children AND descendants`); err != nil {
+	CREATE INDEX IF NOT EXISTS protected_share_space ON external_shares(space_id,page_id) WHERE descendants AND length(password_hash)>0;
+ CREATE INDEX IF NOT EXISTS protected_share_creator ON external_shares(user_id) WHERE descendants AND length(password_hash)>0;
+ CREATE INDEX IF NOT EXISTS share_auto_children ON external_shares(space_id,page_id) WHERE auto_new_children AND descendants`); err != nil {
 		return err
 	}
 	// Retire the old per-link opt-in without replacing tokens or chapter grants.

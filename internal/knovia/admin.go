@@ -204,6 +204,10 @@ func (s *Server) changeGroupMembership(r *http.Request, actor, group, member int
 			return problem{403, "请其他工作区管理员调整你在授权组中的成员身份"}
 		}
 	}
+	before, err := (shareAccessChange{user: member, group: group}).capture(tx)
+	if err != nil {
+		return err
+	}
 	statement := "INSERT OR IGNORE INTO group_users VALUES(?,?)"
 	if remove {
 		statement = "DELETE FROM group_users WHERE group_id=? AND user_id=?"
@@ -229,7 +233,7 @@ func (s *Server) changeGroupMembership(r *http.Request, actor, group, member int
  JOIN space_memberships m ON m.space_id=s.id AND m.user_id=?3`, group, actor, member); err != nil {
 		return err
 	}
-	if err = revokeInvalidShares(tx, 0); err != nil {
+	if err = revokeChangedShares(tx, 0, before); err != nil {
 		return err
 	}
 	if err = refreshAffectedAccess(tx, 0, verificationScope{owner: member}); err != nil {

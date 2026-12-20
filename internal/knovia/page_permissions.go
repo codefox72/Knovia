@@ -282,13 +282,17 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 				return err
 			}
 		}
+		before, err := (shareAccessChange{space: space, page: id}).capture(tx)
+		if err != nil {
+			return err
+		}
 		if err := applyPagePermissions(tx, id, space, change); err != nil {
 			return err
 		}
 		if err := logSpaceAction(tx, space, u.ID, id, "permissions", ""); err != nil {
 			return err
 		}
-		if err := revokeInvalidShares(tx, space); err != nil {
+		if err := revokeChangedShares(tx, space, before); err != nil {
 			return err
 		}
 		if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {

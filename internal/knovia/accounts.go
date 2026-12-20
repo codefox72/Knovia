@@ -219,11 +219,16 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 		FROM users WHERE id=?`, member).Scan(&email, &wasSuspended); err != nil {
 		return err
 	}
+	var before visitorScopes
 	if wasSuspended == suspended {
 		return nil
 	}
 	if suspended {
 		if err = requireOtherAdmin(tx, member); err != nil {
+			return err
+		}
+		before, err = (shareAccessChange{user: member}).capture(tx)
+		if err != nil {
 			return err
 		}
 		for _, statement := range []string{
@@ -242,7 +247,7 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 		if _, err = tx.Exec("DELETE FROM space_requests WHERE user_id=? OR actor=?", member, member); err != nil {
 			return err
 		}
-		if err = revokeInvalidShares(tx, 0); err != nil {
+		if err = revokeChangedShares(tx, 0, before); err != nil {
 			return err
 		}
 	}

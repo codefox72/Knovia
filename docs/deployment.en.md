@@ -281,6 +281,8 @@ Older versions may ignore link deadlines, guest verification or the workspace id
 
 Stop the service and keep the previous executable, configuration and a full copy of the data directory. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. To roll back, restore both the previous executable and the pre-upgrade data.
 
+Before restoring a workspace that used external sign-in, confirm a local administrator can log in. Disable identity providers and end their active sessions before switching versions. Keep ingress and outbound mail closed on the recovered copy while you review account suspensions, unlinked identities, provider approvals and sessions against the changes since the snapshot. Reapply revocations before admitting users. If the target version supports external sign-in, test each provider again before enabling it.
+
 Older installations may use `wiki.db`. Knovia recognizes the existing database and its journal files in place. New instances and backups use `knovia.db`. If the old version did not record who created share links, review those links after upgrading and recreate them as needed.
 
 ## Attachment previews

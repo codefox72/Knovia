@@ -9,3 +9,10 @@
 @media (max-width: 580px) {
   .maintenance form, .maintenance li { grid-template-columns: minmax(0, 1fr); }
 }
+.maintenance-page, .handover-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.maintenance-page button { overflow-wrap: anywhere; min-width: 0; }
+.handover-tools { flex-wrap: wrap; margin-block: 10px; }
+.handover-tools[hidden] { display: none; }
+.handover-tools span { font-size: .88em; color: var(--muted); }
+.handover-check { display: grid; place-items: center; min-height: 36px; min-width: 32px; cursor: pointer; }
+.handover-check input { margin: 0; }

@@ -70,7 +70,8 @@ function notificationLabel(alert) {
     case 'commentReopened': return t`${actor} 重新打开了你在「${title}」中的评论`
     case 'reviewComment': return t`${actor} 在「${title}」的草稿中添加了审阅意见`
     case 'draftMember': return t`${actor} 将你添加为「${title}」的草稿成员`
-    case 'pageVerification': return [title, verificationNotice(detail)].join(' · ')
+    case 'pageVerification': return detail === 'batch'
+      ? t`你已接手 ${alert.Updates} 页` : [title, verificationNotice(detail)].join(' · ')
     case 'reviewBlocked': return alert.Request ? t`「${title}」的审阅人资格已变化，需要重新送审` : t`「${title}」的负责人已无法参与，需要转交草稿`
     case 'pageShared': return t`${actor} 对外分享了你创建的「${title}」${detail ? t('等页面，') + detail : ''}`
     case 'shareResult': return t`${actor} 处理了「${title}」的分享邀请 · ${detail}`
@@ -112,6 +113,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   modal.classList.add('inbox-dialog')
   const title = modal.querySelector('header h2')
   let request = 0
+  let stopHandover
   for (const [key, label] of [['all', t('全部')], ['invitations', t('分享邀请')]]) {
     filters.append(button(label, () => showList(key), { 'data-filter': key }))
   }
@@ -136,6 +138,40 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     return submit()
   }
 
+  function showHandover(alert, current) {
+    const links = e('div', { class: 'menu notification-list' })
+    body.append(links)
+    let version = 0
+    async function refresh() {
+      if (!modal.open || current !== request || document.hidden) return
+      const generation = ++version
+      const active = () => modal.open && current === request && version === generation
+      links.replaceChildren()
+      try {
+        const item = await api('/api/notifications/pageVerification/' + alert.ID)
+        if (!active()) return
+        body.querySelector('h3').textContent = notificationLabel(item)
+        for (const page of item.Handover) links.append(button(e('span', {}, page.title + ' #' + page.id), () => {
+          modal.close()
+          return openAlert({ ...item, Page: page.id })
+        }))
+      } catch (error) {
+        if (active()) body.querySelector('h3').textContent = error.message
+      }
+    }
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    const timer = setInterval(refresh, 30000)
+    stopHandover = () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+      stopHandover = null
+    }
+    void refresh()
+  }
+  modal.addEventListener('close', () => stopHandover?.(), { once: true })
+
   function detail(key, alert, invitation) {
     const current = ++request
     const isShare = invitation || alert.Kind === 'shareInvite'
@@ -151,6 +187,10 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
         alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
       let action = notificationActions[alert.Kind]
+      if (alert.Kind === 'pageVerification' && alert.Detail === 'batch') {
+        action = null
+        showHandover(alert, current)
+      }
       if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) {
         action = alert.Detail === 'import' ? t('打开空间') : t('打开页面')
       }
@@ -188,6 +228,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   }
 
   async function showList(key, restore) {
+    stopHandover?.()
     filter = key
     const current = ++request
     title.textContent = t('通知')

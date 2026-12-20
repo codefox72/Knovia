@@ -5,9 +5,10 @@ import './maintenance.css'
 
 const reasons = {
   attention: t('待交接或已到期'), all: t('所有维护原因'), handover: t('待交接'),
-  expired: t('已到期'), soon: t('即将到期'), pending: t('待确认'),
+  owned: t('已启用复核'), expired: t('已到期'), soon: t('即将到期'), pending: t('待确认'),
   missing: t('未设负责人'), stale: t('180 天未更新'), empty: t('正文为空'),
 }
+const states = { ...reasons, valid: t('有效') }
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
 
 export function showMaintenance(space, userId, pages, openPage) {
@@ -38,7 +39,13 @@ export function showMaintenance(space, userId, pages, openPage) {
   const status = e('p', { role: 'status' })
   const rows = e('ul')
   const more = button(t('继续检查'), () => load(true), { hidden: true })
-  const modal = dialog(t('维护中心'), [e('strong', {}, space.name), filters, status, rows, more])
+  const selected = new Set()
+  const handover = button(t('批量交接'), chooseOwner, { disabled: true })
+  const selection = e('span', { 'aria-live': 'polite' })
+  const toolbar = e('div', { class: 'handover-tools', hidden: true }, handover, selection)
+  const listing = e('div', {}, filters, status, toolbar, rows, more)
+  const panel = e('section', { hidden: true, 'aria-label': t('批量交接') })
+  const modal = dialog(t('维护中心'), [e('strong', {}, space.name), listing, panel])
   modal.classList.add('maintenance')
   const events = new AbortController()
   const results = new Set()
@@ -56,16 +63,112 @@ export function showMaintenance(space, userId, pages, openPage) {
     if (before.value) params.set('before', Math.floor(new Date(before.value + 'T00:00:00').getTime() / 1000))
     return params.toString()
   }
+  function updateSelection() {
+    handover.disabled = !selected.size || submit.disabled
+    selection.textContent = t`已选 ${selected.size} / 100 页`
+  }
+  function selectPage(item) {
+    if (item.reasons.includes('missing')) return null
+    toolbar.hidden = false
+    const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${item.title}」` + ' #' + item.id })
+    box.addEventListener('change', () => {
+      if (box.checked && selected.size >= 100) {
+        box.checked = false
+        selection.textContent = t('每批最多交接 100 页，请分批操作。')
+        return
+      }
+      if (box.checked) selected.add(item.id)
+      else selected.delete(item.id)
+      updateSelection()
+    })
+    return e('label', { class: 'handover-check' }, box)
+  }
+  function showList(message) {
+    panel.replaceChildren()
+    panel.hidden = true
+    listing.hidden = false
+    if (message) status.textContent = message
+    handover.focus()
+  }
+  function chooseOwner() {
+    const pageIds = [...selected]
+    const request = { userId, pageIds }
+    const endpoint = '/api/spaces/' + space.id + '/handover'
+    listing.hidden = true
+    panel.hidden = false
+    const back = button(t('返回列表'), () => showList())
+    const message = e('p', { role: 'status' })
+    const tools = (...buttons) => e('div', { class: 'handover-tools' }, back, buttons)
+    async function send(path, body, done) {
+      if (!alive() || panel.hidden || panel.inert) return
+      panel.inert = true
+      message.textContent = t('正在检查页面…')
+      try {
+        const result = await api(endpoint + path, { method: 'POST', body, signal: events.signal })
+        if (alive()) {
+          panel.inert = false
+          message.textContent = ''
+          done(result)
+        }
+      } catch (error) {
+        if (!alive()) return
+        panel.inert = false
+        if ([401, 403, 404].includes(error.status)) modal.close()
+        else if (error.status === 409) showList(error.message)
+        else message.textContent = error.message
+      }
+    }
+    function preview(data) {
+      const rows = data.items.map(item => {
+        const due = item.date || (item.dueAt ? date.format(item.dueAt * 1000) : '')
+        const owner = item.owner ? item.owner + ' #' + item.ownerId : t('未设负责人')
+        return e('li', {}, e('strong', {}, item.title + ' #' + item.id),
+          e('span', {}, states[item.status]),
+          e('small', {}, [owner, due && t('下次复核') + ' ' + due].filter(Boolean).join(' · ')))
+      })
+      const drafts = data.items.filter(item => item.draft)
+      const submit = button(t('确认交接'), () => send('', { ...request, preview: data.preview, expires: data.expires }, result => {
+        showList()
+        void load(false, t`已交接 ${result.count} 页`)
+      }), { class: 'primary' })
+      const summary = e('h3', { tabindex: -1 }, t`将 ${data.items.length} 页交接给 ${data.target}` + ' #' + request.ownerId)
+      panel.replaceChildren(summary,
+        e('p', {}, t('仅交接勾选的页面。保留确认记录和复核日期，作者和权限不变。预览 5 分钟内有效。')),
+        e('ul', {}, rows),
+        drafts.length ? e('p', {}, t('以下页面的审阅草稿须另行处理'), ' · ',
+          drafts.map(item => item.title + ' #' + item.id).join(t('、'))) : '',
+        message, tools(submit))
+      summary.focus()
+    }
+    panel.replaceChildren(message, back)
+    return send('/candidates', request, people => {
+      if (!people.length) {
+        message.textContent = t('没有其他成员能读写全部所选页面，请调整选择。')
+        panel.append(back)
+        back.focus()
+        return
+      }
+      const target = select('ownerId', [['', t('选择负责人')], ...people.map(p => [p.id, p.name + ' #' + p.id])],
+        { 'aria-label': t('新负责人') })
+      const next = button(t('预览交接'), () => {
+        request.ownerId = Number(target.value)
+        return send('/preview', request, preview)
+      }, { disabled: true, class: 'primary' })
+      target.addEventListener('change', () => { next.disabled = !target.value })
+      panel.replaceChildren(e('p', {}, t`已选 ${pageIds.length} / 100 页`), field(t('新负责人'), target), message, tools(next))
+      target.focus()
+    })
+  }
   function render(item) {
     const action = item.reasons.includes('handover') || item.reasons.includes('missing')
       ? t('在页面详情设置负责人') : t('打开页面核对内容')
     const details = [item.owner, date.format(item.updated * 1000), action].filter(Boolean)
-    return e('li', {}, button(item.title, () => {
+    return e('li', {}, e('div', { class: 'maintenance-page' }, selectPage(item), button(item.title, () => {
       modal.close()
       return openPage(item.id)
-    }), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : reasons[key]).join(' · ')), e('small', {}, details.join(' · ')))
+    })), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : states[key]).join(' · ')), e('small', {}, details.join(' · ')))
   }
-  async function load(append = false) {
+  async function load(append = false, receipt = '') {
     const current = ++generation
     const params = parameters()
     const dataReason = reason.value
@@ -73,6 +176,8 @@ export function showMaintenance(space, userId, pages, openPage) {
       next = 0
       filtersAtSearch = params
       results.clear()
+      selected.clear()
+      toolbar.hidden = true
       matches = 0
       unavailable = 0
       rows.replaceChildren()
@@ -80,6 +185,7 @@ export function showMaintenance(space, userId, pages, openPage) {
     status.textContent = t('正在检查页面…')
     more.hidden = true
     submit.disabled = true
+    updateSelection()
     try {
       const data = await api(path + '&' + params + (next ? '&cursor=' + next : ''), { signal: events.signal })
       if (!alive() || generation !== current) return
@@ -104,7 +210,11 @@ export function showMaintenance(space, userId, pages, openPage) {
         more.hidden = !next
       }
     } finally {
-      if (generation === current) submit.disabled = false
+      if (generation === current) {
+        submit.disabled = false
+        updateSelection()
+        if (receipt) status.textContent = receipt + ' · ' + status.textContent
+      }
     }
   }
   async function checkAccess() {

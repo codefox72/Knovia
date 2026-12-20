@@ -1,4 +1,17 @@
 export default {
+  "批量交接": "Transfer ownership",
+  "已启用复核": "All pages with verification enabled",
+  "已选 {0} / 100 页": "Pages selected · {0} / 100",
+  "选择「{0}」": "Select “{0}”",
+  "每批最多交接 100 页，请分批操作。": "Transfer up to 100 pages at a time. Split this selection into batches.",
+  "确认交接": "Confirm transfer",
+  "已交接 {0} 页": "Transferred {0} pages",
+  "将 {0} 页交接给 {1}": "Transfer {0} pages to {1}",
+  "仅交接勾选的页面。保留确认记录和复核日期，作者和权限不变。预览 5 分钟内有效。": "Only selected pages will change owners. Verification records, due dates, authors and permissions stay the same. This preview expires in 5 minutes.",
+  "以下页面的审阅草稿须另行处理": "Handle review drafts separately for these pages",
+  "没有其他成员能读写全部所选页面，请调整选择。": "No new owner can read and edit every selected page. Change the selection.",
+  "预览交接": "Preview transfer",
+  "你已接手 {0} 页": "You now own {0} pages",
   "目录名称或 #编号": "Branch name or #ID",
   "无法检查正文": "Could not check content",
   "无法检查正文 {0} 页": "Content unavailable for {0} pages",
@@ -1782,6 +1795,9 @@ export default {
 }
 
 export const singular = {
+  "已交接 {0} 页": "Transferred {0} page",
+  "将 {0} 页交接给 {1}": "Transfer {0} page to {1}",
+  "你已接手 {0} 页": "You now own {0} page",
   "已显示 {0} 条记录": "Showing {0} event",
   "将永久删除 {0} 条审计记录。": "This permanently deletes {0} audit event.",
   '{0} 项': '{0} item',

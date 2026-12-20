@@ -160,7 +160,7 @@ func TestHandoverPreviewBindsSelectionActorAndPrivileges(t *testing.T) {
 }
 
 func TestHandoverRejectsStaleStateAndRollsBack(t *testing.T) {
-	for _, change := range []string{"suspended", "plan", "content", "tree", "deleted", "audit", "acl"} {
+	for _, change := range []string{"suspended", "plan", "content", "tree", "deleted", "audit", "acl", "reorder", "group"} {
 		t.Run(change, func(t *testing.T) {
 			f := setupFixture(t)
 			space := permissionScenarioSpace(f, "edit")
@@ -168,6 +168,11 @@ func TestHandoverRejectsStaleStateAndRollsBack(t *testing.T) {
 			a, b := f.page(space.ID, 0, "甲"), f.page(space.ID, 0, "乙")
 			f.handoverPlan(a, 1)
 			f.handoverPlan(b, 1)
+			var group int64
+			if change == "group" {
+				group = permissionScenarioGroup(f, "editors", next)
+				setPermissionRows(f, b, "edit", pageGrant{Group: group, Role: "edit"})
+			}
 			in, _ := f.handoverPreview(space.ID, next.id, a.ID, b.ID)
 			status := 409
 			var err error
@@ -178,6 +183,10 @@ func TestHandoverRejectsStaleStateAndRollsBack(t *testing.T) {
 				f.request(f.admin, "PUT", b.api()+"/verification", 200, map[string]any{"userId": 1, "action": "confirm", "revision": 1, "current": 0}, nil)
 			case "content":
 				f.request(f.admin, "PUT", b.api(), 200, saveInput{Title: b.Title, HTML: "<p>新</p>"}, nil)
+			case "group":
+				permissionGroupMembership(f, group, next, true)
+			case "reorder":
+				_, err = f.app.db.Exec("UPDATE pages SET sort=sort+1 WHERE id=?", b.ID)
 			case "tree":
 				_, err = f.app.db.Exec("UPDATE pages SET parent_id=? WHERE id=?", a.ID, b.ID)
 			case "deleted":

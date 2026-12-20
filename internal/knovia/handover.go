@@ -170,13 +170,16 @@ func inspectHandover(tx *sql.Tx, space int64, in handoverRequest, now int64) (ha
 		var draft int64
 		err = tx.QueryRow(pageAncestors+`SELECT p.title,p.revision,p.epoch,coalesce(d.version,''),
  coalesce((SELECT id FROM page_review_drafts WHERE page_id=p.id AND state<>'published' AND abandoned_at IS NULL),0),
- (SELECT json_group_array(json_array(a.id,
+ (SELECT json_group_array(json_array(a.id,(SELECT sort FROM pages WHERE id=a.id),
   (SELECT role FROM page_default_permissions WHERE page_id=a.id),
   (SELECT json_group_array(json_array(user_id,role) ORDER BY user_id) FROM page_user_grants WHERE page_id=a.id),
-  (SELECT json_group_array(json_array(group_id,role) ORDER BY group_id) FROM page_group_grants WHERE page_id=a.id)
+  (SELECT json_group_array(json_array(g.group_id,g.role,
+   (SELECT json_group_array(user_id ORDER BY user_id) FROM group_users WHERE group_id=g.group_id
+    AND user_id IN (?,(SELECT owner_id FROM page_owners WHERE page_id=p.id))))
+   ORDER BY g.group_id) FROM page_group_grants g WHERE page_id=a.id)
  ) ORDER BY depth) FROM ancestors a)
  FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
- WHERE p.id=? AND p.space_id=? AND p.deleted=0`, id, id, space).Scan(&item.Title, &p.Revision, &p.Epoch, &version, &draft, &rules)
+ WHERE p.id=? AND p.space_id=? AND p.deleted=0`, id, in.OwnerID, id, space).Scan(&item.Title, &p.Revision, &p.Epoch, &version, &draft, &rules)
 		if err == sql.ErrNoRows {
 			return out, handoverConflict
 		}

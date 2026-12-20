@@ -119,16 +119,19 @@ func TestAuditCenterExport(t *testing.T) {
 	}
 }
 
-func TestAuditCenterRecheckQueuedExport(t *testing.T) {
+func TestAuditCenterRecheckInterruptedRead(t *testing.T) {
 	for _, test := range []struct {
-		scope, revoke string
-		status        int
+		method, path, body, revoke string
+		status                     int
 	}{
-		{spaceAudit, "DELETE FROM space_administrators WHERE user_id=1", 404},
-		{workspaceAudit, "UPDATE users SET admin=0 WHERE id=1", 403},
-		{workspaceAudit, "DELETE FROM sessions", 401},
+		{"POST", spaceAudit + "/export?userId=1", "", "DELETE FROM space_administrators WHERE user_id=1", 404},
+		{"GET", spaceAudit, "", "DELETE FROM space_administrators WHERE user_id=1", 404},
+		{"GET", workspaceAudit, "", "DELETE FROM sessions", 401},
+		{"POST", auditPolicy, `{"userId":1,"days":10}`, "UPDATE users SET admin=0 WHERE id=1", 403},
+		{"POST", workspaceAudit + "/export?userId=1", "", "UPDATE users SET admin=0 WHERE id=1", 403},
+		{"POST", workspaceAudit + "/export?userId=1", "", "DELETE FROM sessions", 401},
 	} {
-		t.Run(test.revoke, func(t *testing.T) {
+		t.Run(test.method+test.path+test.revoke, func(t *testing.T) {
 			f := setupFixture(t)
 			seedAudit(f)
 			tx, err := f.app.db.Begin()
@@ -138,13 +141,18 @@ func TestAuditCenterRecheckQueuedExport(t *testing.T) {
 			defer tx.Rollback()
 			waits := f.app.db.Stats().WaitCount
 			w := httptest.NewRecorder()
-			req := workspaceRequest(f, f.admin, "POST", test.scope+"/export?userId=1", nil)
+			req := workspaceRequest(f, f.admin, test.method, test.path, strings.NewReader(test.body))
 			done := make(chan struct{})
 			go func() { defer close(done); f.app.ServeHTTP(w, req) }()
 			deadline := time.Now().Add(3 * time.Second)
 			for f.app.db.Stats().WaitCount == waits {
+				select {
+				case <-done:
+					t.Fatalf("sent response before fresh permission check: %d", w.Code)
+				default:
+				}
 				if time.Now().After(deadline) {
-					t.Fatal("export never queued for the writer")
+					t.Fatal("request never queued for the final permission check")
 				}
 				time.Sleep(time.Millisecond)
 			}
@@ -156,7 +164,7 @@ func TestAuditCenterRecheckQueuedExport(t *testing.T) {
 			}
 			<-done
 			if w.Code != test.status || strings.Contains(w.Body.String(), "shared") || w.Header().Get("Content-Disposition") != "" {
-				t.Fatalf("revoked export returned %d %q", w.Code, w.Body.String())
+				t.Fatalf("revoked request returned %d %q", w.Code, w.Body.String())
 			}
 			var count int
 			if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='audit.export'").Scan(&count); err != nil || count != 0 {
@@ -218,4 +226,17 @@ func TestAuditCenterPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(3, 10, 1)
+}
+
+func TestAuditCenterRejectsChangedSetWithSameCount(t *testing.T) {
+	f := setupFixture(t)
+	seedAudit(f)
+	in := map[string]any{"userId": 1, "days": 10}
+	var preview struct{ Token string }
+	f.request(f.admin, "POST", auditPolicy, 200, in, &preview)
+	if _, err := f.app.db.Exec("UPDATE audit_events SET event_id='new' WHERE event_id='first'"); err != nil {
+		t.Fatal(err)
+	}
+	in["token"] = preview.Token
+	f.request(f.admin, "PUT", auditPolicy, 409, in, nil)
 }

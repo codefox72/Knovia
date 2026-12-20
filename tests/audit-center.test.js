@@ -98,3 +98,38 @@ test('a delayed audit download is discarded after workspace administrator access
   assert.equal(await page.locator('.audit-center').count(), 0)
   assert.equal(downloaded, false)
 })
+
+test('paging keeps one export for the original filters and supports restore and mail actions', async t => {
+  const { context, request } = await testWorkspace(t)
+  for (let i = 0; i < 51; i++) assert.ok((await request.post('/api/admin/audit/export?userId=1')).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5500)
+  await tab.goto('/?settings=audit')
+  const panel = tab.getByRole('region', { name: '操作审计', exact: true })
+  const download = button(panel, '导出 CSV')
+  const fetched = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  await tab.route('**/api/admin/audit/export?*', async route => {
+    const response = await route.fetch()
+    fetched.resolve()
+    await release.promise
+    await route.fulfill({ response })
+  }, { times: 1 })
+  await download.click()
+  await fetched.promise
+  await button(panel, '加载更多').click()
+  await panel.locator('details').nth(50).waitFor()
+  const stillRunning = await download.isDisabled()
+  const saved = tab.waitForEvent('download')
+  release.resolve()
+  const csv = await readFile(await (await saved).path(), 'utf8')
+  assert.ok(stillRunning)
+  assert.equal(csv.split('audit.export,success').length - 1, 51)
+  for (const key of ['backup.restore', 'backup.mail.resume', 'backup.mail.discard']) {
+    await chooseOption(panel.getByRole('combobox', { name: '动作', exact: true }), key)
+    const next = tab.waitForRequest(r => new URL(r.url()).searchParams.get('action') === key)
+    await button(panel, '查询').click()
+    await next
+    await panel.getByText('没有符合条件的记录').waitFor()
+  }
+})

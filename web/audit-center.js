@@ -4,10 +4,12 @@ import { select } from './select.js'
 import './audit-center.css'
 
 const workspaceActions = {
+  'backup.restore': t('恢复工作区备份'), 'backup.mail.resume': t('继续投递恢复前的邮件'), 'backup.mail.discard': t('丢弃恢复前的邮件'),
   'backup.settings': t('修改备份计划'), 'backup.request': t('请求立即备份'), 'backup.run': t('执行备份'),
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'space.templates.draft': t('保存模板草稿'), 'space.templates.publish': t('发布页面模板'), 'space.templates.disable': t('停用页面模板'),
   'space.shortcuts.update': t('修改快捷入口'), 'template.create': t('从模板创建'),
   'space.tags.update': t('管理标签'), 'space.tags.rename': t('重命名标签'),
   'space.tags.merge': t('合并标签'), 'space.tags.remove': t('移除标签关联'),
@@ -79,7 +81,7 @@ export function showAuditCenter(host, userId, spaces, current) {
     status, error, summary, rows, more, policy)
   host.replaceChildren(panel)
 
-  let next, query, firstDate, generation = 0
+  let next, query, firstDate, generation = 0, exporting = false
   function reset() {
     const today = new Date()
     until.value = dateInput(today)
@@ -149,7 +151,7 @@ export function showAuditCenter(host, userId, spaces, current) {
         if (value.trim() && !['space', 'from', 'until'].includes(name)) query.set(name, value.trim())
       }
     }
-    const current = ++generation
+    const current = generation
     more.disabled = true
     const params = new URLSearchParams(query)
     if (cursor) params.set('cursor', cursor)
@@ -162,7 +164,7 @@ export function showAuditCenter(host, userId, spaces, current) {
       summary.textContent = rows.childElementCount ? t`已显示 ${rows.childElementCount} 条记录` : t('没有符合条件的记录')
       next = page.next
       more.hidden = !next
-      save.disabled = !rows.childElementCount
+      save.disabled = exporting || !rows.childElementCount
       if (page.days && !policy.childElementCount) showRetention(page.days)
     } catch (reason) {
       if (current === generation || [401, 403, 404].includes(reason.status)) failure(reason)
@@ -172,6 +174,8 @@ export function showAuditCenter(host, userId, spaces, current) {
   }
 
   async function exportCSV() {
+    if (exporting) return
+    exporting = true
     const current = generation
     save.disabled = true
     error.textContent = ''
@@ -184,9 +188,10 @@ export function showAuditCenter(host, userId, spaces, current) {
       const csv = await response.blob()
       if (await checkAccess() && current === generation) downloadFile('audit.csv', csv, 'text/csv;charset=utf-8')
     } catch (reason) {
-      failure(reason)
+      if (current === generation || [401, 403, 404].includes(reason.status)) failure(reason)
     } finally {
-      if (current === generation) save.disabled = false
+      exporting = false
+      save.disabled = !rows.childElementCount
     }
   }
 

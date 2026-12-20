@@ -3,6 +3,7 @@ package knovia
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/csv"
 	"net/http"
@@ -57,6 +58,18 @@ func verifyAuditScope(tx *sql.Tx, r *http.Request, user User, space int64) error
 	return nil
 }
 
+// The materialized list may have been read while a manager was being
+// removed. Check the live session in a new snapshot on the writer after any
+// queued permission edit, without holding a writer during the list scan.
+func (s *Server) recheckAuditRead(r *http.Request, user User, space int64) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	return verifyAuditScope(tx, r, user, space)
+}
+
 func (s *Server) auditCenter(w http.ResponseWriter, r *http.Request, user User) error {
 	space := pageID(r)
 	if r.PathValue("id") != "" && space < 1 {
@@ -100,6 +113,9 @@ func (s *Server) auditCenter(w http.ResponseWriter, r *http.Request, user User) 
 		return err
 	}
 	if !export {
+		if err = s.recheckAuditRead(r, user, space); err != nil {
+			return err
+		}
 		write(w, 200, out)
 		return nil
 	}
@@ -292,11 +308,29 @@ func (s *Server) auditRetention(w http.ResponseWriter, r *http.Request, user Use
 	}
 	var revision, affected int64
 	cutoff := time.Now().Unix() - int64(change.Days)*86400
-	if err = tx.QueryRow(`SELECT revision,(SELECT count(*) FROM audit_events WHERE created<?)
-		FROM audit_retention WHERE id=1`, cutoff).Scan(&revision, &affected); err != nil {
+	if err = tx.QueryRowContext(r.Context(), "SELECT revision FROM audit_retention WHERE id=1").Scan(&revision); err != nil {
 		return err
 	}
-	token := impactToken("audit.retention", user.ID, revision, change.Days, affected)
+	// Daily pruning can remove older rows just as others age into scope.
+	// Bind the exact set in index order with constant memory.
+	rows, err := tx.QueryContext(r.Context(), "SELECT event_id FROM audit_events WHERE created<? ORDER BY created,event_id", cutoff)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	sum := sha256.New()
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return err
+		}
+		sum.Write([]byte(strconv.Quote(id)))
+		affected++
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	token := impactToken("audit.retention", user.ID, revision, change.Days, affected, sum.Sum(nil))
 	if apply {
 		if change.Token != token {
 			return problem{409, "保留期或清理范围已变化，请重新预览"}
@@ -313,6 +347,11 @@ func (s *Server) auditRetention(w http.ResponseWriter, r *http.Request, user Use
 	}
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	if !apply {
+		if err = s.recheckAuditRead(r, user, 0); err != nil {
+			return err
+		}
 	}
 	write(w, 200, map[string]any{"userId": user.ID, "days": change.Days, "affected": affected, "token": token})
 	return nil

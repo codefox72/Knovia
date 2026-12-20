@@ -1,4 +1,10 @@
 export default {
+  "恢复工作区备份": "Restore workspace backup",
+  "继续投递恢复前的邮件": "Resume restored mail",
+  "丢弃恢复前的邮件": "Discard restored mail",
+  "保存模板草稿": "Save template draft",
+  "发布页面模板": "Publish page template",
+  "停用页面模板": "Disable page template",
   "更多筛选条件": "More filters",
   "收起筛选条件": "Hide filters",
   "修改备份计划": "Change backup schedule",

@@ -430,7 +430,7 @@ test('offline editors that miss an HTML replacement and a new Yjs save keep thei
         // fill()'s DOM-only selection before the browser inserts the text.
         await editor.click()
         await page.keyboard.press('ControlOrMeta+a')
-        assert.equal(await page.evaluate(() => getSelection().toString()), '旧内容')
+        assert.equal(await page.evaluate(() => getSelection().getRangeAt(0).toString()), '旧内容')
         const text = '未同步' + doc.id
         expected.push(text)
         const release = Promise.withResolvers()
@@ -446,6 +446,7 @@ test('offline editors that miss an HTML replacement and a new Yjs save keep thei
           await page.keyboard.insertText(text)
           const pending = (await sent).postDataJSON()
           assert.equal(pending.body, text)
+          assert.ok(pending.state)
           assert.equal(await editor.textContent(), text)
           const storageState = await context.storageState()
           const drafts = storageState.origins.find(item => item.origin === baseURL).localStorage

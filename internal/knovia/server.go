@@ -39,6 +39,7 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
+	answers             *localAnswers
 	groupHooks          map[string]*groupHook
 	mattermost          map[string]*webhook
 	mattermostWorkers   sync.WaitGroup
@@ -102,6 +103,7 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
+	LocalAnswers       *LocalAnswersConfig
 	GroupWebhooks      []GroupWebhook
 	MattermostWebhooks []MattermostWebhook
 	IdentitySite       string
@@ -128,6 +130,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, fmt.Errorf("invalid URL base path %q", options.BasePath)
 	}
 
+	answers, err := configureAnswers(options.LocalAnswers)
+	if err != nil {
+		return nil, err
+	}
 	auth, err := newAuthLimits(options.TrustedProxies)
 	if err != nil {
 		return nil, err
@@ -220,6 +226,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, err
 	}
 	s := &Server{
+		answers:    answers,
 		visitorKey: []byte(rand.Text()),
 		apiLimits:  authLimits{sources: make(map[string]bucket)},
 		auth:       auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
@@ -489,6 +496,8 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
+	case "POST /api/search/ask":
+		return false
 	case "POST /api/pages/{id}/tasks/feedback", "POST /api/pages/{id}/restore", "POST /api/pages/{id}/restore/preview", "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
 		"POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
 		"POST /api/pages/{id}/access-requests", "DELETE /api/pages/{id}/access-requests",
@@ -790,6 +799,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.registerExternalShareRoutes()
 	s.route("GET /api/search", true, s.searchDocuments)
 	s.registerDocumentSearchRoutes()
+	if s.answers != nil {
+		s.route("POST /api/search/ask", true, s.askDocuments)
+	}
 	s.registerPageWatchRoutes()
 	s.registerPageReviewRoutes()
 	s.route("GET /api/pages/{id}/review/records", true, s.reviewRecords)
@@ -879,6 +891,9 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	if u.ID != 0 {
 		session["pageSaveGzip"] = true
+		if s.answers != nil {
+			session["localAnswers"] = true
+		}
 	}
 	if u.ID == 0 && exists && len(s.providers) > 0 {
 		rows, err := s.readers.QueryContext(r.Context(), "SELECT instance,name FROM identity_providers WHERE enabled=1 ORDER BY id")

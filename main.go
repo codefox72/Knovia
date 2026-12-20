@@ -97,6 +97,7 @@ func main() {
 		log.Fatal(err)
 	}
 	handler, err := knovia.OpenDataDirectory(dir, assets, knovia.Options{
+		LocalAnswers:       options.LocalAnswers,
 		BackupDirectories:  options.BackupDirectories,
 		GroupWebhooks:      options.GroupWebhooks,
 		MattermostWebhooks: options.MattermostWebhooks,

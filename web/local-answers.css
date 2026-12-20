@@ -1,0 +1,38 @@
+.local-answers > header h2 {
+  position: static;
+  width: auto;
+  height: auto;
+  clip-path: none;
+  font-size: 17px;
+}
+
+.local-answers .dialog-content { overflow: auto; }
+.answer-options { display: grid; gap: 10px; padding: 0 16px 12px; font-size: 13px; }
+.answer-options > small { font-size: 12px; line-height: 1.6; color: var(--muted); }
+.answer-scope, .answer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.answer-scope .custom-select, .answer-actions input { min-width: 0; }
+.answer-actions { grid-template-columns: minmax(0, 1fr) auto; }
+.answer-actions button:disabled { opacity: .6; }
+.local-answers .document-search-viewport { padding-block: 12px; border-block: 1px solid var(--rule); }
+.local-answers [role=status], .local-answers h3 { display: block; margin: 0 16px 6px; font-size: 14px; }
+.local-answers footer { padding: 6px 12px; color: var(--tone); font-size: 13px; }
+.answer-citation, .answer-related {
+  display: grid;
+  gap: 6px;
+  width: 100%;
+  padding: 10px;
+  text-align: left;
+  line-height: 1.55;
+  font-size: 14px;
+  font-weight: 400;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.answer-citation { border-inline-start: 3px solid var(--tone); background: var(--wash); }
+.answer-related { color: var(--muted); font-size: 13px; }
+.local-answers .document-search-results > li + li { margin-top: 6px; }
+:is(.answer-citation,.answer-related):is(:hover,:focus-visible,[aria-expanded=true]) { background: var(--accent); }
+.answer-reference { color: var(--tone); font-size: 12px; }
+@media (max-height: 500px) {
+  .local-answers .document-search-viewport { min-height: 120px; }
+}

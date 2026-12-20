@@ -79,6 +79,7 @@ function content(html) {
 export async function openWorkspace(session, savedPreferences, details) {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
+  state.localAnswers = session.localAnswers === true
   state.recent = readingHistory(localStorage, basePath, state.user.id)
   window.addEventListener('storage', event => {
     if (state.recent.owns(event.key)) updateContinueReading()
@@ -272,6 +273,7 @@ function recentAvailableSpace(spaces) {
 
 async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, trash = state.trash, readOnly = state.readOnly, url, spaceRequest } = {}) {
   const route = ++state.route
+  if (state.localAnswers) $('.local-answers[open]')?.close()
   dismissMyPermissions()
   const previous = await flushEditor({ route, close: false })
   if (!previous || route !== state.route) return
@@ -2208,7 +2210,22 @@ function importDialog(spaceID) {
 
 function showSearch(query, initialTag = '', showRecent = false, restore) {
   const activeSpace = restore?.space ?? (initialTag ? 0 : state.space)
-  return showDocumentSearch({ query, initialTag, activeSpace, spaces: state.spaces, pages: state.pages.filter(page => !page.archivedAt),
+  const route = state.route
+  const ask = state.localAnswers && (async options => {
+    const { showLocalAnswers } = await import('./local-answers.js')
+    if (route !== state.route || !options.modal.open) return
+    options.modal.close()
+    showLocalAnswers({
+      ...options, user: state.user.id, spaces: state.spaces,
+      async open(source) {
+        if (!await visit(source.id) || state.page?.id !== source.id || !state.controller) return
+        if (state.page.revision !== source.revision || state.page.archivedAt || state.page.deleted) return notice(t('内容已更新'))
+        if (source.block) state.controller.blockLinks.follow(new URLSearchParams({ block: source.block }))
+      },
+      back: () => showSearch(options.query, initialTag, showRecent, options.restore),
+    })
+  })
+  return showDocumentSearch({ query, initialTag, activeSpace, ask, spaces: state.spaces, pages: state.pages.filter(page => !page.archivedAt),
     openPage: openSearchResult, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent, restore })
 }
 

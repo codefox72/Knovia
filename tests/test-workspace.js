@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 
-export async function testWorkspace(t, { backupTarget = false, identityProviders = [], basePath = '' } = {}) {
+export async function testWorkspace(t, { backupTarget = false, identityProviders = [], basePath = '', localAnswers } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-nav-'))
   let server
   t.after(async () => {
@@ -25,13 +25,14 @@ export async function testWorkspace(t, { backupTarget = false, identityProviders
   const args = ['-listen', address]
   if (basePath) args.push('-base-path', basePath)
   let dataDir = backupTarget ? join(dir, 'data') : dir
-  if (backupTarget || identityProviders.length) {
+  if (backupTarget || identityProviders.length || localAnswers) {
     if (backupTarget) await mkdir(destination, { mode: 0o700 })
     const config = join(dir, 'config.json')
     await writeFile(config, JSON.stringify({
       backup_directories: { vault: destination },
       identity_site: identityProviders.length ? 'https://' + address : undefined,
       identity_providers: identityProviders,
+      local_answers: localAnswers,
     }))
     args.push('-config', config)
   }

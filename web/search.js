@@ -62,7 +62,7 @@ function visitTime(entry) {
 }
 
 export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces, pages, openPage,
-  recent, user, continueReading, updateContinueReading, showRecent = false, restore }) {
+  recent, user, continueReading, updateContinueReading, showRecent = false, restore, ask }) {
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
@@ -138,6 +138,10 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const modal = dialog(t('搜索文档'), [filters, statusBar, viewport, pagination, keyboard])
   modal.classList.add('document-search-dialog')
   modal.querySelector('header').prepend(searchBox)
+  if (ask) searchBox.after(button(t('提问'), () => ask({
+    modal, query: term.value, space: state.spaces.length === 1 ? state.spaces[0] : 0,
+    restore: { filters: state, cursors, scrollTop: viewport.scrollTop },
+  }), { class: 'document-search-ask search-filter-trigger', 'aria-haspopup': 'dialog' }))
   term.focus({ preventScroll: true })
   let rows = []
   let pending

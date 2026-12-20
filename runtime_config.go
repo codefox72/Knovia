@@ -13,6 +13,7 @@ import (
 )
 
 type runtimeOptions struct {
+	LocalAnswers       *knovia.LocalAnswersConfig `json:"local_answers"`
 	GroupWebhooks      []knovia.GroupWebhook      `json:"group_webhooks"`
 	MattermostWebhooks []knovia.MattermostWebhook `json:"mattermost_webhooks"`
 	IdentitySite       string                     `json:"identity_site"`

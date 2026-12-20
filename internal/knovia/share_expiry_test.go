@@ -226,12 +226,19 @@ func TestShareExpiryAtExactSecond(t *testing.T) {
 	f := setupFixture(t)
 	page := f.page(1, 0, "clock")
 	record := testShare(f, f.admin, page, false, false)
-	tx, err := f.app.db.Begin()
+	conn, err := f.app.db.Conn(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback()
+	defer conn.Close()
 	synctest.Test(t, func(t *testing.T) {
+		// Begin and finish the transaction under the same clock. database/sql
+		// starts a cancellation watcher which must stay inside this test.
+		tx, err := conn.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
 		until := time.Now().Unix() + 1
 		if _, err := tx.Exec("UPDATE external_shares SET expires_at=? WHERE id=?", until, record.ID); err != nil {
 			t.Fatal(err)

@@ -108,6 +108,14 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 			if alert.Updates == 0 {
 				continue
 			}
+		} else if alert.Kind == "pageVerification" {
+			visible, err := verificationNoticeVisible(tx, user, alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
 		} else if !notificationVisible(tx, user, &alert) {
 			continue
 		}
@@ -127,8 +135,6 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 
 func notificationVisible(q reader, user User, alert *notification) bool {
 	switch alert.Kind {
-	case "pageVerification":
-		return verificationNoticeVisible(q, user, *alert)
 	case "pageWatch":
 		return watchNotification(q, user, alert)
 	case "shareResult", "shareRevoked":

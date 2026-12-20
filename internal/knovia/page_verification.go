@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,6 +78,22 @@ type pageVerification struct {
 
 const verificationWarning = 7 * 86400
 
+// Missing membership is an ordinary loss of eligibility. A current member
+// referencing a missing role is a failed lookup, not permission to drop mail.
+func verificationEligible(q reader, u User, page, space int64) (bool, error) {
+	ops, _, err := memberAbilities(q, u, page, space)
+	if err == sql.ErrNoRows {
+		_, _, err = spaceAccess(q, u, space)
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		if err == nil {
+			return false, errors.New("verification: missing permission definition")
+		}
+	}
+	return ops.Has("read") && ops.Has("edit"), err
+}
+
 // Legacy fingerprints omitted Yjs and sometimes the search text. Trust
 // those confirmations only while the exact pinned document is still live.
 func readVerification(q reader, p Page, user int64, now int64) (pageVerification, error) {
@@ -103,11 +120,11 @@ func readVerification(q reader, p Page, user int64, now int64) (pageVerification
 	if !p.Abilities.Has("history") {
 		v.HistoryID = 0
 	}
-	read, edit, err := checkedPageRights(q, User{ID: v.OwnerID}, p.ID, p.Space)
+	eligible, err := verificationEligible(q, User{ID: v.OwnerID}, p.ID, p.Space)
 	if err != nil {
 		return v, err
 	}
-	if !read || !edit {
+	if !eligible {
 		v.Status = "handover"
 		return v, nil
 	}
@@ -363,6 +380,13 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 		return problem{400, "请求格式无效"}
 	}
 	v.Revision++
+	if in.Action == "assign" && v.OwnerID == previousOwner {
+		// Preserve the assignment row, including its read flag and queued mail.
+		if _, err = tx.Exec(`UPDATE activity_alerts SET request_id=? WHERE page_id=? AND user_id=?
+   AND kind='pageVerification' AND detail='assigned' AND request_id=?`, v.Revision, p.ID, v.OwnerID, v.Revision-1); err != nil {
+			return err
+		}
+	}
 	if v.OwnerID == previousOwner && v.DueAt != 0 && v.DueAt == previousDue {
 		// Retain the same reminder ID, read state and delivery reference for
 		// another confirmation by this owner with the same actual deadline.

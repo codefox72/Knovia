@@ -38,32 +38,35 @@ func publishVerification(tx *sql.Tx, p Page, prepared []byte) error {
 	return refreshVerificationNotice(tx, p, v, false)
 }
 
-func verificationNoticeVisible(q reader, user User, a notification) bool {
+func verificationNoticeVisible(q reader, user User, a notification) (bool, error) {
 	p := Page{ID: a.Page, Space: a.Space}
 	v, err := readVerification(q, p, user.ID, time.Now().Unix())
 	if err != nil || v.Status == "off" || a.Request != v.Revision {
-		return false
+		return false, err
 	}
 	if v.Status == "handover" {
 		_, manager, err := spaceAccess(q, user, p.Space)
-		return a.Detail == "handover" && err == nil && manager
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return a.Detail == "handover" && manager, err
 	}
 	if v.OwnerID != user.ID {
-		return false
+		return false, nil
 	}
 	switch a.Detail {
 	case "assigned":
-		return v.Status == "valid" || v.Status == "pending"
+		return true, nil
 	case "changed":
-		return v.Status == "pending"
+		return v.Status == "pending", nil
 	case "soon", "expired":
-		return v.Status == a.Detail
+		return v.Status == a.Detail, nil
 	}
-	return false
+	return false, nil
 }
 
-// One actionable reminder per page and recipient. A transition atomically
-// cancels the previous queue reference. A repeated check preserves seen flags.
+// A deadline transition atomically cancels the previous reminder. The
+// original assignment stays actionable until reassignment or confirmation.
 func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned bool) error {
 	var detail string
 	var next int64
@@ -94,8 +97,10 @@ func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned 
 	// change of verification status (including the next deadline) still does.
 	if detail != "" && detail != "handover" {
 		var covered bool
-		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM verification_transfers
- WHERE page_id=? AND sequence=? AND status=? AND alert_id IS NOT NULL)`, p.ID, v.Revision, v.Status).Scan(&covered); err != nil {
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM verification_transfers t JOIN page_owners o ON o.page_id=t.page_id
+ WHERE t.page_id=? AND t.status=? AND t.alert_id IS NOT NULL AND `+currentTransfer+`
+ AND (t.status NOT IN ('soon','expired') OR o.due_at=(SELECT due_at FROM verification_log
+ WHERE page_id=t.page_id AND sequence=t.sequence)))`, p.ID, v.Status).Scan(&covered); err != nil {
 			return err
 		}
 		if covered {
@@ -131,11 +136,11 @@ func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned 
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM activity_alerts WHERE page_id=? AND kind='pageVerification'
-  AND (request_id<>? OR user_id<>? OR (detail<>? AND NOT (? AND detail IN ('soon','expired'))))`, p.ID, v.Revision, v.OwnerID, detail, paused); err != nil {
+  AND (request_id<>? OR user_id<>? OR (detail<>? AND detail<>'assigned' AND NOT (? AND detail IN ('soon','expired'))))`, p.ID, v.Revision, v.OwnerID, detail, paused); err != nil {
 		return err
 	}
 	_, err := tx.Exec(`INSERT INTO activity_alerts(user_id,page_id,kind,request_id,detail)
- SELECT ?,?,'pageVerification',?,? WHERE NOT EXISTS(SELECT 1 FROM activity_alerts WHERE page_id=? AND kind='pageVerification' AND detail=?)`, v.OwnerID, p.ID, v.Revision, detail, p.ID, detail)
+ SELECT ?,?,'pageVerification',?,? WHERE NOT EXISTS(SELECT 1 FROM activity_alerts WHERE page_id=? AND kind='pageVerification' AND (detail=? OR (?='changed' AND detail='assigned')))`, v.OwnerID, p.ID, v.Revision, detail, p.ID, detail, detail)
 	return err
 }
 

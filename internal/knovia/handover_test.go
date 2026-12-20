@@ -346,7 +346,7 @@ func TestHandoverBindsReferencedSetsEvenWhenOwnerCanStillEdit(t *testing.T) {
 }
 
 func TestHandoverSummaryQueryFailureKeepsMailQueued(t *testing.T) {
-	for _, failure := range []string{"query", "rights", "missing set"} {
+	for _, failure := range []string{"query", "rights", "missing set", "single rights", "single missing set"} {
 		t.Run(failure, func(t *testing.T) {
 			f := setupFixture(t)
 			f.app.stopHistory()
@@ -358,17 +358,21 @@ func TestHandoverSummaryQueryFailureKeepsMailQueued(t *testing.T) {
 			setPermissionRows(f, p, "set:1")
 			f.handoverPlan(p, 1)
 			f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
-			in, _ := f.handoverPreview(space.ID, next.id, p.ID)
-			f.request(f.admin, "POST", handoverPath(space.ID), 200, in, nil)
+			if strings.HasPrefix(failure, "single ") {
+				f.request(f.admin, "PUT", p.api()+"/verification", 200, map[string]any{"action": "assign", "userId": 1, "ownerId": next.id, "revision": 1, "days": 30}, nil)
+			} else {
+				in, _ := f.handoverPreview(space.ID, next.id, p.ID)
+				f.request(f.admin, "POST", handoverPath(space.ID), 200, in, nil)
+			}
 			var d delivery
 			if err := f.app.db.QueryRow("UPDATE notification_outbox SET due=unixepoch()-1 WHERE kind='pageVerification' RETURNING id,user_id,kind,alert_id").Scan(&d.id, &d.user, &d.kind, &d.alert); err != nil {
 				t.Fatal(err)
 			}
 			breakSQL, restoreSQL := "ALTER TABLE verification_transfers RENAME TO unavailable_transfers", "ALTER TABLE unavailable_transfers RENAME TO verification_transfers"
-			if failure == "rights" {
+			if strings.HasSuffix(failure, "rights") {
 				breakSQL, restoreSQL = `UPDATE permission_sets SET abilities='bad' WHERE id=1`, `UPDATE permission_sets SET abilities='["read","edit"]' WHERE id=1`
 			}
-			if failure == "missing set" {
+			if strings.HasSuffix(failure, "missing set") {
 				breakSQL, restoreSQL = "UPDATE permission_sets SET id=2 WHERE id=1", "UPDATE permission_sets SET id=1 WHERE id=2"
 			}
 			if _, err := f.app.db.Exec(breakSQL); err != nil {
@@ -378,7 +382,7 @@ func TestHandoverSummaryQueryFailureKeepsMailQueued(t *testing.T) {
 				t.Error("delivery swallowed a summary lookup failure")
 			}
 			var n int
-			if err := f.app.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE id=? AND attempts=0", d.id).Scan(&n); err != nil || n != 1 {
+			if err := f.app.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE id=? AND attempts=0 AND due>unixepoch()", d.id).Scan(&n); err != nil || n != 1 {
 				t.Fatalf("pending mail lost, count=%d err=%v", n, err)
 			}
 			f.request(next.client, "GET", "/api/notifications", 500, nil, nil)

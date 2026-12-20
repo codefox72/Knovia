@@ -535,3 +535,69 @@ func TestPageVerificationReviewPublicationClearsConfirmedState(t *testing.T) {
 	}
 	f.verificationAs(f.admin, p, "pending")
 }
+
+func TestPageVerificationScheduleKeepsAssignmentAndMail(t *testing.T) {
+	for _, kind := range []string{"assigned", "batch"} {
+		t.Run(kind, func(t *testing.T) {
+			f := setupFixture(t)
+			f.app.stopHistory()
+			<-f.app.mailDone
+			space := permissionScenarioSpace(f, "edit")
+			next := addPermissionAccount(f, "next", space.ID)
+			p := f.page(space.ID, 0, "已复核的手册")
+			path := p.api() + "/verification"
+			f.handoverPlan(p, 1)
+			f.request(f.admin, "PUT", path, 200, map[string]any{"action": "confirm", "userId": 1, "revision": 1, "current": 0}, nil)
+			f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
+			assign := func(revision, owner, days int64) {
+				f.request(f.admin, "PUT", path, 200, map[string]any{"userId": 1, "ownerId": owner, "action": "assign", "revision": revision, "days": days}, nil)
+			}
+			if kind == "batch" {
+				in, _ := f.handoverPreview(space.ID, next.id, p.ID)
+				f.request(f.admin, "POST", handoverPath(space.ID), 200, in, nil)
+			} else {
+				assign(2, next.id, 30)
+			}
+			var d delivery
+			if err := f.app.db.QueryRow("SELECT id,user_id,kind,alert_id FROM notification_outbox WHERE kind='pageVerification' AND user_id=?", next.id).Scan(&d.id, &d.user, &d.kind, &d.alert); err != nil {
+				t.Fatal(err)
+			}
+			notice := fmt.Sprintf("/api/notifications/pageVerification/%d", d.alert)
+			check := func(seen bool) {
+				t.Helper()
+				_, _, items, err := f.app.deliveryBatch(t.Context(), d)
+				if err != nil || len(items) != 1 || items[0].ID != d.alert || items[0].Detail != kind || items[0].Seen != seen {
+					t.Errorf("lost assignment mail: %+v %v", items, err)
+				}
+				var alerts []notification
+				f.request(next.client, "GET", "/api/notifications", 200, nil, &alerts)
+				var n int
+				for _, a := range alerts {
+					if a.Kind == "pageVerification" {
+						n++
+						if a.ID != d.alert || a.Seen != seen || a.Detail != kind {
+							t.Fatal(alerts)
+						}
+					}
+				}
+				if n != 1 {
+					t.Fatal(alerts)
+				}
+				if body := string(f.request(next.client, "GET", notice, 200, nil, nil)); !strings.Contains(body, p.Title) {
+					t.Fatal(body)
+				}
+			}
+			assign(3, next.id, 90)
+			check(false)
+			f.request(next.client, "POST", notice+"/read", 200, nil, nil)
+			assign(4, next.id, 180)
+			check(true)
+			f.request(next.client, "PUT", path, 200, map[string]any{"action": "confirm", "userId": next.id, "revision": 5, "current": 0}, nil)
+			f.request(next.client, "GET", notice, 404, nil, nil)
+			assign(6, 1, 30)
+			assign(7, next.id, 90)
+			f.request(next.client, "GET", notice, 404, nil, nil)
+			f.verificationNotices(next.client, p, "assigned")
+		})
+	}
+}

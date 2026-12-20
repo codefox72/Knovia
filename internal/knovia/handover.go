@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"slices"
 	"time"
@@ -272,6 +271,13 @@ type handoverLink struct {
 	Title string `json:"title"`
 }
 
+// A schedule edit advances the plan revision without ending the assignment.
+// Check the intervening actions too, so returning to an earlier owner cannot
+// reactivate a completed transfer.
+const currentTransfer = `o.enabled=1 AND t.sequence<=o.revision AND NOT EXISTS(
+ SELECT 1 FROM verification_log l WHERE l.page_id=t.page_id AND l.sequence>t.sequence
+ AND (l.action<>'assign' OR l.owner_id IS NOT o.owner_id))`
+
 // Only the detail view needs titles. Ownership, access and the live page
 // are checked in the same snapshot for inbox, unread, direct link and mail.
 func handoverSummary(q reader, user User, a *notification, detail bool) error {
@@ -279,8 +285,8 @@ func handoverSummary(q reader, user User, a *notification, detail bool) error {
  (WITH RECURSIVE ancestors(id,parent_id,depth) AS (
  SELECT p.id,p.parent_id,0`+followPageAncestors+`SELECT coalesce((
  SELECT id FROM ancestors JOIN page_restrictions ON page_id=id ORDER BY depth LIMIT 1),0))
- FROM verification_transfers t JOIN page_owners o ON o.page_id=t.page_id AND o.revision=t.sequence
- JOIN pages p ON p.id=t.page_id WHERE t.alert_id=? AND o.owner_id=? AND o.enabled=1
+ FROM verification_transfers t JOIN page_owners o ON o.page_id=t.page_id
+ JOIN pages p ON p.id=t.page_id WHERE t.alert_id=? AND o.owner_id=? AND `+currentTransfer+`
  AND p.deleted=0 AND p.space_id=? ORDER BY p.id`, detail, a.ID, user.ID, a.Space)
 	if err != nil {
 		return err
@@ -296,22 +302,10 @@ func handoverSummary(q reader, user User, a *notification, detail bool) error {
 		}
 		ok, seen := allowed[boundary]
 		if !seen {
-			ops, _, err := memberAbilities(q, user, boundary, a.Space)
-			if err == sql.ErrNoRows {
-				// Loss of membership is final. A missing role for a current
-				// member is a failed lookup and must not consume pending mail.
-				_, _, err = spaceAccess(q, user, a.Space)
-				if err == sql.ErrNoRows {
-					return nil
-				}
-				if err == nil {
-					return errors.New("handover summary: missing permission definition")
-				}
-			}
+			ok, err = verificationEligible(q, user, boundary, a.Space)
 			if err != nil {
 				return err
 			}
-			ok = ops.Has("read") && ops.Has("edit")
 			allowed[boundary] = ok
 		}
 		if ok {

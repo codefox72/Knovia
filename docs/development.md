@@ -50,6 +50,23 @@ go test ./internal/knovia -run 'Test(SpaceCreation|SpaceCreator|ReadPool)'
 node --test tests/admin-settings.test.js tests/space-settings.test.js
 ```
 
+## 首屏与离线回归
+
+`npm run build` 按入口、语言和功能生成本地分块。[资源准备脚本](../scripts/prepare-assets.mjs) 生成 `dist/static.json` 和 gzip 副本，保留原文件供不接受压缩的客户端和范围请求使用。只有构建清单中的指纹文件可以长期缓存。固定名称文件须重新验证，入口 HTML、会话和私人 API 沿用禁止存储策略。目录仅在当前标签页内保留一份，服务端按最新权限复查后才能复用。
+
+发布前运行 `make build`。已有完整的 `dist/` 时也可以用 `./scripts/build-knovia.sh -o knovia` 校验资源并编译。直接调用 `go build` 只嵌入现有目录，会跳过资源校验。发布时保留匹配的前端与程序，回退时一并换回上个版本。外部嵌入、用户指定的网页预览和邮件服务仍取决于其网络环境。
+
+```sh
+npm run build
+node --test tests/asset-build.test.js tests/entry-performance.test.js tests/offline-assets.test.js
+node --test tests/navigation-performance.test.js tests/editor-drafts.test.js
+npm run test:performance
+```
+
+[限速测试](../scripts/performance.mjs) 使用独立临时库和已登录的 Chromium，模拟 80 毫秒延迟、下行 10 Mbps、上行 5 Mbps。默认测 30 轮，逐轮检查工作区 JS 和 CSS 的传输总量不超过 500,000 字节，以及回访不重传。首开、回访、切页和进入编辑的中位数上限分别是 1,300、800、400、400 毫秒。报告也列出 P95 和失败轮数。可用 `KNOVIA_PERF_ROUNDS=3 npm run test:performance` 快速检查。首段出现和可编辑状态的计时不能代表真实用户的首次输入、图形全部加载或多人写入时延。
+
+PDF 预览集成测试需要有内置 PDF 查看器的浏览器。无头浏览器缺少该能力时，可用 `KNOVIA_CHROME` 指定完整的 Chrome 可执行文件。通过文档菜单或分享页的「打印为 PDF」操作会等待图表渲染。直接使用浏览器菜单打印时，尚未载入的图表可能显示源码。
+
 ## 编辑器资源
 
 [资源脚本](../scripts/bundle-assets.mjs) 把 Excalidraw 字体和 Draw.io 静态编辑器复制到构建目录。Draw.io 发布包按版本缓存在 `$XDG_CACHE_HOME/knovia/`，默认目录为 `~/.cache/knovia/`。无法直接访问 GitHub Releases 时，可用 `KNOVIA_DRAWIO_WAR` 指定预先下载的 `draw.war`。本地文件和网络下载使用同一 SHA-256 校验值。

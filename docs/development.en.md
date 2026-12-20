@@ -50,6 +50,23 @@ go test ./internal/knovia -run 'Test(SpaceCreation|SpaceCreator|ReadPool)'
 node --test tests/admin-settings.test.js tests/space-settings.test.js
 ```
 
+## Startup and offline regression tests
+
+`npm run build` splits the local frontend by entry point, language and feature. The [asset preparation script](../scripts/prepare-assets.mjs) creates `dist/static.json` and gzip representations. It keeps originals for range requests and clients that cannot use gzip. Only fingerprinted files listed by the bundler receive long-lived caching. Fixed URLs require revalidation. Entry HTML, sessions and private APIs remain non-storable. A tab keeps at most one directory snapshot and reuses it after the server rechecks current permissions.
+
+Run `make build` for releases. With a complete `dist/`, `./scripts/build-knovia.sh -o knovia` verifies assets and compiles the server. Calling `go build` directly embeds the current directory without checking those assets. Keep the frontend and binary together when rolling back. External embeds, user-requested website previews and email still depend on their network services.
+
+```sh
+npm run build
+node --test tests/asset-build.test.js tests/entry-performance.test.js tests/offline-assets.test.js
+node --test tests/navigation-performance.test.js tests/editor-drafts.test.js
+npm run test:performance
+```
+
+The [throttled test](../scripts/performance.mjs) uses a temporary database and signed-in Chromium with 80 ms latency, 10 Mbps down and 5 Mbps up. Each of 30 rounds checks the workspace JS and CSS budget of 500,000 bytes and verifies zero repeat transfers on a warm visit. The median limits for first open, revisit, navigation and entering edit mode are 1,300, 800, 400 and 400 ms respectively. The report also covers P95 and failed rounds. Use `KNOVIA_PERF_ROUNDS=3 npm run test:performance` for a smoke test. These timings cover first text and edit readiness. First keystroke latency, full diagram rendering and concurrent writes require separate measurements.
+
+The PDF preview integration test requires a browser with a built-in PDF viewer. Set `KNOVIA_CHROME` to the full Chrome executable if the headless browser lacks one. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
+
 ## Editor assets
 
 The [asset script](../scripts/bundle-assets.mjs) copies Excalidraw fonts and the static Draw.io editor into the build directory. Draw.io releases are cached by version in `$XDG_CACHE_HOME/knovia/`, which defaults to `~/.cache/knovia/`. If GitHub Releases is unavailable, point `KNOVIA_DRAWIO_WAR` to a previously downloaded `draw.war`. Both sources use the same SHA-256 check.

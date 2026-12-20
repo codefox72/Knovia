@@ -192,7 +192,7 @@ The link duration defaults to seven days in the sharing panel. You can also choo
 
 Each creator can have one link per root page. Filter links by active, awaiting consent, expiring within 24 hours, expired or paused. To extend a limited link or make it permanent when other authors' approvals are pending or granted, save the root page alone first, then invite the authors again.
 
-At the deadline, the server denies new guest requests for pages and files, including copied attachment URLs. Visitors keep any content already received. Replacing an expired link starts with only the root page. The old address and all chapter approvals expire with the previous link. See [Notifications](notifications.en.md) for reminders.
+At the deadline, the server denies new guest requests for pages and files, including copied attachment URLs. Visitors keep any content already received. Replacing an expired live link starts with only the root page. The old address and all chapter approvals expire with the previous link. For an expired fixed version, revoke the link and prepare a new manifest. See [Notifications](notifications.en.md) for reminders.
 
 Guests can read without a member account. Check the text, images, attachments and selected chapters first. By default the link exposes only the current published page. Readers see each new published version.
 
@@ -214,7 +214,23 @@ When editing an existing link, choose a compliant deadline if the old one exceed
 
 If moving a branch removes chapters from view or a permission change removes access to a shared attachment, visitors must enter the password again. Moving the branch back or restoring permissions will not reactivate the old session. While Knovia is still indexing attachment references, a change in download rights may also prompt another check.
 
+### Share a fixed version
+
+A help center can follow the latest published version. A signed acceptance manual may need to keep its original contents. A fixed version preserves titles, chapter order, text and the files referenced by each chapter. Subsequent edits, new chapters and replacement files with the same names stay out of that delivery.
+
+1. On the root page, open **Share → Fixed version share**. If you already have an independent link for this page, revoke it before switching modes. The old address will stop working.
+2. [Choose chapters and versions](images/fixed-pick.png). Each page defaults to its current published version. With history access you can also select an older named version. Set the duration and password, then click **Prepare manifest**. This invites the authors and starts the expiry clock. Guests cannot access the content yet.
+3. [Review the manifest](images/fixed-manifest.png). Check the authors, versions, files, retained size and approvals. Each other author must approve the specific version, even when a space administrator initiated the share. You can remove a branch that lacks approval or a required file. Resolve any problems with the root before publishing.
+4. Refresh the manifest to check progress. If published content changed, choose **Use latest versions and invite affected authors again**. Unchanged chapters keep their approvals. If the space rules now prevent publication, revoke the share and prepare a new manifest with the required duration and password.
+5. Click **Confirm publication** and copy the link. The [guest view](images/fixed-guest.png) shows the signed version with its original deployment checklist. The screenshots use the Chinese interface.
+
+For a file from another page, include that page and choose a version that references the file. You can adjust the expiry and password after publication. To deliver different content, revoke the share and make a new selection.
+
+When an author withdraws approval, loses required access or moves a chapter to another parent, the affected branch and files become unavailable. Loss of the root disables the entire link. A pending manifest also retains its versions and files. Revoke any unused manifest without an expiry date. Other active shares and manual retention still protect a version after expiry, revocation or removal of the branch.
+
 ### Select what to share
+
+The following rules apply to live shares that follow the latest published content.
 
 | Sharer | Available scope |
 | --- | --- |

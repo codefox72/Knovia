@@ -741,9 +741,8 @@ func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Pag
 func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPage, error) {
 	// A new draft starts with the published content, including its legacy
 	// block identities. Never infer positions from a different revision.
-	if draft.Revision == 0 && p.Revision == draft.BaseRevision {
-		p.BlockSeed = legacyBlockSeed(p)
-	}
+	initial := draft.Revision == 0 && p.Revision == draft.BaseRevision
+	publishedEpoch := p.Epoch
 	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
 	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated
@@ -752,6 +751,9 @@ func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPag
 	projectPageParent(q, u, &p)
 	err := q.QueryRow("SELECT title,html,body,yjs FROM page_review_drafts WHERE id=?", draft.ID).
 		Scan(&p.Title, &p.HTML, &p.Body, &p.State)
+	if initial {
+		p.BlockSeed = legacyBlockSeed(Page{ID: p.ID, Epoch: publishedEpoch, HTML: p.HTML})
+	}
 	return reviewDraftPage{Page: p, DraftID: draft.ID}, err
 }
 

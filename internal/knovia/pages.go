@@ -891,6 +891,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}
 	p.State, p.HTML, p.Body, p.Title = in.State, in.HTML, in.Body, in.Title
+	p.BlockSeed = legacyBlockSeed(p)
 	p.Revision++
 	projectPageParent(tx, u, &p)
 	unpublished = false

@@ -382,6 +382,14 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   configurePageLinks(editor, page.space)
 
+  // Initialize legacy identities in the editable model before capturing
+  // user changes. They travel with the first real edit, outside its undo
+  // item. Merely entering edit mode must not create a draft or a revision.
+  if (editable() && page.blockSeed) {
+    const tr = editBlockIDs([], editor.state, editor.state, page.blockSeed)
+    if (tr) editor.view.dispatch(tr.setMeta('addToHistory', false))
+  }
+
   function changed() {
     if (closed || !editable()) return
     dirty = true
@@ -397,15 +405,6 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (origin !== remoteOrigin) changed()
   })
   function changeTitle() {
-    if (!titleDirty && editable()) {
-      // A title-only save also advances the legacy revision.
-      const tr = editBlockIDs([], editor.state, editor.state, page.blockSeed)
-      if (tr) {
-        titleDirty = true
-        editor.view.dispatch(tr.setMeta('addToHistory', false))
-        return
-      }
-    }
     titleDirty = true
     changed()
   }

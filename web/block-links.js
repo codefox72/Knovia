@@ -10,7 +10,7 @@ const changed = () => notice(t('原段落已变更'))
 export function sharedBlocks(root, seed) {
   const list = [...root.querySelectorAll(selector)].filter(node => !node.closest('[data-kind]')).map(element => {
     const parent = element.parentElement === root ? 'doc' : element.parentElement.closest('li,blockquote,details,td,th')?.tagName
-    const group = blockGroup(element.tagName !== 'P', parent)
+    const group = blockGroup(element.tagName !== 'P', parent, !element.hasChildNodes())
     const id = isBlockID(element.dataset.knoviaBlock) ? element.dataset.knoviaBlock : null
     return { element, group, id, aliases: id ? mergedIDs(element.dataset.knoviaMerged) : [] }
   })

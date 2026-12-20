@@ -579,7 +579,11 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 			p.Parent = d.Parent
 			p.Title += u.lang.text("（副本）")
 		}
-		refs, err := copiedAttachmentLinks(src.HTML, files)
+		identified, err := materializeCopyBlocks(src)
+		if err != nil {
+			return 0, err
+		}
+		refs, err := copiedAttachmentLinks(identified, files)
 		if err != nil {
 			return 0, err
 		}

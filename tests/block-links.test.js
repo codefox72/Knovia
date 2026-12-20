@@ -141,3 +141,32 @@ test('paragraph links survive edits, identify repeated headings, and stay inside
   assert.equal(await guest.locator('.block-link-target').count(), 0)
   assert.deepEqual(errors, [])
 })
+
+test('undo of the first edit retains the link of a legacy paragraph ending before a heading', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '初次编辑' })
+  const path = '/api/pages/' + doc.id
+  const initial = await (await request.put(path, { data: { title: doc.title, html: '<p>开头</p><h2>末尾</h2>' } })).json()
+  const { blockSeed } = await (await request.get(path)).json()
+  const id = 'kb-' + blockSeed.slice(0, 16) + '0000000100000000'
+  const page = await context.newPage()
+  page.setDefaultTimeout(6000)
+  const url = '/?page=' + doc.id + '&block=' + id
+  await page.goto(url)
+  const editor = page.locator('.tiptap')
+  await editor.waitFor()
+  await page.locator('.mode-switch').click()
+  await page.locator('.tiptap[contenteditable=true]').waitFor()
+  assert.equal((await (await request.get(path)).json()).revision, initial.revision)
+  const save = async action => {
+    const saved = page.waitForResponse(r => r.request().method() === 'PUT' && r.url().endsWith(path) && r.ok())
+    await editor.evaluate(action)
+    await saved
+  }
+  await save(({ editor }) => editor.commands.insertContentAt(1, '新'))
+  await save(({ editor }) => editor.commands.undo())
+  assert.equal(await editor.locator('p').first().textContent(), '开头')
+  await page.goto('/?space=1')
+  await page.goto(url)
+  assert.equal(await page.locator('.tiptap .block-link-target').textContent(), '开头')
+})

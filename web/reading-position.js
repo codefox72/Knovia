@@ -17,14 +17,15 @@ export function readingPosition(controller) {
     if (element) break
   }
   if (!element) return
+  const pos = controller.editor.view.posAtDOM(element, 0) - 1
   let heading
   for (const block of controller.blocks()) {
     if (!block.id) continue
-    if (block.element === element) {
+    if (block.pos === pos) {
       const bounds = element.getBoundingClientRect()
       return { block: block.id, heading, inset: Math.round(top - bounds.top) }
     }
-    if (block.element?.matches('h1,h2,h3,h4,h5,h6')) heading = block.id
+    if (block.heading) heading = block.id
   }
 }
 

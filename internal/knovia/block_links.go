@@ -13,14 +13,72 @@ const blockPattern = `kb-[0-9a-f]{32}`
 var blockID = regexp.MustCompile("^" + blockPattern + "$")
 var mergedIDs = regexp.MustCompile("^" + blockPattern + "( " + blockPattern + "){0,7}$")
 
-// Readers of a legacy revision derive the same temporary IDs without writing
-// a new document. A replacement or restore cannot reuse its ordinal positions.
+// A title-only change advances the revision and creates new version files.
+// Only a change in the body or a replacement epoch invalidates legacy links.
 func legacyBlockSeed(p Page) string {
-	return digest(fmt.Sprintf("legacy/%d/%d/%d", p.ID, p.Epoch, p.Revision))[:24]
+	return digest(fmt.Sprintf("legacy/%d/%d/%s", p.ID, p.Epoch, p.HTML))[:24]
 }
 
 func copiedBlockID(page int64, id string) string {
 	return "kb-" + digest(fmt.Sprintf("copy/%d/%s", page, id))[:32]
+}
+
+// Mirror web/block-ids.js on the copy path, before rewriting URLs. Legacy
+// links from other copied pages already point at the remapped identities.
+func materializeCopyBlocks(p Page) (string, error) {
+	return rewritePageTree(p.HTML, func(root *html.Node) (bool, error) {
+		var groups [13][]*html.Node
+		for n := range root.Descendants() {
+			if n.Type != html.ElementNode || (n.Data != "p" && !(len(n.Data) == 2 && n.Data[0] == 'h' && n.Data[1] >= '1' && n.Data[1] <= '6')) {
+				continue
+			}
+			group := 0
+			if n.Parent != root {
+				group = 10
+				for parent := n.Parent; parent != nil && parent != root; parent = parent.Parent {
+					if shareAttr(parent, "data-kind") != "" {
+						group = -1
+						break
+					}
+					if group != 10 {
+						continue
+					}
+					switch parent.Data {
+					case "blockquote":
+						group = 2
+					case "details":
+						group = 4
+					case "li":
+						group = 6
+					case "td", "th":
+						group = 8
+					}
+				}
+			}
+			if group < 0 {
+				continue
+			}
+			if n.Data != "p" {
+				group++
+			} else if group == 0 && n.FirstChild == nil {
+				group = 12
+			}
+			groups[group] = append(groups[group], n)
+		}
+		seed := legacyBlockSeed(p)[:16]
+		changed := false
+		for group, nodes := range groups {
+			for index, n := range nodes {
+				if shareAttr(n, "data-knovia-block") != "" {
+					continue
+				}
+				id := fmt.Sprintf("kb-%s%x%07x%08x", seed, group, len(nodes), index)
+				n.Attr = append(n.Attr, html.Attribute{Key: "data-knovia-block", Val: id})
+				changed = true
+			}
+		}
+		return changed, nil
+	})
 }
 
 // Only rewrite collisions and copies. Keep the byte representation of

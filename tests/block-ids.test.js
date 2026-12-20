@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { getSchema } from '@tiptap/core'
 import StarterKit from '@tiptap/starter-kit'
-import { EditorState } from '@tiptap/pm/state'
+import { dropPoint } from '@tiptap/pm/transform'
+import { EditorState, TextSelection } from '@tiptap/pm/state'
 import { BlockAttributes, editBlockIDs, sourceBlockIDs, withoutBlockIDs } from '../web/editor-block-ids.js'
 import { legacyBlockIDs } from '../web/block-ids.js'
 
@@ -54,4 +55,33 @@ test('a legacy list that acquires an implicit paragraph cannot steal a following
   const model = edit(doc(list, quote), tr => tr.insertText('x', 3))
   assert.notEqual(id(html.firstChild.firstChild), id(model.firstChild.firstChild.firstChild))
   assert.equal(id(html.firstChild.firstChild), id(model.lastChild.firstChild))
+})
+
+test('a pasted open slice or a drag must follow the original paragraphs', () => {
+  const original = doc(p('A', 'kb-' + 'a'.repeat(32)), p('B', 'kb-' + 'b'.repeat(32)), p('C', 'kb-' + 'c'.repeat(32)))
+  const [a, b, c] = ids(original)
+  const slice = original.slice(1, 4)
+  const paste = edit(original, tr =>
+    tr.setSelection(TextSelection.create(original, 4)).replaceSelection(slice).setMeta('paste', true))
+  assert.deepEqual(paste.children.map(node => node.textContent), ['A', 'A', 'B', 'C'])
+  assert.deepEqual(ids(paste).slice(2), [b, c])
+  assert.ok(![a, b, c].includes(ids(paste)[1]))
+  const moved = edit(original, tr => {
+    tr.setSelection(TextSelection.create(original, 1, 4)).deleteSelection()
+    const pos = tr.mapping.map(dropPoint(original, 7, slice))
+    return tr.replaceRange(pos, pos, slice).setMeta('uiEvent', 'drop')
+  })
+  assert.deepEqual(moved.children.map(node => node.textContent), ['B', 'A', 'C'])
+  assert.deepEqual(ids(moved), [b, a, c])
+})
+
+test('legacy IDs can be attached in one operation without changing the insertion point', () => {
+  const original = doc(...Array.from({ length: 1000 }, () => p('A')))
+  const before = EditorState.create({ doc: original })
+  const edit = before.tr.insertText('X', 2401)
+  const after = before.apply(edit)
+  const identities = editBlockIDs([edit], before, after, seed)
+  assert.equal(identities.steps.length, 1)
+  assert.equal(identities.selection.from, after.selection.from)
+  assert.equal(new Set(ids(identities.doc)).size, 1000)
 })

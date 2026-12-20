@@ -211,6 +211,14 @@ Choose **Archive pages** in the [filtered list](images/batch-pages.png). Select 
 
 To restore documents, filter the maintenance list by **Archived**, select the documents and choose **Restore pages**. Restoring a branch only includes pages archived together. For example, a weekly report archived on its own before the rest of the project stays in the archive. Revoked shares stay revoked.
 
+### Moving several pages within a space
+
+Select pages under **More → Bulk actions** in the tree or in **Maintenance center**. Choose **Bulk move**, set **Parent page** to a destination page or **Space root**, and choose **Preview move**. You need permission to move the affected pages and create pages at the destination. To reuse material in another space, copy it there. The originals stay in place.
+
+For example, select Project overview, Deployment manual and Related materials and move them under Project archive. Deployment manual already belongs to Project overview, so it stays under that page. Two more children move with the branch, bringing the [preview to five pages](images/batch-move.png). Pages marked **No change** stay in place.
+
+Check who will have access, which shared links will change and how many tasks are still open. Choose **Confirm move** to apply the changes. If the preview flags review drafts, resolve them first and preview again. A branch of more than 100 pages that must move together requires a separate preview and confirmation.
+
 ### Adding or removing a tag on several pages
 
 Select the pages, including any without an owner, and choose **Bulk tagging**. Enter one tag and select **Preview addition** or **Preview removal**. For example, when adding `dev-ops`, pages already tagged `Dev Ops` show **No change**. Confirm within five minutes. A change to a page or its permissions can cancel the entire batch. Unselected children retain their tags. Audit events for changed pages share a batch ID. Tag edits generate no content update alerts.

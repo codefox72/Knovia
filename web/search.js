@@ -46,7 +46,18 @@ function resultPath(hit, pages, spaces) {
 
 const filter = (label, control) => e('label', { class: 'document-search-filter' }, e('span', {}, label), control)
 
-export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces, pages, openPage }) {
+function visitTime(entry) {
+  if (entry.legacy) return t('未记录')
+  const minutes = Math.min(0, Math.round((entry.at - Date.now()) / 60000))
+  const format = new Intl.RelativeTimeFormat(locale, { numeric: 'auto' })
+  if (!minutes) return format.format(0, 'second')
+  if (minutes > -60) return format.format(minutes, 'minute')
+  if (minutes > -1440) return format.format(Math.ceil(minutes / 60), 'hour')
+  return format.format(Math.ceil(minutes / 1440), 'day')
+}
+
+export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces, pages, openPage,
+  recent, user, continueReading, showRecent = false }) {
   const spaceNames = new Map(spaces.map(space => [space.id, space.name]))
   const knownPages = new Map(pages.filter(page => !page.deleted).map(page => [page.id, page]))
   const term = input('q', {
@@ -66,7 +77,13 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const filters = e('div', { class: 'document-search-filters' }, filter(t('空间'), scope), filter(t('标签'), tag))
   const description = e('h3')
   const status = e('span', { role: 'status' })
-  const statusBar = e('div', { class: 'document-search-summary' }, description, status)
+  const updates = button(t('最近更新'), () => selectRecent(false))
+  const visits = button(t('最近访问'), () => selectRecent(true))
+  const tabs = e('div', { class: 'search-history-tabs' }, updates, visits)
+  const clearHistory = button(t('清空记录'), () => { recent.clear(); refreshHistory() })
+  const toggleHistory = button('', () => { recent.setEnabled(!recent.enabled()); refreshHistory() })
+  const actions = e('div', { class: 'search-history-controls' }, clearHistory, toggleHistory)
+  const statusBar = e('div', { class: 'document-search-summary' }, description, tabs, actions, status)
   const message = e('div', { class: 'document-search-message' })
   const results = e('ul', { class: 'document-search-results', 'aria-label': t('文档结果'), role: 'list', hidden: true })
   const viewport = e('div', { class: 'document-search-viewport' }, message, results)
@@ -84,6 +101,17 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   let rows = []
   let pending
   let timer
+  function selectRecent(value) {
+    showRecent = value
+    if (value) scope.value = '0'
+    update(0)
+  }
+
+  function refreshHistory() {
+    const last = document.querySelector('.home-continue [data-resume]')
+    if (last && !recent.entries().some(item => item.id === Number(last.dataset.resume))) last.remove()
+    update(0)
+  }
 
   function update(delay = 160) {
     clearTimeout(timer)
@@ -95,7 +123,18 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     rows = []
     clear.hidden = !term.value
     viewport.scrollTop = 0
-    description.textContent = term.value.trim() || tag.value.trim() ? t('搜索结果') : t('最近更新')
+    const hasQuery = Boolean(term.value.trim() || tag.value.trim())
+    if (hasQuery) showRecent = false
+    tabs.hidden = !recent || hasQuery || !!initialTag
+    updates.setAttribute('aria-pressed', String(!showRecent))
+    visits.setAttribute('aria-pressed', String(showRecent))
+    description.hidden = !tabs.hidden
+    description.textContent = hasQuery ? t('搜索结果') : t('最近更新')
+    actions.hidden = !showRecent
+    if (showRecent) {
+      toggleHistory.textContent = recent.enabled() ? t('关闭记录') : t('开启记录')
+      clearHistory.hidden = !recent.entries().length
+    }
     status.textContent = t('正在搜索…')
     message.hidden = false
     message.textContent = ''
@@ -115,7 +154,20 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     }
     let hits
     try {
-      hits = await api(`/api/search?${values}`, { signal: request.signal })
+      if (showRecent) {
+        const requested = recent.entries()
+        const ids = requested.map(item => item.id)
+        const labels = ids.length ? await api('/api/recent-pages/resolve', {
+          method: 'POST', body: { user, ids }, signal: request.signal,
+        }) : []
+        if (!active()) return
+        recent.prune(requested, new Set(labels.map(item => item.id)))
+        const current = new Map(recent.entries().map(item => [item.id, item]))
+        hits = labels.filter(item => current.has(item.id) && (!Number(scope.value) || item.space === Number(scope.value)))
+          .map(item => ({ ...item, path: [item.spaceName], entry: current.get(item.id) }))
+      } else {
+        hits = await api(`/api/search?${values}`, { signal: request.signal })
+      }
     } catch (error) {
       if (!active()) return
       status.textContent = t('搜索失败')
@@ -147,23 +199,32 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
           alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? t('附件别名 · ') : t('页面别名 · '), highlight(alias, pattern)) : null,
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
         e('span', { class: 'document-search-meta' },
+          hit.entry ? e('span', {}, visitTime(hit.entry)) : null,
           updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
           e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon(file ? 'chevron' : 'forward'))),
       ]
       const attrs = { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null }
       const visit = () => {
         modal.close()
-        return openPage(hit.id)
+        return hit.entry ? continueReading(hit.id) : openPage(hit.id)
       }
       return file ? attachments.fileButton(file, { label, attrs, openPage: visit }) : button(label, visit, attrs)
     })
-    results.replaceChildren(...rows.map(row => e('li', {}, row)))
+    results.replaceChildren(...rows.map((row, index) => {
+      const hit = hits[index]
+      if (!hit.entry) return e('li', {}, row)
+      const remove = iconButton('close', t`移除记录 ${hit.title}`, () => {
+        recent.remove(hit.id)
+        refreshHistory()
+      })
+      return e('li', { class: 'recent-page-row' }, row, remove)
+    }))
     status.textContent = hits.length === 100 ? t('显示前 100 项') : t`${hits.length} 项`
     results.hidden = !hits.length
     message.hidden = Boolean(hits.length)
     message.replaceChildren(...(hits.length ? [] : [
       e('span', { class: 'document-search-empty-icon' }, icon('search')),
-      e('strong', {}, keyword || values.get('tag') ? t('没有找到匹配的文档') : t('这里还没有可搜索的文档')),
+      e('strong', {}, showRecent ? t('暂无访问记录') : keyword || values.get('tag') ? t('没有找到匹配的文档') : t('这里还没有可搜索的文档')),
       keyword || values.get('tag') ? e('p', {}, t('试试更短的关键词，或调整搜索范围。')) : null,
     ].filter(Boolean)))
   }

@@ -97,3 +97,103 @@ export function readLastPage(storage, path, userID, spaceID) {
 export function saveLastPage(storage, path, userID, spaceID, pageID) {
   saveID(storage, lastPageKey(path, userID, spaceID), pageID)
 }
+
+// The server resolves titles and spaces only when the user opens the list.
+// Keep the old per-space pointer for the dashboard's Continue reading action.
+export function readingHistory(storage, path, userID, now = Date.now) {
+  const key = `${prefix}recent-pages${path}:${userID}`
+  const lastPrefix = lastPageKey(path, userID, '')
+  const maxAge = 30 * 86400000
+  const enabled = () => readID(storage, key + ':off') !== 1
+  const write = items => saveID(storage, key, JSON.stringify(items.slice(0, 50)))
+
+  function pointers() {
+    const keys = []
+    for (let i = 0; i < storage.length; i++) {
+      const name = storage.key(i)
+      if (name?.startsWith(lastPrefix) && /^\d+$/.test(name.slice(lastPrefix.length))) keys.push(name)
+    }
+    return keys
+  }
+
+  function forget(ids) {
+    try {
+      for (const name of pointers()) {
+        if (!ids || ids.has(readID(storage, name))) storage.removeItem(name)
+      }
+    } catch { /* History is optional when storage is unavailable. */ }
+  }
+
+  function entries() {
+    if (!enabled()) return []
+    try {
+      const raw = storage.getItem(key)
+      const at = now()
+      const list = raw === null
+        ? pointers().map(name => ({ id: readID(storage, name), at, legacy: true }))
+        : JSON.parse(raw)
+      if (!Array.isArray(list)) return []
+      const seen = new Set()
+      const expired = new Set()
+      const valid = []
+      for (const record of list) {
+        const { id, at: time, offset, legacy } = record || {}
+        if (!Number.isSafeInteger(id) || id <= 0 || seen.has(id) || !Number.isSafeInteger(time)) continue
+        seen.add(id)
+        if (time < at - maxAge || time > at + 60000 || valid.length >= 50) {
+          expired.add(id)
+          continue
+        }
+        const item = { id, at: time }
+        if (legacy === true) item.legacy = true
+        if (Number.isFinite(offset) && offset > 0 && offset <= 1) item.offset = offset
+        valid.push(item)
+      }
+      if (expired.size) forget(expired)
+      if (raw === null || valid.length !== list.length) write(valid)
+      return valid
+    } catch { return [] }
+  }
+
+  function remove(ids) {
+    const items = entries()
+    forget(ids)
+    write(items.filter(item => !ids.has(item.id)))
+  }
+
+  function clear() {
+    forget()
+    write([])
+  }
+
+  return {
+    entries, enabled, clear,
+    setEnabled(value) {
+      saveID(storage, key + ':off', value ? 0 : 1)
+      if (!value) clear()
+    },
+    visit({ id, space }) {
+      if (!enabled()) return
+      const all = entries()
+      const previous = all.find(item => item.id === id)
+      const next = [{ id, at: now(), offset: previous?.offset }, ...all.filter(item => item.id !== id)]
+      if (next.length > 50) forget(new Set([next.pop().id]))
+      saveLastPage(storage, path, userID, space, id)
+      write(next)
+    },
+    position(id, offset) {
+      if (!Number.isFinite(offset)) return
+      const items = entries()
+      const entry = items.find(item => item.id === id)
+      if (!entry) return
+      entry.offset = Math.max(0, Math.min(1, offset))
+      write(items)
+    },
+    remove: id => remove(new Set([id])),
+    prune(requested, visible) {
+      // A concurrent tab may have visited a different page during the lookup.
+      const missing = new Set(requested.filter(item => !visible.has(item.id)).map(item => item.id))
+      if (missing.size) remove(missing)
+    },
+  }
+}

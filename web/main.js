@@ -25,7 +25,7 @@ import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
 import { showReviewRecords } from './review-records.js'
-import { forgetSpace, isLocalDraftKey, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
+import { forgetSpace, isLocalDraftKey, readLastPage, readLastSpace, readingHistory, recentSpaceIDs, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
 import './document-actions.css'
@@ -69,6 +69,8 @@ function content(html) {
 export async function openWorkspace(session, savedPreferences, details) {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
+  state.recent = readingHistory(localStorage, basePath, state.user.id)
+  window.addEventListener('pagehide', saveReadingPosition)
   state.version = session.version
   state.defaultLanguage = session.defaultLanguage
   state.canCreateSpace = session.canCreateSpace ?? true
@@ -161,6 +163,7 @@ async function flushEditor({ route = state.route, close = true, previous } = {})
     // Restores and policy changes can replace the editor during a save.
     if (state.controller !== controller || state.source?.hasChanges() || $('.document[data-composing]')) continue
     if (close) {
+      if (controller) saveReadingPosition()
       state.source?.destroy()
       state.source = null
       controller?.close()
@@ -327,7 +330,7 @@ async function visit(id, space = 0, trash = false, home = '') {
     showPendingVisit()
   }, 150)
   try {
-    await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode })
+    return await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode })
   } catch (error) {
     if (navigation === state.navigation) throw error
   } finally {
@@ -477,6 +480,25 @@ function pageTree() {
   return tree
 }
 
+function readingRange() {
+  return Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+}
+
+function saveReadingPosition() {
+  if (!state.page || state.trash || state.page.deleted || !$('.document .tiptap') || state.source?.panel?.hidden === false) return
+  const range = readingRange()
+  state.recent.position(state.page.id, range ? window.scrollY / range : 0)
+}
+
+async function continueReading(id) {
+  const record = state.recent.entries().find(item => item.id === id)
+  if (!await visit(id) || !record?.offset) return
+  const current = state.controller
+  requestAnimationFrame(() => {
+    if (state.page?.id === id && state.controller === current) window.scrollTo(0, record.offset * readingRange())
+  })
+}
+
 function renderWorkspace() {
   closeFloatingPanel()
   const previousTree = $('.page-tree', app)
@@ -563,8 +585,12 @@ function renderWorkspace() {
   restoreTreePosition()
   void refreshNotifications()
   if (state.page) {
-    if (!state.page.deleted && !state.trash) saveLastPage(localStorage, basePath, state.user.id, state.space, state.page.id)
     const updatePath = renderPage(body, state.page, space)
+    if (!state.page.deleted && !state.trash) {
+      requestAnimationFrame(() => {
+        if (workspace.isConnected && !document.hidden) state.recent.visit(state.page)
+      })
+    }
     $('.breadcrumbs', body).prepend(navigationControls)
     if (!state.page.deleted) refreshPageSidebar(workspace, pages => {
       const selected = $('.tree-link[aria-current]', tree)
@@ -675,7 +701,8 @@ function currentSpaceOverview(space, last) {
       space.introduction ? e('p', {}, space.introduction) : null,
       space.frozen ? e('p', { role: 'status' }, t('当前没有有效空间管理员，暂时只能阅读。')) : null,
       e('section', { class: 'home-continue', 'aria-label': t('继续阅读') },
-        last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => visit(last.id), { class: 'has-icon' }) : null,
+        last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => continueReading(last.id), { class: 'has-icon', 'data-resume': last.id }) : null,
+        button([icon('clock'), t('最近访问')], () => showSearch('', '', true), { class: 'has-icon' }),
         space.writable ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'has-icon' }) : null)),
     space.manageable ? storageCard(space, manage, () => run(() => loadWorkspace(0, space.id))) : null,
     e('div', { class: 'quick-actions' }, spaceCommands(space).quick, more))
@@ -702,7 +729,8 @@ function renderOverview(host, space) {
   }
   function dashboard() {
     const lastID = readLastPage(localStorage, basePath, state.user.id, space.id)
-    const last = state.pages.find(page => page.id === lastID)
+    const recorded = state.recent.entries().some(entry => entry.id === lastID)
+    const last = recorded && state.pages.find(page => page.id === lastID)
     const openDraft = async item => {
       await visit(item.pageId, space.id)
       if (state.page?.id === item.pageId) await showPageReview(state.page, state.user, { ...pageReviewOptions(state.page), draftId: item.draftId })
@@ -1758,8 +1786,9 @@ function importDialog(spaceID) {
   }, [field(t('Markdown、HTML 或 ZIP'), input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], t('导入')))
 }
 
-function showSearch(query, initialTag = '') {
-  return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages, openPage: visit })
+function showSearch(query, initialTag = '', showRecent = false) {
+  return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages,
+    openPage: visit, recent: state.recent, user: state.user.id, continueReading, showRecent })
 }
 
 async function showHistory(page, range = {}) {

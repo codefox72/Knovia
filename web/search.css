@@ -216,3 +216,11 @@ dialog.document-search-dialog[open] > .dialog-content {
 @media (pointer: coarse) {
   .document-search-keyboard { display: none; }
 }
+
+.document-search-summary:has(.search-history-tabs:not([hidden])) { flex-wrap: wrap; }
+.search-history-tabs:not([hidden]), .search-history-controls:not([hidden]) { display: flex; gap: 4px; }
+.search-history-tabs button, .search-history-controls button { padding: 6px 8px; color: var(--muted); }
+.search-history-tabs button[aria-pressed=true] { color: var(--tone); background: var(--accent); font-weight: 650; }
+.recent-page-row { display: flex; align-items: center; }
+.recent-page-row .document-search-result { flex: 1; min-width: 0; }
+.recent-page-row .icon-button { flex: none; color: var(--muted); }

@@ -415,7 +415,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		}
 	}
 	result := make([]documentSearchHit, 0, maxSearchResults)
-	access := map[int64]bool{}
+	access := map[int64]abilities{}
 	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
 		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
 	order := ""
@@ -456,15 +456,15 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			if index == maxSearchResults {
 				continue
 			}
-			allowed, checked := access[hit.ID]
+			ops, checked := access[hit.ID]
 			if !checked {
-				allowed, _, err = checkedPageRights(tx, u, hit.ID, hit.Space)
-				if err != nil {
+				ops, _, err = memberAbilities(tx, u, hit.ID, hit.Space)
+				if err != nil && err != sql.ErrNoRows {
 					return err
 				}
-				access[hit.ID] = allowed
+				access[hit.ID] = ops
 			}
-			if !allowed {
+			if !ops.Has("read") || attachments && !ops.Has("download") {
 				continue
 			}
 			if len(result) == maxSearchResults {

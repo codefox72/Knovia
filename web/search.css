@@ -136,7 +136,7 @@ dialog.document-search-dialog[open] > .dialog-content {
   text-align: left;
 }
 
-.document-search-result:is(:hover, :focus-visible) { background: var(--accent); }
+.document-search-result:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--accent); }
 .document-search-result:focus-visible { outline-offset: -2px; }
 .document-search-page-icon {
   display: grid;
@@ -176,7 +176,17 @@ dialog.document-search-dialog[open] > .dialog-content {
 .document-search-meta { display: grid; justify-items: end; gap: 4px; align-self: start; }
 .document-search-meta time { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .document-search-open { color: var(--tone); line-height: 1; visibility: hidden; }
-.document-search-result:is(:hover, :focus-visible) .document-search-open { visibility: visible; }
+.document-search-result:is(:hover, :focus-visible, [aria-expanded]) .document-search-open { visibility: visible; }
+.document-search-result[aria-expanded=true] .document-search-open { transform: rotate(180deg); }
+.document-search-results .inline-preview-tools {
+  flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px;
+}
+.document-search-results .inline-open-page {
+  display: inline-flex; align-items: center; gap: 5px; color: var(--tone); font-size: 13px;
+}
+.document-search-results .inline-attachment-preview > small {
+  color: var(--muted); font-size: 12px; overflow-wrap: anywhere;
+}
 
 .document-search-keyboard {
   display: flex;

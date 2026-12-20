@@ -2,7 +2,7 @@ import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, iconButton, input } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
-import { downloadAttachment } from './attachments.js'
+import { attachmentListPreview } from './attachments.js'
 import './search.css'
 
 const updatedDate = new Intl.DateTimeFormat(locale, { month: 'short', day: 'numeric' })
@@ -70,9 +70,13 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const message = e('div', { class: 'document-search-message' })
   const results = e('ul', { class: 'document-search-results', 'aria-label': t('文档结果'), role: 'list', hidden: true })
   const viewport = e('div', { class: 'document-search-viewport' }, message, results)
+  const escapeLabel = e('span', {}, t('退出搜索'))
+  const attachments = attachmentListPreview({
+    viewport, onChange: open => { escapeLabel.textContent = open ? t('收起预览') : t('退出搜索') },
+  })
   const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
     e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), t('切换结果')),
-    e('span', {}, e('kbd', {}, 'Enter'), t('打开结果')), e('span', {}, e('kbd', {}, 'Esc'), t('退出搜索')))
+    e('span', {}, e('kbd', {}, 'Enter'), t('打开结果')), e('span', {}, e('kbd', {}, 'Esc'), escapeLabel))
   const modal = dialog(t('搜索文档'), [filters, statusBar, viewport, keyboard])
   modal.classList.add('document-search-dialog')
   modal.querySelector('header').prepend(searchBox)
@@ -85,6 +89,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     clearTimeout(timer)
     pending?.abort()
     if (results.contains(document.activeElement)) term.focus()
+    attachments.close()
     results.replaceChildren()
     results.hidden = true
     rows = []
@@ -134,8 +139,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       const alias = hit.match?.source === 'pageAlias' || hit.match?.source === 'attachmentAlias' ? hit.match.text : ''
       const aliasID = alias ? `document-search-alias-${key}` : null
       const descriptionIDs = [pathID, aliasID].filter(Boolean).join(' ')
-      return button([
-        e('span', { class: 'document-search-page-icon' }, icon(file ? 'download' : 'file')),
+      const label = [
+        e('span', { class: 'document-search-page-icon' }, icon(file ? 'clip' : 'file')),
         e('span', { class: 'document-search-copy' },
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
           e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
@@ -143,12 +148,14 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
         e('span', { class: 'document-search-meta' },
           updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
-          e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon('forward'))),
-      ], () => {
+          e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon(file ? 'chevron' : 'forward'))),
+      ]
+      const attrs = { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null }
+      const visit = () => {
         modal.close()
-        if (file) return downloadAttachment(`/files/${file.id}`)
         return openPage(hit.id)
-      }, { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null })
+      }
+      return file ? attachments.fileButton(file, { label, attrs, openPage: visit }) : button(label, visit, attrs)
     })
     results.replaceChildren(...rows.map(row => e('li', {}, row)))
     status.textContent = hits.length === 100 ? t('显示前 100 项') : t`${hits.length} 项`
@@ -192,12 +199,13 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   modal.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.isComposing) {
       event.preventDefault()
-      modal.close()
+      if (!attachments.close(true)) modal.close()
     }
   })
   modal.addEventListener('close', () => {
     clearTimeout(timer)
     pending?.abort()
+    attachments.close()
   })
   update(0)
   return modal

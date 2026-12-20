@@ -2,6 +2,7 @@ export default {
   "显示原图": "View original",
   "收起预览": "Collapse preview",
   "放大预览": "Enlarge preview",
+  "打开所属页面": "Open parent page",
   "文件名": "File name",
   "大小": "Size",
   "显示更多": "Show more",

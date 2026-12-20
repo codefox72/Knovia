@@ -114,6 +114,13 @@ const previewKind = file => file.preview === 'zip' ? 'archive' : file.preview
 const loadingPreview = () => e('div', { class: 'attachment-preview' },
   e('p', { class: 'preview-status', role: 'status' }, t('正在读取附件…')))
 
+function previewDetails(file) {
+  const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
+  const type = { image: t('图片'), pdf: t('文档'), video: t('视频'), audio: t('音频'), text: t('纯文本'),
+    markdown: t('Markdown 文档'), archive: t('压缩包'), office: t('Office 文档') }[previewKind(file)]
+  return [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
+}
+
 function previewError(stage, error) {
   const message = [401, 403, 404].includes(error.status) ? t('附件不存在或无权访问。') : error.message || error
   stage.dataset.kind = 'message'
@@ -163,35 +170,48 @@ async function renderAttachment(file, stage, signal, modal) {
 }
 
 // Resolve the file type on demand. Only one row in a list may own a preview.
-export function attachmentListPreview() {
+export function attachmentListPreview({ viewport, onChange } = {}) {
   let active
-  function close() {
-    if (!active) return
+  function close(restore = false) {
+    if (!active) return false
     active.request.abort()
     active.panel.remove()
     active.trigger.setAttribute('aria-expanded', 'false')
+    if (restore) {
+      active.returnTo.focus({ preventScroll: Boolean(viewport) })
+      if (viewport) viewport.scrollTop = active.scrollTop
+    }
     active = null
+    onChange?.(false)
+    return true
   }
-  function fileButton(file) {
-    const trigger = button(file.name, async () => {
+  function fileButton(file, { label = file.name, attrs, openPage } = {}) {
+    const trigger = button(label, async () => {
       const collapse = active?.trigger === trigger
-      close()
+      close(collapse)
       if (collapse || !trigger.isConnected) return
       const request = new AbortController()
       const { signal } = request
       const stage = loadingPreview()
       const controls = e('div', { class: 'inline-preview-tools' },
-        iconButton('close', t('收起预览'), () => { close(); trigger.focus() }))
+        iconButton('close', t('收起预览'), () => close(true)))
       const panel = e('div', { class: 'inline-attachment-preview', role: 'region', 'aria-label': t('附件预览') }, controls, stage)
-      active = { trigger, request, panel }
+      // Enter can activate the first result while focus stays in the search box.
+      const returnTo = viewport && document.activeElement?.matches('input[type=search]') ? document.activeElement : trigger
+      active = { trigger, request, panel, returnTo, scrollTop: viewport?.scrollTop }
       trigger.setAttribute('aria-expanded', 'true')
       trigger.closest('li, .inventory-row').append(panel)
+      onChange?.(true)
       const reveal = () => panel.parentElement?.scrollIntoView({ block: 'nearest' })
       try {
-        const info = file.mime ? file : (await metadata([file.id], signal))[0]
+        const info = file.mime && !openPage ? file : (await metadata([file.id], signal))[0]
         if (signal.aborted || !panel.isConnected) return
-        if (!info) throw new Error(t('附件不存在或无权访问。'))
-        if (archiveDownloadOnly(info)) {
+        if (!info || info.id !== file.id) throw new Error(t('附件不存在或无权访问。'))
+        if (openPage) {
+          controls.prepend(downloadLink(info, true),
+            button([icon('file'), t('打开所属页面')], openPage, { class: 'inline-open-page' }))
+          panel.append(e('small', {}, previewDetails(info)))
+        } else if (archiveDownloadOnly(info)) {
           close()
           return downloadAttachment('/files/' + info.id)
         }
@@ -210,7 +230,7 @@ export function attachmentListPreview() {
         if (!signal.aborted) previewError(stage, error)
       }
       if (!signal.aborted) reveal()
-    }, { class: 'attachment-file-name', title: file.name, 'aria-expanded': 'false' })
+    }, { class: 'attachment-file-name', title: file.name, 'aria-expanded': 'false', ...attrs })
     return trigger
   }
   return { fileButton, close }
@@ -239,11 +259,9 @@ function previewAttachment(id, info) {
     }
     modal.showModal()
     if (!file) { previewError(stage, t('附件不存在或无权访问。')); return }
-    const suffix = /\.([a-z0-9]{1,8})$/i.exec(file.name)?.[1].toUpperCase()
     const kind = previewKind(file)
-    const type = { image: t('图片'), pdf: t('文档'), video: t('视频'), audio: t('音频'), text: t('纯文本'), markdown: t('Markdown 文档'), archive: t('压缩包'), office: t('Office 文档') }[kind]
     title.textContent = title.title = file.name
-    details.textContent = [suffix || file.mime.split(';')[0], type, fileSize(file)].filter(Boolean).join(' · ')
+    details.textContent = previewDetails(file)
     mark.replaceChildren(icon(({ image: 'image', video: 'video', audio: 'audio', archive: 'folder' })[kind] || 'file'))
     actions.prepend(downloadLink(file))
 

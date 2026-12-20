@@ -36,3 +36,13 @@
 @media (max-height: 500px) {
   .local-answers .document-search-viewport { min-height: 120px; }
 }
+.local-answers footer, .answer-history-controls, .answer-history-pages { display: flex; flex-wrap: wrap; gap: 6px; }
+.local-answers footer { justify-content: space-between; }
+.answer-history { padding: 0 16px; font-size: 13px; line-height: 1.6; }
+.answer-history-controls p { margin: 0; flex-basis: 100%; color: var(--muted); }
+.answer-history-list { margin: 10px 0; padding: 0; list-style: none; }
+.answer-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; border-top: 1px solid var(--rule); }
+.answer-history-list button { min-height: 42px; }
+.answer-history-open { text-align: left; color: var(--tone); overflow-wrap: anywhere; }
+.answer-history-pages { justify-content: center; }
+.answer-history-question { overflow-wrap: anywhere; }

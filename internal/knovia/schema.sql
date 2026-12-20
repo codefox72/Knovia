@@ -228,3 +228,18 @@ INSERT OR IGNORE INTO space_retention VALUES(1,0);
 CREATE TABLE IF NOT EXISTS space_trash_info(space_id INTEGER PRIMARY KEY REFERENCES space_trash(space_id) ON DELETE CASCADE,
  actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
 CREATE TABLE IF NOT EXISTS trash_batches(page_id INTEGER PRIMARY KEY REFERENCES pages ON DELETE CASCADE,root INTEGER NOT NULL,actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
+
+-- Personal questions have independent consent and sequence numbers per user.
+CREATE TABLE IF NOT EXISTS answer_preferences(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ enabled INTEGER NOT NULL DEFAULT 0,
+ generation INTEGER NOT NULL DEFAULT 1,
+ latest INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS answer_history(
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ id INTEGER NOT NULL,
+ created INTEGER NOT NULL DEFAULT (unixepoch()),
+ snapshot BLOB NOT NULL CHECK(length(snapshot)<=16384),
+ PRIMARY KEY(user_id,id)
+);

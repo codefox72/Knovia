@@ -89,7 +89,7 @@ func (s *Server) checkAnswerAttachment(w http.ResponseWriter, r *http.Request, u
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	current, err := s.answerSourcesCurrent(r, u, in.answerScope, []answerCitation{{answerSource: src}})
+	current, err := s.answerSourcesCurrent(r, u, in.answerScope, []answerCitation{{answerSource: src}}, nil)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (s *Server) answerFileCurrent(ctx context.Context, src answerSource) bool {
 	return err == nil && n == info.Size() && hex.EncodeToString(h.Sum(nil)) == src.digest
 }
 
-func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerScope, sources []answerCitation) (bool, error) {
+func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerScope, sources []answerCitation, finish func(*sql.Tx) error) (bool, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	checked := map[answerSource]bool{}
@@ -235,6 +235,11 @@ func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerScope, s
 		}
 		if fresh != src {
 			return false, nil
+		}
+	}
+	if finish != nil {
+		if err = finish(tx); err != nil {
+			return false, err
 		}
 	}
 	return true, tx.Commit()
@@ -386,26 +391,9 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		doc, err := s.loadDocument(hit.ID, hit.Version)
+		passages, err := s.answerPassages(ctx, tx, hit.answerSource, in.answerScope, terms)
 		if err != nil {
-			continue
-		}
-		var passages []answerCitation
-		if hit.file != "" {
-			if !slices.Contains(s.directAttachmentLinks(doc.HTML), hit.file) {
-				continue
-			}
-			var body, marks string
-			if err = tx.QueryRowContext(ctx, "SELECT body,marks FROM attachment_text_jobs WHERE id=?", hit.job).Scan(&body, &marks); err != nil {
-				return nil, err
-			}
-			passages = answerFilePassages(hit.answerSource, terms, body, marks)
-			reference := hit.answerSource.reference(in.answerScope)
-			for i := range passages {
-				passages[i].Reference = reference
-			}
-		} else {
-			passages = answerPagePassages(hit.answerSource, terms, doc.HTML)
+			return nil, err
 		}
 		sources = append(sources, passages...)
 		if len(sources) >= maxAnswerSources {
@@ -413,4 +401,31 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		}
 	}
 	return sources, nil
+}
+
+// History resolves the same immutable blocks and attachment locations as the
+// first request. A changed source or passage cannot silently replace the old one.
+func (s *Server) answerPassages(ctx context.Context, tx *sql.Tx, src answerSource, scope answerScope, terms []string) ([]answerCitation, error) {
+	doc, err := s.loadDocument(src.ID, src.Version)
+	if err != nil {
+		return nil, nil
+	}
+	var passages []answerCitation
+	if src.file != "" {
+		if !slices.Contains(s.directAttachmentLinks(doc.HTML), src.file) {
+			return nil, nil
+		}
+		var body, marks string
+		if err = tx.QueryRowContext(ctx, "SELECT body,marks FROM attachment_text_jobs WHERE id=?", src.job).Scan(&body, &marks); err != nil {
+			return nil, err
+		}
+		passages = answerFilePassages(src, terms, body, marks)
+	} else {
+		passages = answerPagePassages(src, terms, doc.HTML)
+	}
+	reference := src.reference(scope)
+	for i := range passages {
+		passages[i].Reference = reference
+	}
+	return passages, nil
 }

@@ -505,7 +505,9 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/search/ask", "POST /api/search/ask/attachment":
+	case "POST /api/search/ask", "POST /api/search/ask/attachment", "POST /api/search/ask/current",
+		"GET /api/search/ask/history", "PUT /api/search/ask/history", "DELETE /api/search/ask/history",
+		"GET /api/search/ask/history/{id}", "DELETE /api/search/ask/history/{id}":
 		return false
 	case "POST /api/pages/{id}/tasks/feedback", "POST /api/pages/{id}/restore", "POST /api/pages/{id}/restore/preview", "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
 		"POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
@@ -822,6 +824,12 @@ func (s *Server) routes(assets fs.FS) {
 	if s.answers != nil {
 		s.route("POST /api/search/ask", true, s.askDocuments)
 		s.route("POST /api/search/ask/attachment", true, s.checkAnswerAttachment)
+		s.route("POST /api/search/ask/current", true, s.checkDisplayedAnswer)
+		s.route("GET /api/search/ask/history", true, s.listAnswerHistory)
+		s.route("PUT /api/search/ask/history", true, s.changeAnswerHistory)
+		s.route("DELETE /api/search/ask/history", true, s.changeAnswerHistory)
+		s.route("GET /api/search/ask/history/{id}", true, s.openAnswerHistory)
+		s.route("DELETE /api/search/ask/history/{id}", true, s.changeAnswerHistory)
 	}
 	s.registerPageWatchRoutes()
 	s.registerPageReviewRoutes()

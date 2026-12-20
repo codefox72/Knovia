@@ -4,6 +4,7 @@ import { select } from './select.js'
 import { attachmentListPreview } from './attachments.js'
 import { matchLocation } from './attachment-matches.js'
 import { verificationLabel } from './page-verification.js'
+import { displayedAnswer, historyList, historyPath } from './answer-history.js'
 import './local-answers.css'
 
 const labels = {
@@ -47,16 +48,25 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   const output = e('div')
   const viewport = e('section', { class: 'document-search-viewport' }, status, output)
   const preview = attachmentListPreview({ viewport, onUnavailable: invalidate })
-  const modal = dialog(t('知识库问答'), [
-    e('div', { class: 'answer-options' },
-      e('small', {}, t('仅将问题与可访问的正式资料片段交给本机模型。Knovia 不保存问答记录。')),
-      e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
-      e('label', { class: 'check-line' }, expired, t('纳入已过期的资料')),
-      e('div', { class: 'answer-actions' }, question, run)),
-    viewport, e('footer', {}, goBack),
-  ])
+  const saving = e('small')
+  const options = e('div', { class: 'answer-options' },
+    e('small', {}, t('仅将问题与可访问的正式资料片段交给本机模型。'), ' ', saving),
+    e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
+    e('label', { class: 'check-line' }, expired, t('纳入已过期的资料')),
+    e('div', { class: 'answer-actions' }, question, run))
+  const history = button(t('个人历史'), () => loadHistory())
+  const ask = button(t('返回提问'), () => {
+    changeView('ask')
+    question.focus({ preventScroll: true })
+    void directories()
+    void refreshSaving()
+  })
+  const footer = e('footer', {}, goBack, history)
+  const modal = dialog(t('知识库问答'), [options, viewport, footer])
   modal.classList.add('document-search-dialog', 'local-answers')
-  let pending, loading
+  let pending, loading, checking, displayed
+  let view = 'ask'
+  const cursors = []
   let directoryID = initialDirectory
   const events = new AbortController()
   const { signal } = events
@@ -64,6 +74,9 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   function clear() {
     pending?.abort()
     pending = null
+    ask.disabled = false
+    displayed?.close()
+    displayed = null
     preview.close()
     output.replaceChildren()
     status.textContent = ''
@@ -76,6 +89,99 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     const hadResults = Boolean(pending || status.textContent)
     clear()
     if (hadResults) status.textContent = labels.stale
+  }
+
+  function changeView(next) {
+    clear()
+    checking?.abort()
+    loading?.abort()
+    view = next
+    if (view === 'ask') {
+      viewport.before(options)
+      footer.replaceChildren(goBack, history)
+      cursors.length = 0
+    } else {
+      options.remove()
+      footer.replaceChildren(ask)
+      if (view === 'entry') footer.append(history)
+    }
+  }
+
+  function showSaving(enabled) {
+    saving.textContent = enabled ? t('正在保存个人问答记录。') : t('未开启个人问答记录。')
+  }
+
+  async function refreshSaving() {
+    checking?.abort()
+    if (document.hidden || view !== 'ask') return
+    const request = checking = new AbortController()
+    try {
+      const data = await api(historyPath, { signal: request.signal })
+      if (request.signal.aborted || !modal.open) return
+      showSaving(data.enabled)
+    } catch {
+      if (!request.signal.aborted) saving.textContent = t('暂时无法确认历史记录设置。')
+    }
+  }
+
+  async function loadHistory({ method, id, body, next, previous } = {}) {
+    if (!modal.open || document.hidden) return
+    if (view !== 'history') changeView('history')
+    pending?.abort()
+    const request = pending = new AbortController()
+    const { signal } = request
+    status.textContent = t('个人历史')
+    if (next) cursors.push(next)
+    if (previous) cursors.pop()
+    for (const button of output.querySelectorAll('button')) button.disabled = true
+    ask.disabled = Boolean(method)
+    try {
+      if (method) {
+        await api(historyPath + (id ? '/' + id : ''), { method, body, signal })
+        if (method === 'DELETE' && !id) cursors.length = 0
+      }
+      if (signal.aborted) return
+      const before = cursors.at(-1)
+      const data = await api(historyPath + (before ? '?before=' + before : ''), { signal })
+      if (!modal.open || signal.aborted || document.hidden) return
+      if (before && !data.items.length) return loadHistory({ previous: true })
+      showSaving(data.enabled)
+      output.replaceChildren(historyList(data, { user, previous: Boolean(before), load: loadHistory, open: openEntry, signal }))
+      viewport.scrollTop = 0
+    } catch (error) {
+      if (signal.aborted || !modal.open) return
+      if (error.status === 401) return modal.close()
+      output.replaceChildren(e('p', { role: 'alert' }, t('暂时无法完成操作，请稍后重试。')),
+        button(t('重新加载'), () => loadHistory()))
+    } finally {
+      if (!signal.aborted) ask.disabled = false
+    }
+  }
+
+  async function openEntry(id) {
+    if (!modal.open || document.hidden) return
+    changeView('entry')
+    const request = pending = new AbortController()
+    const { signal } = request
+    status.textContent = t('正在核对资料…')
+    try {
+      const entry = await api(historyPath + '/' + id, { signal })
+      if (!modal.open || document.hidden || signal.aborted) return
+      if (entry.stale || entry.scope?.user !== user) return invalidate()
+      const session = await api('/api/session', { signal })
+      if (!modal.open || document.hidden || signal.aborted) return
+      if (sessionScope(session) !== workspaceScope || !session.localAnswers) return modal.close()
+      displayed = displayedAnswer(entry.result, entry.scope, invalidate)
+      const ok = await displayed.check()
+      if (!modal.open || document.hidden || signal.aborted) return
+      if (!ok) return invalidate()
+      output.append(e('h3', { class: 'answer-history-question' }, entry.question))
+      render(entry.result, entry.scope)
+    } catch (error) {
+      if (signal.aborted || !modal.open) return
+      if (error.status === 401) return modal.close()
+      invalidate()
+    }
   }
 
   async function directories() {
@@ -108,10 +214,18 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
         : source.verification !== 'off' ? e('small', {}, verificationLabel({ status: source.verification })) : null,
     ]
     const attrs = { class: primary ? 'answer-citation' : 'answer-related' }
-    const openPage = () => { modal.close(); return open(source) }
+    const current = displayed
+    const openPage = async () => {
+      const ok = await current.check()
+      if (!modal.open || current.signal.aborted) return
+      if (!ok) return invalidate()
+      modal.close()
+      return open(source)
+    }
     const textMatch = file && {
       page: source.match.page,
       async recheck(signal) {
+        if (!await current.check()) return false
         const body = { ...range, page: source.id, file: file.id, version: source.version, reference: source.reference }
         const result = await api('/api/search/ask/attachment', { method: 'POST', body, signal })
         return result.current === true
@@ -122,8 +236,17 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     return e('li', {}, file ? preview.fileButton(file, { label, attrs, textMatch, openPage }) : button(label, openPage, attrs))
   }
 
+  function render(result, range) {
+    status.textContent = labels[result.status]
+    if (result.citations.length) output.append(e('ol', { class: 'document-search-results' },
+      result.citations.map(source => sourceRow(source, true, range))))
+    if (result.related.length) output.append(e('h3', {}, t('相关资料')),
+      e('ul', { class: 'document-search-results' }, result.related.map(source => sourceRow(source, false, range))))
+    displayed.schedule()
+  }
+
   async function submit() {
-    if (pending || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
+    if (view !== 'ask' || pending || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
     clear()
     const request = pending = new AbortController()
     run.disabled = true
@@ -138,11 +261,8 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       const session = await api('/api/session', { signal: request.signal })
       if (!active()) return
       if (sessionScope(session) !== workspaceScope || !session.localAnswers) return modal.close()
-      status.textContent = labels[result.status]
-      if (result.citations.length) output.append(e('ol', { class: 'document-search-results' },
-        result.citations.map(source => sourceRow(source, true, range))))
-      if (result.related.length) output.append(e('h3', {}, t('相关资料')),
-        e('ul', { class: 'document-search-results' }, result.related.map(source => sourceRow(source, false, range))))
+      displayed = displayedAnswer(result, range, invalidate)
+      render(result, range)
     } catch (error) {
       if (!active()) return
       if (error.status === 401 || error.status === 404) return modal.close()
@@ -175,7 +295,8 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       event.preventDefault()
       void submit()
     } else if (['ArrowUp', 'ArrowDown'].includes(event.key)) {
-      const rows = [question, ...output.querySelectorAll('.answer-citation,.answer-related')]
+      const rows = [...output.querySelectorAll('.answer-citation,.answer-related,.answer-history-open')]
+      if (view === 'ask') rows.unshift(question)
       const i = rows.indexOf(event.target)
       if (i < 0 || rows.length === 1) return
       event.preventDefault()
@@ -183,7 +304,14 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     }
   })
   function refresh() {
+    if (view === 'history') {
+      if (document.hidden) clear()
+      else if (!ask.disabled) void loadHistory()
+      return
+    }
     invalidate()
+    if (view === 'entry') return
+    void refreshSaving()
     // Keep the selected ID pinned across overlapping focus/visibility
     // refreshes. A disabled picker must never widen the request scope.
     void directories()
@@ -193,11 +321,13 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   for (const name of ['popstate', 'hashchange', 'pagehide']) window.addEventListener(name, () => modal.close(), { signal })
   modal.addEventListener('close', () => {
     events.abort()
+    checking?.abort()
     loading?.abort()
     clear()
     question.value = ''
   })
   clear()
+  void refreshSaving()
   void directories()
   question.focus({ preventScroll: true })
 }

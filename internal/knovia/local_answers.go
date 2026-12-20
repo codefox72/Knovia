@@ -20,8 +20,8 @@ import (
 	"unicode/utf8"
 )
 
-// LocalAnswersConfig is host configuration. No endpoint, model, question or
-// answer is stored in the database or inherited from a restored workspace.
+// LocalAnswersConfig is host configuration. The endpoint and model are never
+// stored in the database or inherited from a restored workspace.
 type LocalAnswersConfig struct {
 	Endpoint       string `json:"endpoint"`
 	Model          string `json:"model"`
@@ -78,6 +78,7 @@ type answerScope struct {
 }
 
 type answerResult struct {
+	HistoryID int64            `json:"historyId,omitempty"`
 	Status    string           `json:"status"`
 	Citations []answerCitation `json:"citations"`
 	Related   []answerCitation `json:"related"`
@@ -111,30 +112,40 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 	defer func() {
 		log.Printf("local_answers calls=%d elapsed_ms=%d cost=0 status=%s", calls, time.Since(start).Milliseconds(), out.Status)
 	}()
+	generation, err := answerConsent(s.readers, u.ID)
+	if err != nil {
+		return err
+	}
 	candidates, err := s.answerSources(r, u, in)
 	if errors.Is(err, context.DeadlineExceeded) {
 		out.Status = "timeout"
 	} else if err != nil {
 		return err
-	} else if len(candidates) == 0 {
-		out.Status = "unknown"
 	} else {
-		current, err := s.answerSourcesCurrent(r, u, in.answerScope, candidates)
-		if err != nil {
-			return err
-		}
-		out.Status = "stale"
-		if current {
-			calls = 1
-			choice := a.choose(r.Context(), in.Question, candidates)
-			// A timeout or invalid completion must not release stale related results.
-			current, err = s.answerSourcesCurrent(r, u, in.answerScope, candidates)
+		choice := answerChoice{Status: "unknown", IDs: []int{}}
+		if len(candidates) != 0 {
+			current, err := s.answerSourcesCurrent(r, u, in.answerScope, candidates, nil)
 			if err != nil {
 				return err
 			}
-			if current {
-				out.populate(choice, candidates)
+			if !current {
+				out.Status = "stale"
+				write(w, http.StatusOK, out)
+				return nil
 			}
+			calls = 1
+			choice = a.choose(r.Context(), in.Question, candidates)
+		}
+		// Recheck every source (even on model failure) and consent together.
+		finish := out.saveAnswer(u, generation, in, candidates, choice)
+		current, err := s.answerSourcesCurrent(r, u, in.answerScope, candidates, finish)
+		if err != nil {
+			return err
+		}
+		if current {
+			out.populate(choice, candidates)
+		} else {
+			out.Status = "stale"
 		}
 	}
 	write(w, http.StatusOK, out)

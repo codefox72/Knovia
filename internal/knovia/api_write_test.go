@@ -260,12 +260,13 @@ func TestAPIWriteDraftReviewAndFiles(t *testing.T) {
 	var file map[string]string
 	apiSend(f, writeRequest(key, "POST", filePath, "", upload), 201, &file)
 	machineAPI(f, key, "/api/v1/files/"+file["id"], 404)
-	input = map[string]any{"action": "save", "body": "RevisedDraft", "draftId": draft.DraftID, "revision": draft.Revision}
+	const revised = "  RevisedDraft\tA\n\n\tB & <text>  "
+	input = map[string]any{"action": "save", "body": revised, "draftId": draft.DraftID, "revision": draft.Revision}
 	post(200)
 	post(409)
 	var visible reviewDraftPage
 	f.request(f.admin, "GET", p.api()+"/review/draft", 200, nil, &visible)
-	if visible.Body != "RevisedDraft" || visible.Revision != draft.Revision {
+	if visible.Body != revised || visible.Revision != draft.Revision {
 		t.Fatal("draft save did not reach reviewers")
 	}
 	input = map[string]any{"action": "publish", "draftId": draft.DraftID, "revision": draft.Revision}
@@ -292,6 +293,53 @@ func TestAPIWriteDraftReviewAndFiles(t *testing.T) {
 			t.Fatal("draft appeared in published results")
 		}
 	}
+	f.request(f.admin, "POST", p.api()+"/review/actions", 200, pageReviewAction{
+		Action: "publish", DraftID: draft.DraftID, Revision: draft.Revision,
+	}, nil)
+	published := machineAPI(f, key, path, 200)
+	var current Page
+	if err := json.Unmarshal(published.Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if current.Body != revised {
+		t.Errorf("approved text changed: got %q, want %q", current.Body, revised)
+	}
+	next := published.Header().Get("ETag")
+	if next == "" || next == tag {
+		t.Fatal("approval did not advance the published ETag")
+	}
+	apiSend(f, writeRequest(key, "PUT", path, next, map[string]string{"body": "Next revision"}), 200, nil)
+}
+
+func TestAPIWriteDraftReviewUsesReviewedHTML(t *testing.T) {
+	f := apiWriter(t)
+	key := issueAPIKey(f, "read", "update").Token
+	p := f.page(1, 0, "Rich draft")
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "reviewer": 1}, nil)
+	f.request(f.member, "POST", review+"/draft", 201, nil, nil)
+	var d reviewDraftPage
+	f.request(f.member, "GET", review+"/draft", 200, nil, &d)
+	f.request(f.member, "PUT", review+"/draft", 200, map[string]any{
+		"draftId": d.DraftID, "revision": d.Revision, "epoch": d.Epoch, "title": p.Title,
+		"html": "<p><strong>Approved</strong></p>", "body": "Unreviewed text",
+	}, &d)
+	var pending pageReviewStatus
+	f.request(f.member, "POST", review+"/actions", 200, pageReviewAction{Action: "submit", DraftID: d.DraftID, Revision: d.Revision}, &pending)
+	if pending.Draft == nil || pending.Draft.State != "pending" {
+		t.Fatal("missing pending review")
+	}
+	f.request(f.admin, "POST", review+"/actions", 200, pageReviewAction{Action: "publish", DraftID: d.DraftID, Revision: pending.Draft.Revision}, nil)
+	path := apiPagePath(p)
+	published := machineAPI(f, key, path, 200)
+	var current Page
+	if err := json.Unmarshal(published.Body.Bytes(), &current); err != nil {
+		t.Fatal(err)
+	}
+	if current.Body != "Approved" {
+		t.Fatalf("expected only the reviewed text, got %q", current.Body)
+	}
+	apiSend(f, writeRequest(key, "PUT", path, published.Header().Get("ETag"), map[string]string{"body": "Cannot flatten"}), 422, nil)
 }
 
 func TestAPIWriteQuotaAndUploadOwnership(t *testing.T) {

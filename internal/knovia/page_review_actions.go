@@ -373,9 +373,10 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 		return page, nil, err
 	}
 	// The editor seeds the new epoch from the exact HTML shown in review.
-	// Client-provided Yjs and text can differ from that representation.
+	// Retain line breaks and whitespace only when the submitted plain text
+	// reproduces that HTML exactly. Discard unreviewed text and Yjs state.
 	page.Title, page.HTML, page.Body, page.State = data.Title, data.HTML, data.Body, ""
-	if page.HTML != "" {
+	if page.HTML != "" && page.HTML != apiParagraphs(page.Body) {
 		page.Body = plain(page.HTML)
 	}
 	// Publication clears the draft payload below. Release its space in this

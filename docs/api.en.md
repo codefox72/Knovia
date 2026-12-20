@@ -94,7 +94,7 @@ if (current.etag && current.data.body === entry.body && current.data.title === e
 
 Updating a page that requires review returns 409. For each of the following steps, send JSON to `pages/42/drafts` with the published page's version in `If-Match`. Replace the draft ID and revision with the values from the preceding response.
 
-1. Create a draft with `{"action":"create","body":"Handover in progress"}`.
+1. Create a draft from the published page with `{"action":"create"}`. Omitting `body` starts the draft at revision 1.
 2. Save it with `{"action":"save","draftId":123,"revision":1,"body":"Checked the on-call record"}`.
 3. Submit it with `{"action":"submit","draftId":123,"revision":2,"note":"Please review the record"}`. The reviewer receives an in-app notification. The published page and regular search results change only after publication.
 

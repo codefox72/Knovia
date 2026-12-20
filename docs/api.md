@@ -94,7 +94,7 @@ if (current.etag && current.data.body === entry.body && current.data.title === e
 
 需要审阅的页面直接更新会返回 409。以下三步均向 `pages/42/drafts` 发送 JSON，并在 `If-Match` 中传入正式页的版本标识。示例中的草稿编号和修订号要替换成上一步的实际返回值。
 
-1. 用 `{"action":"create","body":"交接准备中"}` 创建草稿。
+1. 用 `{"action":"create"}` 从正式页创建草稿。省略 `body` 时，初始修订号为 1。
 2. 用 `{"action":"save","draftId":123,"revision":1,"body":"已核对值班记录"}` 保存修订。
 3. 用 `{"action":"submit","draftId":123,"revision":2,"note":"请复核值班记录"}` 提交。审阅人会收到站内提醒。正式页和普通搜索要等发布后才会出现新内容。
 

@@ -1021,7 +1021,22 @@ function openInsertMenu(editor, pageID) {
   ]
   const query = input('command', { type: 'search', placeholder: t('搜索命令'), 'aria-label': t('搜索插入命令') })
   const results = element('div', { class: 'menu' })
-  const caret = editor.view.coordsAtPos(editor.state.selection.from)
+  const trigger = editor.view.dom
+  const { $from } = editor.state.selection
+  const paragraph = editor.view.nodeDOM($from.before())
+  const frames = [paragraph.closest('.tableWrapper'), trigger.closest('.review-canvas')].filter(Boolean)
+  function caret() {
+    if (editor.isDestroyed || !editor.isEditable || !paragraph.isConnected) return
+    const selection = editor.state.selection
+    if (!selection.empty || selection.$from.parent !== $from.parent) return
+    const rect = editor.view.coordsAtPos(selection.from)
+    const outside = bounds => rect.left < bounds.left || rect.left > bounds.right ||
+      rect.bottom <= bounds.top || rect.top >= bounds.bottom
+    if (outside({ left: 0, right: innerWidth, top: 0, bottom: innerHeight })) return
+    if (frames.some(frame => outside(frame.getBoundingClientRect()))) return
+    return rect
+  }
+
   const menu = element('div', { class: 'insert-menu', role: 'dialog', 'aria-label': t('插入内容') }, query, results)
   let active = 0
   function update(selection = 0) {
@@ -1030,6 +1045,7 @@ function openInsertMenu(editor, pageID) {
     matches.sort(([a], [b]) => Number(b === term) - Number(a === term))
     active = Math.max(0, Math.min(selection, matches.length - 1))
     results.replaceChildren(...matches.map(([label, command], index) => button(label, () => {
+      if (!menu.isConnected || !caret()) return close()
       close()
       editor.view.focus()
       return command()
@@ -1049,7 +1065,11 @@ function openInsertMenu(editor, pageID) {
     }
   })
   update()
-  const close = openFloatingPanel(menu, caret, { trigger: editor.view.dom, onEscape: () => editor.commands.focus() })
+  const dismiss = () => close()
+  editor.on('destroy', dismiss)
+  const close = openFloatingPanel(menu, caret, {
+    trigger, onEscape: () => editor.commands.focus(), onClose: () => editor.off('destroy', dismiss),
+  })
   query.focus({ preventScroll: true })
 }
 

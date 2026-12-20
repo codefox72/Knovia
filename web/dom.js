@@ -223,11 +223,15 @@ export function closeFloatingPanel() {
 
 export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onEscape, onClose, trackSize = false } = {}) {
   closeFloatingPanel()
+  // A caret can move independently of its editor, including inside a table.
+  const followsAnchor = typeof anchor === 'function'
+  let frame
   const listeners = new AbortController()
   const options = { capture: true, signal: listeners.signal }
   const close = (restoreFocus = false) => {
     if (listeners.signal.aborted) return
     listeners.abort()
+    if (frame != null) cancelAnimationFrame(frame)
     observer?.disconnect()
     panel.remove()
     trigger?.setAttribute('aria-expanded', 'false')
@@ -240,6 +244,7 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   host.append(panel)
   trigger?.setAttribute('aria-expanded', 'true')
   function position(rect) {
+    if (!rect) return close()
     const { width, height } = panel.getBoundingClientRect()
     const left = align === 'end' ? rect.right - width : rect.left
     const below = rect.bottom + 6
@@ -247,10 +252,12 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
     panel.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`
     panel.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`
   }
-  const observer = trackSize ? new ResizeObserver(() => position(trigger.getBoundingClientRect())) : null
+  const observer = trackSize || followsAnchor
+    ? new ResizeObserver(() => position(followsAnchor ? anchor() : trigger.getBoundingClientRect()))
+    : null
   observer?.observe(panel)
   if (observer && trigger.parentElement) observer.observe(trigger.parentElement)
-  position(anchor)
+  position(followsAnchor ? anchor() : anchor)
 
   document.addEventListener('pointerdown', event => {
     if (!panel.contains(event.target) && !trigger?.contains(event.target)) close()
@@ -265,6 +272,13 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   window.addEventListener('resize', () => close(), options)
   window.addEventListener('scroll', event => {
     if (event.target instanceof Node && panel.contains(event.target)) return
+    if (followsAnchor) {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined
+        position(anchor())
+      })
+      return
+    }
     // A scroll enqueued before the click can arrive after a picker opens.
     const rect = trigger?.getBoundingClientRect()
     if (rect && rect.top === anchor.top && rect.left === anchor.left) return

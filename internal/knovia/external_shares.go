@@ -115,8 +115,10 @@ func upgradeExternalShares(db *sql.DB) error {
 		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
 		PRIMARY KEY(share_id,page_id)
 	); CREATE INDEX IF NOT EXISTS share_selected_by_page ON share_selected_chapters(page_id);
-	CREATE INDEX IF NOT EXISTS protected_share_space ON external_shares(space_id,page_id) WHERE descendants AND length(password_hash)>0;
- CREATE INDEX IF NOT EXISTS protected_share_creator ON external_shares(user_id) WHERE descendants AND length(password_hash)>0;
+	DROP INDEX IF EXISTS protected_share_space;
+	DROP INDEX IF EXISTS protected_share_creator;
+	CREATE INDEX IF NOT EXISTS password_share_space ON external_shares(space_id,page_id) WHERE length(password_hash)>0;
+	CREATE INDEX IF NOT EXISTS password_share_creator ON external_shares(user_id) WHERE length(password_hash)>0;
  CREATE INDEX IF NOT EXISTS share_auto_children ON external_shares(space_id,page_id) WHERE auto_new_children AND descendants`); err != nil {
 		return err
 	}
@@ -194,8 +196,19 @@ func (item shareRecord) active(q reader) bool {
 	return !shareDeadlinePassed(item.ExpiresAt) && item.creatorCanShare(q)
 }
 
+func (item shareRecord) creatorAbilities(q reader) abilities {
+	if !item.eligible {
+		return nil
+	}
+	ops, _, err := memberAbilities(q, User{ID: item.CreatorID}, item.PageID, item.space)
+	if err != nil {
+		return nil
+	}
+	return ops
+}
+
 func (item shareRecord) creatorCanShare(q reader) bool {
-	return item.eligible && allowed(q, User{ID: item.CreatorID}, item.PageID, item.space, "share")
+	return item.creatorAbilities(q).Has("share")
 }
 
 func (item shareRecord) forManager(q reader, u User) shareRecord {
@@ -788,7 +801,7 @@ func retireChapterVisitors(tx *sql.Tx, page int64) error {
 			return err
 		}
 		if included {
-			if _, err := tx.Exec("UPDATE external_shares SET access_generation=access_generation+1 WHERE id=?", item.ID); err != nil {
+			if err := retireShareVisitors(tx, item.ID); err != nil {
 				return err
 			}
 		}
@@ -831,6 +844,12 @@ type shareScope struct {
 // Recheck the sharer's current authority and admit chapters through visible parents.
 // Manager selections and author consents are independent grants.
 func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapter, error) {
+	return item.collectChapters(q, pageIDs, nil)
+}
+
+// A permission-change snapshot can also record download rights by admitted
+// owner page, reusing the decisions for each explicit rule and its descendants.
+func (item shareRecord) collectChapters(q reader, pageIDs string, downloads map[int64]bool) ([]publicChapter, error) {
 	root := publicChapter{ID: item.PageID, Title: item.Title}
 	chapters := []publicChapter{root}
 	if !item.Descendants {
@@ -885,6 +904,7 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 		}
 		// Without a local rule, the owner's effective role is inherited
 		// from the parent we just admitted.
+		download := downloads[source]
 		if c.localRules {
 			ops, _, err := memberAbilities(q, owner, c.ID, item.space)
 			if err != nil {
@@ -894,6 +914,7 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 				continue
 			}
 			source = c.ID
+			download = downloads != nil && ops.Has("download")
 		}
 		if !c.direct && c.author.ID != owner.ID {
 			key := authorRule{c.author.ID, source}
@@ -910,6 +931,9 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 			}
 		}
 		ruleSource[c.ID] = source
+		if downloads != nil {
+			downloads[c.ID] = download
+		}
 		chapters = append(chapters, c.publicChapter)
 	}
 	return chapters, nil

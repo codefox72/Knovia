@@ -613,8 +613,17 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	if p.Parent != 0 && parent != p.Parent && change.Deleted == nil {
-		if err := retireChapterVisitors(tx, p.ID); err != nil {
+	var before visitorScopes
+	if parent != p.Parent && change.Deleted == nil {
+		if p.Parent != 0 {
+			if err := retireChapterVisitors(tx, p.ID); err != nil {
+				return err
+			}
+		}
+		// Links rooted inside the branch survive a move, but a new parent
+		// can change inherited permissions for their creators and authors.
+		before, err = (shareAccessChange{space: space, moved: p.ID}).capture(tx)
+		if err != nil {
 			return err
 		}
 	}
@@ -666,7 +675,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if parent != p.Parent || space != p.Space || change.Deleted != nil && !*change.Deleted {
-		if err = revokeInvalidShares(tx, space); err != nil {
+		if err = revokeChangedShares(tx, space, before); err != nil {
 			return err
 		}
 		if err = refreshAffectedAccess(tx, space, verificationScope{root: p.ID}); err != nil {

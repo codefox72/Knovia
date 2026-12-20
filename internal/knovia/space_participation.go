@@ -247,11 +247,12 @@ func revokeChangedShares(tx *sql.Tx, space int64, before visitorScopes) error {
 	}
 	for _, item := range shares {
 		// Expiry alone keeps the record available for explicit replacement.
-		if !item.creatorCanShare(tx) {
+		ops := item.creatorAbilities(tx)
+		if !ops.Has("share") {
 			if _, err = tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 				return err
 			}
-		} else if err := before.retireNarrowed(tx, item); err != nil {
+		} else if err := before.retireNarrowed(tx, item, ops.Has("download")); err != nil {
 			return err
 		}
 	}

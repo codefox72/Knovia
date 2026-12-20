@@ -110,6 +110,8 @@ location /knovia/ {
 
 The trailing slash in `proxy_pass` strips the prefix. Knovia also accepts requests with the prefix intact. Keep the public URL, proxy path and `base_path` consistent. Use the default `secure_cookie: false` for local HTTP testing only.
 
+Test a long page after any change to this proxy. If the workspace and browser support [compressed saves](architecture.en.md#how-an-edit-is-saved), a page PUT may include `Content-Encoding: gzip`. Preserve the complete body, its encoding and the `X-Knovia-Workspace` and `X-Knovia-Page-Ack` request headers. Check for successful saves and reopen the page to verify the latest text. When investigating a failed save, keep the editor tab open and export any unsaved draft first.
+
 ## Public access and authentication
 
 Create the first administrator on the server using a loopback address or localhost. An SSH tunnel to the loopback port also works. Enable public access only after setup. The executable checks the peer address, effective client address and Host during setup. Keep the setup path blocked at the proxy. Existing workspaces reject initialization before hashing a password.

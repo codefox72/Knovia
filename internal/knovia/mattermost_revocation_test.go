@@ -22,7 +22,7 @@ func TestMattermostNoReplayAfterRestoringPageAccess(t *testing.T) {
 	for _, role := range []string{"none", "view"} {
 		f.request(f.admin, "PUT", root.api()+"/permissions", 200, map[string]string{"defaultRole": role}, nil)
 	}
-	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, map[string]any{"action": "retry", "revision": 2}, nil)
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, map[string]any{"action": "retry", "revision": f.revision()}, nil)
 	f.count("mattermost_outbox", 1)
 	f.deliver()
 	f.message("@alice")
@@ -50,7 +50,7 @@ func TestMattermostRejectedRetests(t *testing.T) {
 				client, path, username = f.admin, mmAdminPath+"/hq", "@control"
 				f.response.Store(403)
 			}
-			f.request(client, "POST", path, 502, map[string]any{"key": "hq", "action": "test", "revision": 2, "username": username}, nil)
+			f.request(client, "POST", path, 502, map[string]any{"key": "hq", "action": "test", "revision": f.revision(), "username": username}, nil)
 			f.message(username)
 			if admin {
 				f.count("mattermost_connections WHERE key='hq' AND (enabled OR tested)", 0)
@@ -66,15 +66,19 @@ func TestMattermostRejectedRetests(t *testing.T) {
 	}
 }
 
-func TestMattermostAdminUpdatesStayPrivateAfterResign(t *testing.T) {
-	f := mmSetup(t)
+func (f *mmFixture) enableSpaceUpdates() {
+	f.t.Helper()
 	f.authorize()
-	settings := mmApproval()
+	settings := f.mmApproval()
 	settings["kinds"] = []string{"spaceUpdate"}
-	settings["revision"] = 2
 	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, settings, nil)
 	f.verify(f.member, mmMemberPath, "@alice")
 	f.request(f.member, "POST", mmMemberPath, 200, map[string]any{"action": "save", "key": "hq", "enabled": true, "kinds": []string{"spaceUpdate"}}, nil)
+}
+
+func TestMattermostAdminUpdatesStayPrivateAfterResign(t *testing.T) {
+	f := mmSetup(t)
+	f.enableSpaceUpdates()
 	f.exec("INSERT INTO space_administrators(space_id,user_id) VALUES(1,2)")
 	for _, detail := range []string{"授权组成员已变动，请在空间最近操作中查看", "有新的加入申请", "未知管理事件", "另一位管理员调整了自己的成员配额"} {
 		f.exec("INSERT INTO activity_alerts(user_id,space_id,kind,detail) VALUES(2,1,'spaceUpdate',?)", detail)
@@ -92,7 +96,66 @@ func TestMattermostAdminUpdatesStayPrivateAfterResign(t *testing.T) {
 	}
 	f.exec("INSERT INTO activity_alerts(user_id,space_id,kind,detail) VALUES(2,1,'spaceUpdate','邀请你加入空间')")
 	f.deliver()
-	f.message("@alice")
+	f.quiet()
+}
+
+func TestMattermostSpaceUpdatesForNonmembers(t *testing.T) {
+	for _, event := range []string{"invite", "open", "private"} {
+		t.Run(event, func(t *testing.T) {
+			f := mmSetup(t)
+			f.enableSpaceUpdates()
+			f.request(f.member, "POST", participationURL(1), 200, map[string]string{"action": "leave"}, nil)
+			if event == "invite" {
+				f.request(f.admin, "POST", settingsURL(1), 200, map[string]any{"action": "invite", "user": 2}, nil)
+			} else {
+				f.updateAccess(1, map[string]any{"action": "profile", "visibility": "approval"})
+				f.request(f.member, "POST", participationURL(1), 200, map[string]string{"action": "apply"}, nil)
+				f.updateAccess(1, map[string]any{"action": "profile", "visibility": event})
+			}
+			f.count("mattermost_outbox WHERE user_id=2 AND kind='spaceUpdate'", 1)
+			f.deliver()
+			if text := f.message("@alice"); text != "You have a new notification." {
+				t.Fatal("unexpected space update", text)
+			}
+			f.count("mattermost_outbox", 0)
+			f.count("activity_alerts WHERE user_id=2 AND kind='spaceUpdate' AND seen=0", 1)
+		})
+	}
+}
+
+func TestMattermostSpaceInvitationRechecksEligibility(t *testing.T) {
+	for _, revoke := range []string{"cancel", "ban", "trash", "scope"} {
+		t.Run(revoke, func(t *testing.T) {
+			f := mmSetup(t)
+			f.enableSpaceUpdates()
+			f.request(f.member, "POST", participationURL(1), 200, map[string]string{"action": "leave"}, nil)
+			f.request(f.admin, "POST", settingsURL(1), 200, map[string]any{"action": "invite", "user": 2}, nil)
+			f.count("mattermost_outbox", 1)
+			switch revoke {
+			case "cancel":
+				var id int64
+				if err := f.app.db.QueryRow("SELECT id FROM space_requests WHERE user_id=2 AND space_id=1").Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				f.request(f.admin, "POST", settingsURL(1), 200, map[string]any{"action": "cancel", "request": id}, nil)
+				f.request(f.admin, "POST", settingsURL(1), 200, map[string]any{"action": "invite", "user": 2}, nil)
+				f.count("mattermost_outbox", 1)
+				f.deliver()
+				f.message("@alice")
+			case "ban":
+				f.exec("INSERT INTO space_bans VALUES(1,2)")
+			case "trash":
+				f.exec("INSERT INTO space_trash(space_id) VALUES(1)")
+			case "scope":
+				f.exec("DELETE FROM mattermost_spaces WHERE id=1")
+			}
+			if err := f.app.deliverNextMattermost(t.Context(), "hq"); err != nil && !errors.Is(err, sql.ErrNoRows) {
+				t.Fatal(err)
+			}
+			f.quiet()
+			f.count("mattermost_outbox", 0)
+		})
+	}
 }
 
 func TestMattermostRateLimitPerConnectionAcrossRestart(t *testing.T) {
@@ -195,6 +258,7 @@ func TestMattermostLateResultPreservesRevocation(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- f.app.deliverNextMattermost(t.Context(), "hq") }()
 	<-gate.ready
+	f.count("mattermost_outbox WHERE attempts=1 AND due>unixepoch()", 1)
 	f.exec("DELETE FROM group_users WHERE user_id=2")
 	close(gate.release)
 	if err := <-done; err != nil {
@@ -229,8 +293,7 @@ func TestMattermostBulkReadAfterDemotion(t *testing.T) {
 func TestMattermostPersonalOnlyRequiresQuota(t *testing.T) {
 	f := mmSetup(t)
 	f.authorize()
-	body := mmApproval()
-	body["revision"] = 2
+	body := f.mmApproval()
 	body["spaces"] = []int{}
 	body["kinds"] = []string{"mention"}
 	f.request(f.admin, "POST", mmAdminPath+"/hq", 400, body, nil)

@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"database/sql"
 	"os"
 	"regexp"
 	"strings"
@@ -58,9 +59,9 @@ func newGroupHook(cfg GroupWebhook) (*groupHook, error) {
 	return &groupHook{h, cfg.Platform, secret}, nil
 }
 
-func (s *Server) configureGroupHooks(options Options) error {
+func configureGroupHooks(tx *sql.Tx, options Options) (map[string]*groupHook, error) {
 	if len(options.GroupWebhooks) > 32 {
-		return invalidWebhook
+		return nil, invalidWebhook
 	}
 	// A different host spelling, reverse proxy prefix, or alias must not
 	// allow a Mattermost token to serve both purposes.
@@ -78,11 +79,11 @@ func (s *Server) configureGroupHooks(options Options) error {
 	keys := []string{}
 	for _, cfg := range options.GroupWebhooks {
 		if privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] {
-			return invalidWebhook
+			return nil, invalidWebhook
 		}
 		h, err := newGroupHook(cfg)
 		if err != nil || aliases[cfg.Key] || tokens[token(h.address)] || (h.secret != "" && (tokens[h.secret] || privateURLs[h.secret])) {
-			return invalidWebhook
+			return nil, invalidWebhook
 		}
 		aliases[cfg.Key] = true
 		if h.platform == "mattermost" {
@@ -90,31 +91,22 @@ func (s *Server) configureGroupHooks(options Options) error {
 		}
 		for _, other := range hooks {
 			if strings.EqualFold(h.address, other.address) {
-				return invalidWebhook
+				return nil, invalidWebhook
 			}
 		}
 		hooks[cfg.Key] = h
 		keys = append(keys, cfg.Key)
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if _, err = tx.Exec("DELETE FROM group_hooks WHERE key NOT IN (SELECT value FROM json_each(?))", mmJSON(keys)); err != nil {
-		return err
+	if _, err := tx.Exec("DELETE FROM group_hooks WHERE key NOT IN (SELECT value FROM json_each(?))", mmJSON(keys)); err != nil {
+		return nil, err
 	}
 	for key, h := range hooks {
-		if _, err = tx.Exec("DELETE FROM group_hooks WHERE key=? AND fingerprint<>?", key, h.fingerprint); err != nil {
-			return err
+		if _, err := tx.Exec("DELETE FROM group_hooks WHERE key=? AND fingerprint<>?", key, h.fingerprint); err != nil {
+			return nil, err
 		}
-		if _, err = tx.Exec("INSERT OR IGNORE INTO group_hooks(key,fingerprint) VALUES(?,?)", key, h.fingerprint); err != nil {
-			return err
+		if _, err := tx.Exec("INSERT OR IGNORE INTO group_hooks(key,fingerprint) VALUES(?,?)", key, h.fingerprint); err != nil {
+			return nil, err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	s.groupHooks = hooks
-	return nil
+	return hooks, nil
 }

@@ -118,7 +118,10 @@ func (h *webhook) sendDM(ctx context.Context, username, text string) webhookResu
 	return webhookResult{status: "connection"}
 }
 
-func (s *Server) configureMattermost(configs []MattermostWebhook) error {
+// A rejected configuration must leave both sets of subscriptions and
+// their pending deliveries intact, even if a destination was omitted.
+func (s *Server) configureWebhooks(options Options) error {
+	configs := options.MattermostWebhooks
 	if len(configs) > 32 {
 		return invalidWebhook
 	}
@@ -128,6 +131,10 @@ func (s *Server) configureMattermost(configs []MattermostWebhook) error {
 		return err
 	}
 	defer tx.Rollback()
+	groups, err := configureGroupHooks(tx, options)
+	if err != nil {
+		return err
+	}
 	if _, err = tx.Exec("DELETE FROM mattermost_checks"); err != nil {
 		return err
 	}
@@ -145,7 +152,9 @@ func (s *Server) configureMattermost(configs []MattermostWebhook) error {
 		if _, err = tx.Exec("DELETE FROM mattermost_connections WHERE key=? AND fingerprint<>?", cfg.Key, h.fingerprint); err != nil {
 			return err
 		}
-		if _, err = tx.Exec("INSERT OR IGNORE INTO mattermost_connections(key,fingerprint) VALUES(?,?)", cfg.Key, h.fingerprint); err != nil {
+		// Seed each new destination like group_hooks, including on databases
+		// where the column still defaults to 1. Leave room for JS-safe increments.
+		if _, err = tx.Exec("INSERT OR IGNORE INTO mattermost_connections(key,fingerprint,revision) VALUES(?,?,abs(random()%4503599627370496)+1)", cfg.Key, h.fingerprint); err != nil {
 			return err
 		}
 	}
@@ -160,6 +169,7 @@ func (s *Server) configureMattermost(configs []MattermostWebhook) error {
 	if err = tx.Commit(); err != nil {
 		return err
 	}
+	s.groupHooks = groups
 	s.mattermost = hooks
 	return nil
 }

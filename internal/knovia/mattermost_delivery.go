@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"slices"
 	"time"
 )
@@ -13,6 +14,7 @@ import (
 func (s *Server) runMattermost(ctx context.Context, key string) {
 	tick := time.NewTicker(600 * time.Millisecond)
 	defer tick.Stop()
+	var nextReport time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -21,6 +23,11 @@ func (s *Server) runMattermost(ctx context.Context, key string) {
 		}
 		for ctx.Err() == nil {
 			if err := s.deliverNextMattermost(ctx, key); err != nil {
+				if ctx.Err() == nil && !errors.Is(err, sql.ErrNoRows) && time.Now().After(nextReport) {
+					// Never log driver diagnostics, aliases, usernames or messages.
+					log.Print("Mattermost queue processing failed")
+					nextReport = time.Now().Add(time.Minute)
+				}
 				break
 			}
 		}
@@ -50,7 +57,8 @@ func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
 	// taking a fresh snapshot. Never hold this transaction over HTTPS.
 	if err = b.prepare(ctx, s, key); err != nil {
 		if ctx.Err() == nil {
-			_, err = s.db.ExecContext(ctx, "UPDATE mattermost_outbox SET due=unixepoch()+60 WHERE id=? AND due<=unixepoch()", b.id)
+			_, delayErr := s.db.ExecContext(ctx, "UPDATE mattermost_outbox SET due=unixepoch()+60 WHERE id=? AND due<=unixepoch()", b.id)
+			return errors.Join(err, delayErr)
 		}
 		return err
 	}
@@ -76,7 +84,7 @@ func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
 }
 
 func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) error {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
@@ -149,13 +157,15 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 			if space <= 0 {
 				continue
 			}
-			_, _, e := spaceAccess(tx, user, space)
-			if e != nil {
-				continue
-			}
-			// An administrator can step down before a retry. Match the original
-			// known member-facing event, never the recipient's later role.
-			if item.Kind == "spaceUpdate" && !ordinarySpaceUpdate(item.Detail) {
+			if item.Kind == "spaceUpdate" {
+				ok, err := ordinarySpaceUpdate(tx, user, item)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					continue
+				}
+			} else if _, _, err := spaceAccess(tx, user, space); err != nil {
 				continue
 			}
 			var approved bool
@@ -175,17 +185,48 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 		if validSignupOrigin(base) {
 			b.text += "\n" + base + s.basePath + "/?notifications=1"
 		}
-		break
+		// A crash or failed result write after POST is ambiguous. Reserve the
+		// whole batch and its retry budget before releasing the writer.
+		if _, err = tx.Exec(`UPDATE mattermost_outbox SET attempts=attempts+1,due=unixepoch()+?1,failed=(?1=0)
+ WHERE id IN (SELECT value FROM json_each(?2))`, b.retryDelay(), mmJSON(b.ids)); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	return nil
 }
 
-func ordinarySpaceUpdate(detail string) bool {
-	switch detail {
-	case "邀请你加入空间", "空间已开放，可自行加入", "空间已转为私有，申请已结束":
-		return true
+// attempts is the number of earlier sends in this batch. A zero delay
+// leaves the final attempt for manual retry if its result is lost.
+func (b mattermostBatch) retryDelay() int64 {
+	delays := [...]int64{60, 300, 1800}
+	if b.attempts >= len(delays) {
+		return 0
 	}
-	return false
+	return delays[b.attempts]
+}
+
+// Only these three updates address nonmembers. Recheck the invitation
+// or the resulting visibility, even if the recipient's role has changed.
+func ordinarySpaceUpdate(tx *sql.Tx, user User, item notification) (bool, error) {
+	var visibility string
+	switch item.Detail {
+	case "邀请你加入空间":
+	case "空间已开放，可自行加入":
+		visibility = "open"
+	case "空间已转为私有，申请已结束":
+		visibility = "private"
+	default:
+		return false, nil
+	}
+	var eligible bool
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM active_spaces s JOIN space_profiles p ON p.space_id=s.id
+ WHERE s.id=?1 AND EXISTS(SELECT 1 FROM active_managers WHERE space_id=?1)
+ AND NOT EXISTS(SELECT 1 FROM space_memberships WHERE space_id=?1 AND user_id=?2)
+ AND NOT EXISTS(SELECT 1 FROM space_bans WHERE space_id=?1 AND user_id=?2)
+ AND (p.visibility=?3 OR (?3='' AND EXISTS(SELECT 1 FROM space_requests
+ WHERE space_id=?1 AND user_id=?2 AND kind='invite'))))`, item.Space, user.ID, visibility).Scan(&eligible)
+	return eligible, err
 }
 
 func (b mattermostBatch) finish(tx *sql.Tx, key, name string, result webhookResult) error {
@@ -196,13 +237,11 @@ func (b mattermostBatch) finish(tx *sql.Tx, key, name string, result webhookResu
 	var err error
 	switch result.status {
 	case "retry", "unknown":
-		delays := []int64{60, 300, 1800}
-		if b.attempts < len(delays) {
-			_, err = tx.Exec(`UPDATE mattermost_outbox SET attempts=attempts+1,due=unixepoch()+?
- WHERE id IN(SELECT value FROM json_each(?))`, max(delays[b.attempts], result.after), ids)
+		if delay := b.retryDelay(); delay > 0 {
+			_, err = tx.Exec(`UPDATE mattermost_outbox SET due=unixepoch()+?
+ WHERE id IN(SELECT value FROM json_each(?))`, max(delay, result.after), ids)
 		} else {
 			result.status = "failed"
-			_, err = tx.Exec("UPDATE mattermost_outbox SET failed=1,attempts=attempts+1 WHERE id IN(SELECT value FROM json_each(?))", ids)
 		}
 	case "recipient":
 		err = rejectMattermostRecipient(tx, b.version)

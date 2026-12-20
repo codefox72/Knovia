@@ -17,7 +17,7 @@ var mattermostKinds = []string{
 const mattermostSchema = `
 CREATE TABLE IF NOT EXISTS mattermost_connections(
  key TEXT PRIMARY KEY, fingerprint TEXT NOT NULL,
- revision INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0,
+ revision INTEGER NOT NULL, enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0,
  personal INTEGER NOT NULL DEFAULT 0,kinds TEXT NOT NULL DEFAULT '[]', result TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS mattermost_cooldowns(
@@ -83,6 +83,10 @@ CREATE TRIGGER IF NOT EXISTS mattermost_lost_group AFTER DELETE ON group_users B
 END;
 CREATE TRIGGER IF NOT EXISTS mattermost_leave AFTER DELETE ON space_memberships BEGIN
  DELETE FROM mattermost_outbox WHERE user_id=OLD.user_id AND space_id=OLD.space_id;
+END;
+CREATE TRIGGER IF NOT EXISTS mattermost_end_invite AFTER DELETE ON space_requests WHEN OLD.kind='invite' BEGIN
+ DELETE FROM mattermost_outbox WHERE user_id=OLD.user_id AND space_id=OLD.space_id AND kind='spaceUpdate'
+ AND alert_id IN (SELECT id FROM activity_alerts WHERE user_id=OLD.user_id AND space_id=OLD.space_id AND detail='邀请你加入空间');
 END;
 CREATE TRIGGER IF NOT EXISTS mattermost_trash AFTER UPDATE OF deleted ON pages WHEN NEW.deleted=1 BEGIN
  DELETE FROM mattermost_outbox WHERE page_id=NEW.id;

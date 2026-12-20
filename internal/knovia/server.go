@@ -232,11 +232,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, err
 	}
-	if err = s.configureGroupHooks(options); err != nil {
-		db.Close()
-		return nil, err
-	}
-	if err = s.configureMattermost(options.MattermostWebhooks); err != nil {
+	if err = s.configureWebhooks(options); err != nil {
 		db.Close()
 		return nil, err
 	}

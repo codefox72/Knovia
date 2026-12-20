@@ -35,13 +35,14 @@ func TestMattermostDefaults(t *testing.T) {
 type mmFixture struct {
 	*fixture
 	configs  []MattermostWebhook
+	hqPath   string
 	endpoint *httptest.Server
 	messages chan map[string]string
 	response atomic.Int32
 }
 
 func mmSetup(t *testing.T) *mmFixture {
-	f := &mmFixture{fixture: setupLanguageFixture(t, "en"), messages: make(chan map[string]string, 32)}
+	f := &mmFixture{fixture: setupLanguageFixture(t, "en"), messages: make(chan map[string]string, 32), hqPath: "/hooks/privatehq"}
 	f.addTestMember("user@example.test", "Member", "private secret")
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "user@example.test", "password": "private secret"}, nil)
 	f.allowDefaultPages(2, "view")
@@ -76,7 +77,7 @@ func mmSetup(t *testing.T) *mmFixture {
 }
 func (f *mmFixture) configure() {
 	f.t.Helper()
-	if err := f.app.configureMattermost(f.configs); err != nil {
+	if err := f.app.configureWebhooks(Options{MattermostWebhooks: f.configs}); err != nil {
 		f.t.Fatal(err)
 	}
 	for _, h := range f.app.mattermost {
@@ -100,7 +101,7 @@ func (f *mmFixture) message(channel string) string {
 	f.t.Helper()
 	select {
 	case d := <-f.messages:
-		if d["channel"] != channel || d["path"] != "/hooks/privatehq" {
+		if d["channel"] != channel || d["path"] != f.hqPath {
 			f.t.Fatal("misdirected DM")
 		}
 		return d["text"]
@@ -109,9 +110,24 @@ func (f *mmFixture) message(channel string) string {
 		return ""
 	}
 }
+func (f *mmFixture) revision() int64 {
+	f.t.Helper()
+	var data struct{ Connections []mmSettings }
+	f.request(f.admin, "GET", mmAdminPath, 200, nil, &data)
+	for _, c := range data.Connections {
+		if c.Key == "hq" && c.Revision > 0 && c.Revision < 1<<53 {
+			return c.Revision
+		}
+	}
+	f.t.Fatal("missing or unsafe hq revision")
+	return 0
+}
 func (f *mmFixture) test(c *http.Client, path, username string) string {
 	f.t.Helper()
-	b := map[string]any{"action": "test", "username": username, "key": "hq", "revision": 1}
+	b := map[string]any{"action": "test", "username": username, "key": "hq"}
+	if path != mmMemberPath {
+		b["revision"] = f.revision()
+	}
 	data := f.request(c, "POST", path, 200, b, nil)
 	text := f.message(strings.ToLower(username))
 	code := regexp.MustCompile(`[0-9]{6}`).FindString(text)
@@ -123,7 +139,10 @@ func (f *mmFixture) test(c *http.Client, path, username string) string {
 func (f *mmFixture) verify(c *http.Client, path, username string) {
 	f.t.Helper()
 	code := f.test(c, path, username)
-	b := map[string]any{"action": "verify", "code": code, "key": "hq", "revision": 1}
+	b := map[string]any{"action": "verify", "code": code, "key": "hq"}
+	if path != mmMemberPath {
+		b["revision"] = f.revision()
+	}
 	f.request(c, "POST", path, 200, b, nil)
 	f.request(c, "POST", path, 400, b, nil)
 }
@@ -131,10 +150,10 @@ func (f *mmFixture) authorize() {
 	f.t.Helper()
 	f.verify(f.admin, mmAdminPath+"/hq", "@admin.test")
 	f.exec("INSERT INTO groups(id,name) VALUES(1,'engineering'); INSERT INTO group_users VALUES(1,2)")
-	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, mmApproval(), nil)
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, f.mmApproval(), nil)
 }
-func mmApproval() map[string]any {
-	return map[string]any{"action": "save", "revision": 1, "enabled": true, "members": []int{1}, "groups": []int{1}, "spaces": []int{1}, "personal": true, "kinds": []string{"mention", "commentReply", "pageWatch", "personalQuota", "commentResolved", "spaceMember", "reviewRequest"}}
+func (f *mmFixture) mmApproval() map[string]any {
+	return map[string]any{"action": "save", "revision": f.revision(), "enabled": true, "members": []int{1}, "groups": []int{1}, "spaces": []int{1}, "personal": true, "kinds": []string{"mention", "commentReply", "pageWatch", "personalQuota", "commentResolved", "spaceMember", "reviewRequest"}}
 }
 func (f *mmFixture) enable(c *http.Client, username string) {
 	f.t.Helper()
@@ -144,7 +163,7 @@ func (f *mmFixture) enable(c *http.Client, username string) {
 
 func TestMattermostChallengeScope(t *testing.T) {
 	f := mmSetup(t)
-	f.request(f.admin, "POST", mmAdminPath+"/hq", 409, mmApproval(), nil)
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 409, f.mmApproval(), nil)
 	f.request(f.member, "POST", mmMemberPath, 404, map[string]string{"key": "hq", "action": "test", "username": "@alice"}, nil)
 	f.authorize()
 	var list struct {

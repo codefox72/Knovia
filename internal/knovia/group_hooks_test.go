@@ -174,3 +174,43 @@ func TestGroupHooksBoundedPicker(t *testing.T) {
 	f.post(groupAdmin, "sync", 200, map[string]any{"action": "delete"})
 	f.request(f.admin, "GET", groupSpace+"?picker=1", 404, nil, nil)
 }
+
+func TestGroupHooksInvalidPersonalConfigPreservesSubscriptions(t *testing.T) {
+	f := groupSetup(t)
+	f.subscribe("alpha", "en")
+	f.page(1, 0, "Delivered")
+	if err := f.app.deliverGroup(t.Context(), "alpha"); err != nil {
+		t.Fatal(err)
+	}
+	f.take()
+	f.page(1, 0, "Queued")
+	f.exec("UPDATE group_outbox SET due=unixepoch()+3600")
+	check := func() {
+		t.Helper()
+		f.count("group_subscriptions WHERE key='alpha' AND enabled", 1)
+		f.count("group_outbox WHERE key='alpha'", 1)
+		f.count("group_delivery_log WHERE key='alpha' AND kind='published' AND status='sent'", 1)
+	}
+	check()
+	path := f.app.database
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Omitting alpha would normally delete it. An invalid private hook must
+	// roll back the entire change so the old configuration remains usable.
+	bad := Options{MattermostWebhooks: []MattermostWebhook{{Key: "dm", Name: "DM", Host: "chat.example.test", URLEnv: "KNOVIA_INVALID_DM"}}}
+	t.Setenv("KNOVIA_INVALID_DM", "invalid")
+	app, err := OpenWithOptions(path, nil, bad)
+	if app != nil {
+		app.Close()
+	}
+	if !errors.Is(err, invalidWebhook) {
+		t.Fatalf("expected invalid webhook, got %v", err)
+	}
+	app, err = OpenWithOptions(path, nil, f.options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
+	check()
+}

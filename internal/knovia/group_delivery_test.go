@@ -80,7 +80,7 @@ func groupSetup(t *testing.T) *groupFixture {
 }
 func (f *groupFixture) setupHooks() {
 	f.t.Helper()
-	if err := f.app.configureGroupHooks(f.options); err != nil {
+	if err := f.app.configureWebhooks(f.options); err != nil {
 		f.t.Fatal(err)
 	}
 	for _, h := range f.app.groupHooks {

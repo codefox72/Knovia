@@ -105,6 +105,20 @@ Search for a title, text, alias or file. All terms must match. Use double quotes
 - Use the block menu or **More → Copy link to block** to send a link to a paragraph. Recipients still need access. A message appears when the original block can no longer be identified after edits or deletion.
 - **More → Find on page** supports case-sensitive search. When editing a document or review draft, replace one match or preview and replace all. Undo a batch in one step. Rich text skips matches that span incompatible formatting. In source mode, replacements affect the current buffer. The browser’s Find shortcut remains available.
 
+### Searching inside attachments
+
+Press `Ctrl+K` or `⌘K` and enter a phrase from the manual, such as “failover procedure”. In **Advanced filters**, select **Attachments** and leave the full text in scope. A result for `runbook.pdf` shows the matching passage and its page number even if the phrase is missing from the file name. If the preview cannot jump to that page, search for the phrase in the original file. See the [search result](images/file-results.png) and [mobile preview](images/file-preview-mobile.png) in Chinese.
+
+| File | Location shown |
+| --- | --- |
+| PDF with a text layer | Page number. Font mappings and layout can affect extraction. Knovia does not run OCR on scanned images |
+| DOCX | Paragraph and recognized headings. Lists and table text are searchable. Page numbers vary with layout |
+| UTF-8 TXT and Markdown | Original line number, counting blank lines |
+
+Indexing begins after a published page links directly to the file. Allow time for processing. References only in drafts, history, trash or archives do not qualify. You need read and download access to both the file’s owner page and at least one active referring page.
+
+If the search only finds file names, check whether you limited it to names. Scans, encrypted files, damaged or unsupported formats and files over the limit remain searchable by name and alias. A workspace administrator can [check processing and retry](deployment.en.md#attachment-text-search).
+
 ### Organizing space shortcuts and tags
 
 Space administrators can select **Manage shortcuts** in the overview to add pages from the space or HTTP and HTTPS URLs without credentials. Drag entries or use the arrows to reorder up to 50 items. Members see the first six available entries by default. External links show the domain. Administrators can see which internal shortcuts need repair.

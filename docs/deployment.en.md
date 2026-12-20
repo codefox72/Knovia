@@ -441,6 +441,18 @@ Before restoring a workspace that used external sign-in, confirm a local adminis
 
 Older installations may use `wiki.db`. Knovia recognizes the existing database and its journal files in place. New instances and backups use `knovia.db`. If the old version did not record who created share links, review those links after upgrading and recreate them as needed.
 
+## Attachment text search
+
+Manage indexing for the workspace under **Settings → System → Attachment full-text search**. It is enabled by default. A published page must link to each file. Existing files are processed in the background without another upload. See the [settings example](images/file-settings.png) in Chinese.
+
+- Check pending, successful, skipped and failed files. Names, counts and extracted data size reflect what the current administrator can access. Database structures, search tables and logs take additional space. Retry individual failures as needed.
+- Disabling keeps the index and limits attachment search to names and aliases. Clearing disables indexing and removes the current index entries. Originals and existing backups are unaffected. The database file may retain its size.
+- Rebuilding clears and enables indexing. Choose a per-file limit from 1 to 20 MiB, with a default of 20 MiB. Upload and preview limits stay independent. Text results may be incomplete during a rebuild.
+
+The service account needs permission to start a child process using the same executable. It processes one file at a time over standard input without a remote document service. Limits per file are 30 seconds, 100 MiB unpacked, one million characters and 50,000 locations. Complex documents can also exceed format or memory limits. The worker samples Go runtime memory, so usage can briefly exceed its threshold. Allow capacity for both the service and its worker.
+
+The index contains readable text. Protect the data directory and backups as you would the original documents. After a restore, Knovia rechecks published references in the background. If a document version is unreadable, repair the data first and then rebuild the index.
+
 ## Attachment previews
 
 Office preview components ship with Knovia. Download the original DOCX, XLSX or PPTX if it exceeds 5,000 archive entries or 128 MiB unpacked.

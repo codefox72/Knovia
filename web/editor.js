@@ -241,6 +241,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let titleDirty = false
   let changes = 0
   let running
+  let syncError
   let checkPermission = false
   let sourceSave = false
   let closed = false
@@ -411,6 +412,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         } })
         if (closed) return
         if (mark === changes) {
+          clearTimeout(bumpTimer)
           dirty = false
           titleDirty = false
           localStorage.removeItem(draftKey())
@@ -443,7 +445,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   function sync() {
     if (!running && !closed && !sourceSave) {
-      running = attempt().catch(handleSyncError).finally(() => { running = undefined })
+      running = attempt().then(() => { syncError = undefined }, error => {
+        syncError = error
+        handleSyncError(error)
+      }).finally(() => { running = undefined })
     }
     return running
   }
@@ -636,6 +641,32 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     while (pending.size) await Promise.all(pending)
   }
 
+  // Navigation checks twice: before fetching the destination and immediately
+  // before teardown. Keep the editor's regular polling and explicit sync intact.
+  async function prepareLeave(previous) {
+    const { pending, failed } = editor.storage.attachmentDrop
+    const unsaved = () => new Error(t('草稿尚未保存，请等待同步后重试。'))
+    do {
+      if (pending.size) await waitForUploads()
+      if (closed) return
+      if (failed.size) throw new Error(t`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
+      if (editor.view.composing || sourceSave) throw unsaved()
+      const draft = hasLocalDraft()
+      if (!running && !dirty && !checkPermission && !syncError && !draft &&
+          (!previous || previous.changes === changes)) return { changes }
+      // A second click joins any active write. A read that was already in
+      // flight can finish with newer edits still waiting for their first PUT.
+      if (running || dirty || checkPermission || syncError || (draft && !previous?.draft)) await sync()
+      if (closed) return
+      if (dirty && editable() && !syncError) await sync()
+      if (closed) return
+      const accessLost = syncError?.status === 401 || syncError?.status === 404
+      if ((syncError && !accessLost) || (dirty && (editable() || !hasLocalDraft()))) throw unsaved()
+      if (editor.view.composing || sourceSave) throw unsaved()
+    } while (pending.size || failed.size || running || checkPermission)
+    return { changes, draft: hasLocalDraft() }
+  }
+
   function sourceState() {
     if (closed || editor.isDestroyed) return null
     const { pending, failed } = editor.storage.attachmentDrop
@@ -707,7 +738,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   return {
-    editor, sync, sourceState, saveSource, waitForUploads,
+    editor, sync, sourceState, saveSource, waitForUploads, prepareLeave,
     pageLinkAction() {
       const bookmark = pageLinkBookmark(editor)
       return () => insertPageLink(editor, bookmark)

@@ -120,14 +120,14 @@ async function boot() {
       prepareSettingsHistory(url.searchParams.get('settings'))
       return
     }
-    const canLeave = await leaveSource()
-    if (navigation !== state.navigation) return
-    if (!canLeave) {
-      history.pushState(null, '', workspaceURL(state.page?.id, state.space, state.trash))
-      return
+    let loaded = false
+    try {
+      loaded = await loadWorkspaceURL(url, true) !== false
+    } finally {
+      if (!loaded && navigation === state.navigation && state.controller) {
+        history.pushState({ pageSpace: state.space }, '', workspaceURL(state.page.id, state.space, state.trash))
+      }
     }
-    state.readOnly = !preferences.editMode
-    return loadWorkspaceURL(url, true)
   }))
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !$('dialog[open], .insert-menu, .action-popover')) {
@@ -264,10 +264,13 @@ function confirmPasswordMatch(password, confirmation) {
   if (password !== confirmation) throw new Error(t('两次输入的密码不一致'))
 }
 
-async function leaveSource() {
+async function leaveSource(keepOpen = false) {
   const source = state.source
   if (!source) return true
   if (!(await source.prepareLeave())) return false
+  // Keep the source editor usable if opening the destination fails. Remaining
+  // changes here mean that the user explicitly confirmed discarding them.
+  if (keepOpen && !source.hasChanges()) return true
   if (state.source === source) {
     source.destroy()
     state.source = null
@@ -275,24 +278,33 @@ async function leaveSource() {
   return !state.source
 }
 
-async function flushEditor() {
-  if (!(await leaveSource())) return false
-  const controller = state.controller
-  if (controller) {
-    await controller.waitForUploads()
-    await controller.sync()
-    controller.close()
-    if (state.controller === controller) state.controller = null
+async function flushEditor({ route = state.route, close = true, previous } = {}) {
+  while (route === state.route) {
+    if ($('.document[data-composing]')) throw new Error(t('草稿尚未保存，请等待同步后重试。'))
+    if (state.source && !state.source.panel.hidden && !(await leaveSource(true))) return false
+    if (route !== state.route) return false
+    const controller = state.controller
+    const saved = await controller?.prepareLeave(previous?.controller === controller ? previous?.saved : undefined)
+    if (route !== state.route) return false
+    // Restores and policy changes can replace the editor during a save.
+    if (state.controller !== controller || state.source?.hasChanges() || $('.document[data-composing]')) continue
+    if (close) {
+      state.source?.destroy()
+      state.source = null
+      controller?.close()
+      state.controller = null
+    }
+    return { controller, saved }
   }
-  return true
+  return false
 }
 
 async function loadWorkspaceURL(url, fromHistory = false) {
   const page = Number(url.searchParams.get('page'))
   const space = Number(url.searchParams.get('space'))
-  state.trash = url.searchParams.get('trash') === '1'
-  const remembered = !page && !space && !state.trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
-  await loadWorkspace(page, space || remembered, fromHistory)
+  const trash = url.searchParams.get('trash') === '1'
+  const remembered = !page && !space && !trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
+  if (!await loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })) return false
   if (location.href !== url.href || url.searchParams.has('settings')) return
   const comment = Number(url.searchParams.get('comment'))
   if (comment && state.page?.id === page) showComments(state.page, comment)
@@ -314,11 +326,11 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   }
 }
 
-async function loadSpaceContents(space, trash) {
-  return space ? Promise.all([
+function spaceContents(space, trash) {
+  return space ? [
     api(`/api/pages?space=${space}&trash=${trash ? 1 : 0}`),
     api(`/api/favorites?space=${space}`),
-  ]) : [[], []]
+  ] : [[], []]
 }
 
 function recentAvailableSpace(spaces) {
@@ -328,30 +340,28 @@ function recentAvailableSpace(spaces) {
   return spaces.reduce((latest, space) => !latest || space.lastVisit > latest.lastVisit ? space : latest, null)?.id || 0
 }
 
-async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
+async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, trash = state.trash, readOnly = state.readOnly, url } = {}) {
   const route = ++state.route
-  let trash = state.trash
-  if (!(await leaveSource()) || route !== state.route) return
-  await state.controller?.sync()
-  if (route !== state.route) return
+  const previous = await flushEditor({ route, close: false })
+  if (!previous || route !== state.route) return
   let spaces = await api('/api/spaces')
   if (route !== state.route) return
   // Settings copy the document's history state. Check its space before
   // reopening the document, including entries behind the settings screen.
-  const pageSpace = id && (history.state?.pageSpace || (state.page?.id === id ? state.space : 0))
+  const pageSpace = id && !url && (history.state?.pageSpace || (state.page?.id === id ? state.space : 0))
   const available = spaceID => spaces.some(item => item.id === spaceID)
-  let page = null, comments = [], space, contents
+  let page = null, space, contents
   const chooseSpace = () => page?.space || (available(requestedSpace) && requestedSpace) ||
     (available(state.space) && state.space) || recentAvailableSpace(spaces)
   try {
     if (id && (!pageSpace || available(pageSpace))) {
       page = await api(`/api/pages/${id}`)
-      if (!page.deleted) comments = await api(pageAPI(page, '/comments'))
+      if (route !== state.route) return
     }
     space = chooseSpace()
     if (!page && (id || (requestedSpace && space !== requestedSpace))) trash = false
     if (trash && !spaces.find(s => s.id === space)?.manageable) trash = false
-    contents = await loadSpaceContents(space, trash)
+    if (!page || page.deleted) contents = await Promise.all(spaceContents(space, trash))
   } catch (error) {
     if (route !== state.route) return
     // A space can disappear between requests. Keep errors for new document
@@ -361,13 +371,15 @@ async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
     if (route !== state.route) return
     if (available(page?.space || space)) throw error
     page = null
-    comments = []
     space = chooseSpace()
     trash = false
-    contents = await loadSpaceContents(space, trash)
+    contents = await Promise.all(spaceContents(space, trash))
   }
-  if (route !== state.route || !(await flushEditor()) || route !== state.route) return
-  const [pages, favorites] = contents
+  if (!(await flushEditor({ route, previous })) || route !== state.route) return
+  // Only reuse the visible sidebar in its own space and trash scope. Live
+  // documents refresh it independently after mounting the authorized page.
+  const sameScope = space === state.space && trash === state.trash
+  const [pages, favorites] = contents ?? (sameScope ? [state.pages, state.favorites] : [[], []])
   if (page?.id !== state.page?.id) dismissedOutline = 0
   const entering = space && space !== state.space
   if (entering && (state.space || performance.getEntriesByType('navigation')[0]?.type !== 'reload')) {
@@ -382,7 +394,8 @@ async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
   for (const previous of new Set([state.space, requestedSpace, pageSpace])) {
     if (previous && !available(previous)) forgetSpace(localStorage, basePath, state.user.id, previous)
   }
-  Object.assign(state, { spaces, space, pages, favorites, page, comments, trash })
+  Object.assign(state, { spaces, space, pages, favorites, page, comments: [], trash, readOnly })
+  if (url) history.pushState(null, '', url)
   const currentURL = new URL(location.href)
   if (page && history.state?.pageSpace !== page.space) {
     history.replaceState({ ...history.state, pageSpace: page.space }, '', currentURL)
@@ -399,6 +412,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
   if (space) saveLastSpace(localStorage, basePath, state.user.id, space)
   for (const ancestor of ancestors(page, pages)) expandedPages.add(ancestor.id)
   renderWorkspace()
+  return true
 }
 
 function workspaceURL(id, space, trash) {
@@ -411,29 +425,30 @@ function workspaceURL(id, space, trash) {
 
 async function visit(id, space = 0, trash = false, home = '') {
   const navigation = ++state.navigation
-  if (!(await leaveSource()) || navigation !== state.navigation) return
-  await state.controller?.waitForUploads()
-  await state.controller?.sync()
-  if (navigation !== state.navigation) return
   closeFloatingPanel()
-  const previousTrash = state.trash
-  state.readOnly = !preferences.editMode
-  state.trash = trash
   const url = new URL(workspaceURL(id, space, trash), location.href)
   if (home) url.searchParams.set('home', home)
   const switching = space && space !== state.space ? $('.workspace') : null
   if (switching) switching.inert = true
-  const previous = location.href
-  history.pushState(null, '', url)
+  const link = $(`.tree-link[data-page="${id}"]`)
+  $('.tree-link.active')?.classList.remove('active')
+  link?.classList.add('active')
+  $('.tree-row [role=status]')?.remove()
+  const loading = e('span', { class: 'save-status', role: 'status' }, t('正在加载…'))
+  const timer = setTimeout(() => {
+    if (navigation === state.navigation) link?.after(loading)
+  }, 150)
   try {
-    await loadWorkspace(id, space)
+    await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode })
   } catch (error) {
-    if (navigation === state.navigation) {
-      state.trash = previousTrash
-      history.replaceState(null, '', previous)
-    }
-    throw error
+    if (navigation === state.navigation) throw error
   } finally {
+    clearTimeout(timer)
+    loading.remove()
+    if (navigation === state.navigation) {
+      link?.classList.remove('active')
+      $('.tree-link[aria-current]')?.classList.add('active')
+    }
     if (switching) switching.inert = false
   }
 }
@@ -496,7 +511,9 @@ function pageTree() {
   function branch(parent, level = 0) {
     return (rows.get(parent) || []).flatMap(page => {
       const current = page.id === state.page?.id
-      const link = button(page.title, () => visit(page.id, 0, state.trash), { class: current ? 'active tree-link' : 'tree-link', title: page.title })
+      const link = button(page.title, () => visit(page.id, 0, state.trash), {
+        class: current ? 'active tree-link' : 'tree-link', title: page.title, 'data-page': page.id,
+      })
       if (current) link.setAttribute('aria-current', 'page')
       const folder = rows.has(page.id)
       const toggle = folder ? button(icon('chevron'), () => {
@@ -591,7 +608,15 @@ function renderWorkspace() {
   const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, space ? search : null, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
-  const tree = space ? pageTree() : null
+  const reuse = state.page && !state.page.deleted && previousTree?.dataset.scope === `${state.space}:${state.trash}`
+  const tree = reuse ? previousTree : space ? pageTree() : null
+  if (reuse) {
+    $('.tree-link.active', tree)?.classList.remove('active')
+    $('.tree-link[aria-current]', tree)?.removeAttribute('aria-current')
+    const current = $(`.tree-link[data-page="${state.page.id}"]`, tree)
+    current?.classList.add('active')
+    current?.setAttribute('aria-current', 'page')
+  }
   // A hidden sidebar has no scroll range. Restore once, on its first visible layout.
   let pendingTree = tree
   function restoreTreePosition() {
@@ -650,14 +675,42 @@ function renderWorkspace() {
   void refreshNotifications()
   if (state.page) {
     if (!state.page.deleted && !state.trash) saveLastPage(localStorage, basePath, state.user.id, state.space, state.page.id)
-    renderPage(body, state.page, space)
+    const updatePath = renderPage(body, state.page, space)
     $('.breadcrumbs', body).prepend(navigationControls)
+    if (!state.page.deleted) refreshPageSidebar(workspace, pages => {
+      if (tree.clientHeight && tree.childElementCount) pageTreeOffsets.set(tree.dataset.scope, tree.scrollTop)
+      state.pages = pages
+      for (const ancestor of ancestors(state.page)) expandedPages.add(ancestor.id)
+      pendingTree = pageTree()
+      tree.replaceWith(pendingTree)
+      restoreTreePosition()
+      updatePath()
+    })
   } else renderOverview(body, space)
   if (returningFromSettings) {
     void refreshSession()
     const target = toggle.getClientRects().length ? toggle : state.sidebarCollapsed ? desktopToggle : settingsButton
     target.focus({ preventScroll: true })
   }
+}
+
+function refreshPageSidebar(workspace, updateTree) {
+  const { page, controller, favorites, comments } = state
+  const [pages, saved] = spaceContents(state.space, state.trash)
+  const active = () => workspace.isConnected && controller === state.controller
+  const failed = error => { if (active()) notice(error.message) }
+  pages.then(items => {
+    if (active()) updateTree(items)
+  }).catch(failed)
+  saved.then(items => {
+    if (active() && state.favorites === favorites) state.favorites = items
+  }).catch(failed)
+  api(pageAPI(page, '/comments')).then(items => {
+    // A drawer mutation or source replacement can finish before this read.
+    if (!active() || state.comments !== comments || state.page.epoch !== page.epoch) return
+    state.comments = items
+    controller.setComments(items)
+  }).catch(failed)
 }
 
 function trashReturnButton(space) {
@@ -1229,10 +1282,8 @@ function renderPage(host, page, space) {
   const canSwitchMode = current => current.writable && !current.reviewEnabled && !current.deleted
   const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
     const navigation = ++state.navigation
-    if (!(await leaveSource()) || navigation !== state.navigation) return
     const scrollTop = window.scrollY
-    state.readOnly = !state.readOnly
-    await loadWorkspace(page.id)
+    await loadWorkspace(page.id, 0, { readOnly: !state.readOnly })
     if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
   }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
   const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null
@@ -1277,20 +1328,31 @@ function renderPage(host, page, space) {
       editor: state.controller?.editor, openPage: visit, openTag: tag => showSearch('', tag), pageURL,
     })
   }
+  const separator = e('span', { 'aria-hidden': 'true' }, '/')
+  let path = []
+  function updatePath() {
+    for (const node of path) node.remove()
+    path = ancestors(page).flatMap(parent => [e('span', { 'aria-hidden': 'true' }, '/'),
+      button(parent.title, () => visit(parent.id, 0, state.trash), { title: parent.title })])
+    separator.before(...path)
+  }
   const header = e('header', { class: 'topbar' },
     e('nav', { class: 'breadcrumbs', 'aria-label': t('页面路径') },
     state.trash && space ? trashReturnButton(space) : button([icon('folder'), space?.name || t('空间')],
       () => visit(0, page.space), { class: 'has-icon' }),
-    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id, 0, state.trash), { title: parent.title })]),
-    e('span', { 'aria-hidden': 'true' }, '/'), currentCrumb, mobileMore),
+    separator, currentCrumb, mobileMore),
     e('div', { class: 'page-actions' }, presence, status,
       mode, readingMode,
       !page.deleted ? button([icon('comment'), t('评论')], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
       !page.deleted && can(page, 'share') && space.sharing ? button([icon('link'), t('分享')], () => managePageShare(state.page), { class: 'has-icon', title: t('站外分享'), 'aria-haspopup': 'dialog' }) : null,
       more))
+  updatePath()
   state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
   const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, heading, byline)
+  // Title, ProseMirror and Markdown all use the same navigation guard.
+  doc.addEventListener('compositionstart', () => doc.toggleAttribute('data-composing', true))
+  doc.addEventListener('compositionend', () => doc.toggleAttribute('data-composing', false))
   const pageTools = e('div', { class: 'page-tools' }, header)
   host.append(e('div', { class: 'workspace-page' }, pageTools, doc))
   const scrollInsets = trackPageTools(host, pageTools)
@@ -1327,7 +1389,7 @@ function renderPage(host, page, space) {
           })
           if (changed && detailsPanel?.panel.isConnected) void detailsPanel.refresh()
         }
-        const link = $('.tree-row .active')
+        const link = $('.tree-link[aria-current]')
         if (link && link.textContent !== remote.title) {
           link.textContent = remote.title
           link.title = remote.title
@@ -1346,13 +1408,8 @@ function renderPage(host, page, space) {
         state.controller?.close()
         state.controller = null
         state.page = remote
+        state.comments = []
         renderWorkspace()
-        run(async () => {
-          const comments = await api(pageAPI(remote, '/comments'))
-          if (state.page?.id !== remote.id || state.page.epoch !== remote.epoch) return
-          state.comments = comments
-          state.controller?.setComments(comments)
-        })
       },
       onPresence: names => { presence.textContent = names.length ? t`在线：${names.join(t('、'))}` : '' },
     })
@@ -1385,6 +1442,7 @@ function renderPage(host, page, space) {
         await visit(page.id)
       }, { class: 'primary' }) : null), content(page.html))
   }
+  return updatePath
 }
 
 function selectionToolbar(controller, page, fixedBar, scrollInsets) {
@@ -1857,8 +1915,8 @@ async function showSettings(section, request = 0) {
   const navigation = ++state.navigation
   const url = new URL(location.href)
   if (!url.searchParams.has('settings')) {
-    if (!(await flushEditor()) || navigation !== state.navigation) return
     ++state.route
+    if (!(await flushEditor()) || navigation !== state.navigation) return
   }
   const returning = navigateSettings(section, request)
   if (returning) return returning

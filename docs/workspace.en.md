@@ -83,6 +83,8 @@ For ordinary members, the space default determines who can create top-level page
 
 The **Request edit access** action is available to readers without editing rights when the page is active and a space manager can process the request. Archiving pauses editing and preserves existing grants. You can keep using the permissions dialog when another member edits the text.
 
+If your access changes from a page default to an individual grant, the dialog updates when the next revision arrives. Reopen **My permissions** to check immediately. When switching pages, wait for the new page to open before checking your permissions or requesting edit access.
+
 - If a colleague sends you an internal link you cannot open, sign in, select **Request read access** and describe what you need. Only eligible requests from current space members reach space administrators. Ask for an invitation if you have yet to join a private space.
 - To edit a page you can already read, choose **More → My permissions → Request edit access**. On a narrow screen, open the reading section of **More** first. You do not need comment permission. Under **My permissions → Access requests**, you can check your edit requests for the current page or withdraw a pending request.
 - A request expires after seven days. You can withdraw it before a decision. Duplicate pending requests are combined. Each account can submit up to ten times per minute. The seven days apply to the **pending request**. Once granted, access follows the page permissions.

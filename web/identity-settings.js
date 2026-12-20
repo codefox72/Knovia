@@ -10,7 +10,7 @@ watchStatus(async () => {
   if (!panel) return
   try {
     const session = await api('/api/session')
-    if (panel.isConnected && (sessionScope(session) !== workspaceScope || (panel.dataset.admin && !session.user.admin))) location.reload()
+    if (panel.isConnected && (sessionScope(session) !== workspaceScope || (panel.hasAttribute('data-admin') && !session.user.admin))) location.reload()
   } catch { /* Recheck on focus. The server verifies every action. */ }
 })
 
@@ -32,6 +32,7 @@ export async function showIdentitySettings(host, user, admin) {
     try {
       const list = await api(path)
       if (!panel.isConnected) return
+      error.textContent = ''
       entries.replaceChildren(...list.map(admin ? provider : method))
       if (!list.length) entries.append(e('p', {}, admin ? t('服务器尚未配置身份提供方。') : t('暂无可用的第三方登录方式。')))
     } catch (failure) {
@@ -41,8 +42,16 @@ export async function showIdentitySettings(host, user, admin) {
   }
 
   async function change(item, body) {
-    const result = await api(path + '/' + encodeURIComponent(item.key), { method: 'POST', body })
-    if (result?.url) return location.assign(result.url)
+    try {
+      const result = await api(path + '/' + encodeURIComponent(item.key), { method: 'POST', body })
+      if (result?.url) return location.assign(result.url)
+    } catch (failure) {
+      if ([401, 403].includes(failure.status)) return location.reload()
+      if (failure.status !== 409) throw failure
+      notice(failure.message)
+    }
+    // Never retain a consumed or expired confirmation while reloading.
+    entries.replaceChildren()
     await load()
   }
 
@@ -58,12 +67,6 @@ export async function showIdentitySettings(host, user, admin) {
         await change(item, body)
         modal.close()
       } catch (failure) {
-        if ([401, 403].includes(failure.status)) return location.reload()
-        if (failure.status === 409) {
-          modal.close()
-          notice(failure.message)
-          return load()
-        }
         alert.textContent = failure.message
         password.focus()
       }

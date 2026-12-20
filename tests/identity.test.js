@@ -78,3 +78,60 @@ test('login buttons render a provider name as text and preserve the original pag
   assert.deepEqual(requests, [{ returnTo: '/?page=7' }])
   assert.equal(new URL(page.url()).hash, '')
 })
+
+test('demotion while the identity provider password dialog is open removes both dialog and admin controls', async t => {
+  const { browser, request, baseURL } = await testWorkspace(t)
+  const invite = await memberInviter(t, request, baseURL)
+  const email = 'temporary@example.test'
+  const password = 'temporary password'
+  const { users } = await invite.add({ email, password, name: 'Temporary' })
+  const user = users.find(person => person.email === email).id
+  const role = async role => assert.ok((await request.post('/api/admin', { data: { action: 'role', user, role } })).ok())
+  await role('admin')
+  const context = await browser.newContext({ baseURL })
+  assert.ok((await context.request.post('/api/login', { data: { email, password } })).ok())
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.route('**/api/admin/providers', async route => {
+    const response = await route.fetch()
+    if (!response.ok()) return route.fulfill({ response })
+    return route.fulfill({ response, json: [{ key: 'staff', name: 'Staff', ready: true, type: 'oidc', clientId: 'demo', callback: 'https://kb.example.test/auth/callback/staff' }] })
+  })
+  await page.goto('/?settings=providers')
+  await page.getByRole('button', { name: '测试连接' }).click()
+  const dialog = page.getByRole('dialog', { name: '测试连接' })
+  await dialog.getByLabel('当前密码').fill(password)
+  await role('member')
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByRole('heading', { name: '个人资料' }).waitFor()
+  assert.equal(await dialog.count(), 0)
+  assert.equal(await page.getByRole('button', { name: '身份与登录' }).count(), 0)
+  assert.equal(await page.getByRole('heading', { name: 'Staff' }).count(), 0)
+})
+
+test('expired link and invalid session remove stale confirmation controls', async t => {
+  const { context } = await testWorkspace(t)
+  for (const [action, status] of [['确认绑定', 409], ['取消', 409], ['确认绑定', 401], ['取消', 403]]) {
+    await t.test(`${action} ${status}`, async t => {
+      const page = await context.newPage()
+      t.after(() => page.close())
+      page.setDefaultTimeout(4000)
+      const method = { name: 'Staff', key: 'staff', enabled: true }
+      let pending = true
+      await page.route('**/api/account/identities', route => route.fulfill({ json: [
+        pending ? { ...method, subject: 'staff-42', pending: 'short-lived' } : method,
+      ] }))
+      await page.route('**/api/account/identities/staff', route => {
+        pending = false
+        return route.fulfill({ status, json: { error: '已失效' } })
+      })
+      await page.goto('/?settings=identities')
+      const navigation = status !== 409 && page.waitForEvent('framenavigated', { predicate: frame => frame === page.mainFrame() })
+      await page.getByRole('button', { name: action, exact: true }).click()
+      if (navigation) await navigation
+      await page.getByRole('button', { name: '绑定账号', exact: true }).waitFor()
+      assert.equal(await page.getByRole('button', { name: '确认绑定' }).count(), 0)
+      assert.equal(await page.getByText('staff-42').count(), 0)
+    })
+  }
+})

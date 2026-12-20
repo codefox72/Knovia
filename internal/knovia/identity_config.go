@@ -56,6 +56,10 @@ CREATE TRIGGER IF NOT EXISTS identity_suspended AFTER INSERT ON suspended_users 
  UPDATE identity_revision SET latest=latest+1;
  UPDATE identity_links SET revision=(SELECT latest FROM identity_revision) WHERE user_id=NEW.user_id;
 END;
+CREATE TRIGGER IF NOT EXISTS identity_restored AFTER DELETE ON suspended_users BEGIN
+ UPDATE identity_revision SET latest=latest+1;
+ UPDATE identity_links SET revision=(SELECT latest FROM identity_revision) WHERE user_id=OLD.user_id;
+END;
 -- Keep only a per-member counter, never the subject of a removed binding.
 CREATE TABLE IF NOT EXISTS identity_unlinks(
  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

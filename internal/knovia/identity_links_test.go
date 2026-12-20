@@ -162,14 +162,21 @@ func TestIdentitySuspendRestoreAndProviderReplacement(t *testing.T) {
 	f.callback(f.guest, f.start(p, f.guest, cfg.Key, "login"))
 	another := browser(t)
 	started := f.start(p, another, cfg.Key, "login")
+	duringSuspension := browser(t)
+	var interrupted string
 	for _, suspended := range []bool{true, false} {
 		f.call(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "status", "user": 2, "suspended": suspended}, nil)
 		if suspended {
+			interrupted = f.start(p, duringSuspension, cfg.Key, "login")
 			f.callback(f.guest, f.start(p, f.guest, cfg.Key, "login"))
 			if f.userID(f.guest) != 0 {
 				t.Fatal("suspended login")
 			}
 		}
+	}
+	f.callback(duringSuspension, interrupted)
+	if f.userID(duringSuspension) != 0 {
+		t.Fatal("callback started while suspended was accepted after restoration")
 	}
 	f.callback(another, started)
 	if f.userID(another) != 0 || f.userID(f.guest) != 0 {

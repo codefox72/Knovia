@@ -250,7 +250,10 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 		target = "/"
 	}
 	if q.Has("error") {
-		status = "cancelled"
+		status = "unavailable"
+		if len(q["error"]) == 1 && q.Get("error") == "access_denied" {
+			status = "cancelled"
+		}
 		return
 	}
 	if len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 4096 {
@@ -276,11 +279,14 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if identityProviderHealth(tx, p.Key, p.Name, subject != "") != nil {
+		status = "internal"
 		return
 	}
 	if subject == "" {
 		status = "unavailable"
-		tx.Commit()
+		if err = tx.Commit(); err != nil {
+			status = "internal"
+		}
 		return
 	}
 	switch f.purpose {

@@ -5,6 +5,8 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"database/sql"
+	"database/sql/driver"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -16,6 +18,7 @@ import (
 	"time"
 
 	"github.com/go-jose/go-jose/v4"
+	"modernc.org/sqlite"
 )
 
 // A local transport keeps code exchange, signed ID token verification, GitHub
@@ -254,5 +257,64 @@ func TestIdentityRecheckAfterExchange(t *testing.T) {
 	location := f.callback(f.admin, f.start(p, f.admin, "github-com", "test"))
 	if !strings.Contains(location, "expired") {
 		t.Fatal("demotion during exchange ignored")
+	}
+}
+
+func TestIdentityCallbackErrors(t *testing.T) {
+	f := newIdentityFixture(t, githubFixture())
+	p := f.issuer()
+	for _, tc := range []struct{ code, status string }{
+		{"access_denied", "cancelled"}, {"server_error", "unavailable"}, {"temporarily_unavailable", "unavailable"}, {"unknown", "unavailable"},
+	} {
+		path := f.start(p, f.admin, "github-com", "test") + "&error=" + tc.code + "&error_description=private-details"
+		w := f.call(f.admin, "GET", path, 303, nil, nil)
+		if got := w.Header().Get("Location"); got != "/wiki/?settings=providers#identity="+tc.status+"&lang=en" {
+			t.Errorf("unexpected %s result %s", tc.code, got)
+		}
+	}
+}
+
+// Exercise the real callback and database against a writer failing only at
+// commit. No provider detail or database diagnostic belongs in the redirect.
+type failedIdentityWriter string
+
+func (failedIdentityWriter) Driver() driver.Driver { return &sqlite.Driver{} }
+func (w failedIdentityWriter) Connect(context.Context) (driver.Conn, error) {
+	c, err := w.Driver().Open(string(w))
+	if err != nil {
+		return nil, err
+	}
+	return failedIdentityConnection{c}, nil
+}
+
+type failedIdentityConnection struct{ driver.Conn }
+
+func (c failedIdentityConnection) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	tx, err := c.Conn.Begin()
+	if err != nil {
+		return nil, err
+	}
+	return failedIdentityCommit{tx}, nil
+}
+
+type failedIdentityCommit struct{ driver.Tx }
+
+func (tx failedIdentityCommit) Commit() error {
+	tx.Rollback()
+	return fmt.Errorf("private database diagnostic")
+}
+
+func TestIdentityFailedHealthCommit(t *testing.T) {
+	f := newIdentityFixture(t, githubFixture())
+	p := f.issuer()
+	writer := sql.OpenDB(failedIdentityWriter(f.dbPath))
+	defer writer.Close()
+	s := &Server{db: writer, readers: f.server.readers, auth: f.server.auth, providers: f.server.providers, basePath: "/wiki", mux: http.NewServeMux()}
+	s.routes(nil)
+	test := &identityFixture{T: t, server: s, admin: f.admin}
+	p.fail = "timeout"
+	result := test.callback(test.admin, test.start(p, test.admin, "github-com", "test"))
+	if result != "/wiki/?settings=providers#identity=internal&lang=en" {
+		t.Fatalf("commit failure returned %s", result)
 	}
 }

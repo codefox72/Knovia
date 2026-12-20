@@ -33,6 +33,7 @@ export default {
   "将撤销此账号通过该提供方登录的所有会话。": "This ends all your sessions started through this provider.",
   "验证本地密码后，前往提供方授权，再返回这里核对两个账号。": "Verify your local password, authorize with the provider, then return here to check both accounts.",
   "请核对外部账号，再确认绑定到 {0}。": "Check the external account before linking it to {0}.",
+  "暂时无法完成操作，请稍后重试。": "Could not complete the request. Try again later.",
   "已取消授权。": "Authorization cancelled.",
   "第三方登录暂不可用，请使用邮箱和密码登录。": "Third-party sign-in is unavailable. Use your email and password.",
   "请先使用原账号登录，再到设置中的登录方式绑定账号。": "Sign in to your existing account first. Then open Sign-in methods in Settings to link this account.",

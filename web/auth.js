@@ -10,6 +10,7 @@ export const brand = version => e('div', { class: 'brand' },
 
 export async function identityFeedback(params) {
   const messages = {
+    internal: '暂时无法完成操作，请稍后重试。',
     cancelled: '已取消授权。',
     unavailable: '第三方登录暂不可用，请使用邮箱和密码登录。',
     unlinked: '请先使用原账号登录，再到设置中的登录方式绑定账号。',

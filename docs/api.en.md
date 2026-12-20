@@ -1,4 +1,4 @@
-# Reading spaces with the API
+# Reading and updating content with the API
 
 [简体中文](api.md) · [Deployment](deployment.en.md) · [OpenAPI definition](../public/assets/openapi.json)
 
@@ -39,6 +39,64 @@ for (const space of spaces) console.log(space.id, space.name)
 | `files/<file-id>` | Original file | Also requires download permission. Knovia checks the file and its current references |
 
 Replace sample IDs with the actual ones. Search returns up to 30 results per page. When the response includes `nextCursor`, repeat the query with the same filters and add that value as `cursor`. Access is rechecked for each page. Repeat `space` to choose several spaces. Omitting it searches all accessible spaces granted to the credential. These endpoints are read-only. The service includes its OpenAPI definition at `assets/openapi.json`.
+
+## Allow an application to create or update pages
+
+Suppose an on-call bot creates a daily handover entry and records the result once the handover is complete. Issue a credential for the on-call space. Under [Write access](images/api-write-scopes.png), select **Create plain text pages** and **Update plain text pages**. Rotating existing read-only credentials keeps them read-only. Each request must satisfy both the selected scopes and the member's current permissions.
+
+| Scope | Endpoint | Requirements |
+| --- | --- | --- |
+| `create` | `POST pages` | Send `space`, `title` and optional `parent` and `body`. Use 0 for the root. Requires create permission at the destination and an `Idempotency-Key` header |
+| `update` | `PUT pages/42` | Supply the entire plain-text `body`. Include `title` only when changing it, which requires permission to edit properties. Use the `ETag` from a regular JSON read |
+| `draft` | `POST pages/42/drafts` | Create, save or submit a review draft. Supply the published page's `ETag`. Saving and submitting also require the draft revision |
+| `upload` | `POST pages/42/files` | Upload one file in a `multipart/form-data` field named `file`. For an editable draft, add `?draftId=123` and grant the `draft` scope. File size, permissions and quotas apply |
+
+### Create a page and update it conditionally
+
+Append the following code to the Node.js example above. Set `KNOVIA_SPACE` to the space ID. Assign a distinct `KNOVIA_JOB_ID` to each handover, such as `handover-2026-12-21-day`. Reuse the same key and request body for retries. This example creates and updates a real page, so use a test space when trying it out.
+
+```js
+const space = Number(process.env.KNOVIA_SPACE)
+const job = process.env.KNOVIA_JOB_ID
+if (!Number.isSafeInteger(space) || space < 1 || !/^[A-Za-z0-9._:-]{1,128}$/.test(job || '')) {
+  throw Error('Check KNOVIA_SPACE and KNOVIA_JOB_ID')
+}
+async function call(method, path, headers, data) {
+  const r = await fetch(new URL('api/v1/' + path, base), {
+    method,
+    redirect: 'error',
+    headers: {
+      Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN,
+      'Content-Type': 'application/json',
+      ...headers
+    },
+    body: JSON.stringify(data)
+  })
+  if (!r.ok) throw Error([r.status, r.headers.get('x-request-id')].join(' '))
+  return { data: await r.json(), etag: r.headers.get('etag') }
+}
+const entry = { space, parent: 0, title: 'On-call handover', body: 'Pending' }
+const created = await call('POST', 'pages', { 'Idempotency-Key': job }, entry)
+const path = 'pages/' + created.data.id
+const current = await call('GET', path)
+if (current.etag && current.data.body === entry.body && current.data.title === entry.title) {
+  await call('PUT', path, { 'If-Match': current.etag }, { body: 'Handover completed' })
+}
+```
+
+- A create key is specific to the credential. Use 1–128 ASCII letters, digits, dots, underscores, colons or hyphens. The initial call returns 201. Repeating the same creation request returns 200 and the original page ID. Reusing the key for different content returns 409.
+- Preserve the double quotes around the `ETag` when sending it as `If-Match`. A missing precondition returns 428. A stale version returns 412. Read the current document and reconcile differences before trying the update again.
+- Supply plain text with LF line breaks. The title limit is 240 characters, the body limit is 4,096 lines, and the JSON request limit is 1 MiB. A 422 means a replacement may lose formatting, diagrams, tasks or collaborative state. Use the editor for these documents.
+- A request, upload or quota limit returns 413. Insufficient temporary storage returns 507. A successful upload returns the file ID, name and media type. It leaves the document body unchanged. Downloading requires access to published material that references the file.
+- For a 405, check the HTTP method and the credential's write scopes. A 404 can mean the member has lost access to the page.
+
+### Submit a draft for review
+
+Updating a page that requires review returns 409. For each of the following steps, send JSON to `pages/42/drafts` with the published page's version in `If-Match`. Replace the draft ID and revision with the values from the preceding response.
+
+1. Create a draft with `{"action":"create","body":"Handover in progress"}`.
+2. Save it with `{"action":"save","draftId":123,"revision":1,"body":"Checked the on-call record"}`.
+3. Submit it with `{"action":"submit","draftId":123,"revision":2,"note":"Please review the record"}`. The reviewer receives an in-app notification. The published page and regular search results change only after publication.
 
 ## Rotation and troubleshooting
 

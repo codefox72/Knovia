@@ -60,7 +60,7 @@ make build
 | [注册与通知](docs/notifications.md) | 注册审批、邮箱域名、站内事件和邮件订阅 |
 | [部署与维护](docs/deployment.md) | Linux 安装、systemd、HTTPS 代理、升级和恢复 |
 | [第三方登录](docs/deployment.md#第三方登录) | 配置文件示例、回调地址、测试、启用、绑定及停用 |
-| [开放 API](docs/api.md) | 管理凭证、限定空间和操作、按权限查询已发布的内容 |
+| [开放 API](docs/api.md) | 按权限查询正式内容，授权程序新建或更新纯文本页面、提交审阅和上传附件 |
 | [知识库问答](docs/workspace.md#从原文中找答案) | 配置可选本机模型，按空间或目录查找有出处的原文 |
 | [从 Docmost 迁移](docs/docmost-migration.md) | 备份转换、权限核对和切换 |
 | [存储与协作](docs/architecture.md) | 版本文件、并发控制、同步和搜索 |

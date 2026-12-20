@@ -1,4 +1,4 @@
-# 用开放 API 读取空间内容
+# 用开放 API 读取和更新空间内容
 
 [English](api.en.md) · [部署指南](deployment.md) · [接口定义](../public/assets/openapi.json)
 
@@ -39,6 +39,64 @@ for (const space of spaces) console.log(space.id, space.name)
 | `files/<文件编号>` | 原始文件 | 额外要求下载权，按文件及当前可用来源复核 |
 
 用实际编号替换表中的示例。搜索时每页最多 30 项。响应中如有 `nextCursor`，下一次保留查询和筛选条件，增加 `cursor` 参数。每一页都会重新检查可见范围。可传多个 `space` 限定空间。未指定时查询凭证所选的可访问空间。上述接口仅提供读取。服务的 `assets/openapi.json` 随版本发布。
+
+## 授权程序新建或修改页面
+
+例如，值班机器人每天创建一份交接记录，交接结束后填写结果。新建凭证时只选择值班空间，在[写入操作](images/api-write-scopes.png)中勾选「新建纯文本页面」和「更新纯文本页面」。原有只读凭证即使轮换也不会获得写入权。每次请求都要同时满足凭证范围和成员当前权限。
+
+| 权限 | 接口 | 使用条件 |
+| --- | --- | --- |
+| `create` | `POST pages` | 提供 `space`、`title` 和可选的 `parent`、`body`。上级为 0 表示根目录。须有目标位置的创建权，并发送 `Idempotency-Key` |
+| `update` | `PUT pages/42` | 提供完整的纯文本 `body`。改标题时另传 `title`，需有修改属性的权限。使用普通 JSON 读取时返回的 `ETag` |
+| `draft` | `POST pages/42/drafts` | 按审阅流程创建、保存或提交草稿。需要正式页的 `ETag`，保存和提交还要检查草稿修订号 |
+| `upload` | `POST pages/42/files` | 通过 `multipart/form-data` 的 `file` 字段上传一个附件。要传到可写草稿，加 `?draftId=123` 并授予 `draft`。服务检查附件大小、权限和可用额度 |
+
+### 创建后有条件地更新
+
+接在前面的 Node.js 示例后运行。把空间编号存入 `KNOVIA_SPACE`，每份交接记录分配一个独立的 `KNOVIA_JOB_ID`，例如 `handover-2026-12-21-day`。同一次任务重试时保留编号和原请求内容。该示例会在目标空间实际创建并更新页面，试验时请用测试空间。
+
+```js
+const space = Number(process.env.KNOVIA_SPACE)
+const job = process.env.KNOVIA_JOB_ID
+if (!Number.isSafeInteger(space) || space < 1 || !/^[A-Za-z0-9._:-]{1,128}$/.test(job || '')) {
+  throw Error('Check KNOVIA_SPACE and KNOVIA_JOB_ID')
+}
+async function call(method, path, headers, data) {
+  const r = await fetch(new URL('api/v1/' + path, base), {
+    method,
+    redirect: 'error',
+    headers: {
+      Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN,
+      'Content-Type': 'application/json',
+      ...headers
+    },
+    body: JSON.stringify(data)
+  })
+  if (!r.ok) throw Error([r.status, r.headers.get('x-request-id')].join(' '))
+  return { data: await r.json(), etag: r.headers.get('etag') }
+}
+const entry = { space, parent: 0, title: 'On-call handover', body: 'Pending' }
+const created = await call('POST', 'pages', { 'Idempotency-Key': job }, entry)
+const path = 'pages/' + created.data.id
+const current = await call('GET', path)
+if (current.etag && current.data.body === entry.body && current.data.title === entry.title) {
+  await call('PUT', path, { 'If-Match': current.etag }, { body: 'Handover completed' })
+}
+```
+
+- 请求键在同一凭证内区分新建任务。使用 1–128 个英文字母、数字、点、下划线、冒号或连字符。首次创建返回 201，相同内容重试返回 200 和原页面编号。同一键换了内容会返回 409。
+- 读取时保留响应头 `ETag` 的双引号。将这个值原样放入 `If-Match`。缺少版本条件返回 428，版本过旧返回 412。发生冲突时重新读取、比较差异，确认后再更新。
+- 只接受纯文本。用 LF 换行，标题最多 240 个字符，正文最多 4,096 行，JSON 请求体最多 1 MiB。无法安全替换的富文本、图表、任务或协作状态会返回 422。遇到这种情况请用编辑器处理。
+- 超过请求、上传或配额限制时返回 413，临时存储空间不足时返回 507。上传成功会返回文件编号、名称和媒体类型。上传动作本身不会在正文中插入链接。下载仍需有权访问引用该文件的正式内容。
+- 收到 405 时先检查请求方法，再检查凭证是否勾选了对应的写入操作。若成员已失去页面权限，请求可能返回 404。
+
+### 提交审阅
+
+需要审阅的页面直接更新会返回 409。以下三步均向 `pages/42/drafts` 发送 JSON，并在 `If-Match` 中传入正式页的版本标识。示例中的草稿编号和修订号要替换成上一步的实际返回值。
+
+1. 用 `{"action":"create","body":"交接准备中"}` 创建草稿。
+2. 用 `{"action":"save","draftId":123,"revision":1,"body":"已核对值班记录"}` 保存修订。
+3. 用 `{"action":"submit","draftId":123,"revision":2,"note":"请复核值班记录"}` 提交。审阅人会收到站内提醒。正式页和普通搜索要等发布后才会出现新内容。
 
 ## 轮换和故障处理
 

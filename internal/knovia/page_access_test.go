@@ -371,3 +371,50 @@ func TestPageAccessRestoreInvalidatesApproval(t *testing.T) {
 	f.request(f.admin, "POST", item.path()+"/preview", 200, map[string]string{}, &fresh, header)
 	f.request(f.admin, "POST", path, 200, fresh.approve(), nil, header)
 }
+
+func TestPageAccessStaleWithdrawalKeepsReplacement(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	a := addPermissionAccount(f, "requester", space.ID)
+	peer := addPermissionAccount(f, "co-manager", space.ID)
+	f.inviteManager(space.ID, peer)
+	p := f.page(space.ID, 0, "Manual")
+	second := browser(t)
+	f.request(second, "POST", "/api/login", 200, map[string]string{"email": "requester@permissions.example.test", "password": "test password"}, nil)
+	withdraw := func(client *http.Client, suffix string) {
+		t.Helper()
+		receipt := f.request(client, "DELETE", p.api()+"/access-requests?operation=edit"+suffix, 202, nil, nil)
+		if string(bytes.TrimSpace(receipt)) != `{"accepted":true}` {
+			t.Fatalf("withdrawal %q returned %s", suffix, receipt)
+		}
+	}
+	f.accessSubmit(a.client, p, "edit")
+	first := f.accessItems(f.admin, "")[0]
+	withdraw(second, "")
+	f.accessSubmit(second, p, "edit")
+	replacement := f.accessItems(f.admin, "")[0]
+	if replacement.ID == first.ID {
+		t.Fatal("replacement reused the original ID")
+	}
+	original := f.accessAlert(f.admin, p, "pageAccessRequest", "edit")
+	duplicate := f.accessAlert(peer.client, p, "pageAccessRequest", "edit")
+	id := fmt.Sprint(replacement.ID)
+	for _, value := range []string{fmt.Sprint(first.ID), "", "0", "-1", "invalid", "0" + id, "9999999999999999999999999999", "%ZZ", id + "&id=0", id + "&ignored=1"} {
+		withdraw(a.client, "&id="+value)
+		if items := f.accessItems(f.admin, ""); len(items) != 1 || items[0].ID != replacement.ID || items[0].Status != "pending" {
+			t.Fatalf("id=%q withdrew a different pending request: %+v", value, items)
+		}
+		if got := f.accessAlert(f.admin, p, "pageAccessRequest", "edit"); got.ID != original.ID || got.Request != replacement.ID {
+			t.Fatal(got)
+		}
+		if got := f.accessAlert(peer.client, p, "pageAccessRequest", "edit"); got.ID != duplicate.ID || got.Request != replacement.ID {
+			t.Fatal(got)
+		}
+	}
+	withdraw(a.client, "&id="+id)
+	if items := f.accessItems(f.admin, ""); len(items) != 0 {
+		t.Fatal(items)
+	}
+	f.accessAlert(f.admin, p, "", "")
+	f.accessAlert(peer.client, p, "", "")
+}

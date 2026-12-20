@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -100,8 +102,19 @@ func (item pageAccessItem) audit(tx *sql.Tx, actor int64, action string) error {
 func (s *Server) requestPageAccess(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct{ Operation, Purpose string }
 	withdraw := r.Method == http.MethodDelete
+	var requestID int64
+	var invalidWithdrawal bool
 	if withdraw {
-		in.Operation = r.URL.Query().Get("operation")
+		// Only a bare operation requests blind cancellation. ParseQuery can
+		// return a partial map on bad escapes, so never ignore its error.
+		q, err := url.ParseQuery(r.URL.RawQuery)
+		in.Operation = q.Get("operation")
+		invalidWithdrawal = err != nil || len(q["operation"]) != 1
+		if len(q) > 1 {
+			requestID = parseID(q.Get("id"))
+			invalidWithdrawal = invalidWithdrawal || len(q) != 2 || len(q["id"]) != 1 ||
+				requestID <= 0 || strconv.FormatInt(requestID, 10) != q.Get("id")
+		}
 	} else {
 		if err := read(w, r, &in); err != nil {
 			return err
@@ -137,9 +150,11 @@ func (s *Server) requestPageAccess(w http.ResponseWriter, r *http.Request, u Use
 			return err
 		}
 	}
-	item := pageAccessItem{Requester: u.ID, Page: pageID(r), Operation: in.Operation, Purpose: in.Purpose}
-	if err = item.submit(tx, withdraw); err != nil && err != sql.ErrNoRows {
-		return err
+	if !invalidWithdrawal {
+		item := pageAccessItem{ID: requestID, Requester: u.ID, Page: pageID(r), Operation: in.Operation, Purpose: in.Purpose}
+		if err = item.submit(tx, withdraw); err != nil && err != sql.ErrNoRows {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -161,8 +176,9 @@ func (item *pageAccessItem) submit(tx *sql.Tx, withdraw bool) error {
 	}
 	if withdraw {
 		err = tx.QueryRow(`UPDATE page_access_requests SET status='withdrawn',decided_by=requester,decided_at=unixepoch()
-   WHERE requester=? AND page_id=? AND operation=? AND status='pending' AND retired=0 RETURNING id`,
-			item.Requester, item.Page, item.Operation).Scan(&item.ID)
+   WHERE requester=?1 AND page_id=?2 AND operation=?3 AND status='pending' AND retired=0
+   AND (?4=0 OR id=?4) RETURNING id`,
+			item.Requester, item.Page, item.Operation, item.ID).Scan(&item.ID)
 		if err != nil {
 			return err
 		}

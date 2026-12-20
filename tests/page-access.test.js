@@ -167,3 +167,74 @@ test('a live review keeps a private reason only on the same pending request and 
   assert.equal(result.items[0].status, 'declined')
   assert.equal(result.items[0].reason, 'Current role is sufficient')
 })
+
+test('withdrawing from an old edit card leaves the replacement and its manager notice intact', async t => {
+  const { reader, browser, baseURL, request, create } = await participants(t)
+  const second = await browser.newContext({ baseURL })
+  assert.ok((await second.request.post('/api/login', {
+    data: { email: 'reader@example.test', password: 'reader password' },
+  })).ok())
+  const doc = await create('/api/pages', { space: 1, title: 'Shared handbook' })
+  const path = '/api/pages/' + doc.id
+  const endpoint = path + '/access-requests'
+  const submit = async purpose => {
+    const response = await second.request.post(endpoint, { data: { operation: 'edit', purpose } })
+    assert.equal(response.status(), 202)
+  }
+  const queue = async () => (await (await request.get('/api/access-requests')).json()).items
+  const notices = async () => (await (await request.get('/api/notifications')).json())
+    .filter(item => item.Kind === 'pageAccessRequest' && item.Page === doc.id)
+  const mine = async () => {
+    await reader.goto('/?page=' + doc.id)
+    await reader.locator('.desktop-document-more').click()
+    await reader.getByText('我的权限', { exact: true }).click()
+  }
+  const modal = reader.locator('.page-access-dialog')
+  assert.ok((await request.put(path + '/permissions', { data: { defaultRole: 'view' } })).ok())
+  await submit('Earlier request')
+  await mine()
+  await click(reader, '访问申请')
+  await modal.getByText('Earlier request', { exact: true }).waitFor()
+  assert.equal((await second.request.delete(endpoint + '?operation=edit')).status(), 202)
+  await submit('Replacement request')
+  const pending = await queue()
+  const alerts = await notices()
+  assert.equal(pending.length, 1)
+  assert.equal(pending[0].purpose, 'Replacement request')
+  assert.equal(alerts.length, 1)
+  assert.equal(alerts[0].Request, pending[0].id)
+  const remove = async () => {
+    const deleted = reader.waitForResponse(res => res.request().method() === 'DELETE' && res.url().includes(endpoint))
+    await click(modal, '撤回申请')
+    const response = await deleted
+    assert.equal(response.status(), 202)
+    assert.deepEqual(await response.json(), { accepted: true })
+  }
+  await remove()
+  assert.deepEqual(await queue(), pending)
+  assert.deepEqual(await notices(), alerts)
+  await modal.getByText('Replacement request', { exact: true }).waitFor()
+  await remove()
+  assert.deepEqual(await queue(), [])
+  assert.deepEqual(await notices(), [])
+})
+
+test('the edit receipt opens current applications before offering withdrawal', async t => {
+  const { reader, request, create } = await participants(t)
+  const doc = await create('/api/pages', { space: 1, title: 'Team guidelines' })
+  const path = '/api/pages/' + doc.id
+  assert.ok((await request.put(path + '/permissions', { data: { defaultRole: 'view' } })).ok())
+  await reader.goto('/?page=' + doc.id)
+  await reader.locator('.desktop-document-more').click()
+  await reader.getByText('我的权限', { exact: true }).click()
+  await click(reader, '申请编辑')
+  const modal = reader.locator('.page-access-dialog')
+  await modal.locator('[name=purpose]').fill('Update monthly process')
+  await click(modal, '提交申请')
+  await modal.locator('.page-access-receipt').waitFor()
+  assert.equal(await modal.getByRole('button', { name: '撤回申请' }).count(), 0)
+  await click(modal, '访问申请')
+  await modal.getByText('Update monthly process', { exact: true }).waitFor()
+  await click(modal, '撤回申请')
+  await modal.getByText('已撤回', { exact: true }).waitFor()
+})

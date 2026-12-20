@@ -8,7 +8,7 @@ import './page-access.css'
 const operation = key => key === 'read' ? t('申请阅读') : t('申请编辑')
 const status = { pending: t('待处理'), approved: t('已同意'), declined: t('已拒绝'), expired: t('已到期'), withdrawn: t('已撤回') }
 const endpoint = page => '/api/pages/' + page + '/access-requests'
-const withdraw = (page, op) => api(endpoint(page) + '?operation=' + op, { method: 'DELETE' })
+const withdraw = (page, query) => api(endpoint(page) + '?' + new URLSearchParams(query), { method: 'DELETE' })
 const when = seconds => new Date(seconds * 1000).toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'short' })
 const actions = (...controls) => e('div', { class: 'actions end-actions' }, controls)
 const textarea = name => e('textarea', { name, maxlength: 500, rows: 3, required: true })
@@ -28,11 +28,16 @@ export function requestAccess(page, op) {
     content.inert = true
     error.textContent = ''
     try {
-      if (cancelled) await withdraw(page, op)
+      if (cancelled) await withdraw(page, { operation: 'read' })
       else await api(endpoint(page), { method: 'POST', body: { operation: op, purpose: purpose.value } })
       content.replaceChildren(e('p', { class: 'page-access-receipt', role: 'status' },
         cancelled ? t('如有待处理的申请，已撤回。') : t('已收到提交。如申请有效，空间管理员将收到通知。')))
-      if (!cancelled) content.append(actions(cancel))
+      // An edit receipt has no request ID. Show the current card before
+      // withdrawing, in case another session replaced the original request.
+      if (!cancelled) content.append(actions(op === 'read' ? cancel : button(t('访问申请'), () => {
+        modal.close()
+        return accessRequests({ page })
+      })))
     } catch (err) {
       error.textContent = err.message
     } finally {
@@ -143,7 +148,7 @@ export function accessRequests({ page, id }) {
       card.append(review(item, modal, fail, reason))
     } else if (item.status === 'pending') card.append(actions(button(t('撤回申请'), async () => {
       try {
-        await withdraw(item.page, item.operation)
+        await withdraw(item.page, { operation: item.operation, id: item.id })
         await load()
       } catch (err) { fail(err) }
     })))

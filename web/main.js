@@ -1,6 +1,7 @@
 import { t, locale, languages } from './i18n.js'
 import { accountNameField, brand, confirmPasswordMatch, newPasswordFields } from './auth.js'
 import { homePage } from './space-home.js'
+import { spaceShortcuts } from './space-shortcuts.js'
 import { showSpaceAttachments } from './space-attachments.js'
 import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
 import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
@@ -756,6 +757,7 @@ function renderOverview(host, space) {
     void refreshPending()
     const favorites = state.favorites
     return e('div', { class: 'overview-home' }, currentSpaceOverview(space, last),
+      spaceShortcuts(space, visit, state.user.id),
       e('div', { class: 'home-grid' },
         e('section', { class: 'overview-list', 'aria-label': t('最近更新') }, e('h2', {}, icon('clock'), t('最近更新')),
           byRecent.length ? pageRows(byRecent.slice(0, 5), visit) : e('p', {}, t('暂时没有可查看的页面')),

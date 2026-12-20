@@ -1,0 +1,32 @@
+.space-shortcuts { margin-top: 18px; font-size: 13px; }
+.space-shortcuts h2 { margin: 0 auto 0 0; font-size: 15px; }
+.space-shortcuts .actions button, .shortcut-editor .has-icon { color: var(--tone); font-size: 13px; }
+.space-shortcuts ul, .shortcut-editor ol { display: grid; gap: 7px; list-style: none; margin: 6px 0 0; padding: 0; }
+.space-shortcuts ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.space-shortcuts li > * {
+  display: flex; align-items: center; gap: 8px; background: var(--layer); border: 1px solid var(--rule);
+  width: 100%; min-height: 43px; height: 100%; border-radius: 8px; padding: 7px 10px;
+  text-decoration: none; text-align: left; color: var(--ink); font-size: 14px; font-weight: 550;
+}
+.space-shortcuts li > :hover { background: var(--wash); border-color: var(--tone); }
+.space-shortcuts li svg, .shortcut-editor li > svg { color: var(--tone); flex: none; }
+.space-shortcuts li span, .shortcut-editor li span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.space-shortcuts small, .shortcut-editor small { display: block; color: var(--muted); font-size: 12px; font-weight: 400; white-space: normal; overflow-wrap: anywhere; }
+.shortcut-editor { display: grid; gap: 12px; font-size: 14px; }
+.shortcut-editor p { color: var(--muted); margin: 0; }
+.shortcut-editor [role=alert]:empty { display: none; }
+.shortcut-editor ol { max-height: 45dvh; overflow: auto; padding: 3px; }
+.shortcut-editor li {
+  display: flex; gap: 3px; padding: 5px; align-items: center; background: var(--panel); border-radius: 7px; cursor: grab;
+}
+.shortcut-editor li.drop { background: var(--accent); outline: 1px solid var(--tone); }
+.shortcut-editor li > span { flex: 1; padding-inline: 4px; }
+.shortcut-editor li > button:first-of-type svg { transform: rotate(180deg); }
+.shortcut-editor button:disabled { opacity: .38; cursor: default; }
+@container home (max-width: 660px) {
+  .space-shortcuts ul { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .space-shortcuts li > * { font-size: 13px; padding: 6px; gap: 4px; }
+}
+@container home (max-width: 330px) {
+  .space-shortcuts ul { grid-template-columns: minmax(0, 1fr); }
+}

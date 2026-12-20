@@ -1,4 +1,6 @@
 {
+  "请填写名称和不含登录信息的 HTTP 或 HTTPS 网址": {"en":"Enter a name and an HTTP or HTTPS URL without credentials.","zh-TW":"請填寫名稱和不含登入資訊的 HTTP 或 HTTPS 網址"},
+  "快捷入口已变化，请重新打开后再保存": {"en":"Shortcuts changed. Reopen the list before saving.","zh-TW":"快捷入口已變更，請重新開啟後再儲存"},
   "附件或引用已变化，请刷新后重试": {"en":"Attachments or references changed. Refresh and try again.","zh-TW":"附件或引用已變更，請重新整理後再試"},
   "本空间成员额度不足，请联系空间管理员": {"en":"Your quota in this space is insufficient. Contact a space manager.","zh-TW":"本空間成員額度不足，請聯絡空間管理員"},
   "配额或影响范围已变化，请刷新后重试": {"en":"Quota or impact changed. Refresh and try again.","zh-TW":"配額或影響範圍已變化，請重新整理後重試"},

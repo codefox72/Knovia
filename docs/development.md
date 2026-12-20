@@ -76,6 +76,19 @@ npm run test:performance
 
 PDF 预览集成测试需要有内置 PDF 查看器的浏览器。无头浏览器缺少该能力时，可用 `KNOVIA_CHROME` 指定完整的 Chrome 可执行文件。通过文档菜单或分享页的「打印为 PDF」操作会等待图表渲染。直接使用浏览器菜单打印时，尚未载入的图表可能显示源码。
 
+### 混合读写与在线备份
+
+在已生成前端资源的仓库中运行下列测试。默认会在独立临时目录中生成一万页和两万个小附件，可能需要十多分钟。开发时可给第一条命令配置环境变量 `KNOVIA_LOAD_PAGES=100` 快速核对功能。
+
+```sh
+go test -tags knovia_load ./internal/knovia -run '^TestMixedWorkspaceLoad$' -count=1 -timeout 35m -v
+go test ./internal/knovia -run '^$' -bench '^BenchmarkArchiveSmallFile$' -benchmem
+```
+
+固定十个账号，三个分别保存自己的页面、两个分页搜索、五个阅读。每人最多一个请求在途，两次开始至少间隔 250 毫秒。测试先预热，再分别记录备份前、备份中和结束后的中位数与 P95。备份组只计开始时间落在备份调用期间的请求。十层目录中每十个分支有一个受限分支。特意将一个受限分支排在最前，逐条核对前 30 个可见结果的编号、父页与完整路径。
+
+计时覆盖服务端 HTTP 处理，包含会话和权限检查，不含网络与浏览器。实际上传量、文档长度、磁盘和其他进程会影响结果。测内存时可先用 `go test -c -tags knovia_load -o /tmp/knovia-load.test ./internal/knovia` 编译，在 `internal/knovia` 下用 macOS 的 `/usr/bin/time -l /tmp/knovia-load.test -test.run '^TestMixedWorkspaceLoad$' -test.v -test.timeout 35m` 记录整个测试进程的峰值常驻内存，包含造数阶段。
+
 ## 编辑器资源
 
 [资源脚本](../scripts/bundle-assets.mjs) 把 Excalidraw 字体和 Draw.io 静态编辑器复制到构建目录。Draw.io 发布包按版本缓存在 `$XDG_CACHE_HOME/knovia/`，默认目录为 `~/.cache/knovia/`。无法直接访问 GitHub Releases 时，可用 `KNOVIA_DRAWIO_WAR` 指定预先下载的 `draw.war`。本地文件和网络下载使用同一 SHA-256 校验值。

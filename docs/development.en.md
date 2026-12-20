@@ -76,6 +76,19 @@ Local run on December 20, 2026 with Chromium 159 at 1440 × 900. The workspace c
 
 The PDF preview integration test requires a browser with a built-in PDF viewer. Set `KNOVIA_CHROME` to the full Chrome executable if the headless browser lacks one. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
 
+### Concurrent reads, saves and online backup
+
+Build the frontend first. By default the opt-in test creates 10,000 pages and 20,000 small files in temporary storage and can take over ten minutes. Prefix the first command with `KNOVIA_LOAD_PAGES=100` for a smoke test.
+
+```sh
+go test -tags knovia_load ./internal/knovia -run '^TestMixedWorkspaceLoad$' -count=1 -timeout 35m -v
+go test ./internal/knovia -run '^$' -bench '^BenchmarkArchiveSmallFile$' -benchmem
+```
+
+Ten separate accounts participate. Three save their own pages, two run paged searches and five read. Each user has at most one outstanding request, with starts spaced at least 250 ms apart. After warming up, the test records medians and P95 before, during and after a backup. The middle group only counts requests started within the backup call. One of every ten branches in a ten-level tree is restricted. A hidden branch is deliberately sorted first, and the first 30 visible IDs, parent IDs and complete paths are checked.
+
+Timings include the HTTP handler, session and access checks. Network and browser time are excluded. File sizes, content length, disk performance and other processes affect the results. For memory measurements, compile with `go test -c -tags knovia_load -o /tmp/knovia-load.test ./internal/knovia`. From `internal/knovia` on macOS, run `/usr/bin/time -l /tmp/knovia-load.test -test.run '^TestMixedWorkspaceLoad$' -test.v -test.timeout 35m`. Peak resident memory covers the entire test process, including setup.
+
 ## Editor assets
 
 The [asset script](../scripts/bundle-assets.mjs) copies Excalidraw fonts and the static Draw.io editor into the build directory. Draw.io releases are cached by version in `$XDG_CACHE_HOME/knovia/`, which defaults to `~/.cache/knovia/`. If GitHub Releases is unavailable, point `KNOVIA_DRAWIO_WAR` to a previously downloaded `draw.war`. Both sources use the same SHA-256 check.

@@ -447,7 +447,9 @@ func (s *Server) inspectPagePermission(w http.ResponseWriter, r *http.Request, a
 	}
 	page := pageID(r)
 	var space int64
-	if err := tx.QueryRow("SELECT space_id FROM pages WHERE id=? AND deleted=0", page).Scan(&space); err != nil {
+	var archived bool
+	if err := tx.QueryRow(`SELECT space_id,EXISTS(SELECT 1 FROM page_archives WHERE page_id=pages.id)
+		FROM pages WHERE id=? AND deleted=0`, page).Scan(&space, &archived); err != nil {
 		return err
 	}
 	manager := canManagePagePermissions(tx, actor, space)
@@ -481,6 +483,9 @@ func (s *Server) inspectPagePermission(w http.ResponseWriter, r *http.Request, a
 	if !manager {
 		source = permissionSource{Role: source.Role, SourceType: source.SourceType}
 	}
-	write(w, 200, map[string]any{"role": source.Role, "source": source, "abilities": ops})
+	// An archived reader can have exactly the same abilities as a live reader.
+	// Report eligibility from this snapshot. Submission still checks it again.
+	canRequestEdit := !archived && wantsAccess(ops, "edit") && spaceHasManager(tx, space)
+	write(w, 200, map[string]any{"role": source.Role, "source": source, "abilities": ops, "canRequestEdit": canRequestEdit})
 	return nil
 }

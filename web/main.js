@@ -264,6 +264,7 @@ function recentAvailableSpace(spaces) {
 
 async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, trash = state.trash, readOnly = state.readOnly, url } = {}) {
   const route = ++state.route
+  dismissMyPermissions()
   const previous = await flushEditor({ route, close: false })
   if (!previous || route !== state.route) return
   let spaces = await api('/api/spaces')
@@ -1509,10 +1510,13 @@ function renderPage(host, page, space) {
         status.textContent = text
         status.classList.toggle('save-status-attention', text !== t('只读') && text !== t('已保存'))
       },
+      onAccessLost: dismissMyPermissions,
       onPage: remote => {
         if (state.page?.id === remote.id) {
           const policyChanged = Boolean(state.page.reviewEnabled) !== Boolean(remote.reviewEnabled)
-          const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable || JSON.stringify(state.page.abilities) !== JSON.stringify(remote.abilities)
+          const accessChanged = pageAccessChanged(state.page, remote)
+          if (accessChanged || policyChanged) dismissMyPermissions()
+          const changed = state.page.revision !== remote.revision || accessChanged
           state.page = remote
           showVerification(remote.verification)
           mode.hidden = !canSwitchMode(remote)
@@ -1536,6 +1540,7 @@ function renderPage(host, page, space) {
       },
       onRestore: remote => {
         if (state.page?.id !== remote.id) return
+        if (state.page.epoch !== remote.epoch || pageAccessChanged(state.page, remote)) dismissMyPermissions()
         if (state.source?.hasChanges()) {
           // The collaboration controller has closed. A failed navigation
           // must not let the user type into a document that can no longer save.
@@ -1666,6 +1671,76 @@ function favoriteAction(page) {
   return action
 }
 
+// A collaboration update replaces the page object, even for a body-only edit.
+// Retire the inspection on access changes, navigation or a newer inspection.
+function pageAccessChanged(page, remote) {
+  return page.space !== remote.space || page.deleted !== remote.deleted || page.archivedAt !== remote.archivedAt ||
+    page.managePermissions !== remote.managePermissions || page.writable !== remote.writable ||
+    JSON.stringify(page.abilities) !== JSON.stringify(remote.abilities)
+}
+
+let myPermissions
+function dismissMyPermissions() {
+  myPermissions?.modal?.close()
+  myPermissions = null
+}
+
+async function showMyPermissions(page) {
+  const { route, user: { id: user } } = state
+  const scope = workspaceScope
+  const inspection = myPermissions = {}
+  const active = () => myPermissions === inspection && state.route === route && workspaceScope === scope &&
+    state.user.id === user && state.space === page.space && state.page?.id === page.id && state.page.space === page.space &&
+    !state.trash && !state.page.deleted && !state.page.managePermissions && can(state.page, 'read') &&
+    (!inspection.modal || inspection.modal.open)
+  const canRequest = result => result.canRequestEdit && !state.page.archivedAt && !can(state.page, 'edit')
+  async function inspect() {
+    try {
+      const result = await put(pageAPI(page, '/permissions/inspect'), { user })
+      if (!active()) return
+      if (can(result, 'read') && result.source.sourceType !== 'administrator') return result
+      dismissMyPermissions()
+      notice(t('访问权限已变更'))
+    } catch (error) {
+      if (!active()) return
+      if ([401, 403, 404].includes(error.status)) dismissMyPermissions()
+      throw error
+    }
+  }
+  if (!active()) return
+  const revision = state.page.revision
+  let result = await inspect()
+  // The grant source can change without changing the abilities. Refresh once
+  // after an intervening revision, even if collaborators keep typing.
+  if (result && active() && state.page.revision !== revision) result = await inspect()
+  if (!result || !active()) return
+  const origin = { user: t('个人授权'), group: t('用户组授权'), page: t('页面默认权限'), space: t('空间默认权限') }
+  const edit = canRequest(result) ? button(t('申请编辑'), async () => {
+    if (!active()) return
+    edit.disabled = true
+    try {
+      // A membership change can precede the next collaboration notification.
+      const [{ requestAccess }, latest] = await Promise.all([import('./page-access.js'), inspect()])
+      if (!latest || !active()) return
+      dismissMyPermissions()
+      if (canRequest(latest)) requestAccess(page.id, 'edit')
+      else notice(t('访问权限已变更'))
+    } finally {
+      edit.disabled = false
+    }
+  }, { class: 'primary' }) : null
+  const requests = button(t('访问申请'), () => {
+    if (!active()) return
+    dismissMyPermissions()
+    return showAccessRequests({ page: page.id })
+  })
+  inspection.modal = dialog(t('我的权限'), [e('strong', {}, origin[result.source.sourceType]),
+    e('p', {}, operationNames(result.abilities)), e('div', { class: 'actions end-actions' }, requests, edit)])
+  inspection.modal.addEventListener('close', () => {
+    if (myPermissions === inspection) myPermissions = null
+  }, { once: true })
+}
+
 function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const wide = widePage(page)
   const live = !page.deleted
@@ -1705,21 +1780,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const permissions = live && page.managePermissions
     ? button(t('页面权限'), () => showPagePermissions(page, () => visit(page.id, page.space))) : null
   if (live && !page.managePermissions) {
-    reading.push(button(t('我的权限'), async () => {
-      const { abilities, source } = await put(pageAPI(page, '/permissions/inspect'), { user: state.user.id })
-      const origin = { user: t('个人授权'), group: t('用户组授权'), page: t('页面默认权限'), space: t('空间默认权限') }
-      if (state.page !== page) return
-      const current = dialog(t('我的权限'), [e('strong', {}, origin[source.sourceType]), e('p', {}, operationNames(abilities)),
-        e('div', { class: 'actions end-actions' },
-          button(t('访问申请'), () => { current.close(); return showAccessRequests({ page: page.id }) }),
-          page.archivedAt || abilities.includes('edit') ? null : button(t('申请编辑'), async () => {
-            const { requestAccess } = await import('./page-access.js')
-            if (current.open && state.page === page) {
-              current.close()
-              requestAccess(page.id, 'edit')
-            }
-          }, { class: 'primary' }))])
-    }))
+    reading.push(button(t('我的权限'), () => showMyPermissions(page)))
   }
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
@@ -2159,6 +2220,7 @@ async function showSettings(section, request = 0) {
   const url = new URL(location.href)
   if (!url.searchParams.has('settings')) {
     ++state.route
+    dismissMyPermissions()
     if (!(await flushEditor()) || navigation !== state.navigation) return
   }
   const returning = navigateSettings(section, request)

@@ -107,6 +107,32 @@ func TestPermissionImpactExplainsSurvivingDescendantAndPermissionSource(t *testi
 	}
 }
 
+func TestPermissionInspectionEditRequestEligibility(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "view")
+	page := f.page(1, 0, "Notes")
+	path := page.api() + "/permissions/inspect"
+	input := map[string]int64{"user": member}
+	check := func(want bool) {
+		t.Helper()
+		var result struct{ CanRequestEdit bool }
+		f.request(f.member, "POST", path, 200, input, &result)
+		if result.CanRequestEdit != want {
+			t.Fatalf("canRequestEdit = %v, want %v", result.CanRequestEdit, want)
+		}
+	}
+	check(true)
+	archivePages(f, page, false, false, 1)
+	check(false)
+	archivePages(f, page, false, true, 1)
+	check(true)
+	setPermissionRows(f, page, "edit")
+	check(false)
+	setPermissionRows(f, page, "none")
+	f.request(f.member, "POST", path, 404, input, nil)
+}
+
 func TestPermissionImpactSpaceDefaultAndCrossSpaceMove(t *testing.T) {
 	f := setupFixture(t)
 	member := f.addAccountTestMember()

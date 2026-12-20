@@ -17,7 +17,7 @@ async function participants(t) {
   const manager = await context.newPage()
   const reader = await member.newPage()
   for (const tab of [manager, reader]) tab.setDefaultTimeout(6000)
-  return { ...workspace, reader, manager, inviter }
+  return { ...workspace, reader, manager, inviter, readerId: id }
 }
 
 const click = (root, name) => root.getByRole('button', { name, exact: true }).first().click()
@@ -112,6 +112,150 @@ test('read and edit approvals expose inherited scope and every new capability in
     await manager.goto('/?settings=email')
     assert.equal(await manager.getByRole('checkbox', { name: pref, exact: true }).isChecked(), false)
   }
+})
+
+async function readablePage(t) {
+  const { reader, readerId, manager, request, create } = await participants(t)
+  const doc = await create('/api/pages', { space: 1, title: 'Shared notes' })
+  const path = '/api/pages/' + doc.id
+  assert.ok((await request.put(path + '/permissions', { data: { defaultRole: 'view' } })).ok())
+  await reader.goto('/?page=' + doc.id)
+  const permissions = reader.getByRole('dialog', { name: '我的权限' })
+  const edit = permissions.getByRole('button', { name: '申请编辑' })
+  async function inspect() {
+    await reader.locator('.desktop-document-more').click()
+    await reader.getByText('我的权限', { exact: true }).click()
+  }
+  async function updateBody() {
+    await manager.goto('/?page=' + doc.id)
+    await manager.locator('.mode-switch').click()
+    const text = 'New paragraph from another editor'
+    await manager.locator('.editor-host .tiptap[contenteditable=true]').fill(text)
+    await reader.locator('.editor-host .tiptap').getByText(text).waitFor()
+  }
+  return { reader, readerId, request, doc, path, inspect, permissions, edit, updateBody }
+}
+
+// Hold the real, authorized reply until the reader has seen a change.
+async function delayInspection(reader, inspect) {
+  const pending = Promise.withResolvers()
+  const endpoint = '**/permissions/inspect'
+  await reader.route(endpoint, route => pending.resolve(route), { times: 1 })
+  await Promise.all([reader.waitForRequest(endpoint), inspect()])
+  const route = await pending.promise
+  const response = await route.fetch()
+  assert.ok(response.ok())
+  return async () => {
+    const received = reader.waitForResponse(endpoint)
+    await route.fulfill({ response })
+    await (await received).finished()
+    await reader.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+  }
+}
+
+for (const pending of [true, false]) {
+  test('a remote edit preserves ' + (pending ? 'a pending permission inspection' : 'the open edit request action'), async t => {
+    const { reader, request, doc, inspect, edit, updateBody } = await readablePage(t)
+    if (pending) {
+      const release = await delayInspection(reader, inspect)
+      await updateBody()
+      await release()
+    } else {
+      await inspect()
+      await edit.waitFor()
+      await updateBody()
+    }
+    await edit.click()
+    const form = reader.locator('.page-access-dialog')
+    await form.locator('[name=purpose]').fill('Update shared notes')
+    await click(form, '提交申请')
+    await form.locator('.page-access-receipt').waitFor()
+    const { items } = await (await request.get('/api/access-requests')).json()
+    assert.deepEqual(items.map(item => [item.page, item.operation]), [[doc.id, 'edit']])
+  })
+}
+
+test('a delayed permission inspection shows the current source after a remote edit with unchanged abilities', async t => {
+  const { reader, readerId, request, path, inspect, permissions, edit, updateBody } = await readablePage(t)
+  const release = await delayInspection(reader, inspect)
+  assert.ok((await request.put(path + '/permissions', {
+    data: { defaultRole: 'none', grants: [{ user: readerId, role: 'view' }] },
+  })).ok())
+  await updateBody()
+  await release()
+  await edit.waitFor()
+  assert.match(await permissions.innerText(), /个人授权/)
+})
+
+test('a delayed permission inspection cannot open over settings', async t => {
+  const { reader, inspect, permissions } = await readablePage(t)
+  const release = await delayInspection(reader, inspect)
+  await click(reader.locator('.sidebar-primary'), '设置')
+  await reader.locator('.settings-sidebar').waitFor()
+  await release()
+  assert.equal(await permissions.count(), 0)
+})
+
+test('a delayed permission inspection cannot reopen a newer dismissed dialog', async t => {
+  const { reader, inspect, permissions, edit } = await readablePage(t)
+  const release = await delayInspection(reader, inspect)
+  await inspect()
+  await edit.waitFor()
+  await click(permissions, '关闭')
+  await permissions.waitFor({ state: 'detached' })
+  await release()
+  assert.equal(await permissions.count(), 0)
+})
+
+test('a delayed permission inspection is discarded after losing read access', async t => {
+  const { reader, request, path, inspect, permissions } = await readablePage(t)
+  const release = await delayInspection(reader, inspect)
+  assert.ok((await request.put(path + '/permissions', { data: { defaultRole: 'none' } })).ok())
+  // Publish a change so the editor sees the revocation without waiting for a heartbeat.
+  assert.ok((await request.patch(path, { data: { title: 'Private notes' } })).ok())
+  await reader.locator('.save-status').filter({ hasText: '访问权限已变更' }).waitFor()
+  await release()
+  assert.equal(await permissions.count(), 0)
+})
+
+async function setArchived(request, pageId, restore) {
+  const path = '/api/spaces/1/archive'
+  const data = { userId: 1, pageId, restore }
+  const { preview, expires } = await (await request.post(path + '/preview', { data })).json()
+  assert.ok((await request.post(path, { data: { ...data, preview, expires, confirm: true } })).ok())
+}
+
+for (const change of ['a grant', 'an archive']) {
+  test('an edit request rechecks ' + change + ' before collaboration has caught up', async t => {
+    const { reader, request, doc, path, inspect, permissions, edit } = await readablePage(t)
+    await inspect()
+    await edit.waitFor()
+    // Keep the reader on the old document snapshot while eligibility changes.
+    await reader.route('**' + path, route => route.abort())
+    if (change === 'an archive') await setArchived(request, doc.id, false)
+    else assert.ok((await request.put(path + '/permissions', { data: { defaultRole: 'edit' } })).ok())
+    await edit.click()
+    await permissions.waitFor({ state: 'detached' })
+    assert.equal(await reader.locator('.page-access-dialog').count(), 0)
+  })
+}
+
+test('archiving retires an open edit request action until the page is restored', async t => {
+  const { reader, request, doc, inspect, permissions, edit } = await readablePage(t)
+  await inspect()
+  await edit.waitFor()
+  await setArchived(request, doc.id, false)
+  await reader.locator('.archive-banner').waitFor()
+  assert.equal(await edit.count(), 0)
+  await inspect()
+  await permissions.waitFor()
+  assert.equal(await edit.count(), 0)
+  await click(permissions, '关闭')
+  await setArchived(request, doc.id, true)
+  await reader.locator('.archive-banner').waitFor({ state: 'detached' })
+  await inspect()
+  await edit.click()
+  await reader.locator('.page-access-dialog [name=purpose]').waitFor()
 })
 
 test('a live review keeps a private reason only on the same pending request and resets a stale grant', async t => {

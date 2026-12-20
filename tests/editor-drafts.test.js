@@ -426,7 +426,13 @@ test('offline editors that miss an HTML replacement and a new Yjs save keep thei
         else await replace('旧内容')
         const { page, editor } = await open(context)
         await editor.getByText('旧内容').waitFor()
-        expected.push('未同步' + doc.id)
+        // Select through the editor's keymap. A cursor update can reset
+        // fill()'s DOM-only selection before the browser inserts the text.
+        await editor.click()
+        await page.keyboard.press('ControlOrMeta+a')
+        assert.equal(await page.evaluate(() => getSelection().toString()), '旧内容')
+        const text = '未同步' + doc.id
+        expected.push(text)
         const release = Promise.withResolvers()
         const sent = page.waitForRequest(req => req.method() === 'PUT' && new URL(req.url()).pathname === path)
         let writes = 0
@@ -437,9 +443,15 @@ test('offline editors that miss an HTML replacement and a new Yjs save keep thei
         })
         let reloaded
         try {
-          await editor.fill('未同步' + doc.id)
-          await sent
-          reloaded = await browser.newContext({ baseURL, storageState: await context.storageState() })
+          await page.keyboard.insertText(text)
+          const pending = (await sent).postDataJSON()
+          assert.equal(pending.body, text)
+          assert.equal(await editor.textContent(), text)
+          const storageState = await context.storageState()
+          const drafts = storageState.origins.find(item => item.origin === baseURL).localStorage
+            .filter(item => item.name.startsWith('knovia-draft')).map(item => JSON.parse(item.value))
+          assert.equal(drafts.find(draft => draft.state === pending.state)?.text, text)
+          reloaded = await browser.newContext({ baseURL, storageState })
           await replace('替换之后')
           await edit('全新正文')
           assert.ok((await current()).state)

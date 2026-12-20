@@ -42,7 +42,7 @@ export function templates(target, done, manageable = false) {
   let custom = []
   let trees = []
   const entered = new Map()
-  async function library() {
+  function library() {
     const current = ++generation
     custom = []
     trees = []
@@ -70,17 +70,25 @@ export function templates(target, done, manageable = false) {
       actions.remove()
       filter()
     }
-    try {
-      const [result, treeRows] = await Promise.all([newSpace ? [] : api(pagePath), api(treePath)])
-      if (current !== generation || !modal.open) return
-      custom = result.map(row => ['custom:' + row.id, row.name, row])
-      trees = treeRows.map(row => [(newSpace ? 'space:' : 'directory:') + row.id, row.name, row])
-      filter()
-    } catch (error) {
-      if (current !== generation || !modal.open) return
-      if ([401, 403, 404].includes(error.status)) modal.revokeTemplate()
-      body.append(e('p', { role: 'alert' }, error.message))
+    // One slow or unavailable library should not delay the others. A
+    // destination denial still revokes the entire generation, including
+    // responses that have not arrived yet.
+    async function load(path, kind) {
+      try {
+        const result = await api(path)
+        if (current !== generation || !modal.open) return
+        const entries = result.map(row => [kind + ':' + row.id, row.name, row])
+        if (kind === 'custom') custom = entries
+        else trees = entries
+        filter()
+      } catch (error) {
+        if (current !== generation || !modal.open) return
+        if ([401, 403, 404].includes(error.status)) modal.revokeTemplate()
+        body.append(e('p', { role: 'alert' }, error.message))
+      }
     }
+    if (!newSpace) load(pagePath, 'custom')
+    load(treePath, newSpace ? 'space' : 'directory')
   }
   function filter() {
     list.replaceChildren()

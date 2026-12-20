@@ -106,13 +106,13 @@ function branchEditor(nodes, multiple, choices, changed) {
   }
 }
 
-export function manageTreeTemplates({ space, userId }, pages) {
+export function manageTreeTemplates({ space, parent, userId }, pages) {
   const workspace = !space
   return templateLibrary({
     path: workspace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`, userId,
     title: workspace ? t('管理空间模板') : t('管理目录模板'),
     createLabel: workspace ? t('新建空间模板') : t('新建目录模板'),
-  }, (record, { content, error, library, submit }) => {
+  }, (record, { content, error, library, request, submit }) => {
     const { id, revision, draft } = record
     const name = templateName(draft.name)
     const variables = templateFields(draft.fields, changed)
@@ -127,7 +127,7 @@ export function manageTreeTemplates({ space, userId }, pages) {
     let nextKey = 0
     const choices = () => workspace
       ? Array.from(starterPages.children, row => ({ key: row.key, label: row.nameInput.value.trim(), starter: row.nameInput.value.trim() })).filter(item => item.starter)
-      : pages.map(p => ({ key: String(p.id), pageId: p.id, version: p.version, label: p.name + ' · v' + p.version }))
+      : pages.map(p => ({ key: p.id + ':' + p.version, pageId: p.id, version: p.version, label: p.name + ' · v' + p.version }))
     function changed() {
       error.hidden = true
       preview.replaceChildren()
@@ -135,6 +135,19 @@ export function manageTreeTemplates({ space, userId }, pages) {
     }
     function refreshBindings() {
       for (const node of form.querySelectorAll('.template-node')) node.refreshBinding(false)
+    }
+    function refreshVersions() {
+      return request(`/api/spaces/${space}/templates?userId=${userId}&parent=${parent}`, latest => {
+        // A choice includes the pinned version. Refreshing the options
+        // never silently binds a replacement, even with the same page ID.
+        pages = latest
+        refreshBindings()
+        const stale = form.querySelector('select:invalid')
+        if (!stale) return
+        changed()
+        for (let node = stale.closest('details'); node; node = node.parentElement.closest('details')) node.open = true
+        stale.reportValidity()
+      })
     }
     function addStarter(directory, data = {}) {
       const label = templateName(data.name)
@@ -199,6 +212,7 @@ export function manageTreeTemplates({ space, userId }, pages) {
       e('small', {}, t('每个新空间都能独立修改这些模板。可按名称将起始页面模板绑定到上方页面或起始目录中。')),
       starterPages, button(t('添加起始页面模板'), () => { addStarter(false).focus(); changed() }),
       starterDirs, button(t('添加起始目录模板'), () => { addStarter(true).focus(); changed() }))
+    if (!workspace) form.append(button(t('刷新页面模板版本'), refreshVersions))
     form.append(e('small', {}, workspace
       ? t('仅工作区管理员可查看草稿。发布后，有权创建空间的成员可使用这个版本。请先移除敏感信息。')
       : t('保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。')), save)

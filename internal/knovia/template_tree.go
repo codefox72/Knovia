@@ -39,7 +39,7 @@ type treeDraft struct {
 }
 
 var invalidTree = problem{400, "请检查页面层级、必选根页和模板绑定"}
-var staleBinding = problem{409, "绑定的页面模板已变化，请重新选择版本并保存草稿"}
+var staleBinding = problem{409, "绑定的页面模板已变化。请刷新页面模板版本，重新选择并保存草稿。"}
 
 func (node treeNode) binding(tx *sql.Tx, space int64, starters map[string]pageTemplateText) (pageTemplateText, error) {
 	var page pageTemplateText

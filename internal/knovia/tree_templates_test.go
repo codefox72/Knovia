@@ -262,7 +262,7 @@ func TestTemplateTreeRejectsInvalidBindingsAndNodes(t *testing.T) {
 	if _, err := f.app.db.Exec(`INSERT INTO permission_sets VALUES(99,1,'Limited','','["read","create"]'); UPDATE spaces SET default_role='set:99' WHERE id=1`); err != nil {
 		t.Fatal(err)
 	}
-	f.request(f.member, "POST", templatePath, 404, cmd, nil)
+	f.request(f.member, "POST", templatePath, 400, cmd, nil)
 }
 
 func TestTemplateOpsStarters(t *testing.T) {
@@ -337,4 +337,40 @@ func TestTemplateTreeAuditRejectionsStayInScope(t *testing.T) {
 			t.Fatal(string(data))
 		}
 	}
+}
+
+func TestTemplateDirectoryOptionalTagRecovery(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	if _, err := f.app.db.Exec(`INSERT INTO permission_sets VALUES(99,1,'Limited','','["read","create"]')`); err != nil {
+		t.Fatal(err)
+	}
+	f.allowDefaultPages(member, "set:99")
+	draft := map[string]any{"name": "交付", "nodes": []map[string]any{
+		{"title": "根页"}, {"depth": 1, "title": "可选分支", "optional": true}, {"depth": 2, "title": "内部记录", "tags": "记录"},
+	}}
+	live := f.changeTree(directoryLibrary, "publish", f.changeTree(directoryLibrary, "draft", treeRecord{}, draft, 200), nil, 200)
+	cmd := map[string]any{"userId": member, "space": 1, "template": fmt.Sprintf("directory:%d", live.ID), "version": live.Version}
+	response := string(f.request(f.member, "POST", templatePath+"/preview", 400, cmd, nil))
+	if !strings.Contains(response, "修改标题和标签") || strings.Contains(response, "内部记录") {
+		t.Fatal(response)
+	}
+	cmd["skip"] = []string{"1"}
+	var plan, result templateResponse
+	f.request(f.member, "POST", templatePath+"/preview", 200, cmd, &plan)
+	if len(plan.Pages) != 1 || plan.Pages[0].Title != "根页" {
+		t.Fatal(plan)
+	}
+	cmd["token"] = plan.Token
+	f.request(f.member, "POST", templatePath, 201, cmd, &result)
+	var n int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM pages WHERE title='内部记录' OR tags<>''").Scan(&n); err != nil || n != 0 {
+		t.Fatal(n, err)
+	}
+	if _, err := f.app.db.Exec("UPDATE spaces SET default_role='view'"); err != nil {
+		t.Fatal(err)
+	}
+	delete(cmd, "token")
+	delete(cmd, "skip")
+	f.request(f.member, "POST", templatePath+"/preview", 404, cmd, nil)
 }

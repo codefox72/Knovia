@@ -231,8 +231,8 @@ A team that manages several systems can create a release folder for each system 
 
 1. A space administrator opens **Create from template → Manage folder templates → New folder template**. Name it “Launch checklist”, set the root title to `{{System}} release` and add a required variable named “System”.
 2. Use **Add child page** for “Preparation”, “Optional checks” and “Review”. Add “Rehearsal” under “Optional checks”. Mark “Optional checks” as an **Optional branch**. Drag siblings to reorder them or use **Move up** and **Move down**.
-3. Enter content or tags on each page. To reuse a published page template from this space, choose **Link a page template**. Publishing pins the selected version. To change it, edit the draft, select a new version and publish again. Check that shared variable definitions agree.
-4. Choose **Save template draft**, review the pages and select **Publish folder template**. A member needs permission to create pages at the destination. Applying tags also requires permission to edit properties.
+3. Enter content or tags on each page. To reuse a published page template from this space, choose **Link a page template**. Publishing pins the selected version. If the page template changes while you edit, choose **Refresh page template versions** to keep your work. Select the version you want and check that shared variable definitions agree before you save and publish.
+4. Choose **Save template draft**, review the pages and select **Publish folder template**. Members need permission to create pages at the destination. Applying tags also requires permission to change titles and tags. If only optional branches have tags, members without that permission can uncheck those branches and preview again.
 5. [Try the branch selector](images/template-branch.png). Enter “Orders” and uncheck “Optional checks”. The preview shrinks from five pages to three. Confirm to create “Orders release” with “Preparation” and “Review”. Check the public access warning if a parent automatically shares new pages. If the root name is taken, enter a different folder name and preview again.
 
 ### Prepare a space template for a new team

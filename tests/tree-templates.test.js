@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { testWorkspace } from './test-workspace.js'
 import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
 
 const click = (root, name) => root.getByRole('button', { name, exact: true }).click()
 const input = (root, name) => root.getByLabel(name, { exact: true })
@@ -176,4 +177,145 @@ test('a member sees only published space templates and loses private preview dat
   await picker.locator('.template-preview').waitFor({ state: 'detached' })
   assert.doesNotMatch(await picker.innerHTML(), /内部资料|内部标题|内部项目/)
   assert.equal(await picker.locator('input').inputValue(), '手填内容')
+})
+
+const pageLibrary = '/api/spaces/1/templates'
+const directoryLibrary = '/api/spaces/1/directory-templates'
+async function updateLibrary(request, path, draft, prior = {}, publish = true) {
+  const save = async data => {
+    const response = await request.put(path, { data: { userId: 1, ...data } })
+    assert.ok(response.ok(), await response.text())
+    return response.json()
+  }
+  const record = await save({ action: 'draft', id: prior.id, revision: prior.revision, draft })
+  return publish ? save({ action: 'publish', id: record.id, revision: record.revision }) : record
+}
+
+async function openTemplates(context) {
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5500)
+  await tab.goto('/?space=1')
+  await click(tab, '从模板创建')
+  return modal(tab, '从模板创建')
+}
+
+test('a changed binding is explicitly reselected in place without dropping unsaved work', async t => {
+  const { context, request } = await testWorkspace(t)
+  const page = await updateLibrary(request, pageLibrary, { name: '公用记录', title: '记录', body: '旧版' })
+  const draft = await updateLibrary(request, directoryLibrary, { name: '目录', nodes: [
+    { title: '根页' }, { depth: 1, pageId: page.id, version: page.version },
+  ] }, {}, false)
+  const picker = await openTemplates(context)
+  await click(picker, '管理目录模板')
+  const editor = modal(picker.page(), '管理目录模板')
+  await click(editor, '目录')
+  const title = input(editor, '页面标题').first()
+  await title.fill('尚未保存的标题')
+  const binding = editor.getByRole('combobox', { name: '绑定页面模板' }).last()
+  assert.match(await binding.locator(':checked').innerText(), /v2/)
+  const latest = await updateLibrary(request, pageLibrary, { ...page.draft, body: '新版内容' }, page)
+  await click(editor, '保存模板草稿')
+  await editor.getByRole('alert').waitFor()
+  await click(editor, '刷新页面模板版本')
+  await binding.locator('option').filter({ hasText: '公用记录 · v4' }).waitFor({ state: 'attached' })
+  assert.equal(await title.inputValue(), '尚未保存的标题')
+  assert.match(await binding.locator(':checked').innerText(), /重新选择/)
+  assert.equal(await binding.evaluate(element => element.validity.valid), false)
+  await click(editor, '保存模板草稿')
+  const current = () => request.get(directoryLibrary + '?userId=1&edit=' + draft.id).then(res => res.json())
+  assert.equal((await current()).revision, draft.revision)
+  await binding.selectOption({ label: '公用记录 · v4' })
+  await click(editor, '保存模板草稿')
+  await editor.getByText('草稿预览', { exact: true }).waitFor()
+  const saved = await current()
+  assert.equal(saved.draft.nodes[0].title, '尚未保存的标题')
+  assert.equal(saved.draft.nodes[1].pageId, page.id)
+  assert.equal(saved.draft.nodes[1].version, latest.version)
+  assert.match(saved.preview.pages[1].html, /新版内容/)
+})
+
+test('a directory library error does not hide available custom page templates', async t => {
+  const { context, request } = await testWorkspace(t)
+  await updateLibrary(request, pageLibrary, { name: '可用记录', title: '记录标题' })
+  await context.route('**/api/spaces/1/directory-templates?*', route => route.fulfill({ status: 500, json: { error: '目录暂不可用' } }))
+  const picker = await openTemplates(context)
+  await picker.getByRole('alert').waitFor()
+  await click(picker, '可用记录')
+  await click(picker, '预览创建内容')
+  await picker.getByText('记录标题', { exact: true }).waitFor()
+})
+
+test('a creator without properties can omit the tagged branch and retry with their inputs intact', async t => {
+  const { request, browser, baseURL } = await testWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  const account = { email: 'folder-creator@example.test', password: 'folder creation test' }
+  const { users } = await inviter.add({ ...account, name: '目录创建者' })
+  const settings = async data => {
+    const response = await request.post('/api/spaces/1/settings', { data })
+    assert.ok(response.ok(), await response.text())
+    return response.json()
+  }
+  const { sets } = await settings({ action: 'set', name: '仅可创建', abilities: ['create'] })
+  await settings({ action: 'space', name: '知识库', defaultRole: 'set:' + sets[0].id })
+  const member = await browser.newContext({ baseURL })
+  assert.ok((await member.request.post('/api/login', { data: account })).ok())
+  await inviteSpace(request, member.request, 1, users.find(u => u.email === account.email).id)
+  await updateLibrary(request, directoryLibrary, { name: '项目报告', fields: [{ label: '系统', limit: 30, required: true }],
+    nodes: [{ title: '{{系统}} 报告' }, { title: '测试记录', depth: 1, tags: '测试', optional: true }] })
+  const picker = await openTemplates(member)
+  await click(picker, '项目报告')
+  await input(picker, '系统').fill('园区')
+  await click(picker, '预览创建内容')
+  await picker.getByRole('alert').waitFor()
+  assert.match(await picker.getByRole('alert').innerText(), /修改标题和标签/)
+  assert.equal(await input(picker, '系统').inputValue(), '园区')
+  await input(picker, '测试记录').uncheck()
+  await click(picker, '预览创建内容')
+  await picker.getByText('将创建 1 个页面').waitFor()
+  const created = picker.page().waitForResponse(res => res.url().endsWith('/api/templates') && res.status() === 201)
+  await click(picker, '确认创建')
+  const { root } = await (await created).json()
+  const result = await (await member.request.get('/api/pages/' + root)).json()
+  assert.equal(result.title, '园区 报告')
+  assert.doesNotMatch(result.html, /测试记录/)
+})
+
+test('sibling drag preserves descendant order and depth in the saved directory draft', async t => {
+  const { context, request } = await testWorkspace(t)
+  const record = await updateLibrary(request, directoryLibrary, { name: '交付', nodes: [
+    { title: '项目' }, { title: '测试', depth: 1 }, { title: '计划', depth: 2 }, { title: '结果', depth: 2 },
+    { title: '设计', depth: 1 }, { title: '架构', depth: 2 },
+  ] }, {}, false)
+  const picker = await openTemplates(context)
+  await click(picker, '管理目录模板')
+  const editor = modal(picker.page(), '管理目录模板')
+  await click(editor, '交付')
+  const branch = name => editor.locator('form').getByText(name, { exact: true })
+  await branch('测试').click()
+  await branch('设计').click()
+  await branch('设计').dragTo(branch('测试'))
+  await click(editor, '保存模板草稿')
+  await editor.getByText('草稿预览', { exact: true }).waitFor()
+  const saved = await (await request.get(directoryLibrary + '?userId=1&edit=' + record.id)).json()
+  assert.deepEqual(saved.draft.nodes.map(node => [node.title, node.depth]), [
+    ['项目', 0], ['设计', 1], ['架构', 2], ['测试', 1], ['计划', 2], ['结果', 2],
+  ])
+})
+
+test('a pending directory request does not delay the page library and a destination denial clears both', async t => {
+  const { context, request } = await testWorkspace(t)
+  await updateLibrary(request, pageLibrary, { name: '受限记录', title: '记录标题' })
+  const release = Promise.withResolvers()
+  await context.route('**/api/spaces/1/directory-templates?*', async route => {
+    await release.promise
+    await route.fulfill({ status: 403, json: { error: '访问已撤销' } })
+  })
+  const picker = await openTemplates(context)
+  try {
+    await picker.getByRole('button', { name: '受限记录' }).waitFor()
+  } finally {
+    release.resolve()
+  }
+  await picker.getByRole('alert').waitFor()
+  assert.doesNotMatch(await picker.textContent(), /受限记录|管理页面模板|管理目录模板/)
 })

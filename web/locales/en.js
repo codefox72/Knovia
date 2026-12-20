@@ -2271,6 +2271,7 @@ export default {
   "目录名称（留空沿用根页标题）": "Folder name (leave blank to use the root title)",
   "多个标签用逗号分隔": "Separate tags with commas",
   "自行填写正文": "Write your own content",
+  "刷新页面模板版本": "Refresh page template versions",
   "版本已变化，请重新选择": "Version changed. Choose again.",
   "留空沿用页面模板标题": "Leave blank to use the page template title",
   "拖动调整同级顺序": "Drag to reorder pages at this level",

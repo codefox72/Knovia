@@ -308,8 +308,14 @@ func (c templateCommand) treePages(tx *sql.Tx, u User, date, space string, plan 
 	if c.Space != 0 {
 		for _, p := range pages {
 			if p.Tags != "" {
-				if !allowed(tx, u, c.Parent, c.Space, "properties") {
-					return nil, sql.ErrNoRows
+				// Creation was already authorized for this destination. A
+				// selection that writes tags has a separate requirement.
+				ops, _, err := memberAbilities(tx, u, c.Parent, c.Space)
+				if err != nil {
+					return nil, err
+				}
+				if !ops.Has("properties") {
+					return nil, problem{400, "创建带标签的页面需要“修改标题和标签”权限。请取消带标签的可选分支或改选模板。"}
 				}
 				break
 			}

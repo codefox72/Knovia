@@ -78,7 +78,7 @@ export function templateLibrary({ title, createLabel, path, userId, source }, re
     })
   }
   function edit(record) {
-    renderEditor(record, { content, error, library, submit: body => request(path, edit, body) })
+    renderEditor(record, { content, error, library, request, submit: body => request(path, edit, body) })
   }
   if (source) request(listPath + '&source=' + source, edit)
   else library()

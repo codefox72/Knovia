@@ -1706,7 +1706,27 @@ export default {
   "给{0}": " to {0}",
   "{0}与本稿的文字差异": "Text changes from {0} to this draft",
   "共 {0} 项": "Total · {0}",
-  "npm 标注为 ISC，随包说明另列源码使用条件。": "npm lists ISC. The bundled notice also specifies terms for using the source code."
+  "npm 标注为 ISC，随包说明另列源码使用条件。": "npm lists ISC. The bundled notice also specifies terms for using the source code.",
+  "另存为页面模板": "Save as page template",
+  "已发布，另有草稿": "Published with draft changes",
+  "管理页面模板": "Manage page templates",
+  "新建页面模板": "New page template",
+  "添加变量": "Add variable",
+  "变量名称": "Variable name",
+  "默认值": "Default value",
+  "最大长度": "Maximum length",
+  "必填": "Required",
+  "移除变量": "Remove variable",
+  "未填写的必填变量以变量名示例显示。": "Required variables without a value show their names in this preview.",
+  "返回模板列表": "Back to templates",
+  "已读取保存的正式页文本。请在发布前清除敏感内容。": "Loaded text from the saved official page. Remove sensitive content before publishing.",
+  "模板名称": "Template name",
+  "模板正文": "Template body",
+  "标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。行首用 #、##、### 或 - 加空格设置标题或列表。": "Use {{date}}, {{user}}, {{space}} or {{variable name}} in the title and body. Start a line with #, ##, ### or - followed by a space for headings or lists.",
+  "保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。": "Only space administrators can see saved drafts. After you publish, members who can create pages can use this version.",
+  "本空间的页面模板": "Page templates in this space",
+  "请检查必填项、长度和花括号": "Check required values and length. Braces are not allowed.",
+  "当前示例无法生成，请检查变量和展开后的长度。": "Unable to generate this sample. Check variables and the length of expanded text."
 }
 
 export const singular = {

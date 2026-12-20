@@ -13,3 +13,12 @@
 .template-picker small { color: var(--muted); }
 .template-preview > button { width: 100%; }
 .template-preview:empty { display: none; }
+.template-picker .field, .template-picker .form, .template-picker input, .template-picker textarea { min-width: 0; max-width: 100%; }
+.template-picker .field:has(input[required]) > span::after { content: ' *'; color: var(--danger); }
+.template-manager .template-row { display: flex; align-items: center; gap: 10px; }
+.template-manager .template-row button { flex: 1; text-align: start; white-space: normal; overflow-wrap: anywhere; }
+.template-fields { display: grid; gap: 10px; }
+.template-field { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(120px,100%),1fr)); align-items: end; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: 8px; }
+.template-manager .template-preview button { margin-block-start: 8px; }
+.template-manager .template-preview .prose { font-size: 14px; max-height: 30dvh; overflow: auto; }
+.template-manager [role=alert] { color: var(--danger); }

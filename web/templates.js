@@ -2,6 +2,7 @@ import { api, button, dialog, element as e, field, htmlView, input } from './dom
 import { t } from './i18n.js'
 import { presets, visibilityOptions } from './space-access.js'
 import './templates.css'
+import './template-access.js'
 
 const pages = [
   ['incident', t('故障复盘')], ['meeting', t('会议纪要')], ['manual', t('操作手册')],
@@ -14,10 +15,14 @@ const branches = [
   ['testing', t('04 测试管理')], ['operations', t('05 部署运维')], ['handover', t('06 项目交付')],
 ]
 
-export function templates(target, done) {
+export function templates(target, done, manageable = false) {
   const newSpace = !target.space
   const body = e('div', { class: 'template-picker' })
   const modal = dialog(t('从模板创建'), body)
+  if (!newSpace) {
+    modal.classList.add('template-catalog')
+    modal.templateAccessPath = `/api/spaces/${target.space}/templates?userId=${target.userId}&parent=${target.parent}`
+  }
   modal.invalidateTemplate = () => {}
   const search = input('query', { type: 'search', 'aria-label': t('搜索模板'), placeholder: t('搜索模板') })
   const list = e('div')
@@ -25,27 +30,65 @@ export function templates(target, done) {
   let pending = false
   modal.addEventListener('cancel', event => { if (pending) event.preventDefault() })
   modal.addEventListener('close', () => { generation++ })
-  function library() {
-    generation++
+  let custom = []
+  const entered = new Map()
+  async function library() {
+    const current = ++generation
+    custom = []
     body.replaceChildren(search, list)
+    const manage = manageable && button(t('管理页面模板'), async () => {
+      const { managePageTemplates } = await import('./page-templates.js')
+      if (!modal.open || current !== generation) return
+      const manager = managePageTemplates(target)
+      manager.addEventListener('close', () => { if (modal.open && current === generation) library() })
+    })
+    if (manage) body.append(manage)
     search.focus()
     filter()
+    if (newSpace) return
+    modal.invalidateTemplate = () => {
+      generation++
+      custom = []
+      if (manage) manage.hidden = true
+      filter()
+    }
+    try {
+      const result = await api(modal.templateAccessPath)
+      if (current !== generation || !modal.open) return
+      custom = result.map(row => ['custom:' + row.id, row.name, row])
+      filter()
+    } catch (error) {
+      if (current === generation && modal.open) body.append(e('p', { role: 'alert' }, error.message))
+    }
   }
   function filter() {
     list.replaceChildren()
     const query = search.value.trim().toLowerCase()
-    const groups = newSpace ? [[t('空间模板'), spaces]] : [[t('页面模板'), pages], [t('目录模板'), directories]]
+    const groups = newSpace ? [[t('空间模板'), spaces]] : [
+      [t('本空间的页面模板'), custom], [t('页面模板'), pages], [t('目录模板'), directories],
+    ]
     for (const [heading, entries] of groups) {
       const matches = heading.toLowerCase().includes(query) ? entries : entries.filter(([, label]) => label.toLowerCase().includes(query))
       if (matches.length) list.append(e('h3', {}, heading), e('div', { class: 'template-choices' },
-        matches.map(([key, label]) => button(label, () => choose(key, label)))))
+        matches.map(([key, label, row]) => button(label, () => choose(key, label, row)))))
     }
     if (!list.childElementCount) list.append(e('p', {}, t('未找到匹配模板')))
   }
   search.addEventListener('input', filter)
   library()
 
-  function choose(template, title) {
+  function choose(template, title, customPage) {
+    generation++
+    const values = entered.get(template) || new Map()
+    if (customPage) entered.set(template, values)
+    const variables = (customPage?.fields || []).map(({ label, required, limit, default: initial }, i) => {
+      const control = input('variable-' + i, { required, maxlength: limit, value: values.get(label) ?? initial })
+      control.addEventListener('input', () => {
+        control.setCustomValidity('')
+        values.set(label, control.value)
+      })
+      return { label, control, limit }
+    })
     const label = ['project', 'handover'].includes(template) ? t('项目名称')
       : ['incident', 'inspection', 'launch'].includes(template) ? t('系统名称') : t('文档主题')
     const name = input('name', { required: true, maxlength: 100 })
@@ -64,17 +107,21 @@ export function templates(target, done) {
         visibilityOptions.find(([key]) => key === target.visibility)?.[1],
         presets.find(([key]) => key === target.defaultRole)?.[1],
         target.sharing ? t('允许有分享权限的成员发起站外分享') : t('站外分享已关闭'),
-      ].filter(Boolean).join(' · '))) : field(label, name),
+      ].filter(Boolean).join(' · '))) : customPage ? variables.map(({ label, control }) => field(label, control)) : field(label, name),
       template === 'project' ? e('fieldset', { class: 'template-choices' }, e('legend', {}, t('选择分支')), sections, count) : null,
       e('button', { type: 'submit' }, t('预览创建内容')))
     const preview = e('div', { class: 'template-preview', 'aria-live': 'polite' })
     const error = e('p', { role: 'alert', hidden: true })
     const controls = e('form', { class: 'form', onsubmit: event => { event.preventDefault(); inspect() } }, fields)
     body.replaceChildren(controls, preview, error)
-    if (!newSpace) name.focus()
+    if (customPage) (variables[0]?.control || fields.querySelector('[type=submit]')).focus()
+    else if (!newSpace) name.focus()
     modal.invalidateTemplate = () => {
       // A response may still report a successful creation. Keep its handler
       // alive, but remove the old destination and contents immediately.
+      for (const { label, control } of variables) {
+        if (!values.has(label)) control.value = ''
+      }
       if (pending) preview.replaceChildren()
       else invalidate()
     }
@@ -97,7 +144,18 @@ export function templates(target, done) {
       invalidate()
       const current = generation
       const command = { ...target, template }
-      if (!newSpace) command.name = name.value.trim()
+      if (customPage) {
+        for (const { control, limit } of variables) {
+          const value = control.value.trim()
+          if ((control.required && !value) || [...value].length > limit || /[{}]/.test(value)) {
+            control.setCustomValidity(t('请检查必填项、长度和花括号'))
+            control.reportValidity()
+            return
+          }
+        }
+        command.version = customPage.version
+        command.values = Object.fromEntries(variables.map(({ label, control }) => [label, control.value.trim()]))
+      } else if (!newSpace) command.name = name.value.trim()
       if (template === 'project') command.skip = sections.map(row => row.firstChild).filter(c => !c.checked).map(c => c.name)
       try {
         const result = await api('/api/templates/preview', { method: 'POST', body: command })
@@ -131,7 +189,7 @@ export function templates(target, done) {
           ].join(' · ')),
           e('small', {}, newSpace ? t('新空间由你管理，使用创建表单中的权限和站外分享设置。') : t('按目标位置继承权限，未附带文件。')),
           result.shared ? e('p', { class: 'template-sharing' }, t('现有站外链接将允许访客阅读本次创建的所有页面。')) : null,
-          e('div', { class: 'template-tree' }, result.pages.map(item => e('details', {},
+          e('div', { class: 'template-tree' }, result.pages.map(item => e('details', { open: !!customPage },
             e('summary', { style: 'padding-inline-start:' + item.depth + 'em' }, item.title,
               item.tags ? e('small', {}, ' · ' + item.tags) : null), htmlView(item.html)))), confirm)
         message.scrollIntoView({ block: 'nearest' })

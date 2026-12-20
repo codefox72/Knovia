@@ -36,17 +36,19 @@ var staleTemplate = problem{409, "模板或目标位置已变化，请重新预�
 var replayTemplate = errors.New("template request already committed")
 
 type templateCommand struct {
-	UserID       int64    `json:"userId"`
-	Template     string   `json:"template"`
-	Name         string   `json:"name"`
-	Space        int64    `json:"space"`
-	Parent       int64    `json:"parent"`
-	Skip         []string `json:"skip,omitempty"`
-	Introduction string   `json:"introduction,omitempty"`
-	Visibility   string   `json:"visibility,omitempty"`
-	DefaultRole  string   `json:"defaultRole,omitempty"`
-	Sharing      bool     `json:"sharing,omitempty"`
-	Token        string   `json:"token,omitempty"`
+	Version      int64             `json:"version,omitempty"`
+	Values       map[string]string `json:"values,omitempty"`
+	UserID       int64             `json:"userId"`
+	Template     string            `json:"template"`
+	Name         string            `json:"name"`
+	Space        int64             `json:"space"`
+	Parent       int64             `json:"parent"`
+	Skip         []string          `json:"skip,omitempty"`
+	Introduction string            `json:"introduction,omitempty"`
+	Visibility   string            `json:"visibility,omitempty"`
+	DefaultRole  string            `json:"defaultRole,omitempty"`
+	Sharing      bool              `json:"sharing,omitempty"`
+	Token        string            `json:"token,omitempty"`
 }
 
 func (c templateCommand) profile() Space {
@@ -54,6 +56,7 @@ func (c templateCommand) profile() Space {
 }
 
 func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u User) error {
+	r.Body = maxRequestBody(w, r.Body, 256<<10)
 	if err := read(w, r, c); err != nil {
 		return err
 	}
@@ -61,7 +64,11 @@ func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u 
 		return problem{403, "内容不存在或无权访问"}
 	}
 	c.Name = strings.TrimSpace(c.Name)
-	if c.Name == "" || utf8.RuneCountInString(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 ||
+	if raw, custom := strings.CutPrefix(c.Template, "custom:"); custom {
+		if id := parseID(raw); id < 1 || raw != strconv.FormatInt(id, 10) || c.Version < 1 || c.Name != "" || len(c.Skip) != 0 || len(c.Token) > 160 {
+			return invalidTemplate
+		}
+	} else if c.Version != 0 || c.Values != nil || c.Name == "" || utf8.RuneCountInString(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 ||
 		strings.Contains(c.Name, "{{") || len(c.Token) > 160 || len(c.Skip) > len(projectSections) {
 		return invalidTemplate
 	}
@@ -164,8 +171,7 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 			}
 		}
 	}
-	date := issued.In(time.FixedZone("UTC+8", 8*3600)).Format(time.DateOnly)
-	pages, err := c.builtin(u, date, space)
+	pages, err := c.templatePages(tx, u, templateDate(issued), space)
 	if err != nil {
 		return plan, err
 	}
@@ -335,7 +341,7 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 		if _, err := tx.Exec("DELETE FROM deleted_template_receipts WHERE expires<unixepoch()"); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT INTO template_instances VALUES(?,?,?,?,?,?,1)", digest(c.Token), u.ID, impactToken(c), d.Space, first, c.Template); err != nil {
+		if _, err := tx.Exec("INSERT INTO template_instances VALUES(?,?,?,?,?,?,?)", digest(c.Token), u.ID, impactToken(c), d.Space, first, c.Template, max(c.Version, 1)); err != nil {
 			return err
 		}
 		_, err := tx.Exec(`INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)

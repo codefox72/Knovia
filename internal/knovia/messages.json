@@ -408,5 +408,11 @@
   "页面授权无效或重复": {"en":"Invalid or duplicate page permission","zh-TW":"頁面授權無效或重複"},
   "验证 Knovia 注册邮箱": {"en":"Verify your Knovia email address","zh-TW":"驗證 Knovia 註冊電子郵件"},
   "验证码或验证链接无效、已过期或已使用": {"en":"Verification code or link invalid, expired or already used","zh-TW":"驗證碼或驗證連結無效、已過期或已使用"},
-  "（副本）": {"en":" (copy)","zh-TW":"（副本）"}
+  "（副本）": {"en":" (copy)","zh-TW":"（副本）"},
+  "请检查模板名称、标题、正文和变量标记": {"en":"Check the template name, page title, body and variable markers.","zh-TW":"請檢查範本名稱、標題、正文和變數標記"},
+  "请检查变量名称、必填项、默认值和长度限制": {"en":"Check variable names, required values, defaults and length limits.","zh-TW":"請檢查變數名稱、必填項、預設值和長度限制"},
+  "仅可另存纯文本页面，请移除链接、附件和嵌入内容": {"en":"Only plain text pages can be saved as templates. Remove links, attachments and embeds.","zh-TW":"僅可另存純文字頁面，請移除連結、附件和嵌入內容"},
+  "模板草稿已变化，请重新打开后再保存": {"en":"The template draft changed. Reopen it before saving.","zh-TW":"範本草稿已變更，請重新開啟後再儲存"},
+  "该空间已有同名页面模板": {"en":"A page template with this name already exists in this space.","zh-TW":"此空間已有同名頁面範本"},
+  "每个空间最多可保存 100 个页面模板": {"en":"Each space can store up to 100 page templates.","zh-TW":"每個空間最多可儲存 100 個頁面範本"}
 }

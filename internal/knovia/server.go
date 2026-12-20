@@ -153,7 +153,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + backupScheduleSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -575,6 +575,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/notifications/{kind}/{id}/read", true, s.readNotification)
 	s.route("POST /api/notifications", true, s.notifications)
 	s.route("GET /api/blocks/{id}/{block}", true, s.readBlock)
+	s.route("GET /api/spaces/{id}/templates", true, s.getPageTemplates)
+	s.route("PUT /api/spaces/{id}/templates", true, s.updatePageTemplate)
 	s.route("POST /api/templates/preview", true, s.previewTemplate)
 	s.route("POST /api/templates", true, s.createTemplateInstance)
 	s.route("POST /api/spaces", true, s.createSpace)

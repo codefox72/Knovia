@@ -165,10 +165,12 @@ const CursorOverlay = Extension.create({
 
 
 function decode(string) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(string)
   return Uint8Array.from(atob(string), char => char.charCodeAt(0))
 }
 
 function encode(bytes) {
+  if (bytes.toBase64) return bytes.toBase64()
   let result = ''
   for (let offset = 0; offset < bytes.length; offset += 0x8000) {
     result += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
@@ -240,6 +242,9 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   let dirty = false
   let titleDirty = false
   let changes = 0
+  let cachedContent
+  let storedDraft
+  let draftWriteFailed = false
   let running
   let syncError
   let checkPermission = false
@@ -252,24 +257,41 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const path = draft?.path ?? `/api/pages/${page.id}`
   const collaborationPath = draft?.room ?? path
 
+  // Only the document is reusable. Title, epoch and the delta's remote
+  // baseline must come from the current edit or save attempt.
+  function draftContent() {
+    const model = editor.state.doc
+    if (cachedContent?.model !== model) {
+      const bytes = Y.encodeStateAsUpdate(doc)
+      cachedContent = { model, bytes, state: encode(bytes), text: editor.getText({ blockSeparator: '\n' }) }
+    }
+    return cachedContent
+  }
+
   function keepDraft() {
     if (!dirty || !editable()) return
     try {
-      localStorage.setItem(draftKey(), JSON.stringify({
-        state: encode(Y.encodeStateAsUpdate(doc)), epoch, title: title.value, titleDirty,
-        text: editor.getText({ blockSeparator: '\n' }),
-      }))
+      const { state, text } = draftContent()
+      const value = JSON.stringify({ state, epoch, title: title.value, titleDirty, text })
+      const key = draftKey()
+      // A retry of an unchanged draft must not overwrite another tab's work.
+      if (value !== storedDraft || !localStorage.getItem(key)) localStorage.setItem(key, value)
+      storedDraft = value
+      draftWriteFailed = false
     } catch {
+      draftWriteFailed = true
       status(t('浏览器无法保存离线草稿'))
     }
   }
 
   function loadDraft() {
     try {
-      const draft = JSON.parse(localStorage.getItem(draftKey()))
+      const value = localStorage.getItem(draftKey())
+      const draft = JSON.parse(value)
       if (!draft || draft.epoch !== epoch || !editable()) return
       Y.applyUpdate(doc, decode(draft.state), localOrigin)
       if (draft.titleDirty) setTitleValue(title, draft.title)
+      storedDraft = value
       dirty = true
       titleDirty = draft.titleDirty
     } catch {
@@ -280,7 +302,11 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   function hasLocalDraft() {
     try {
-      const draft = JSON.parse(localStorage.getItem(draftKey()))
+      const value = localStorage.getItem(draftKey())
+      // A previous write or another tab's same-epoch draft cannot protect
+      // unsaved changes when permission to save has been revoked.
+      if (dirty) return !draftWriteFailed && value === storedDraft
+      const draft = JSON.parse(value)
       return draft?.epoch === epoch && typeof draft.state === 'string'
     } catch { return false }
   }
@@ -341,12 +367,13 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     dirty = true
     changes++
     keepDraft()
-    status(t('有待保存的修改'))
+    if (!draftWriteFailed) status(t('有待保存的修改'))
     clearTimeout(bumpTimer)
     bumpTimer = setTimeout(sync, 400)
   }
 
   doc.on('update', (_update, origin) => {
+    cachedContent = undefined
     if (origin !== remoteOrigin) changed()
   })
   function changeTitle() {
@@ -355,7 +382,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
   title.addEventListener('input', changeTitle)
 
-  function merge(remote) {
+  function merge(remote, submittedState) {
     if (draft && remote.draftId !== draft.id) {
       keepDraft()
       onAccessLost?.()
@@ -368,6 +395,9 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       return false
     }
     if (remote.revision < revision) return true
+    // A reply echoing our own PUT adds nothing to a newer local edit.
+    // Actual Yjs updates always invalidate the body in the listener above.
+    if (!dirty || remote.state !== submittedState) cachedContent = undefined
     if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
     if (!titleDirty) setTitleValue(title, remote.title)
     revision = remote.revision
@@ -387,7 +417,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         installWebsitePreviews(editor)
       }
       title.readOnly = !editable()
-      status(editable() ? (dirty ? t('有待保存的修改') : t('已保存')) : (dirty ? t('只读 · 草稿保存在此浏览器') : t('只读')))
+      if (dirty && !hasLocalDraft()) status(t('浏览器无法保存离线草稿'))
+      else status(editable() ? (dirty ? t('有待保存的修改') : t('已保存')) : (dirty ? t('只读 · 草稿保存在此浏览器') : t('只读')))
     }
   }
 
@@ -401,24 +432,25 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const mark = changes
       const savedTitle = titleDirty ? title.value : page.title
       try {
-        const state = Y.encodeStateAsUpdate(doc)
-        const delta = page.state ? Y.diffUpdate(state, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
+        const { bytes, state, model, text } = draftContent()
+        const delta = page.state ? Y.diffUpdate(bytes, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
         const saved = await api(path, { method: 'PUT', body: {
           revision, epoch, title: savedTitle,
           draftId: draft?.id,
-          html: documentHTML(editor.state.doc), body: editor.getText({ blockSeparator: '\n' }),
-          state: encode(state),
-          delta: delta && delta.length < state.length ? encode(delta) : undefined,
+          html: documentHTML(model), body: text, state,
+          delta: delta && delta.length < bytes.length ? encode(delta) : undefined,
         } })
         if (closed) return
         if (mark === changes) {
           clearTimeout(bumpTimer)
           dirty = false
           titleDirty = false
-          localStorage.removeItem(draftKey())
+          if (storedDraft && localStorage.getItem(draftKey()) === storedDraft) localStorage.removeItem(draftKey())
+          storedDraft = undefined
+          draftWriteFailed = false
           status(t('已保存'))
         }
-        if (!merge(saved) || !dirty) return
+        if (!merge(saved, state) || !dirty) return
       } catch (error) {
         if (closed) return
         if (error.status === 404 || error.status === 401) return fetchCurrent()
@@ -440,7 +472,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       onAccessLost?.()
     } else if (error.status === 503 && error.value?.code === 'database_busy') {
       status(dirty ? t('数据库暂忙，修改待保存') : t('数据库暂忙，正在等待同步'))
-    } else status(dirty ? t('离线 · 草稿保存在此浏览器') : t('离线'))
+    } else if (dirty && !hasLocalDraft()) status(t('浏览器无法保存离线草稿'))
+    else status(dirty ? t('离线 · 草稿保存在此浏览器') : t('离线'))
   }
 
   function sync() {
@@ -774,6 +807,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     },
     close() {
       keepDraft()
+      cachedContent = undefined
+      storedDraft = undefined
       closed = true
       clearTimeout(bumpTimer)
       clearTimeout(reconnect)

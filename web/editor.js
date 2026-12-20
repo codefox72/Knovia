@@ -416,17 +416,21 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       onAccessLost?.()
       return false
     }
-    if (remote.epoch !== epoch) {
-      if (dirty) keepDraft()
-      if (dirty && !hasLocalDraft()) {
-        // Retain a selectable copy and stop PUTs against a replaced version.
-        // A later read may succeed once space becomes available again.
+    const replaced = remote.epoch !== epoch
+    const policyChanged = !draft && Boolean(remote.reviewEnabled) !== Boolean(page.reviewEnabled)
+    if (dirty && (replaced || policyChanged)) {
+      // Both onRestore and onPage can remount the editor. Keep this tab's
+      // copy selectable until it has a durable draft of its own.
+      keepDraft()
+      if (!hasLocalDraft()) {
         page = { ...page, writable: false }
         editor.setEditable(false)
         title.readOnly = true
         status(t('浏览器无法保存离线草稿'))
         return false
       }
+    }
+    if (replaced) {
       if (dirty) notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
       closed = true
       onRestore(remote)

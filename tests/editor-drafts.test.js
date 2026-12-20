@@ -167,6 +167,44 @@ test('editor drafts and autosave', { timeout: 60000 }, async t => {
     assert.equal(await page.evaluate(state => window.work.states.filter(s => s === state).length, latest.state), 1)
   })
 
+  await t.test('enabling review retains the only copy of a second tab’s edits in read-only mode', async t => {
+    const doc = await create('/api/pages', { space: 1, title: '双窗口' })
+    const first = await open(t, { doc })
+    const second = await open(t, { doc })
+    let writes = 0
+    for (const { page, editor, path, saving } of [first, second]) {
+      await page.route('**' + path, route => {
+        if (route.request().method() !== 'PUT') return route.continue()
+        writes++
+        return route.abort()
+      })
+      const sent = saving()
+      await editor.fill(page === first.page ? '窗口甲' : '窗口乙')
+      await sent
+    }
+    await second.page.locator('.page-title').fill('仅保留在窗口乙的标题')
+    assert.equal((await first.draft()).text, '窗口甲')
+    const policy = await request.put(first.path + '/review', {
+      data: { expectedSettingsRevision: 0, enabled: true, reviewers: [1] },
+    })
+    assert.equal(policy.status(), 200, await policy.text())
+    const copy = second.page.locator('.tiptap[contenteditable=false]')
+    await copy.waitFor()
+    await first.page.getByRole('region', { name: '发布状态' }).waitFor()
+    const stopped = writes
+    await copy.click()
+    await second.page.keyboard.type('unexpected')
+    await second.page.locator('.tree-link[title="下一页"]').click()
+    await second.page.locator('.toast, article[data-page="' + next.id + '"]').first().waitFor()
+    assert.equal(await second.page.locator('article').getAttribute('data-page'), String(doc.id))
+    assert.equal(await copy.innerText(), '窗口乙')
+    const title = second.page.locator('.page-title')
+    assert.equal(await title.inputValue(), '仅保留在窗口乙的标题')
+    assert.equal(await title.isEditable(), false)
+    assert.equal(writes, stopped)
+    assert.equal((await first.draft()).text, '窗口甲')
+  })
+
   await t.test('a read-only refresh does not mistake a replaced draft for durable local changes', async t => {
     const { page, editor, path, key, draft } = await open(t)
     const current = await (await request.get(path)).json()

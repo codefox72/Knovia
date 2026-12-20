@@ -28,7 +28,7 @@ See [page saves](../internal/knovia/pages.go), [version files](../internal/knovi
 
 ## SQLite and concurrency
 
-Knovia enables foreign keys and WAL. The write pool has one connection and the read-only pool has up to two. Read connections use `mode=ro` and `query_only`. Both pools use a five-second busy timeout. Writes queue up. The application resolves version conflicts when multiple editors work on one page.
+Knovia enables foreign keys and WAL. The write pool has one connection and the read-only pool has up to three. Document searches can use at most two, leaving capacity for short requests such as session checks. Read connections use `mode=ro` and `query_only`. Both pools use a five-second busy timeout. Writes queue up. The application resolves version conflicts when multiple editors work on one page.
 
 Bulk imports and copies prepare files first, then validate the source and destination before publishing. Uploads write the file and recheck permissions before committing metadata. Downloads check page access or the scope of the current public link.
 

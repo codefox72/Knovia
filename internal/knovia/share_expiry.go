@@ -49,17 +49,18 @@ func (change shareExpiryChange) deadline() (*int64, error) {
 
 // Edits name the current record. Scope-only clients can omit the deadline
 // entirely and keep its stored value. Never extend another author's consent.
-func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *int64) (int64, error) {
-	var id, previous int64
+func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *int64) (int64, error) {
+	var id, previous, generation int64
+	var hash []byte
 	var saved shareSettings
-	err := tx.QueryRow("SELECT id,descendants,indexable,auto_new_children,expires_at FROM external_shares WHERE page_id=? AND user_id=?", page, user).
-		Scan(&id, &saved.Descendants, &saved.Indexable, &saved.AutoNewChildren, &previous)
+	err := tx.QueryRow("SELECT id,descendants,indexable,auto_new_children,expires_at,access_generation,password_hash FROM external_shares WHERE page_id=? AND user_id=?", page, user).
+		Scan(&id, &saved.Descendants, &saved.Indexable, &saved.AutoNewChildren, &previous, &generation, &hash)
 	conflict := problem{409, shareSettingsChanged}
 	if errors.Is(err, sql.ErrNoRows) {
 		if change.ID != nil || change.Expected != nil || change.ExpectedExpiresAt != nil || change.ReplaceExpired {
 			return 0, conflict
 		}
-		return 0, nil
+		return 0, change.checkPassword(0, 0, nil)
 	}
 	if err != nil {
 		return 0, err
@@ -68,6 +69,9 @@ func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *i
 		(change.Expected != nil && (change.ID == nil || *change.Expected != saved)) ||
 		(change.ExpectedExpiresAt != nil && *change.ExpectedExpiresAt != previous) {
 		return 0, conflict
+	}
+	if err := change.checkPassword(id, generation, hash); err != nil {
+		return 0, err
 	}
 	if change.ReplaceExpired {
 		if change.ID == nil || deadline == nil || !shareDeadlinePassed(previous) {
@@ -81,19 +85,19 @@ func (change shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *i
 	if shareDeadlinePassed(previous) {
 		return 0, problem{409, shareExpired}
 	}
-	if deadline == nil {
-		return previous, nil
-	}
-	if change.ID == nil || change.ExpectedExpiresAt == nil {
+	if deadline != nil && (change.ID == nil || change.ExpectedExpiresAt == nil) {
 		return 0, conflict
 	}
-	extending := previous != 0 && (*deadline == 0 || *deadline > previous)
-	if extending && saved.Descendants && (change.Descendants == nil || *change.Descendants) {
+	extending := deadline != nil && previous != 0 && (*deadline == 0 || *deadline > previous)
+	if (extending || change.PasswordAction == "remove") && saved.Descendants && (change.Descendants == nil || *change.Descendants) {
 		var consent bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM share_page_consents WHERE share_id=? AND state IN ('approved','pending'))", id).Scan(&consent); err != nil {
 			return 0, err
 		}
 		if consent {
+			if change.PasswordAction == "remove" {
+				return 0, problem{409, "移除密码前，请先改为仅当前页面，保存后重新邀请其他作者"}
+			}
 			return 0, problem{409, "延长期限前，请先改为仅当前页面，保存后重新邀请其他作者"}
 		}
 	}

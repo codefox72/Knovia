@@ -6,6 +6,7 @@ import { refreshShareBadge } from './page-share-badge.js'
 import { mountBlockLinks, sharedBlocks } from './block-links.js'
 import { mountShareNavigation } from './share-navigation.js'
 import { atExpiry, expired, expiryLabel, expiryPicker, expiryTime, shareSnapshot, shareStatuses, shareStatusFilter } from './share-expiry.js'
+import { passwordPicker, promptSharePassword } from './share-password.js'
 import './external-shares.css'
 
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
@@ -328,7 +329,8 @@ export async function managePageShare(page) {
       t('保存后，这条链接将只分享当前页，现有子页面邀请和授权都会清除，已选择的子页也会移除。'))
     const errorBox = e('div', { class: 'share-error', role: 'alert', hidden: true })
     const expiry = expiryPicker(record, now)
-    body.append(children, warning, expiry.node, errorBox)
+    const password = passwordPicker(current)
+    body.append(children, warning, expiry.node, password.node, errorBox)
     const submit = e('button', { type: 'submit', class: 'primary' })
     const cancel = current ? button(inherited ? t('取消独立分享') : t('取消分享'), () => confirmRevoke(page.space, current,
       (fresh, message) => fresh ? show(fresh, false, message) : load()), { class: 'share-revoke' })
@@ -349,14 +351,15 @@ export async function managePageShare(page) {
       const withChildren = include.checked
       const n = withChildren ? selected.length : 0
       children.hidden = !withChildren
-      if (visitorHint) visitorHint.hidden = withChildren && !record?.paused
+      const protection = password.read()
+      if (visitorHint && !record?.paused) visitorHint.hidden = withChildren || protection.protectedLink
       warning.hidden = !record?.descendants || withChildren
       const { valid, changed } = expiry.read()
-      const dirty = !record || changed || withChildren !== record.descendants || n > 0 ||
+      const dirty = !record || changed || protection.changed || withChildren !== record.descendants || n > 0 ||
         (withChildren && auto && auto.checked !== !!record.autoNewChildren)
       submit.textContent = replacing ? t('生成新链接') : n && !direct ? (record ? t('保存并发送邀请') : t('创建链接并发送邀请'))
         : record ? t('保存更改') : inherited ? t('创建独立分享链接') : t('创建分享链接')
-      submit.disabled = saving || stale || !valid || !dirty || (withChildren && !ready)
+      submit.disabled = saving || stale || !valid || !protection.valid || !dirty || (withChildren && !ready)
     }
     async function preview() {
       if (loading || ready || stale || !include.checked) return
@@ -366,7 +369,7 @@ export async function managePageShare(page) {
         const result = await api(path + '?candidates=1')
         if (!editor.isConnected) return
         if (!result.canShare || !!result.canAddChapters !== !!direct || result.share?.id !== record?.id || result.share?.expiresAt !== record?.expiresAt ||
-            result.share?.descendants !== record?.descendants || result.share?.autoNewChildren !== record?.autoNewChildren) {
+            result.share?.accessGeneration !== record?.accessGeneration || result.share?.descendants !== record?.descendants || result.share?.autoNewChildren !== record?.autoNewChildren) {
           stale = true
           throw new Error(t('分享设置已变化，请重新加载。'))
         }
@@ -376,17 +379,19 @@ export async function managePageShare(page) {
       } finally { loading = false; update() }
     }
     expiry.node.addEventListener('input', update)
+    password.node.addEventListener('input', update)
     if (pages) displayPages(pages)
     editor.addEventListener('change', () => { update(); if (include.checked && !ready) void preview() })
     editor.addEventListener('submit', async event => {
       event.preventDefault()
       if (submit.disabled) return
       const selectedExpiry = expiry.read()
-      if (!selectedExpiry.valid) return
+      const protection = password.read()
+      if (!selectedExpiry.valid || !protection.valid) return
       const previous = replacing ? { id: current.id, replaceExpired: true }
         : record ? { id: record.id, expected: { descendants: record.descendants, autoNewChildren: !!record.autoNewChildren } }
           : { expectedAbsent: true }
-      const options = { ...previous, ...selectedExpiry.options, descendants: include.checked }
+      const options = { ...previous, ...selectedExpiry.options, ...protection.options, descendants: include.checked }
       if (record) options.expectedExpiresAt = record.expiresAt
       if (auto) options.autoNewChildren = include.checked && auto.checked
       if (include.checked) {
@@ -445,6 +450,7 @@ export function shareInvitationDetails(id) {
     }))
     box.replaceChildren(e('p', {}, t`${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
       e('p', { class: 'share-help' }, expiryLabel(invitation.expiresAt)),
+      ...(invitation.passwordProtected ? [e('p', { class: 'share-help' }, t('需要访问密码'))] : []),
       e('p', {}, t('同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。')))
     if (!list.querySelector('input')) { box.append(list); return }
     const editor = form(async (_, data) => {
@@ -487,6 +493,7 @@ export function spaceShares(space) {
       if (filter.value !== 'all' && !statuses[filter.value]) continue
       const details = [record.creatorName, record.descendants ? (record.selectedOnly ? t('包含选定的子页面') : t('包含分享者创建及获授权的子页面')) : t('仅本页'),
         new Date(record.created * 1000).toLocaleString(locale), ...Object.values(statuses), expiryLabel(record.expiresAt)]
+      if (record.passwordProtected) details.push(t('需要访问密码'))
       const row = e('article', { class: 'space-share-row' }, e('div', {},
         e('strong', {}, record.title), e('small', {}, details.join(' · '))))
       if (record.token && statuses.active) row.append(button(t('复制链接'), () => shareStatuses(record, now).active ? copyLink(record.token) : display()))
@@ -550,10 +557,6 @@ export async function openPublicPage(host, path, brand) {
   }
   if (!match) { unavailable(); return }
   const [, token, chapter] = match
-  // A restored back/forward entry must request fresh access to this link.
-  window.addEventListener('pageshow', event => {
-    if (event.persisted) { host.replaceChildren(); location.reload() }
-  })
   try {
     const { page, chapters, rootId, creatorName, descendants } = await api('/api/public/' + token + (chapter ? '/' + chapter : ''))
     const body = htmlView(page.html, { scopedURLs: true })
@@ -575,5 +578,8 @@ export async function openPublicPage(host, path, brand) {
     documentBody.querySelector('.share-credits').append(more)
     links.follow(new URLSearchParams(location.search))
     document.title = `${page.title} · Knovia`
-  } catch { unavailable() }
+  } catch (error) {
+    if (error.status !== 401) { unavailable(); return }
+    promptSharePassword(host, path, brand, () => openPublicPage(host, path, brand), document.body.hasAttribute('data-share-locked'))
+  }
 }

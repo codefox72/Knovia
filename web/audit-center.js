@@ -9,6 +9,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'share.password': t('修改分享密码设置'),
   'share.create': t('创建分享链接'), 'share.expiry': t('修改链接有效期'), 'share.replace': t('换发分享链接'), 'share.revoke': t('取消分享'),
   'space.templates.draft': t('保存模板草稿'), 'space.templates.publish': t('发布页面模板'), 'space.templates.disable': t('停用页面模板'),
   'space.shortcuts.update': t('修改快捷入口'), 'template.create': t('从模板创建'),

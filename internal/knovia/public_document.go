@@ -51,7 +51,7 @@ func (s *Server) publishedPage(q reader, id int64) (Page, error) {
 }
 
 func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publicDocument, error) {
-	scope, err := readShareScope(q, r.PathValue("token"), r.PathValue("chapter"))
+	scope, err := readShareScope(q, r.PathValue("token"), r.PathValue("chapter"), shareVisitor{s, r})
 	if err != nil {
 		return nil, publicDocument{}, err
 	}

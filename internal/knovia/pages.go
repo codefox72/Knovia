@@ -613,6 +613,11 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
+	if p.Parent != 0 && parent != p.Parent && change.Deleted == nil {
+		if err := retireChapterVisitors(tx, p.ID); err != nil {
+			return err
+		}
+	}
 	if change.Deleted != nil {
 		if *change.Deleted {
 			if err = checkPageRemoval(tx, u, p); err != nil {

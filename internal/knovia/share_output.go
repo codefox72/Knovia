@@ -52,7 +52,7 @@ func (r *shareRenderer) recheckOutput(req *http.Request) error {
 			return err
 		}
 	}
-	if shareDeadlinePassed(current.ExpiresAt) {
+	if current.AccessGeneration != r.AccessGeneration || !(shareVisitor{r.server, req}).valid(current) || shareDeadlinePassed(current.ExpiresAt) {
 		return sql.ErrNoRows
 	}
 	return nil

@@ -101,6 +101,15 @@ func upgradeExternalShares(db *sql.DB) error {
 			return err
 		}
 	}
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('external_shares') WHERE name='password_hash')").Scan(&installed); err != nil {
+		return err
+	}
+	if !installed {
+		if _, err := tx.Exec(`ALTER TABLE external_shares ADD COLUMN password_hash BLOB NOT NULL DEFAULT X'';
+  ALTER TABLE external_shares ADD COLUMN access_generation INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
 	if _, err = tx.Exec(`CREATE TABLE IF NOT EXISTS share_selected_chapters (
 		share_id INTEGER NOT NULL REFERENCES external_shares(id) ON DELETE CASCADE,
 		page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -127,6 +136,7 @@ func (s *Server) registerExternalShareRoutes() {
 	s.route("GET /api/share-invitations", true, s.myShareInvitations)
 	s.route("GET /api/spaces/{id}/shares", true, s.manageSpaceShares)
 	s.route("DELETE /api/spaces/{id}/shares/{record}", true, s.manageSpaceShares)
+	s.route("POST /api/public/{token}/unlock", false, s.unlockShare)
 	s.route("GET /api/public/{token}", false, s.publicPage)
 	s.route("GET /api/public/{token}/{chapter}", false, s.publicPage)
 	s.rawRoute("GET /api/public/{token}/{chapter}/files/{file}", false, s.publicFile)
@@ -140,6 +150,8 @@ type shareRecord struct {
 	CreatorName                     string `json:"creatorName"`
 	Created                         int64  `json:"created"`
 	ExpiresAt                       int64  `json:"expiresAt"`
+	PasswordProtected               bool   `json:"passwordProtected"`
+	AccessGeneration                int64  `json:"accessGeneration"`
 	Expired                         bool   `json:"expired"`
 	Pending                         bool   `json:"pending,omitempty"`
 	Descendants                     bool   `json:"descendants"`
@@ -162,7 +174,7 @@ const shareableRoot = `EXISTS(SELECT 1 FROM space_profiles WHERE space_id=p.spac
 	AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
 	AND NOT EXISTS(` + invalidShareAncestor + `)`
 
-const shareColumns = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.expires_at,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
+const shareColumns = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.expires_at,length(x.password_hash)>0,x.access_generation,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
 	p.space_id=x.space_id AND ` + shareableRoot
 const shareTables = ` FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id `
 
@@ -172,7 +184,7 @@ const selectManagedShare = shareColumns + `,EXISTS(SELECT 1 FROM share_page_cons
 
 func scanShare(row scanner) (shareRecord, error) {
 	var item shareRecord
-	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.ExpiresAt, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible, &item.Pending)
+	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.ExpiresAt, &item.PasswordProtected, &item.AccessGeneration, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible, &item.Pending)
 	return item, err
 }
 
@@ -206,7 +218,7 @@ func canCreateShare(q reader, page, user int64) (bool, error) {
 }
 
 func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool) error {
-	if _, err := (shareChange{}).checkCurrent(tx, p.ID, u.ID, nil); err != nil {
+	if _, err := (&shareChange{}).checkCurrent(tx, p.ID, u.ID, nil); err != nil {
 		return err
 	}
 	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create, nil)
@@ -238,10 +250,14 @@ func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren
 			}
 		}
 	}
-	_, err := tx.Exec(`UPDATE external_shares SET selected_only=CASE WHEN descendants=0 AND ?=1 THEN ? ELSE selected_only END,
+	_, err := tx.Exec(`UPDATE external_shares SET
+  access_generation=access_generation+(length(password_hash)>0 AND (
+   (descendants AND coalesce(?,descendants)=0) OR
+   (coalesce(?,0)>0 AND (expires_at=0 OR ?<expires_at)))),
+  selected_only=CASE WHEN descendants=0 AND ?=1 THEN ? ELSE selected_only END,
 		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
 		descendants=coalesce(?,descendants),expires_at=coalesce(?,expires_at) WHERE page_id=? AND user_id=?`,
-		descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, deadline, p.ID, u.ID)
+		descendants, deadline, deadline, descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, deadline, p.ID, u.ID)
 	return id, err
 }
 
@@ -250,6 +266,7 @@ type shareSettings struct {
 }
 
 type shareChange struct {
+	sharePasswordChange
 	shareExpiryChange
 	shareSelection
 	ID                           *int64
@@ -267,6 +284,9 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 	if r.Method == http.MethodPut {
 		db = s.db
 		if err := read(w, r, &options); err != nil {
+			return err
+		}
+		if err := options.prepare(s, r, u); err != nil {
 			return err
 		}
 	}
@@ -302,6 +322,11 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		created, err = writeShareSettings(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil || options.ReplaceExpired, deadline)
 		if err != nil {
 			return err
+		}
+		if options.nextHash != nil {
+			if _, err = tx.Exec("UPDATE external_shares SET password_hash=?,access_generation=access_generation+1 WHERE page_id=? AND user_id=?", options.nextHash, id, u.ID); err != nil {
+				return err
+			}
 		}
 	}
 	var result struct {
@@ -364,6 +389,11 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 				action = "share.create"
 			}
 			if err := auditShareChange(tx, page.Space, u.ID, item.ID, action, "expiresAt"); err != nil {
+				return err
+			}
+		}
+		if options.PasswordAction == "set" || options.PasswordAction == "change" || options.PasswordAction == "remove" {
+			if err := auditShareChange(tx, page.Space, u.ID, item.ID, "share.password", "passwordProtected"); err != nil {
 				return err
 			}
 		}
@@ -738,7 +768,36 @@ func (s *Server) manageSpaceShares(w http.ResponseWriter, r *http.Request, u Use
 	return nil
 }
 
+// Before moving or removing a branch, retire only visitor sessions on
+// password-protected ancestors that currently include its first chapter.
+func retireChapterVisitors(tx *sql.Tx, page int64) error {
+	items, err := listShares(tx, `WHERE x.page_id IN (`+pageAncestors+`SELECT id FROM ancestors WHERE depth>0)
+ AND x.descendants AND length(x.password_hash)>0`, page)
+	if err != nil || len(items) == 0 {
+		return err
+	}
+	var path string
+	if err := tx.QueryRow(pageAncestors+"SELECT json_group_array(id) FROM ancestors", page).Scan(&path); err != nil {
+		return err
+	}
+	for _, item := range items {
+		included, err := item.includesChapter(tx, page, path)
+		if err != nil {
+			return err
+		}
+		if included {
+			if _, err := tx.Exec("UPDATE external_shares SET access_generation=access_generation+1 WHERE id=?", item.ID); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 func revokeSubtreeShares(tx *sql.Tx, id int64) error {
+	if err := retireChapterVisitors(tx, id); err != nil {
+		return err
+	}
 	// A trashed chapter or a cross-space move also retires its individual
 	// approvals on links rooted elsewhere.
 	for _, table := range []string{"share_page_consents", "share_selected_chapters"} {
@@ -854,7 +913,7 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 	return chapters, nil
 }
 
-func readShareScope(q reader, token, chapter string) (shareScope, error) {
+func readShareScope(q reader, token, chapter string, visitor ...shareVisitor) (shareScope, error) {
 	var scope shareScope
 	item, err := scanShare(q.QueryRow(selectShare+"WHERE x.token=?", token))
 	if err != nil {
@@ -862,6 +921,9 @@ func readShareScope(q reader, token, chapter string) (shareScope, error) {
 	}
 	if !item.active(q) {
 		return scope, sql.ErrNoRows
+	}
+	if item.PasswordProtected && (len(visitor) == 0 || !visitor[0].valid(item)) {
+		return scope, errShareLocked
 	}
 	scope.shareRecord = item
 	id := item.PageID
@@ -910,7 +972,7 @@ func (s *Server) shareEntryHeaders(w http.ResponseWriter, r *http.Request) error
 		return err
 	}
 	defer tx.Rollback()
-	_, err = readShareScope(tx, parts[0], chapter)
+	_, err = readShareScope(tx, parts[0], chapter, shareVisitor{s, r})
 	return err
 }
 

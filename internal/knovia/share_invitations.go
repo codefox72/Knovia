@@ -243,13 +243,14 @@ type shareInvitationPage struct {
 }
 
 type shareInvitationView struct {
-	ExpiresAt    int64                 `json:"expiresAt"`
-	ShareID      int64                 `json:"shareId"`
-	InvitationID int64                 `json:"invitationId"`
-	Title        string                `json:"title"`
-	Sharer       string                `json:"sharer"`
-	Indexable    bool                  `json:"indexable"`
-	Pages        []shareInvitationPage `json:"pages"`
+	PasswordProtected bool                  `json:"passwordProtected"`
+	ExpiresAt         int64                 `json:"expiresAt"`
+	ShareID           int64                 `json:"shareId"`
+	InvitationID      int64                 `json:"invitationId"`
+	Title             string                `json:"title"`
+	Sharer            string                `json:"sharer"`
+	Indexable         bool                  `json:"indexable"`
+	Pages             []shareInvitationPage `json:"pages"`
 }
 
 // New approvals require a current descendant path readable by the sharer.
@@ -318,7 +319,7 @@ func (item shareRecord) hasPendingInvitation(q reader) (bool, error) {
 }
 
 func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bool) (shareInvitationView, error) {
-	view := shareInvitationView{ExpiresAt: item.ExpiresAt, ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
+	view := shareInvitationView{PasswordProtected: item.PasswordProtected, ExpiresAt: item.ExpiresAt, ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
 	if !item.Descendants || shareDeadlinePassed(item.ExpiresAt) {
 		return view, sql.ErrNoRows
 	}
@@ -431,6 +432,11 @@ func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView
 	}
 	if len(changed) == 0 {
 		return nil
+	}
+	if changed["withdrawn"] > 0 && item.PasswordProtected {
+		if _, err := tx.Exec("UPDATE external_shares SET access_generation=access_generation+1 WHERE id=?", item.ID); err != nil {
+			return err
+		}
 	}
 	return item.notifyDecisions(tx, author, changed, published)
 }

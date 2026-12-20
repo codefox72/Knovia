@@ -1,4 +1,8 @@
 {
+  "无法验证访问密码，请重试": {"en":"Could not verify the access password. Try again.","zh-TW":"無法驗證存取密碼，請重試"},
+  "请使用 HTTPS 设置或验证访问密码": {"en":"Use HTTPS to set or verify the access password.","zh-TW":"請使用 HTTPS 設定或驗證存取密碼"},
+  "请确认访问密码设置": {"en":"Check the access password settings.","zh-TW":"請確認存取密碼設定"},
+  "移除密码前，请先改为仅当前页面，保存后重新邀请其他作者": {"en":"To remove the password, save this link with only the current page, then invite the other authors again.","zh-TW":"移除密碼前，請先改為僅目前頁面，儲存後重新邀請其他作者"},
   "链接已到期，请重新生成": {"en":"This link has expired. Generate a new one.","zh-TW":"連結已到期，請重新產生"},
   "请选择有效的分享期限或未来的截止时间": {"en":"Select a valid duration or a future expiry date.","zh-TW":"請選擇有效的分享期限或未來的截止時間"},
   "延长期限前，请先改为仅当前页面，保存后重新邀请其他作者": {"en":"To extend this link, save it with only the current page, then invite the other authors again.","zh-TW":"延長期限前，請先改為僅目前頁面，儲存後重新邀請其他作者"},

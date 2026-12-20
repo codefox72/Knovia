@@ -51,6 +51,7 @@ type Server struct {
 	searchSlots         chan struct{}
 	linkCheckSlot       chan struct{}
 	linkSources         []linkSource
+	visitorKey          []byte
 	auth                *authLimits
 	localSetupOnly      bool
 	db                  *sql.DB
@@ -198,7 +199,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, err
 	}
 	s := &Server{
-		auth: auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
+		visitorKey: []byte(rand.Text()),
+		auth:       auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
 		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
 		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
 		searchSlots:   make(chan struct{}, maxConcurrentSearches),
@@ -720,8 +722,11 @@ func (s *Server) routes(assets fs.FS) {
 			lang, signedIn := s.entryPreferences(r)
 			w.Header().Set("Cache-Control", "private, no-store")
 			base := []byte(`<base href="` + s.basePath + `/">`)
+			locked := false
 			if strings.HasPrefix(r.URL.Path, "/share/") {
-				if err := s.shareEntryHeaders(w, r); err != nil {
+				if err := s.shareEntryHeaders(w, r); err == errShareLocked {
+					locked = true
+				} else if err != nil {
 					w.Header().Set("Content-Type", "text/html; charset=utf-8")
 					w.WriteHeader(http.StatusNotFound)
 					w.Write(bytes.Replace(lang.localizeHTML(shareUnavailablePage), []byte(`<base href="/">`), base, 1))
@@ -735,7 +740,9 @@ func (s *Server) routes(assets fs.FS) {
 			}
 			// This hint starts the workspace download alongside /api/session.
 			// It contains no identity and grants no access.
-			if signedIn && !strings.HasPrefix(r.URL.Path, "/share/") {
+			if locked {
+				b = bytes.Replace(b, []byte("<body>"), []byte("<body data-share-locked>"), 1)
+			} else if signedIn && !strings.HasPrefix(r.URL.Path, "/share/") {
 				b = bytes.Replace(b, []byte("<body>"), []byte("<body data-workspace>"), 1)
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

@@ -15,9 +15,18 @@ const hasMailLink = () => {
 async function boot() {
   const path = documentPath(location.pathname)
   if (path.startsWith('/share/')) {
-    const { openPublicPage } = await import('./external-shares.js')
-    await openPublicPage(app, path, brand)
-    return
+    window.addEventListener('pageshow', event => {
+      if (event.persisted) { app.replaceChildren(); location.reload() }
+    })
+    async function open() {
+      const { openPublicPage } = await import('./external-shares.js')
+      await openPublicPage(app, path, brand)
+    }
+    if (document.body.hasAttribute('data-share-locked')) {
+      const { promptSharePassword } = await import('./share-password.js')
+      return promptSharePassword(app, path, brand, open)
+    }
+    return open()
   }
   // The cookie hint only schedules a local download. The session endpoint
   // decides which screen to display, even after logout in another tab.

@@ -108,6 +108,16 @@ After checking the published page, the owner chooses Verify current content. If 
 
 Verification checks the title, rendered content, searchable text and collaboration data. Re-encoding or clearing collaboration data can require a fresh check even if the page looks unchanged. The history comparison may not show differences limited to searchable text or collaboration data.
 
+### Reporting and handling page feedback
+
+Select **Page feedback** at the bottom of a published page or **Report this paragraph** in a paragraph menu. Signed-in readers can mark the page **Helpful**, **Outdated**, **Incorrect** or **Unclear**. The last three choices allow a note of up to 500 characters. Repeating the same report on the same version and location creates one entry. Helpful votes create no work. Reporting an issue does not grant permission to comment or edit.
+
+Owners can open a report from their inbox or choose **Page feedback** in the space menu. If no owner qualifies, space managers handle reports under **Maintenance center → Page feedback**. Choose **Start work** or go straight to a decision. You can include a note and link the current published version. Publish any changes to the document before linking the fix. A report keeps its original version number. Opening an older version requires access to history and a retained copy.
+
+For example, a reader reports an incorrect closing time on version 1. The owner updates the document and links version 2 when marking the issue fixed. The reader can open the outcome from the inbox and see the explanation and the linked version.
+
+Notifications follow current permissions. To receive email, enable **Page feedback and outcomes** under **Settings → Account → Email notifications**. Email is off by default. Existing personal forwarding and group webhook subscriptions do not include this event.
+
 ### Maintenance center
 
 Space managers can open Maintenance center from the space overview. It starts with pages awaiting handover or past their deadline. Other filters cover pending verification, upcoming deadlines, 180 days without an update, empty content and pages without an owner. Narrow the list by branch, owner name, tag or update date. All maintenance reasons groups multiple findings on one row per page.
@@ -128,7 +138,7 @@ Select up to 100 pages, including pages without an owner, and choose **Bulk tagg
 
 When a maintainer leaves, filter **All pages with verification enabled** by owner and branch. Select their manuals and choose **Transfer ownership**. The new owner must already be able to read and edit every selected page and must not own any of them. Assign a first owner under Page details.
 
-Select up to 100 pages explicitly. Selecting a parent leaves its children unchanged. Choose **Preview transfer**, check the current owners, status and due dates, then handle any review drafts separately. The preview expires in five minutes. A change to a page, path or access rule can cancel the entire batch and require a fresh preview. Authorship, sharing consent, access rights, past confirmations and due dates stay in place.
+Select up to 100 pages explicitly. Selecting a parent leaves its children unchanged. Choose **Preview transfer**, check the current owners, status, due dates and unresolved feedback counts, then handle any review drafts separately. The preview expires in five minutes. A change to a page, path or access rule can cancel the entire batch and require a fresh preview. Authorship, sharing consent, access rights, past confirmations and due dates stay in place.
 
 ### Watching pages, branches and spaces
 

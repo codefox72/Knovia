@@ -424,6 +424,9 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 	if err != nil {
 		return err
 	}
+	if err = refreshPageFeedback(tx, p); err != nil {
+		return err
+	}
 	if err = refreshVerificationNotice(tx, p, v, in.Action == "assign" && previousOwner != v.OwnerID); err != nil {
 		return err
 	}

@@ -83,15 +83,16 @@ func (s *Server) handoverCandidates(w http.ResponseWriter, r *http.Request, u Us
 }
 
 type handoverItem struct {
-	ID      int64  `json:"id"`
-	Title   string `json:"title"`
-	OwnerID int64  `json:"ownerId"`
-	Owner   string `json:"owner"`
-	DueAt   int64  `json:"dueAt"`
-	Date    string `json:"date"`
-	Status  string `json:"status"`
-	Draft   bool   `json:"draft"`
-	plan    pageVerification
+	Feedback int64  `json:"feedback,omitempty"`
+	ID       int64  `json:"id"`
+	Title    string `json:"title"`
+	OwnerID  int64  `json:"ownerId"`
+	Owner    string `json:"owner"`
+	DueAt    int64  `json:"dueAt"`
+	Date     string `json:"date"`
+	Status   string `json:"status"`
+	Draft    bool   `json:"draft"`
+	plan     pageVerification
 }
 
 type handoverImpact struct {
@@ -145,7 +146,13 @@ func inspectHandover(tx *sql.Tx, space int64, in handoverRequest, now int64) (ha
 		}
 		item.OwnerID, item.Owner, item.DueAt, item.Date = v.OwnerID, v.OwnerName, v.DueAt, v.Date
 		item.Status, item.plan = v.contentStatus(now), v
-		if err = enc.Encode([]any{item, v, v.confirmed, v.matches, v.renewalRequired, state, ops, manager}); err != nil {
+		// A replacement report can leave the count unchanged. IDs only
+		// increase and a closed report cannot reopen.
+		var newest int64
+		if err = tx.QueryRow("SELECT count(*),coalesce(max(id),0) FROM page_feedback WHERE page_id=? AND status IN ('pending','processing')", id).Scan(&item.Feedback, &newest); err != nil {
+			return out, err
+		}
+		if err = enc.Encode([]any{item, newest, v, v.confirmed, v.matches, v.renewalRequired, state, ops, manager}); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, item)
@@ -257,6 +264,9 @@ func applyHandover(tx *sql.Tx, space int64, in handoverRequest, items []handover
 		if _, err = tx.Exec(`INSERT INTO verification_transfers(page_id,sequence,batch_id,previous_owner_id,alert_id,status) VALUES(?,?,?,nullif(?,0),?,?)`, item.ID, v.Revision, batch, item.OwnerID, alert, item.Status); err != nil {
 			return err
 		}
+		if err = handoverFeedback(tx, item.ID, space, in.OwnerID); err != nil {
+			return err
+		}
 		if err = refreshVerificationNotice(tx, Page{ID: item.ID, Space: space}, v, false); err != nil {
 			return err
 		}
@@ -267,8 +277,9 @@ func applyHandover(tx *sql.Tx, space int64, in handoverRequest, items []handover
 }
 
 type handoverLink struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
+	Feedback int64  `json:"feedback,omitempty"`
+	ID       int64  `json:"id"`
+	Title    string `json:"title"`
 }
 
 // A schedule edit advances the plan revision without ending the assignment.
@@ -313,6 +324,9 @@ func handoverSummary(q reader, user User, a *notification, detail bool) error {
 		if ok {
 			a.Updates++
 			if detail {
+				if err = q.QueryRow("SELECT count(*) FROM page_feedback WHERE page_id=? AND status IN ('pending','processing')", link.ID).Scan(&link.Feedback); err != nil {
+					return err
+				}
 				a.Handover = append(a.Handover, link)
 			}
 		}

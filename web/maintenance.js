@@ -13,7 +13,7 @@ const reasons = {
 const states = { ...reasons, valid: t('有效') }
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
 
-export function showMaintenance(space, userId, pages, openPage) {
+export function showMaintenance(space, userId, pages, openPage, feedback) {
   const path = '/api/spaces/' + space.id + '/maintenance?userId=' + userId
   const reason = select('reason', Object.entries(reasons), { 'aria-label': t('维护原因') })
   const directory = select('directory', [], { 'aria-label': t('所在目录') })
@@ -53,7 +53,7 @@ export function showMaintenance(space, userId, pages, openPage) {
   modal.classList.add('maintenance')
   const events = new AbortController()
   const links = linkCheck(space, userId, modal, listing, events.signal)
-  listing.prepend(links.launch)
+  listing.prepend(links.launch, button(t('内容反馈'), () => { modal.close(); return feedback() }))
   listing.after(links.panel)
   const results = new Set()
   let unavailable = 0
@@ -153,7 +153,7 @@ export function showMaintenance(space, userId, pages, openPage) {
         const owner = item.owner ? item.owner + ' #' + item.ownerId : t('未设负责人')
         return e('li', {}, e('strong', {}, item.title + ' #' + item.id),
           e('span', {}, states[item.status]),
-          e('small', {}, [owner, due && t('下次复核') + ' ' + due].filter(Boolean).join(' · ')))
+          e('small', {}, [owner, due && t('下次复核') + ' ' + due, item.feedback && t`未解决的反馈 ${item.feedback} 条`].filter(Boolean).join(' · ')))
       })
       const drafts = data.items.filter(item => item.draft)
       const submit = button(t('确认交接'), () => send('', { ...request, preview: data.preview, expires: data.expires }, result => {

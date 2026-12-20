@@ -15,7 +15,7 @@ test('all documented inbox events render in three languages on a narrow screen',
   assert.equal(new Set(kinds).size, kinds.length)
   assert.deepEqual(en.sort(), [...kinds].sort())
   const detail = {
-    spaceUpdate: '邀请你加入空间', pageVerification: 'assigned', reviewResult: 'published',
+    spaceUpdate: '邀请你加入空间', pageVerification: 'assigned', pageFeedback: 'pending', reviewResult: 'published',
     personalQuota: '80%', spaceQuota: '85%', memberQuota: '95%', shareResult: '2', shareRevoked: '3',
     signupApproval: 'demo@example.test',
   }

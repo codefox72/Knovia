@@ -77,6 +77,9 @@ function notificationLabel(alert) {
     case 'commentReopened': return t`${actor} 重新打开了你在「${title}」中的评论`
     case 'reviewComment': return t`${actor} 在「${title}」的草稿中添加了审阅意见`
     case 'draftMember': return t`${actor} 将你添加为「${title}」的草稿成员`
+    case 'pageFeedback': return [title, {
+      pending: t('有新的内容反馈'), fixed: t('你反馈的问题已修复'), declined: t('你的内容反馈未被采纳'),
+    }[detail]].join(' · ')
     case 'pageVerification': return detail === 'batch'
       ? t`你已接手 ${alert.Updates} 页` : [title, verificationNotice(detail)].join(' · ')
     case 'reviewBlocked': return alert.Request ? t`「${title}」的审阅人资格已变化，需要重新送审` : t`「${title}」的负责人已无法参与，需要转交草稿`
@@ -104,7 +107,7 @@ function notificationLabel(alert) {
 }
 
 const identityNotices = new Set(['identityLinked', 'identityUnlinked', 'providerDisabled', 'providerFailure'])
-const requiresRefresh = alert => alert.Kind === 'groupHookFailure' || alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
+const requiresRefresh = alert => alert.Kind === 'pageFeedback' || alert.Kind === 'groupHookFailure' || alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
 
 function identityDetail(item) {
   const when = new Date(item.Created * 1000)
@@ -123,7 +126,7 @@ const notificationActions = {
   groupHookFailure: t('空间群推送'), mattermostFailure: t('私信集成'), backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
-  pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
+  pageFeedback: t('内容反馈'), pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
   shareExpiry: t('查看分享'), shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
   spaceDeletion: t('查看删除申请'), pageWatch: t('查看版本对比'), reviewInvite: t('打开草稿'),
   reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
@@ -196,15 +199,18 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
         if (!active()) return
         heading.textContent = notificationLabel(item)
         if (identityNotices.has(item.Kind)) details.append(identityDetail(item))
-        function open(page) {
+        function open(page, feedback = false) {
           if (!active()) return
           modal.close()
-          return openAlert({ ...item, Page: page })
+          return openAlert({ ...item, Page: page, feedback })
         }
         if (item.Kind === 'groupHookFailure' && !item.Space) {
           footer.append(button(t('群推送授权'), () => open(0), { class: 'primary' }))
         } else if (item.Kind === 'pageVerification' && item.Detail === 'batch') {
-          for (const page of item.Handover) links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
+          for (const page of item.Handover) {
+            links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
+            if (page.feedback) links.append(button(t`未解决的反馈 ${page.feedback} 条`, () => open(page.id, true)))
+          }
         } else {
           footer.append(button(notificationActions[item.Kind], () => open(item.Page), { class: 'primary' }))
         }
@@ -335,6 +341,7 @@ const emailGroups = [
     ['emailReviewRequests', t('需要我审阅或接手草稿'), t('也会提醒你处理因成员权限变化而中断的审阅。')],
     ['emailReviewResults', t('我的草稿被退回或已发布')],
     ['emailPageVerification', t('文档负责人和复核提醒')],
+    ['emailPageFeedback', t('内容反馈和处理结果')],
   ]],
   [t('分享'), [
     ['emailShareInvites', t('收到站外分享邀请')],

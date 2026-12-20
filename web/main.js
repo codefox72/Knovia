@@ -27,6 +27,7 @@ import { showDocumentSearch } from './search.js'
 import { searchBeforeRestore, showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
 import { verificationBadge } from './page-verification.js'
+import './page-feedback.css'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
@@ -725,6 +726,33 @@ function trashReturnButton(space) {
   return button([icon('back'), t('返回')], () => visit(0, space.id), { class: 'has-icon trash-return' })
 }
 
+async function feedbackWork(space) {
+  const userId = state.user.id
+  const active = () => space.id === state.space && state.spaces.includes(space) && state.user.id === userId
+  const { showFeedbackWork } = await import('./page-feedback.js')
+  if (active()) return showFeedbackWork(space, userId, active, async item => {
+    await visit(item.page, space.id)
+    if (state.page?.id === item.page) return pageFeedback(item.page, { id: item.id })
+  })
+}
+
+async function pageFeedback(pageId, { block, id } = {}) {
+  const controller = state.controller
+  const userId = state.user.id
+  const active = () => controller === state.controller && state.page?.id === pageId && state.user.id === userId
+  if (!controller || !active() || state.page.deleted || !state.source?.panel.hidden) return
+  const { showPageFeedback } = await import('./page-feedback.js')
+  if (!active()) return
+  const source = controller.sourceState()
+  if (!source || source.pending || source.localDraft || source.revision !== state.page.revision || source.epoch !== state.page.epoch) {
+    return notice(t('草稿尚未保存，请等待同步后重试。'))
+  }
+  return showPageFeedback({ page: state.page, userId, block, id, active,
+    locate: block => controller.blockLinks.follow(new URLSearchParams({ block })),
+    history: version => showHistory(state.page, { version }),
+  })
+}
+
 function spaceCommands(space) {
   const quick = [], more = []
   const add = (group, glyph, label, action, disabled = false) => group.push(button([icon(glyph), label], () => {
@@ -738,9 +766,10 @@ function spaceCommands(space) {
     if (space.manageable) add(quick, 'list', t('维护中心'), async () => {
       const { showMaintenance } = await import('./maintenance.js')
       if (space.id === state.space && state.spaces.includes(space)) {
-        await showMaintenance(space, state.user.id, state.pages, id => visit(id, space.id))
+        await showMaintenance(space, state.user.id, state.pages, id => visit(id, space.id), () => feedbackWork(space))
       }
     })
+    else add(quick, 'comment', t('内容反馈'), () => feedbackWork(space))
     if (space.manageable) add(quick, 'settings', t('管理标签'), async () => {
       const { manageTags } = await import('./space-tags.js')
       await manageTags(space, state.user.id, () => {
@@ -1428,6 +1457,8 @@ function renderPage(host, page, space) {
   host.append(e('div', { class: 'workspace-page' }, pageTools, doc))
   const scrollInsets = trackPageTools(host, pageTools)
   if (!page.deleted) {
+    const feedback = button([icon('comment'), t('内容反馈')], () => pageFeedback(page.id),
+      { class: 'feedback-trigger', 'aria-haspopup': 'dialog' })
     const editorHost = e('div', { class: 'editor-host' })
     let staleReload
     const controller = mountEditor({
@@ -1499,6 +1530,7 @@ function renderPage(host, page, space) {
     const source = mountSource({
       path: pageAPI(page), controller, onReload: () => loadWorkspace(page.id),
       onToggle: (active, options) => {
+        feedback.hidden = active
         editorHost.hidden = active
         status.hidden = active
         if (staleReload) staleReload.hidden = active
@@ -1514,8 +1546,9 @@ function renderPage(host, page, space) {
     source.toggle.prepend(icon('code'))
     state.source = source
     more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
-    doc.append(...[tools?.actions, editorHost, selection, source.panel].filter(Boolean))
-    controller.blockLinks = mountBlockLinks(controller.editor.view.dom, pageURL(page.id), controller.blocks, controller.highlightBlock)
+    doc.append(...[tools?.actions, editorHost, selection, source.panel, feedback].filter(Boolean))
+    controller.blockLinks = mountBlockLinks(controller.editor.view.dom, pageURL(page.id), controller.blocks, controller.highlightBlock,
+      block => pageFeedback(page.id, { block }))
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
@@ -1771,7 +1804,9 @@ async function openNotification(alert) {
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return
+  if (alert.Kind === 'pageFeedback') return pageFeedback(page.id, { id: alert.Request })
   if (alert.Kind === 'pageVerification') {
+    if (alert.feedback) return pageFeedback(page.id)
     const trigger = $('.page-details-trigger')
     if (trigger?.getAttribute('aria-expanded') === 'false') trigger.click()
     return

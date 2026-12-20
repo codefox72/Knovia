@@ -29,13 +29,18 @@ function highlightSharedBlock(target) {
   return target
 }
 
-export function mountBlockLinks(root, path, blocks, highlight = highlightSharedBlock) {
+export function mountBlockLinks(root, path, blocks, highlight = highlightSharedBlock, feedback) {
   let selected
   let hovered
   const host = root.parentElement
   const trigger = iconButton('more', t('段落操作'), () => {
     const target = hovered
-    popoverMenu(trigger, t('段落操作'), [button(t('复制定位链接'), () => copy(target))])
+    const actions = [button(t('复制定位链接'), () => copy(target))]
+    if (feedback) actions.push(button(t('反馈此段'), () => {
+      const id = targetId(target)
+      return id ? feedback(id) : changed()
+    }))
+    popoverMenu(trigger, t('段落操作'), actions)
   }, { class: 'icon-button block-link-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false', hidden: true })
   host.append(trigger)
 
@@ -57,11 +62,16 @@ export function mountBlockLinks(root, path, blocks, highlight = highlightSharedB
     if (trigger.getAttribute('aria-expanded') !== 'true') trigger.hidden = true
   })
 
-  async function copy(target) {
+  function targetId(target) {
     if (!root.isConnected) return
     const list = blocks()
     const id = list.find(block => block.element === target)?.id
-    if (!id || resolveBlock(list, id) !== target) return changed()
+    if (id && resolveBlock(list, id) === target) return id
+  }
+
+  async function copy(target) {
+    const id = targetId(target)
+    if (!id) return changed()
     const url = new URL(path, location.origin)
     url.searchParams.set('block', id)
     try {

@@ -1,4 +1,9 @@
 {
+  "有新的内容反馈": {"en":"New page feedback","zh-TW":"有新的內容回饋"},
+  "你反馈的问题已修复": {"en":"The issue you reported has been fixed","zh-TW":"你回報的問題已修復"},
+  "你的内容反馈未被采纳": {"en":"Your page feedback was declined","zh-TW":"你的內容回饋未被採納"},
+  "正式版本或反馈已变化，请重新核对": {"en":"The published version or feedback has changed. Check again.","zh-TW":"正式版本或回饋已變更，請重新核對"},
+  "请检查反馈类型、段落和说明（最多 500 字）": {"en":"Check the feedback type, paragraph and note (up to 500 characters).","zh-TW":"請檢查回饋類型、段落和說明（最多 500 字）"},
   "正式内容已发布": {"en":"Published content updated","zh-TW":"正式內容已發佈"},
   "有新的评论动态": {"en":"New comment activity","zh-TW":"有新的評論動態"},
   "审阅已有结果": {"en":"Review completed","zh-TW":"審閱已有結果"},

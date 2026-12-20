@@ -172,7 +172,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive)
+		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + feedbackSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
@@ -463,7 +463,8 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "PUT /api/pages/{id}", "PUT /api/pages/{id}/review/draft",
+	case "POST /api/pages/{id}/feedback", "PUT /api/pages/{id}/feedback",
+		"PUT /api/pages/{id}", "PUT /api/pages/{id}/review/draft",
 		"POST /api/pages/{id}/files", "POST /api/pages/{id}/review/draft/files":
 		return false
 	}
@@ -616,6 +617,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/spaces/{id}/visit", true, s.visitSpace)
 	s.route("GET /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("PUT /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
+	s.route("GET /api/spaces/{id}/feedback", true, s.spaceFeedback)
 	s.route("GET /api/spaces/{id}/maintenance", true, s.maintenance)
 	s.route("GET /api/spaces/{id}/link-check", true, s.linkCheck)
 	s.route("POST /api/spaces/{id}/batch-tags/preview", true, s.previewBatchTags)
@@ -700,6 +702,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/pages", true, s.createPage)
 	s.route("GET /api/pages/{id}", true, s.getPage)
 	s.route("POST /api/page-link-titles", true, s.pageLinkTitles)
+	s.route("GET /api/pages/{id}/feedback", true, s.pageFeedback)
+	s.route("POST /api/pages/{id}/feedback", true, s.changeFeedback)
+	s.route("PUT /api/pages/{id}/feedback", true, s.changeFeedback)
 	s.route("GET /api/pages/{id}/verification", true, s.getVerification)
 	s.route("PUT /api/pages/{id}/verification", true, s.changeVerification)
 	s.route("GET /api/pages/{id}/details", true, s.pageDetails)

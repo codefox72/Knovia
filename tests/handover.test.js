@@ -28,6 +28,10 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
     const assigned = await request.put(path + '/verification', { data: { userId: 1, action: 'assign', ownerId: 1, revision: 0 } })
     assert.ok(assigned.ok(), await assigned.text())
   }
+  const feedback = await guest.request.post('/api/pages/' + b.id + '/feedback', {
+    data: { userId: user, kind: 'incorrect', current: b.revision, epoch: b.epoch, note: '待处理的段落' },
+  })
+  assert.equal(feedback.status(), 200)
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
   await page.goto('/?space=1')
@@ -54,6 +58,8 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
     await click('预览交接')
     await modal.getByRole('button', { name: '确认交接' }).waitFor()
     assert.match(await modal.innerText(), /新维护人/)
+    assert.match(await modal.innerText(), /未解决的反馈 1 条/)
+    assert.doesNotMatch(await modal.innerText(), /待处理的段落/)
     assert.doesNotMatch(await modal.innerText(), /未选中的子页/)
     assert.ok(await modal.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
   }
@@ -116,6 +122,11 @@ test('a manager previews only checked pages on mobile, retries a stale handover 
   await returned.promise
   await inbox.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
   assert.doesNotMatch(await detail.innerText(), /手册甲/)
+  await detail.getByRole('button', { name: /未解决的反馈 1 条/ }).click()
+  await inbox.getByRole('dialog', { name: '内容反馈' }).getByText('待处理的段落').waitFor()
+  await inbox.keyboard.press('Escape')
+  await inbox.getByRole('button', { name: '通知', exact: true }).click()
+  await inbox.getByRole('button', { name: /你已接手 1 页/ }).click()
   await detail.getByRole('button', { name: /新版手册乙/ }).click()
   await inbox.waitForURL('**/?page=' + b.id)
   await inbox.getByRole('region', { name: '内容复核' }).getByRole('button', { name: '确认内容有效' }).waitFor()

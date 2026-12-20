@@ -114,6 +114,14 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 				return nil, err
 			}
 			alert.Title = invitation.Title
+		} else if alert.Kind == "pageFeedback" {
+			visible, err := feedbackNoticeVisible(tx, user, alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
 		} else if alert.Kind == "pageVerification" && alert.Detail == "batch" {
 			if err = handoverSummary(tx, user, &alert, detail); err != nil {
 				return nil, err
@@ -290,7 +298,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 		}
 		write(w, http.StatusOK, nil)
 		return nil
-	case "shareExpiry", "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
+	case "pageFeedback", "shareExpiry", "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
 		if (kind == "signupApproval" || kind == "backupFailure") && !user.Admin {
 			return sql.ErrNoRows
 		}
@@ -355,6 +363,7 @@ var emailEvents = map[string][]string{
 	"emailPageShared":           {"pageShared"},
 	"emailShareExpiry":          {"shareExpiry"},
 	"emailShareRevoked":         {"shareRevoked"},
+	"emailPageFeedback":         {"pageFeedback"},
 	"emailPageVerification":     {"pageVerification"},
 	"emailPageWatch":            {"pageWatch"},
 	"emailSignupApproval":       {"signupApproval"},

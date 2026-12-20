@@ -78,6 +78,7 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 	}
 	defer tx.Rollback()
 	for _, stmt := range []string{
+		"UPDATE pages SET updated=(SELECT max(updated)+1 FROM pages) WHERE id BETWEEN ?1 AND ?1+9",
 		"UPDATE pages SET parent_id=id-1 WHERE id>=?1 AND (id-?1)%10!=0",
 		"INSERT INTO page_restrictions SELECT id FROM pages WHERE id>=?1 AND (id-?1)%100=0",
 		"INSERT INTO page_default_permissions SELECT page_id,'none' FROM page_restrictions WHERE page_id>=?1",
@@ -91,6 +92,33 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 	}
 	f.request(clients[3].client, "GET", fmt.Sprintf("/api/pages/%d", first+9), 404, nil, nil)
 	f.request(clients[3].client, "GET", fmt.Sprintf("/api/pages/%d", first+19), 200, nil, nil)
+	// The first private branch must outrank every public hit. Otherwise a
+	// broken search ACL can return 30 visible recent pages by coincidence.
+	var newest int64
+	if err := f.app.db.QueryRow("SELECT id FROM pages WHERE space_id=? AND id>=? ORDER BY updated DESC,id DESC LIMIT 1", space.ID, first).Scan(&newest); err != nil || newest != first+9 {
+		t.Fatalf("fixture lacks a restricted first hit: %d (%v)", newest, err)
+	}
+	type expectedHit struct {
+		id, parent int64
+		path       []string
+	}
+	var want []expectedHit
+	for index := pages - 1; len(want) < 30; index-- {
+		offset := int64(index - 10)
+		if offset%100 < 10 {
+			continue
+		}
+		id := first + offset
+		var parent int64
+		if offset%10 != 0 {
+			parent = id - 1
+		}
+		path := []string{space.Name}
+		for j := index - index%10; j < index; j++ {
+			path = append(path, fmt.Sprintf("Runbook %05d", j))
+		}
+		want = append(want, expectedHit{id, parent, path})
+	}
 	t.Logf("ready %d pages %d uploads in %s", pages, uploaded, time.Since(started).Round(time.Millisecond))
 	// Each member keeps one outstanding request at most. Count only requests
 	// that began inside the actual backup window, even on fast machines.
@@ -106,12 +134,6 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 		var failures [10]error
 		var wg sync.WaitGroup
 		start := make(chan struct{})
-		var completed time.Time
-		var backupErr error
-		if online {
-			destination := filepath.Join(t.TempDir(), "snapshot.zip")
-			wg.Go(func() { <-start; backupErr = f.app.OnlineBackup(t.Context(), destination); completed = time.Now() })
-		}
 		for i, client := range clients {
 			wg.Go(func() {
 				<-start
@@ -151,9 +173,10 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 							failures[i] = fmt.Errorf("search returned %d results", len(found.Results))
 							return
 						}
-						for _, hit := range found.Results {
-							if hit.ID < first || (hit.ID-first)%100 < 10 {
-								failures[i] = fmt.Errorf("unexpected search result %d", hit.ID)
+						for k, hit := range found.Results {
+							expected := want[k]
+							if hit.ID != expected.id || hit.Parent != expected.parent || !slices.Equal(hit.Path, expected.path) {
+								failures[i] = fmt.Errorf("hit %d: got %d parent %d path %v, want %v", k, hit.ID, hit.Parent, hit.Path, expected)
 								return
 							}
 						}
@@ -165,8 +188,17 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 				}
 			})
 		}
-		begin := time.Now()
-		close(start)
+		var begin, completed time.Time
+		var backupErr error
+		if online {
+			destination := filepath.Join(t.TempDir(), "snapshot.zip")
+			close(start)
+			begin = time.Now()
+			backupErr = f.app.OnlineBackup(t.Context(), destination)
+			completed = time.Now()
+		} else {
+			close(start)
+		}
 		wg.Wait()
 		if backupErr != nil {
 			t.Fatal(backupErr)
@@ -180,7 +212,7 @@ func TestMixedWorkspaceLoad(t *testing.T) {
 				t.Fatal(i, failures[i])
 			}
 			for _, r := range rows {
-				if !online || r.start.Before(completed) {
+				if !online || (!r.start.Before(begin) && r.start.Before(completed)) {
 					times[r.kind] = append(times[r.kind], r.elapsed)
 				}
 			}

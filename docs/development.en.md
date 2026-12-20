@@ -31,6 +31,10 @@ For frontend changes with dependencies already installed, run `npm run build`. R
 
 The server sets the HTML language from the account override or workspace default. English (`en`) is the initial default. Simplified Chinese (`zh-CN`) supplies the source strings. Add browser messages with `t('保存')` or a tagged template in [web/i18n.js](../web/i18n.js). Add matching entries in [English](../web/locales/en.js) and [Traditional Chinese](../web/locales/zh-TW.js). Number template substitutions from `{0}`. Translate the template before inserting user content.
 
+Sign-in, registration, invitation, password reset and protected share prompts import translation helpers from [entry-i18n.js](../web/entry-i18n.js). During the build, the [extraction script](../scripts/translation-keys.mjs) follows static imports from the entry point and the share password screen. It generates small files from the same dictionaries. Use literals or tagged templates here. For messages selected by error code, call `t('提示文字')` in each branch. Dynamically constructed keys can fail the build. The workspace and public document reader use the full dictionary.
+
+After changing these messages or their dependencies, run `npm run build` and `node --test tests/language.test.js tests/entry-performance.test.js`. Check decoded sign-in script sizes for each language, the messages shown after third-party sign-in and the menus inside the workspace.
+
 Server strings and mail templates use [messages.json](../internal/knovia/messages.json). Preserve Go format verbs and line breaks. The language tests cover preferences, inheritance, template substitutions and the browser workflow.
 
 ## Tests

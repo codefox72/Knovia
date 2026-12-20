@@ -31,6 +31,10 @@ make build
 
 服务端按个人偏好或工作区默认值设置 HTML 语言。初始默认值为英文（`en`），文案以简体中文（`zh-CN`）为源。前端使用 [web/i18n.js](../web/i18n.js) 的 `t('保存')` 或标签模板，并在[英文](../web/locales/en.js)和[繁体中文](../web/locales/zh-TW.js)词表中补齐译文。模板变量从 `{0}` 开始编号，先翻译模板再插入用户内容。
 
+登录、注册、邀请、重设密码和分享密码页从 [entry-i18n.js](../web/entry-i18n.js) 导入翻译函数。构建时，[提取脚本](../scripts/translation-keys.mjs)沿入口的静态导入和分享密码页收集文案，从同一套词表生成小文件。这里的 `t()` 应使用字面量或标签模板。按错误码选择提示时，在各分支直接调用 `t('提示文字')`。动态拼成的键可能让构建失败。工作区和公开正文仍使用完整词表。
+
+修改入口文案或其依赖后，运行 `npm run build` 和 `node --test tests/language.test.js tests/entry-performance.test.js`。检查三种语言的登录页脚本解码体积、第三方登录返回提示和登录后的菜单。
+
 服务端文案和邮件模板使用 [messages.json](../internal/knovia/messages.json)，请保留 Go 格式占位符和换行。语言测试覆盖个人偏好、继承、模板变量和浏览器操作。
 
 ## 测试

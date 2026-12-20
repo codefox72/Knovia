@@ -79,6 +79,7 @@ type Server struct {
 	mailDone            chan struct{}
 	verificationDone    chan struct{}
 	trashDone           chan struct{}
+	linkIndexDone       chan struct{}
 	attachmentIndexDone chan struct{}
 	attachmentTextDone  chan struct{}
 	stopHistory         context.CancelFunc
@@ -295,7 +296,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("open read pool: %w", err)
 	}
-	if _, err = db.Exec(attachmentTextSchema); err != nil {
+	if _, err = db.Exec(attachmentTextSchema + linkIndexSchema); err != nil {
 		s.readers.Close()
 		db.Close()
 		return nil, fmt.Errorf("initialize attachment search: %w", err)
@@ -313,6 +314,8 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	s.historyDone = make(chan struct{})
 	s.attachmentIndexDone = make(chan struct{})
 	go s.backfillAttachments(ctx)
+	s.linkIndexDone = make(chan struct{})
+	go s.runLinkChecks(ctx)
 	s.attachmentTextDone = make(chan struct{})
 	go s.runAttachmentText(ctx)
 	s.trashDone = make(chan struct{})
@@ -352,6 +355,7 @@ func (s *Server) Close() error {
 		s.mattermostWorkers.Wait()
 		<-s.verificationDone
 		<-s.trashDone
+		<-s.linkIndexDone
 		<-s.attachmentIndexDone
 		<-s.attachmentTextDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
@@ -666,6 +670,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/spaces/{id}/archive/preview", true, s.pageArchive(true))
 	s.route("POST /api/spaces/{id}/archive", true, s.pageArchive(false))
 	s.route("GET /api/spaces/{id}/link-check", true, s.linkCheck)
+	s.route("POST /api/spaces/{id}/link-check", true, s.linkJob)
 	s.route("POST /api/spaces/{id}/batch-tags/preview", true, s.previewBatchTags)
 	s.route("POST /api/spaces/{id}/batch-tags", true, s.confirmBatchTags)
 	s.route("POST /api/spaces/{id}/handover/candidates", true, s.handoverCandidates)

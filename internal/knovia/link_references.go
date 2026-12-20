@@ -112,6 +112,9 @@ func (site pageLinkSite) sourceLinks(p Page, skip, limit int) ([]linkReference, 
 	if !strings.Contains(p.HTML, "<") {
 		return nil, nil
 	}
+	if len(p.HTML) > linkDOMLimit {
+		return site.streamLinks(p, skip, limit, nil)
+	}
 	var links []linkReference
 	_, err := visitPageBlocks(p, func(root *html.Node) {
 		for n := range root.Descendants() {
@@ -135,20 +138,7 @@ func (site pageLinkSite) sourceLinks(p Page, skip, limit int) ([]linkReference, 
 				links = append(links, ref)
 			}
 			for _, attr := range n.Attr {
-				switch attr.Key {
-				case "data-page-ref":
-					if n.Data == "span" {
-						add(linkReference{kind: "page", page: parseID(attr.Val)})
-					}
-				case "href", "src", "data-local-url":
-					add(site.linkReference(attr.Val, n.Data == "a" && attr.Key == "href"))
-				case "data-source":
-					var drawing struct{ File, Preview string }
-					if strings.HasPrefix(attr.Val, "{") && json.Unmarshal([]byte(attr.Val), &drawing) == nil {
-						add(site.linkReference(drawing.File, false))
-						add(site.linkReference(drawing.Preview, false))
-					}
-				}
+				site.visitLink(n.Data, attr.Key, attr.Val, add)
 			}
 			if len(links) == limit {
 				break
@@ -158,7 +148,34 @@ func (site pageLinkSite) sourceLinks(p Page, skip, limit int) ([]linkReference, 
 	return links, err
 }
 
-func linkAnchors(p Page) (map[string]bool, error) {
+func (site pageLinkSite) visitLink(tag, key, value string, add func(linkReference)) {
+	switch key {
+	case "data-page-ref":
+		if tag == "span" {
+			add(linkReference{kind: "page", page: parseID(value)})
+		}
+	case "href", "src", "data-local-url":
+		add(site.linkReference(value, tag == "a" && key == "href"))
+	case "data-source":
+		var drawing struct{ File, Preview string }
+		if strings.HasPrefix(value, "{") && json.Unmarshal([]byte(value), &drawing) == nil {
+			add(site.linkReference(drawing.File, false))
+			add(site.linkReference(drawing.Preview, false))
+		}
+	}
+}
+
+func linkAnchors(p Page, refs []linkReference) (map[string]bool, error) {
+	if len(p.HTML) > linkDOMLimit {
+		ids := map[string]bool{}
+		for _, ref := range refs {
+			if ref.page == p.ID && ref.kind == "anchor" && !ref.malformed {
+				ids[ref.anchor] = false
+			}
+		}
+		_, err := (pageLinkSite{}).streamLinks(p, 0, 0, ids)
+		return ids, err
+	}
 	ids := map[string]bool{}
 	_, err := visitPageBlocks(p, func(root *html.Node) {
 		for n := range root.Descendants() {
@@ -172,5 +189,13 @@ func linkAnchors(p Page) (map[string]bool, error) {
 			}
 		}
 	})
+	// A negative result is as much a part of this snapshot as a hit.
+	for _, ref := range refs {
+		if ref.kind == "anchor" && ref.page == p.ID && !ref.malformed {
+			if _, ok := ids[ref.anchor]; !ok {
+				ids[ref.anchor] = false
+			}
+		}
+	}
 	return ids, err
 }

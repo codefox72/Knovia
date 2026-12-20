@@ -93,3 +93,39 @@ test('link check reports malformed queries on narrow screens in English and Trad
     assert.ok(await modal.evaluate(node => [node, node.querySelector('.link-check')].every(n => n.scrollWidth <= n.clientWidth + 1)))
   }
 })
+
+test('maintenance shows the problem source once, opens its scoped report and schedules a background run', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const target = await create('/api/pages', { space: 1, title: 'Old target' })
+  const archive = { pageId: target.id, userId: 1, branch: false, restore: false }
+  const plan = await (await request.post('/api/spaces/1/archive/preview', { data: archive })).json()
+  assert.ok((await request.post('/api/spaces/1/archive', { data: { ...archive, preview: plan.preview, expires: plan.expires, confirm: true } })).ok())
+  const source = await create('/api/pages', { space: 1, title: 'Repair me' })
+  const html = `<p><span data-page-ref="${target.id}"></span><span data-page-ref="99999"></span><a href="https://example.invalid/?q=%zz">URL</a></p>`
+  assert.ok((await request.put('/api/pages/' + source.id, { data: { title: source.title, html } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(7500)
+  const errors = []
+  tab.on('pageerror', err => errors.push(err))
+  for (const [language, center, open, warning, run, complete] of [
+    ['zh-CN', '维护中心', '查看链接问题', '目标已归档，仍可阅读', '后台复查全空间', '全空间复查完成'],
+    ['zh-TW', '維護中心', '檢視連結問題', '目標已封存，仍可閱讀', '在背景複查整個空間', '全空間複查完成'],
+    ['en', 'Maintenance center', 'View link issues', 'Archived target, still readable', 'Recheck space in background', 'Space recheck complete'],
+  ]) {
+    assert.ok((await request.put('/api/account/preferences', { data: { theme: 'system', language } })).ok())
+    await tab.setViewportSize({ width: 1200, height: 820 })
+    await tab.goto('/?space=1')
+    await tab.getByRole('button', { name: center, exact: true }).first().click()
+    const modal = tab.getByRole('dialog', { name: center })
+    await modal.getByRole('button', { name: open }).click()
+    await modal.getByText(warning, { exact: true }).waitFor()
+    await tab.setViewportSize({ width: 320, height: 568 })
+    assert.equal(await modal.getByRole('link', { name: /Repair me/ }).count(), 3)
+    assert.ok(await modal.evaluate(n => n.scrollWidth <= n.clientWidth + 1))
+    const queued = tab.waitForResponse(r => r.request().method() === 'POST' && r.url().includes('/link-check?'))
+    await modal.getByRole('button', { name: run }).click()
+    assert.equal((await queued).status(), 202)
+    await modal.getByText(complete, { exact: false }).waitFor()
+  }
+  assert.deepEqual(errors, [])
+})

@@ -14,16 +14,18 @@ import (
 )
 
 type maintenanceItem struct {
-	ID      int64    `json:"id"`
-	Title   string   `json:"title"`
-	Updated int64    `json:"updated"`
-	Owner   string   `json:"owner,omitempty"`
-	Due     int64    `json:"due,omitempty"`
-	Reasons []string `json:"reasons"`
+	linkPosition int64
+	ID           int64    `json:"id"`
+	Title        string   `json:"title"`
+	Updated      int64    `json:"updated"`
+	Owner        string   `json:"owner,omitempty"`
+	Due          int64    `json:"due,omitempty"`
+	Reasons      []string `json:"reasons"`
 }
 type maintenancePage struct {
-	Items []maintenanceItem `json:"items"`
-	Next  int64             `json:"next"`
+	LinkPending bool              `json:"linkPending,omitempty"`
+	Items       []maintenanceItem `json:"items"`
+	Next        int64             `json:"next"`
 }
 
 // Only formatting wrappers around whitespace are known to be empty.
@@ -64,7 +66,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 	}
 	reason := q.Get("reason")
 	switch reason {
-	case "", "attention", "handover", "pending", "soon", "expired", "owned", "all", "missing", "stale", "empty", "archived":
+	case "", "attention", "handover", "pending", "soon", "expired", "owned", "all", "missing", "stale", "empty", "archived", "links":
 	default:
 		return invalidSearchFilters
 	}
@@ -101,7 +103,10 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 	// candidate, stopping on a missing or deleted parent, even on old data.
 	query := `SELECT p.id,p.title,p.updated,p.tags,o.page_id IS NOT NULL,
         CASE WHEN ?2 THEN trim(p.body,char(9,10,11,12,13,32,160,12288))='' ELSE 0 END,
-        coalesce(d.version,''),
+        coalesce(d.version,''),EXISTS(SELECT 1 FROM link_queue q WHERE q.page_id=p.id),
+        CASE WHEN NOT EXISTS(SELECT 1 FROM link_queue q WHERE q.page_id=p.id)
+          THEN coalesce((SELECT l.position FROM link_references l WHERE ` + currentLinkProblem + ` LIMIT 1),0)
+          ELSE 0 END,
         CASE WHEN ?3=0 THEN 1 ELSE EXISTS(
           WITH RECURSIVE ancestors(id,parent_id) AS (
             SELECT p.id,p.parent_id
@@ -159,11 +164,12 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 		var item maintenanceItem
 		var tags, version string
 		var hasOwnerPlan bool
-		var blank, inBranch bool
-		if err = rows.Scan(&item.ID, &item.Title, &item.Updated, &tags, &hasOwnerPlan, &blank, &version, &inBranch); err != nil {
+		var blank, inBranch, pending bool
+		if err = rows.Scan(&item.ID, &item.Title, &item.Updated, &tags, &hasOwnerPlan, &blank, &version, &pending, &item.linkPosition, &inBranch); err != nil {
 			return err
 		}
 		last = item.ID
+		result.LinkPending = result.LinkPending || pending
 		if !inBranch || (before > 0 && item.Updated >= before) {
 			continue
 		}
@@ -186,9 +192,13 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 			continue
 		}
 		if reason == "archived" {
+			item.linkPosition = 0
 			item.Reasons = []string{"archived"}
 			result.Items = append(result.Items, item)
 			continue
+		}
+		if item.linkPosition > 0 {
+			item.Reasons = append(item.Reasons, "links")
 		}
 		if item.Updated <= cutoff {
 			item.Reasons = append(item.Reasons, "stale")
@@ -212,7 +222,7 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 				continue
 			}
 		} else if reason == "attention" || reason == "" {
-			if !slices.Contains(item.Reasons, "handover") && !slices.Contains(item.Reasons, "expired") {
+			if item.linkPosition == 0 && !slices.Contains(item.Reasons, "handover") && !slices.Contains(item.Reasons, "expired") {
 				continue
 			}
 		} else if reason != "all" && !slices.Contains(item.Reasons, reason) && !slices.Contains(item.Reasons, "unavailable") {
@@ -234,9 +244,46 @@ func (s *Server) maintenance(w http.ResponseWriter, r *http.Request, u User) err
 	if release != nil {
 		release()
 	}
-	if err = s.recheckManagementScope(r, u, space); err != nil {
+	if err = s.verifyMaintenanceLinks(r, u, space, result.Items); err != nil {
 		return err
 	}
 	write(w, 200, result)
+	return nil
+}
+
+// The index is only a candidate list. Never expose the target itself, or
+// changes to a page outside this space through the presence of a result.
+const currentLinkProblem = `l.page_id=p.id AND l.revision=p.revision
+ AND l.epoch=p.epoch AND l.version=d.version AND l.reason NOT IN ('','archived')
+ AND NOT EXISTS(SELECT 1 FROM link_queue q JOIN pages target ON target.id=q.page_id
+   WHERE q.page_id=l.target_id AND q.after_source>=0 AND target.space_id=p.space_id)`
+
+func (s *Server) verifyMaintenanceLinks(r *http.Request, u User, space int64, items []maintenanceItem) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyManagementScope(tx, r, u, space); err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.linkPosition == 0 {
+			continue
+		}
+		var current bool
+		err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pages p JOIN page_documents d ON d.page_id=p.id
+   JOIN link_references l ON l.page_id=p.id AND l.position=?
+   WHERE p.id=? AND p.space_id=? AND p.deleted=0 AND p.title=?
+    AND NOT EXISTS(SELECT 1 FROM page_archives a WHERE a.page_id=p.id)
+    AND NOT EXISTS(SELECT 1 FROM link_queue q WHERE q.page_id=p.id)
+    AND `+currentLinkProblem+`)`, item.linkPosition, item.ID, space, item.Title).Scan(&current)
+		if err != nil {
+			return err
+		}
+		if !current {
+			return errBulkChanged
+		}
+	}
 	return nil
 }

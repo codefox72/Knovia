@@ -18,8 +18,9 @@ const (
 	linkPageLimit      = 16
 	linkReferenceLimit = 64
 	linkAnchorLimit    = 8
-	// Cap the DOM expansion of unusually large or malformed documents.
-	linkHTMLLimit  = 2 << 20
+	// Match the editor request ceiling. A large document spends the
+	// batch budget itself, even when no links are found.
+	linkHTMLLimit  = maxJSONBytes
 	linkBatchBytes = 4 << 20
 )
 
@@ -34,11 +35,12 @@ type linkIssue struct {
 }
 
 type linkReport struct {
-	Items      []linkIssue `json:"items"`
-	Pages      int         `json:"pages"`
-	References int         `json:"references"`
-	CheckedAt  int64       `json:"checkedAt"`
-	Next       string      `json:"next"`
+	Progress   linkProgress `json:"progress"`
+	Items      []linkIssue  `json:"items"`
+	Pages      int          `json:"pages"`
+	References int          `json:"references"`
+	CheckedAt  int64        `json:"checkedAt"`
+	Next       string       `json:"next"`
 }
 
 type linkCursor struct {
@@ -48,6 +50,17 @@ type linkCursor struct {
 
 func (c linkCursor) String() string { return fmt.Sprintf("%d.%d.%d", c.id, c.revision, c.offset) }
 
+type linkTarget struct {
+	id, epoch         int64
+	version           string
+	deleted, archived bool
+}
+
+type checkedReference struct {
+	linkReference
+	reason string
+}
+
 type linkBatch struct {
 	s        *Server
 	ctx      context.Context
@@ -56,6 +69,9 @@ type linkBatch struct {
 	bytes    int
 	anchors  map[int64]map[string]bool
 	statuses map[linkReference]string
+	targets  map[int64]linkTarget
+	checked  []checkedReference
+	requests []linkReference
 }
 
 // Space managers have read and download on all pages in this space. A
@@ -115,23 +131,34 @@ func (b *linkBatch) resolve(ref linkReference) (string, error) {
 	}
 	var p Page
 	p.ID = ref.page
-	var retained bool
+	var retained, archived bool
 	err := b.s.readers.QueryRowContext(b.ctx, `SELECT p.deleted,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),
  CASE WHEN d.page_id IS NULL AND ?3 THEN p.html ELSE '' END,
- coalesce(t.expires_at>unixepoch(),1)
+ coalesce(t.expires_at>unixepoch(),1), EXISTS(SELECT 1 FROM page_archives WHERE page_id=p.id)
  FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id LEFT JOIN page_trash t ON t.page_id=p.id
- WHERE p.id=?1 AND p.space_id=?2`, ref.page, b.space, ref.kind == "anchor").Scan(&p.Deleted, &p.Epoch, &p.blockEpoch, &p.document, &p.HTML, &retained)
+ WHERE p.id=?1 AND p.space_id=?2`, ref.page, b.space, ref.kind == "anchor").Scan(&p.Deleted, &p.Epoch, &p.blockEpoch, &p.document, &p.HTML, &retained, &archived)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "unavailable", nil
 	}
 	if err != nil {
 		return "", err
 	}
+	if b.targets == nil {
+		b.targets = make(map[int64]linkTarget)
+	}
+	target := linkTarget{p.ID, p.Epoch, p.document, p.Deleted, archived}
+	if previous, ok := b.targets[p.ID]; ok && previous != target {
+		return "", errBulkChanged
+	}
+	b.targets[p.ID] = target
 	if p.Deleted {
 		if retained {
 			return "trash", nil
 		}
 		return "deleted", nil
+	}
+	if archived {
+		return "archived", nil
 	}
 	if ref.kind == "page" {
 		return "", nil
@@ -140,12 +167,16 @@ func (b *linkBatch) resolve(ref linkReference) (string, error) {
 		return "missingAnchor", nil
 	}
 	anchors, cached := b.anchors[p.ID]
+	if cached && anchors != nil {
+		// A large target keeps only the IDs needed by its current source.
+		_, cached = anchors[ref.anchor]
+	}
 	if !cached {
 		if len(b.anchors) >= linkAnchorLimit {
 			return "", linkBatchFull
 		}
 		if b.read(&p) {
-			anchors, err = linkAnchors(p)
+			anchors, err = linkAnchors(p, b.requests)
 			if err != nil {
 				anchors = nil
 			}
@@ -170,11 +201,18 @@ func (b *linkBatch) inspect(p Page, skip int, result *linkReport) error {
 	var err error
 	readable := b.read(&p)
 	if readable {
-		links, err = b.s.versionLinks(b.site, p, skip, left+1)
+		if b.site.address == "" {
+			// Background scans have no request Host. Keep the request cache
+			// exclusively under linkCheckSlot, independent of this worker.
+			links, err = b.site.sourceLinks(p, skip, left+1)
+		} else {
+			links, err = b.s.versionLinks(b.site, p, skip, left+1)
+		}
 	}
 	if !readable || err != nil {
 		issue(linkReference{kind: "source"}, 0, "unreadable")
 	}
+	b.requests = links
 	for i, ref := range links {
 		if err := b.ctx.Err(); err != nil {
 			return err
@@ -193,6 +231,7 @@ func (b *linkBatch) inspect(p Page, skip int, result *linkReport) error {
 		if err != nil {
 			return err
 		}
+		b.checked = append(b.checked, checkedReference{ref, reason})
 		result.References++
 		if reason != "" {
 			issue(ref, skip+i+1, reason)
@@ -207,6 +246,9 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 	if space <= 0 || q.Get("userId") != strconv.FormatInt(u.ID, 10) {
 		return sql.ErrNoRows
 	}
+	if q.Get("status") == "1" {
+		return s.linkJob(w, r, u)
+	}
 	cursor := linkCursor{id: math.MaxInt64}
 	if q.Has("cursor") {
 		raw := q.Get("cursor")
@@ -215,6 +257,10 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 			cursor.offset > linkHTMLLimit || raw != cursor.String() {
 			return invalidSearchFilters
 		}
+	}
+	source := parseID(q.Get("source"))
+	if q.Has("source") && (source <= 0 || cursor.id != math.MaxInt64 && cursor.id != source) {
+		return invalidSearchFilters
 	}
 	ctx := r.Context()
 	w.Header().Set("Cache-Control", "private, no-store")
@@ -236,15 +282,28 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
 	}
+	progress, err := readLinkProgress(tx, space)
+	if err != nil {
+		return err
+	}
 	site, err := s.pageLinkSite(tx, r)
 	if err != nil {
 		return err
 	}
 	// Seek on live_pages_by_space. Release the read transaction before
 	// touching files or parsing any HTML. No save or cleanup lock is held.
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.title,p.revision,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),CASE WHEN d.page_id IS NULL THEN p.html ELSE '' END
+	query := `SELECT p.id,p.title,p.revision,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),CASE WHEN d.page_id IS NULL THEN p.html ELSE '' END
  FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
- WHERE p.space_id=? AND p.deleted=0 AND p.id<=? ORDER BY p.id DESC LIMIT ?`, space, cursor.id, linkPageLimit+1)
+ WHERE p.space_id=? AND p.deleted=0 AND p.id`
+	if source > 0 {
+		query += "=?"
+		if !q.Has("cursor") {
+			cursor.id = source
+		}
+	} else {
+		query += "<=?"
+	}
+	rows, err := tx.QueryContext(ctx, query+" ORDER BY p.id DESC LIMIT ?", space, cursor.id, linkPageLimit+1)
 	if err != nil {
 		return err
 	}
@@ -260,6 +319,9 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	if source > 0 && len(sources) == 0 {
+		return sql.ErrNoRows
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -267,7 +329,7 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 		s: s, ctx: ctx, space: space, site: site,
 		anchors: make(map[int64]map[string]bool), statuses: make(map[linkReference]string),
 	}
-	result := linkReport{Items: []linkIssue{}}
+	result := linkReport{Items: []linkIssue{}, Progress: progress}
 	for i, p := range sources {
 		if err = ctx.Err(); err != nil {
 			return err
@@ -290,7 +352,7 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 		}
 	}
 	release()
-	if err = s.verifyLinkSources(r, u, space, sources); err != nil {
+	if err = s.verifyLinkSources(r, u, space, sources, batch.targets); err != nil {
 		return err
 	}
 	result.CheckedAt = time.Now().Unix()
@@ -300,7 +362,7 @@ func (s *Server) linkCheck(w http.ResponseWriter, r *http.Request, u User) error
 
 // A concurrent save, move, purge or loss of authority must never release
 // stale source content. This final snapshot only does bounded point reads.
-func (s *Server) verifyLinkSources(r *http.Request, u User, space int64, sources []Page) error {
+func (s *Server) verifyLinkSources(r *http.Request, u User, space int64, sources []Page, targets map[int64]linkTarget) error {
 	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -312,7 +374,22 @@ func (s *Server) verifyLinkSources(r *http.Request, u User, space int64, sources
 	for _, p := range sources {
 		var current bool
 		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
-  WHERE p.id=? AND p.space_id=? AND p.deleted=0 AND p.revision=? AND coalesce(d.version,'')=?)`, p.ID, space, p.Revision, p.document).Scan(&current); err != nil {
+  WHERE p.id=? AND p.space_id=? AND p.deleted=0 AND p.revision=? AND p.epoch=? AND p.title=? AND coalesce(d.version,'')=?)`, p.ID, space, p.Revision, p.Epoch, p.Title, p.document).Scan(&current); err != nil {
+			return err
+		}
+		if !current {
+			return errBulkChanged
+		}
+	}
+	return verifyLinkTargets(tx, space, targets)
+}
+
+func verifyLinkTargets(tx *sql.Tx, space int64, targets map[int64]linkTarget) error {
+	for _, p := range targets {
+		var current bool
+		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
+ WHERE p.id=? AND p.space_id=? AND p.deleted=? AND p.epoch=? AND coalesce(d.version,'')=?
+ AND EXISTS(SELECT 1 FROM page_archives WHERE page_id=p.id)=?)`, p.id, space, p.deleted, p.epoch, p.version, p.archived).Scan(&current); err != nil {
 			return err
 		}
 		if !current {

@@ -6,7 +6,7 @@ const reasons = {
   trash: t('页面已移入回收站'), deleted: t('页面已删除'),
   missingAnchor: t('目标段落已移除'), missingAttachment: t('附件缺失'),
   unavailable: t('目标暂不可用'), invalidURL: t('网页地址格式有误'),
-  unreadable: t('无法检查正文'),
+  unreadable: t('无法检查正文'), archived: t('目标已归档，仍可阅读'),
 }
 const kinds = { page: t('页面链接'), anchor: t('段落链接'), attachment: t('附件'), web: t('网页链接') }
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
@@ -21,21 +21,26 @@ function render(item) {
 
 // Keep only the current batch in the DOM. Previous batches are revisited
 // by cursor so permissions, formal versions and target states are checked again.
-export function linkCheck(space, userId, modal, listing, signal) {
+export function linkCheck(space, userId, modal, listing, signal, refresh) {
   const path = '/api/spaces/' + space.id + '/link-check?userId=' + userId
-  const launch = button(t('失效链接巡检'), () => {
+  const launch = button(t('失效链接巡检'), () => open())
+  let scope = ''
+  function open(source) {
+    scope = source ? '&source=' + source : ''
     listing.hidden = true
     panel.hidden = false
     heading.focus()
     return load([''])
-  })
+  }
   const back = button(t('返回列表'), () => {
     request?.abort()
+    stopPolling()
     panel.hidden = true
     listing.hidden = false
     rows.replaceChildren()
     status.textContent = ''
     launch.focus()
+    return refresh()
   })
   const heading = e('h3', { tabindex: -1 }, t('失效链接巡检'))
   const status = e('p', { role: 'status' })
@@ -45,12 +50,55 @@ export function linkCheck(space, userId, modal, listing, signal) {
   const next = button(t('继续检查'), () => load([...cursors, more]), { class: 'primary' })
   const start = button(t('从头检查'), () => load(['']))
   const actions = e('div', { class: 'link-check-actions' }, previous, retry, next, start)
+  const schedule = button(t('后台复查全空间'), () => updateJob(true))
+  const progress = e('span', { 'aria-live': 'polite' })
   const panel = e('section', { class: 'link-check', hidden: true, 'aria-label': t('失效链接巡检') },
     e('div', { class: 'link-check-actions' }, heading, back),
     e('p', {}, t('仅检查正式内容。网页只校验地址格式，不访问外站。点击来源在新标签页编辑，保存或发布后复查。')),
+    e('div', { class: 'link-check-actions' }, schedule, progress),
     status, actions, rows)
   let cursors, more, request
-  signal.addEventListener('abort', () => request?.abort(), { once: true })
+  let poll, job
+  function stopPolling() {
+    clearTimeout(poll)
+    job?.abort()
+    job = null
+    progress.textContent = ''
+    schedule.disabled = false
+  }
+  function showJob(data) {
+    clearTimeout(poll)
+    const active = ['queued', 'running'].includes(data?.status)
+    schedule.disabled = active
+    if (active) {
+      progress.textContent = t('将在空闲时分批复查，可以关闭此窗口。')
+      poll = setTimeout(() => updateJob(false), 1500)
+    } else {
+      progress.textContent = data?.status === 'done' ? t('全空间复查完成') + ' · ' + date.format(data.checkedAt * 1000) : ''
+    }
+  }
+  async function updateJob(start) {
+    stopPolling()
+    const current = job = new AbortController()
+    schedule.disabled = true
+    try {
+      const data = await api(path + (start ? '' : '&status=1'), {
+        ...(start ? { method: 'POST', body: {} } : {}), signal: current.signal,
+      })
+      if (modal.open && !current.signal.aborted) showJob(data)
+    } catch (error) {
+      if (current.signal.aborted) return
+      if ([401, 403, 404].includes(error.status)) modal.close()
+      else {
+        schedule.disabled = false
+        progress.textContent = error.message
+      }
+    }
+  }
+  signal.addEventListener('abort', () => {
+    request?.abort()
+    stopPolling()
+  }, { once: true })
   async function load(stack) {
     request?.abort()
     const current = request = new AbortController()
@@ -63,8 +111,9 @@ export function linkCheck(space, userId, modal, listing, signal) {
     next.hidden = true
     actions.inert = true
     try {
-      const result = await api(path + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { signal: current.signal })
+      const result = await api(path + scope + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''), { signal: current.signal })
       if (!active()) return
+      if (!job) showJob(result.progress)
       more = result.next
       next.hidden = !more
       const info = t`第 ${cursors.length} 批 · 完成页数 ${result.pages} · 已查引用 ${result.references}`
@@ -79,5 +128,5 @@ export function linkCheck(space, userId, modal, listing, signal) {
       if (active()) actions.inert = false
     }
   }
-  return { launch, panel }
+  return { launch, panel, open }
 }

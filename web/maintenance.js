@@ -6,7 +6,7 @@ import { editBatchTags } from './batch-tags.js'
 import './maintenance.css'
 
 const reasons = {
-  attention: t('待交接或已到期'), all: t('所有维护原因'), handover: t('待交接'),
+  attention: t('待交接、已到期或待核对链接'), links: t('待核对链接'), all: t('所有维护原因'), handover: t('待交接'),
   owned: t('已启用复核'), expired: t('已到期'), soon: t('即将到期'), pending: t('待确认'),
   archived: t('已归档'), missing: t('未设负责人'), stale: t('180 天未更新'), empty: t('正文为空'),
 }
@@ -47,12 +47,12 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
   const handover = button(t('批量交接'), chooseOwner, { disabled: true })
   const selection = e('span', { 'aria-live': 'polite' })
   const toolbar = e('div', { class: 'handover-tools', hidden: true }, handover, batchTags, selection)
-  const listing = e('div', {}, filters, status, toolbar, rows, more)
+  const listing = e('div', {}, filters, e('small', {}, t('正式版的链接在后台分批核对。保存或升级后，列表可能稍有延迟。')), status, toolbar, rows, more)
   const panel = e('section', { hidden: true, 'aria-label': t('批量交接') })
   const modal = dialog(t('维护中心'), [e('strong', {}, space.name), listing, panel])
   modal.classList.add('maintenance')
   const events = new AbortController()
-  const links = linkCheck(space, userId, modal, listing, events.signal)
+  const links = linkCheck(space, userId, modal, listing, events.signal, () => load())
   listing.prepend(links.launch, button(t('内容反馈'), () => { modal.close(); return feedback() }))
   listing.after(links.panel)
   const results = new Set()
@@ -196,9 +196,12 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
     return e('li', {}, e('div', { class: 'maintenance-page' }, selectPage(item), button(item.title, () => {
       modal.close()
       return openPage(item.id)
-    })), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : states[key]).join(' · ')), e('small', {}, details.join(' · ')))
+    })), e('span', {}, item.reasons.map(key => key === 'unavailable' ? t('无法检查正文') : states[key]).join(' · ')), e('small', {}, details.join(' · ')),
+    item.reasons.includes('links') ? button(t('查看链接问题'), () => links.open(item.id)) : null)
   }
+  let retry
   async function load(append = false, receipt = '', retain = null) {
+    clearTimeout(retry)
     const current = ++generation
     const params = parameters()
     const dataReason = reason.value
@@ -245,6 +248,11 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
         if (!unknown || (dataReason === 'all' && item.reasons.length > 1)) matches++
         rows.append(render(item))
       }
+      if (!append && data.linkPending && ['attention', 'links'].includes(dataReason)) {
+        retry = setTimeout(() => {
+          if (alive() && !listing.hidden && !selected.size && parameters() === params) void load()
+        }, 1500)
+      }
       pendingSelection = null
       next = data.next
       more.hidden = !next
@@ -281,6 +289,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback) {
   const timer = setInterval(checkAccess, 30000)
   modal.addEventListener('close', () => {
     clearInterval(timer)
+    clearTimeout(retry)
     events.abort()
   }, { once: true })
   return load()

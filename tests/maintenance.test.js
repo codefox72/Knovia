@@ -72,3 +72,22 @@ test('a directory number selects beyond the first 50 choices and failed batches 
   await modal.getByText('已检查2').waitFor()
   assert.equal(await modal.getByRole('listitem').count(), 2)
 })
+
+test('unreadable files are reported separately from pages known to be empty', async t => {
+  const { context } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(4500)
+  await page.route('**/api/spaces/1/maintenance?*', route => route.fulfill({ json: { items: [
+    { id: 1, title: '空白', updated: 123, reasons: ['empty'] },
+    { id: 2, title: '文件异常', updated: 456, reasons: ['unavailable'] },
+  ] } }))
+  await page.goto('/?space=1')
+  await page.getByRole('button', { name: '维护中心', exact: true }).first().click()
+  const modal = page.getByRole('dialog', { name: '维护中心' })
+  await chooseOption(modal.getByRole('combobox', { name: '维护原因' }), 'empty')
+  await modal.getByRole('button', { name: '查询' }).click()
+  await modal.getByText('文件异常', { exact: true }).waitFor()
+  const status = await modal.getByRole('status').innerText()
+  assert.match(status, /页面数 1/)
+  assert.match(status, /无法检查正文 1 页/)
+})

@@ -1,6 +1,7 @@
 export default {
   "目录名称或 #编号": "Branch name or #ID",
   "无法检查正文": "Could not check content",
+  "无法检查正文 {0} 页": "Content unavailable for {0} pages",
   "维护中心": "Maintenance center",
   "维护原因": "Maintenance reason",
   "待交接或已到期": "Needs handover or expired",

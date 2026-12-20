@@ -42,6 +42,8 @@ export function showMaintenance(space, userId, pages, openPage) {
   modal.classList.add('maintenance')
   const events = new AbortController()
   const results = new Set()
+  let unavailable = 0
+  let matches = 0
   let next = 0
   let filtersAtSearch = ''
   let generation = 0
@@ -66,10 +68,13 @@ export function showMaintenance(space, userId, pages, openPage) {
   async function load(append = false) {
     const current = ++generation
     const params = parameters()
+    const dataReason = reason.value
     if (!append || params !== filtersAtSearch) {
       next = 0
       filtersAtSearch = params
       results.clear()
+      matches = 0
+      unavailable = 0
       rows.replaceChildren()
     }
     status.textContent = t('正在检查页面…')
@@ -81,12 +86,16 @@ export function showMaintenance(space, userId, pages, openPage) {
       for (const item of data.items) {
         if (results.has(item.id)) continue
         results.add(item.id)
+        const unknown = item.reasons.includes('unavailable')
+        if (unknown) unavailable++
+        if (!unknown || (dataReason === 'all' && item.reasons.length > 1)) matches++
         rows.append(render(item))
       }
       next = data.next
       more.hidden = !next
-      status.textContent = next ? t`已找到 ${results.size} 页，仍有页面待检查`
-        : results.size ? t`页面数 ${results.size}` : t('没有符合条件的页面')
+      status.textContent = next ? t`已找到 ${matches} 页，仍有页面待检查`
+        : matches ? t`页面数 ${matches}` : t('没有符合条件的页面')
+      if (unavailable) status.textContent += ' · ' + t`无法检查正文 ${unavailable} 页`
     } catch (error) {
       if (!alive() || generation !== current) return
       if ([401, 403, 404].includes(error.status)) modal.close()

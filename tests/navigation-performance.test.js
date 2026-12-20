@@ -409,6 +409,7 @@ test('a remote replacement freezes the obsolete editor after discard and a faile
   } })
   assert.ok(saved.ok(), await saved.text())
   await page.locator('.source-text[aria-readonly="true"]').waitFor()
+  assert.equal(await page.getByRole('button', { name: '重新加载', exact: true }).count(), 1)
   await page.route('**/api/spaces', route => route.fulfill({ status: 503, json: { error: '稍后重试' } }), { times: 1 })
   page.once('dialog', prompt => prompt.accept())
   await mode.click()

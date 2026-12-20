@@ -1418,6 +1418,7 @@ function renderPage(host, page, space) {
   const scrollInsets = trackPageTools(host, pageTools)
   if (!page.deleted) {
     const editorHost = e('div', { class: 'editor-host' })
+    let staleReload
     const controller = mountEditor({
       host: editorHost, title, page, user: state.user, readOnly: state.readOnly, comments: state.comments, scrollInsets,
       onComment: id => showComments(page, id),
@@ -1463,7 +1464,8 @@ function renderPage(host, page, space) {
           controller.editor.view.dom.setAttribute('aria-readonly', 'true')
           title.readOnly = true
           status.textContent = t('只读')
-          mode.before(button(t('重新加载'), () => loadWorkspace(page.id)))
+          staleReload = button(t('重新加载'), () => loadWorkspace(page.id), { hidden: true })
+          mode.before(staleReload)
           state.source.refresh()
           notice(t('页面已恢复，源码草稿仍可复制。'))
           return
@@ -1489,6 +1491,7 @@ function renderPage(host, page, space) {
       onToggle: (active, options) => {
         editorHost.hidden = active
         status.hidden = active
+        if (staleReload) staleReload.hidden = active
         const hideEditing = active || !controller.sourceState()
         if (tools) tools.actions.hidden = hideEditing
         if (tools?.bar) tools.bar.hidden = hideEditing

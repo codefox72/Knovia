@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
 import { testWorkspace } from './test-workspace.js'
 
 test('attachment text shows a located excerpt, rechecks previews and manages the separate index', { timeout: 90000 }, async t => {
@@ -100,4 +102,108 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
   await action('启用全文检索').waitFor()
   assert.equal((await (await request.get(endpoint)).json()).bytes, 0)
   assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+})
+
+test('attachment index revalidates visible jobs without replacing the administrator’s edit', { timeout: 60000 }, async t => {
+  const { browser, request, create, baseURL } = await testWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  const account = { name: '临时管理员', email: 'index@example.test', password: 'index test password' }
+  const { users } = await inviter.add(account)
+  const user = users.find(entry => entry.email === account.email).id
+  const role = async role => assert.ok((await request.post('/api/admin', { data: { action: 'role', user, role } })).ok())
+  await role('admin')
+  const context = await browser.newContext({ baseURL })
+  assert.ok((await context.request.post('/api/login', { data: account })).ok())
+  await inviteSpace(request, context.request, 1, user)
+  const owner = await create('/api/pages', { space: 1, title: '测试来源' })
+  const path = '/api/pages/' + owner.id
+  const grant = async defaultRole => assert.ok((await request.put(path + '/permissions', { data: { defaultRole } })).ok())
+  const file = await request.post(path + '/files', { multipart: { file: {
+    name: 'restricted.txt', mimeType: 'text/plain', buffer: Buffer.from('Private material'),
+  } } })
+  const original = await (await request.get(path)).json()
+  const html = `<a href="${(await file.json()).url}">read</a>`
+  assert.ok((await request.put(path, { data: { ...original, html } })).ok())
+  const endpoint = '/api/admin/attachment-index'
+  for (let i = 0; i < 100; i++) {
+    if ((await (await context.request.get(endpoint)).json()).success === 1) break
+    await delay(100)
+  }
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  await tab.goto('/?settings=attachment-index')
+  const panel = tab.getByRole('region', { name: '附件全文检索', exact: true })
+  const filename = panel.getByText('restricted.txt', { exact: true })
+  await filename.waitFor()
+  const limit = panel.getByLabel('单个附件上限（MiB）')
+  await limit.fill('8')
+  async function holdResponse(button) {
+    const fetched = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const finished = Promise.withResolvers()
+    t.after(release.resolve)
+    await tab.route('**/api/admin/attachment-index?*', async route => {
+      const response = await route.fetch()
+      fetched.resolve()
+      await release.promise
+      await route.fulfill({ response }).finally(finished.resolve)
+    }, { times: 1 })
+    await panel.getByRole('button', { name: button, exact: true }).click()
+    await fetched.promise
+    return async () => {
+      release.resolve()
+      await finished.promise
+      await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)))
+    }
+  }
+
+  const finishRead = await holdResponse('刷新')
+  await limit.focus()
+  await grant('none')
+  assert.equal((await (await context.request.get(endpoint)).json()).success, 0)
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  assert.doesNotMatch(await panel.innerText(), /restricted\.txt|成功 1/)
+  await panel.getByText(/成功 0/).waitFor()
+  await finishRead()
+  assert.equal(await filename.count(), 0)
+  assert.equal(await limit.inputValue(), '8')
+  assert.ok(await limit.evaluate(node => document.activeElement === node))
+  await grant('view')
+  await tab.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await filename.waitFor()
+
+  // The mutation has committed but its response still includes the old
+  // filename. A focus check must win without replaying the mutation.
+  const finishWrite = await holdResponse('停用全文检索')
+  await grant('none')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await panel.getByText(/成功 0/).waitFor()
+  const refreshed = tab.waitForResponse(response => response.url().includes(endpoint) && response.request().method() === 'GET')
+  await finishWrite()
+  await refreshed
+  await panel.getByText(/成功 0/).waitFor()
+  assert.equal(await filename.count(), 0)
+  assert.equal(await limit.inputValue(), '8')
+  await grant('view')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await filename.waitFor()
+
+  // Refreshing the jobs or toggling the index cannot silently rebase the
+  // edited limit. The original revision must conflict on confirmation.
+  const confirm = tab.getByRole('dialog', { name: '重建附件索引' })
+  await panel.getByRole('button', { name: '应用并重建' }).click()
+  const conflict = tab.waitForResponse(response => response.url().includes(endpoint) && response.request().method() === 'POST')
+  await confirm.getByRole('button', { name: '确认重建' }).click()
+  assert.equal((await conflict).status(), 409)
+  await panel.getByRole('alert').waitFor()
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await filename.waitFor()
+  await panel.getByRole('button', { name: '应用并重建' }).click()
+  await confirm.waitFor()
+  await role('member')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await confirm.waitFor({ state: 'detached' })
+  assert.equal(await filename.count(), 0)
+  assert.equal(await limit.count(), 0)
+  await panel.getByRole('alert').waitFor()
 })

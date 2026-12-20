@@ -29,7 +29,7 @@ func (r *shareRenderer) recheckOutput(req *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if current.ID != r.ID || current.PageID != r.PageID || current.CreatorID != r.CreatorID || current.space != r.space || !current.active(tx) {
+	if current.Fixed != r.Fixed || current.ID != r.ID || current.PageID != r.PageID || current.CreatorID != r.CreatorID || current.space != r.space || !current.active(tx) {
 		return sql.ErrNoRows
 	}
 	if err := r.checkChapters(tx, current); err != nil {
@@ -68,9 +68,17 @@ func (r *shareRenderer) checkDocuments(q reader) error {
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(`SELECT p.id,p.epoch,p.revision,coalesce(d.version,'') FROM json_each(?) x
+	query := `SELECT p.id,p.epoch,p.revision,coalesce(d.version,'') FROM json_each(?) x
         JOIN pages p ON p.id=x.value LEFT JOIN page_documents d ON d.page_id=p.id
-        WHERE p.space_id=? AND p.deleted=0`, string(ids), r.space)
+        WHERE p.space_id=? AND p.deleted=0`
+	key := r.space
+	if r.Fixed {
+		query = `SELECT f.page_id,f.epoch,h.revision,d.version FROM json_each(?) x
+ JOIN fixed_share_pages f ON f.page_id=x.value JOIN history h ON h.id=f.history_id
+ JOIN history_documents d ON d.history_id=h.id AND d.version=f.version WHERE f.share_id=?`
+		key = r.ID
+	}
+	rows, err := q.Query(query, string(ids), key)
 	if err != nil {
 		return err
 	}
@@ -147,8 +155,13 @@ func (r *shareRenderer) checkFiles(q reader) error {
 	if err != nil {
 		return err
 	}
-	rows, err := q.Query(`SELECT f.id,f.name,f.mime FROM json_each(?) x
-        JOIN files f ON f.id=x.key AND f.page_id=x.value`, string(owners))
+	query := `SELECT f.id,f.name,f.mime FROM json_each(?) x JOIN files f ON f.id=x.key AND f.page_id=x.value`
+	args := []any{string(owners)}
+	if r.Fixed {
+		query += ` JOIN fixed_share_files m ON m.owner=f.page_id AND m.file_id=f.id AND m.name=f.name AND m.mime=f.mime WHERE m.share_id=? AND m.page_id=?`
+		args = append(args, r.ID, r.current.ID)
+	}
+	rows, err := q.Query(query, args...)
 	if err != nil {
 		return err
 	}

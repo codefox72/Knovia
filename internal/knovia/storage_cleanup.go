@@ -133,6 +133,10 @@ func (s *Server) expireHistory(now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`DELETE FROM fixed_share_pages WHERE share_id IN (
+ SELECT id FROM external_shares WHERE expires_at>0 AND expires_at<=?)`, now.Unix()); err != nil {
+		return err
+	}
 	if c.HistoryDays > 0 {
 		if _, err = tx.Exec(`DELETE FROM history WHERE id IN (
  SELECT h.id FROM history h WHERE h.created<? AND h.id NOT IN (SELECT max(id) FROM history GROUP BY page_id)

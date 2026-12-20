@@ -95,6 +95,7 @@ export function shareStatusFilter() {
 export function shareStatuses(record, now) {
   if (expired(record, now)) return { expired: t('已到期') }
   if (record.paused) return { paused: t('已暂停') }
+  if (record.prepared) return { pending: record.pending ? t('待授权') : t('待确认发布') }
   const statuses = { active: t('生效中') }
   if (record.pending) statuses.pending = t('待授权')
   if (record.expiresAt && record.expiresAt * 1000 <= now() + 86400000) statuses.soon = t('24 小时内到期')

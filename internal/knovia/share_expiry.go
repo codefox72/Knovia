@@ -68,6 +68,13 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 	if err != nil {
 		return 0, err
 	}
+	var fixed bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM fixed_shares WHERE share_id=?)", id).Scan(&fixed); err != nil {
+		return 0, err
+	}
+	if fixed && (change.ID == nil || change.ReplaceExpired || change.Action != "" || len(change.Pages) > 0 || change.Descendants != nil || change.AutoNewChildren != nil || deadline == nil && change.nextHash == nil) {
+		return 0, conflict
+	}
 	if change.ExpectedAbsent || (change.ID != nil && *change.ID != id) ||
 		(change.Expected != nil && (change.ID == nil || *change.Expected != saved)) ||
 		(change.ExpectedExpiresAt != nil && *change.ExpectedExpiresAt != previous) {
@@ -95,7 +102,7 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 		return 0, conflict
 	}
 	extending := deadline != nil && previous != 0 && (*deadline == 0 || *deadline > previous)
-	if (extending || change.PasswordAction == "remove") && saved.Descendants && (change.Descendants == nil || *change.Descendants) {
+	if (extending || change.PasswordAction == "remove") && (saved.Descendants || fixed) && (change.Descendants == nil || *change.Descendants) {
 		var consent bool
 		if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM share_page_consents WHERE share_id=? AND state IN ('approved','pending'))", id).Scan(&consent); err != nil {
 			return 0, err

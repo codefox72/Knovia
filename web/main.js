@@ -961,6 +961,7 @@ async function confirmPageRemoval(page, permanent = false) {
   const details = permanent ? [
     e('p', {}, t`将永久删除「${scope.title}」及其子页面，共 ${scope.pages} 页。`),
     scope.others ? e('p', {}, t`其中 ${scope.others} 页由其他成员创建，无需他们确认。`) : null,
+    scope.fixedShares ? e('p', {}, t`将影响 ${scope.fixedShares} 份固定交付清单，相关章节和文件将停止共享。`) : null,
     e('p', {}, t('此操作会撤销相关分享，跳过回收站，且无法恢复。')),
   ] : [
     e('p', {}, t('确定将「'), e('strong', {}, page.title), t('」及其子页面移入回收站吗？')),

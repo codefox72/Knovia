@@ -304,3 +304,9 @@ body:has(.share-nav-drawer[open]) { overflow: hidden; }
 .share-origin-private small { margin-left: auto; }
 .share-origin-private + .share-origin-trail { margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--rule); }
 @media print { .share-origin-panel { display: none; } }
+
+.fixed-chapters li { flex-wrap: wrap; }
+.fixed-chapters .share-page-choice, .fixed-chapters .share-page-info { flex: 1 1 140px; overflow-wrap: anywhere; }
+.fixed-chapters .custom-select { min-width: 0; max-width: 100%; }
+.fixed-chapters .select-value { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fixed-chapters small { color: var(--muted); }

@@ -42,7 +42,8 @@ const otherHistoryReferences = `(
  EXISTS(SELECT 1 FROM page_review_drafts d WHERE d.page_id=h.page_id AND d.base_revision=h.revision)
  OR EXISTS(SELECT 1 FROM page_watch_digests WHERE from_history_id=h.id OR to_history_id=h.id)
  OR EXISTS(SELECT 1 FROM page_watches WHERE page_id=h.page_id AND last_history_id=h.id)
- OR EXISTS(SELECT 1 FROM history_holds WHERE history_id=h.id AND (kind<>'manual' OR reference_id<>0))
+ OR EXISTS(SELECT 1 FROM history_holds WHERE history_id=h.id AND (kind<>'manual' OR reference_id<>0)
+ AND (kind<>'fixed' OR EXISTS(SELECT 1 FROM external_shares x WHERE x.id=reference_id AND (x.expires_at=0 OR x.expires_at>unixepoch()))))
 )`
 const manualHistoryHold = `EXISTS(SELECT 1 FROM history_holds WHERE history_id=h.id AND kind='manual' AND reference_id=0)`
 

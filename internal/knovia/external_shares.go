@@ -130,6 +130,8 @@ func upgradeExternalShares(db *sql.DB) error {
 }
 
 func (s *Server) registerExternalShareRoutes() {
+	s.route("GET /api/pages/{id}/delivery", true, s.fixedDelivery)
+	s.route("POST /api/pages/{id}/delivery", true, s.fixedDelivery)
 	s.route("GET /api/pages/{id}/share", true, s.ownShare)
 	s.route("GET /api/pages/{id}/share-status", true, s.pageShareStatus)
 	s.route("PUT /api/pages/{id}/share", true, s.ownShare)
@@ -149,6 +151,8 @@ func (s *Server) registerExternalShareRoutes() {
 }
 
 type shareRecord struct {
+	Fixed                           bool   `json:"fixed,omitempty"`
+	Prepared                        bool   `json:"prepared,omitempty"`
 	ID                              int64  `json:"id"`
 	PageID                          int64  `json:"pageId,omitempty"`
 	Title                           string `json:"title"`
@@ -180,9 +184,9 @@ const shareableRoot = `EXISTS(SELECT 1 FROM space_profiles WHERE space_id=p.spac
 	AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)
 	AND NOT EXISTS(` + invalidShareAncestor + `)`
 
-const shareColumns = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.expires_at,length(x.password_hash)>0,x.access_generation,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,` + shareManager + `,
+const shareColumns = `SELECT x.id,x.page_id,x.space_id,x.user_id,x.token,x.created,x.expires_at,length(x.password_hash)>0,x.access_generation,x.descendants,x.auto_new_children,x.indexable,p.title,u.name,u.admin,x.selected_only,fs.share_id IS NOT NULL,coalesce(fs.prepared,0),` + shareManager + `,
 	p.space_id=x.space_id AND ` + shareableRoot
-const shareTables = ` FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id `
+const shareTables = ` FROM external_shares x JOIN users u ON u.id=x.user_id JOIN pages p ON p.id=x.page_id LEFT JOIN fixed_shares fs ON fs.share_id=x.id `
 
 // Only the management list needs a pending-consent lookup.
 const selectShare = shareColumns + ",0" + shareTables
@@ -190,12 +194,12 @@ const selectManagedShare = shareColumns + `,EXISTS(SELECT 1 FROM share_page_cons
 
 func scanShare(row scanner) (shareRecord, error) {
 	var item shareRecord
-	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.ExpiresAt, &item.PasswordProtected, &item.AccessGeneration, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.manager, &item.eligible, &item.Pending)
+	err := row.Scan(&item.ID, &item.PageID, &item.space, &item.CreatorID, &item.Token, &item.Created, &item.ExpiresAt, &item.PasswordProtected, &item.AccessGeneration, &item.Descendants, &item.AutoNewChildren, &item.Indexable, &item.Title, &item.CreatorName, &item.creatorAdmin, &item.SelectedOnly, &item.Fixed, &item.Prepared, &item.manager, &item.eligible, &item.Pending)
 	return item, err
 }
 
 func (item shareRecord) active(q reader) bool {
-	return !shareDeadlinePassed(item.ExpiresAt) && item.creatorCanShare(q)
+	return !shareDeadlinePassed(item.ExpiresAt) && item.creatorCanShare(q) && item.fixedRootActive(q)
 }
 
 func (item shareRecord) creatorAbilities(q reader) abilities {
@@ -215,8 +219,8 @@ func (item shareRecord) creatorCanShare(q reader) bool {
 
 func (item shareRecord) forManager(q reader, u User) shareRecord {
 	item.Expired = shareDeadlinePassed(item.ExpiresAt)
-	item.Paused = item.Expired || !item.creatorCanShare(q)
-	if item.Paused || item.CreatorID != u.ID {
+	item.Paused = item.Expired || !item.creatorCanShare(q) || (!item.Prepared && !item.fixedRootActive(q))
+	if item.Paused || item.Prepared || item.CreatorID != u.ID {
 		item.Token = ""
 	}
 	if view, _ := pageRights(q, u, item.PageID, item.space); !view {
@@ -387,6 +391,9 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		}
 		preview := r.Method == http.MethodGet && r.URL.Query().Get("candidates") == "1"
 		var published []int64
+		if preview && item.Fixed {
+			return problem{409, shareSettingsChanged}
+		}
 		if preview || options.Action != "" || len(options.Pages) > 0 {
 			if item.Paused || !preview && !item.Descendants {
 				return problem{409, "请重新确认当前分享范围"}
@@ -841,7 +848,7 @@ func revokeSubtreeShares(tx *sql.Tx, id int64) error {
 	}
 	// A trashed chapter or a cross-space move also retires its individual
 	// approvals on links rooted elsewhere.
-	for _, table := range []string{"share_page_consents", "share_selected_chapters"} {
+	for _, table := range []string{"fixed_share_pages", "share_page_consents", "share_selected_chapters"} {
 		if _, err := tx.Exec(subtree+"DELETE FROM "+table+" WHERE page_id IN (SELECT id FROM tree)", id); err != nil {
 			return err
 		}
@@ -876,6 +883,9 @@ func (item shareRecord) chaptersInScope(q reader, pageIDs string) ([]publicChapt
 // A permission-change snapshot can also record download rights by admitted
 // owner page, reusing the decisions for each explicit rule and its descendants.
 func (item shareRecord) collectChapters(q reader, pageIDs string, downloads map[int64]bool) ([]publicChapter, error) {
+	if item.Fixed {
+		return item.fixedChapters(q, downloads)
+	}
 	root := publicChapter{ID: item.PageID, Title: item.Title}
 	chapters := []publicChapter{root}
 	if !item.Descendants {

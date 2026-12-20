@@ -55,7 +55,7 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 	if err != nil {
 		return nil, publicDocument{}, err
 	}
-	doc, err := s.publishedPage(q, scope.current.ID)
+	doc, err := scope.projectedPage(s, q, scope.current.ID)
 	if err != nil {
 		return nil, publicDocument{}, err
 	}
@@ -177,7 +177,14 @@ func (r *shareRenderer) fileURL(id string) (string, error) {
 	file, ok := r.files[id]
 	if !ok {
 		var owner int64
-		err := r.q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&owner, &file.name, &file.mime)
+		var row *sql.Row
+		if r.Fixed {
+			row = r.q.QueryRow(`SELECT f.page_id,f.name,f.mime FROM fixed_share_files m JOIN files f ON f.id=m.file_id
+ AND f.page_id=m.owner AND f.name=m.name AND f.mime=m.mime WHERE m.share_id=? AND m.page_id=? AND m.file_id=?`, r.ID, r.current.ID, id)
+		} else {
+			row = r.q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id)
+		}
+		err := row.Scan(&owner, &file.name, &file.mime)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
@@ -208,7 +215,7 @@ func (r *shareRenderer) blockText(page int64, key string) (string, bool, error) 
 	}
 	blocks, ok := r.blocks[page]
 	if !ok {
-		doc, err := r.server.publishedPage(r.q, page)
+		doc, err := r.projectedPage(r.server, r.q, page)
 		if err != nil {
 			return "", false, err
 		}

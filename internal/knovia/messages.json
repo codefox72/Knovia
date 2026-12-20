@@ -1,4 +1,5 @@
 {
+  "交付清单、版本或授权已变化，请重新核对": {"en":"The manifest, versions or approvals have changed. Review them again.","zh-TW":"交付清單、版本或授權已變更，請重新核對"},
   "页面访问申请待审批": {"en":"Page access request awaiting review","zh-TW":"頁面存取申請待審核"},
   "登录查看申请用途和权限范围": {"en":"Sign in to see the purpose and scope of the request","zh-TW":"登入查看申請用途與權限範圍"},
   "请填写申请用途（最多 500 字）": {"en":"Enter a purpose of up to 500 characters.","zh-TW":"請填寫申請用途（最多 500 字）"},

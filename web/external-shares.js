@@ -7,6 +7,7 @@ import { mountBlockLinks, sharedBlocks } from './block-links.js'
 import { mountShareNavigation } from './share-navigation.js'
 import { atExpiry, expired, expiryLabel, expiryPicker, expiryTime, shareSnapshot, shareStatuses, shareStatusFilter } from './share-expiry.js'
 import { passwordPicker, promptSharePassword } from './share-password.js'
+import { fixedShareEditor } from './fixed-share.js'
 import './external-shares.css'
 
 const sharePath = (token, page = 0) => appPath('/share/' + encodeURIComponent(token) + (page ? '/' + page : ''))
@@ -247,14 +248,14 @@ export async function managePageShare(page) {
   async function load() {
     try { show(await shareSnapshot(path)) } catch (error) { loadError(box, error, load) }
   }
-  function show(settings, configuring = false, feedback = '') {
+  function show(settings, configuring = false, feedback = '', initial = null) {
     if (!modal.open) return
     const { share: current, canShare, canAddChapters: direct, pages, ancestorShares = [], otherDirectShare } = settings
     clearTimers()
     const { now } = settings
     const replacing = expired(current, now)
     async function onExpiry() {
-      if (!modal.open || !body.isConnected) return
+      if (!modal.open || (!body.isConnected && !current.fixed)) return
       clearTimers()
       modal.querySelector('header .share-link-section')?.remove()
       const pending = e('p', { role: 'status' }, t('正在读取分享设置…'))
@@ -311,6 +312,14 @@ export async function managePageShare(page) {
       visitorHint = e('p', { class: 'share-help' }, record?.paused ? t('这条分享链接已暂停。') : t('访客通过链接即可阅读本页最新正式内容，无需登录。'))
       body.append(visitorHint)
     }
+    function fixed() {
+      return fixedShareEditor({
+        box, page, settings, reload: load, show, initial, back: () => show(settings, true),
+        revoke: () => confirmRevoke(page.space, current, load),
+      })
+    }
+    if (current?.fixed) return fixed()
+    if (!current) body.append(button(t('固定版本分享'), fixed))
     const rootOnly = input('scope', { type: 'radio', value: 'root', checked: !record?.descendants })
     const include = input('scope', { type: 'radio', value: 'children', checked: record?.descendants })
     if (!replacing) body.append(e('fieldset', { class: 'share-scope' }, e('legend', {}, t('分享范围')),
@@ -436,11 +445,14 @@ export function shareInvitationDetails(id) {
     const labels = pageLabels(invitation.pages)
     const list = e('ul', { class: 'share-page-list' }, invitation.pages.map(page => {
       const title = labels.get(page.id)
-      const pageLink = page.unreadable ? title : e('a', {
+      const version = invitation.fixed ? t`版本 ${page.revision} · ${'#' + page.historyId}` : ''
+      const pageLink = page.unreadable ? title : invitation.fixed && page.canHistory !== false ? e('a', {
+        href: appPath(`/?page=${page.id}&version=${page.historyId}`), target: '_blank', rel: 'noopener',
+      }, title) : e('a', {
         href: appPath(`/?page=${page.id}`), target: '_blank', rel: 'noopener', title: t('在新标签页查看正式页面'),
       }, title)
       const row = e('li', {}, e('span', { class: 'share-page-info' }, e('strong', {}, pageLink),
-        e('small', {}, shareState[page.state])))
+        e('small', {}, [version, shareState[page.state]].filter(Boolean).join(' · '))))
       if (page.state === 'pending' || page.state === 'approved') {
         const options = page.state === 'pending'
           ? [['', t('暂不处理')], ['approved', t('同意分享')], ['declined', t('拒绝邀请')]]
@@ -454,12 +466,16 @@ export function shareInvitationDetails(id) {
     box.replaceChildren(e('p', {}, t`${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
       e('p', { class: 'share-help' }, expiryLabel(invitation.expiresAt)),
       ...(invitation.passwordProtected ? [e('p', { class: 'share-help' }, t('需要访问密码'))] : []),
-      e('p', {}, t('同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。')))
+      e('p', {}, invitation.fixed ? t('仅授权这里列出的固定版本。后续修改需重新授权，你可随时撤回。') : t('同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。')))
     if (!list.querySelector('input')) { box.append(list); return }
     const editor = form(async (_, data) => {
       const decisions = []
       for (const [pageId, state] of data) {
-        if (state) decisions.push({ pageId: Number(pageId), state })
+        if (state) {
+          const id = Number(pageId)
+          const version = invitation.fixed ? { historyId: invitation.pages.find(p => p.id === id).historyId } : {}
+          decisions.push({ pageId: id, ...version, state })
+        }
       }
       if (!decisions.length) return
       try {
@@ -496,6 +512,7 @@ export function spaceShares(space) {
       if (filter.value !== 'all' && !statuses[filter.value]) continue
       const details = [record.creatorName, record.descendants ? (record.selectedOnly ? t('包含选定的子页面') : t('包含分享者创建及获授权的子页面')) : t('仅本页'),
         new Date(record.created * 1000).toLocaleString(locale), ...Object.values(statuses), expiryLabel(record.expiresAt)]
+      if (record.fixed) details.push(t('固定版本分享'))
       if (record.passwordProtected) details.push(t('需要访问密码'))
       const row = e('article', { class: 'space-share-row' }, e('div', {},
         e('strong', {}, record.title), e('small', {}, details.join(' · '))))

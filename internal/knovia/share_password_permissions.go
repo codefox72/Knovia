@@ -137,6 +137,10 @@ func (prev visitorScope) lostDownloadReferenced(q reader, item shareRecord, lost
 		return false, err
 	}
 	var present bool
+	if item.Fixed {
+		err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM fixed_share_files WHERE share_id=? AND owner IN (SELECT value FROM json_each(?)))", item.ID, string(owners)).Scan(&present)
+		return present, err
+	}
 	if err := q.QueryRow("SELECT EXISTS(SELECT 1 FROM files WHERE page_id IN (SELECT value FROM json_each(?)))", string(owners)).Scan(&present); err != nil || !present {
 		return false, err
 	}

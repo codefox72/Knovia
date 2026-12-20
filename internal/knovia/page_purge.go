@@ -10,10 +10,11 @@ import (
 )
 
 type pagePurgePreview struct {
-	Title   string `json:"title"`
-	Pages   int    `json:"pages"`
-	Others  int    `json:"others"`
-	Preview string `json:"preview"`
+	FixedShares int    `json:"fixedShares,omitempty"`
+	Title       string `json:"title"`
+	Pages       int    `json:"pages"`
+	Others      int    `json:"others"`
+	Preview     string `json:"preview"`
 }
 
 // Only the current space manager who created the root can skip trash.
@@ -55,6 +56,21 @@ func (s *Server) pagePurgeScope(tx *sql.Tx, u User, id int64) (pagePurgePreview,
 		if row[2] != u.ID {
 			scope.Others++
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return scope, err
+	}
+	// Bind confirmation to the exact dependencies, including pending manifests.
+	var dependencies string
+	if err := tx.QueryRow(subtree+`SELECT count(DISTINCT f.share_id),
+ json_group_array(json_array(f.share_id,f.history_id,m.prepared) ORDER BY f.share_id,f.history_id)
+ FROM fixed_share_pages f JOIN fixed_shares m ON m.share_id=f.share_id
+ JOIN external_shares x ON x.id=f.share_id JOIN tree t ON t.id=f.page_id
+ WHERE x.expires_at=0 OR x.expires_at>unixepoch()`, id).Scan(&scope.FixedShares, &dependencies); err != nil {
+		return scope, err
+	}
+	if err := encoder.Encode(dependencies); err != nil {
+		return scope, err
 	}
 	scope.Preview = hex.EncodeToString(mac.Sum(nil))
 	return scope, rows.Err()

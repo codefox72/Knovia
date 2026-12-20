@@ -252,8 +252,15 @@ func revokeChangedShares(tx *sql.Tx, space int64, before visitorScopes) error {
 			if _, err = tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 				return err
 			}
-		} else if err := before.retireNarrowed(tx, item, ops.Has("download")); err != nil {
-			return err
+		} else {
+			if err := before.retireNarrowed(tx, item, ops.Has("download")); err != nil {
+				return err
+			}
+			if item.Fixed && !shareDeadlinePassed(item.ExpiresAt) {
+				if err := item.trimFixed(tx); err != nil {
+					return err
+				}
+			}
 		}
 	}
 	return nil

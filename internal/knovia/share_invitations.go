@@ -206,7 +206,7 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 	if err != nil {
 		return err
 	}
-	if !item.Descendants || !item.active(tx) {
+	if item.Fixed || !item.Descendants || !item.active(tx) {
 		return sql.ErrNoRows
 	}
 	pages, err := readShareCandidates(tx, item, user)
@@ -243,6 +243,9 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 }
 
 type shareInvitationPage struct {
+	HistoryID  int64  `json:"historyId,omitempty"`
+	Revision   int64  `json:"revision,omitempty"`
+	CanHistory bool   `json:"canHistory"`
 	ID         int64  `json:"id"`
 	Title      string `json:"title"`
 	State      string `json:"state"`
@@ -250,6 +253,7 @@ type shareInvitationPage struct {
 }
 
 type shareInvitationView struct {
+	Fixed             bool                  `json:"fixed,omitempty"`
 	PasswordProtected bool                  `json:"passwordProtected"`
 	ExpiresAt         int64                 `json:"expiresAt"`
 	ShareID           int64                 `json:"shareId"`
@@ -293,7 +297,19 @@ func invitationPageInScope(q reader, item shareRecord, page int64, needSharerRea
 // decision can survive a temporary access loss or a move out of the branch.
 // Keep that decision for extension checks, but show it only if actionable.
 func (item shareRecord) hasPendingInvitation(q reader) (bool, error) {
-	if !item.Descendants || item.Paused || item.PageID == 0 || shareDeadlinePassed(item.ExpiresAt) {
+	if (!item.Descendants && !item.Fixed) || item.Paused || item.PageID == 0 || shareDeadlinePassed(item.ExpiresAt) {
+		return false, nil
+	}
+	if item.Fixed {
+		entries, err := item.fixedEntries(q, false)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range entries {
+			if p.State == "pending" && p.present && p.current {
+				return true, nil
+			}
+		}
 		return false, nil
 	}
 	rows, err := q.Query(`SELECT p.id,c.author_id FROM share_page_consents c
@@ -327,7 +343,7 @@ func (item shareRecord) hasPendingInvitation(q reader) (bool, error) {
 
 func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bool) (shareInvitationView, error) {
 	view := shareInvitationView{PasswordProtected: item.PasswordProtected, ExpiresAt: item.ExpiresAt, ShareID: item.ID, Sharer: item.CreatorName, Title: user.lang.text("站外分享"), Indexable: item.Indexable, Pages: []shareInvitationPage{}}
-	if !item.Descendants || shareDeadlinePassed(item.ExpiresAt) {
+	if (!item.Descendants && !item.Fixed) || shareDeadlinePassed(item.ExpiresAt) {
 		return view, sql.ErrNoRows
 	}
 	if err := q.QueryRow("SELECT id FROM share_invite_alerts WHERE share_id=? AND user_id=?", item.ID, user.ID).Scan(&view.InvitationID); err != nil {
@@ -335,6 +351,37 @@ func readShareInvitation(q reader, item shareRecord, user User, firstPageOnly bo
 	}
 	if allowed, _ := pageRights(q, user, item.PageID, item.space); allowed {
 		view.Title = item.Title
+	}
+	if item.Fixed {
+		view.Fixed = true
+		entries, err := item.fixedEntries(q, false)
+		if err != nil {
+			return view, err
+		}
+		active := item.creatorCanShare(q)
+		for _, p := range entries {
+			if p.author != user.ID || !p.present || p.State == "missing" || (p.State == "pending" && (!active || !p.current)) {
+				continue
+			}
+			ops, _, err := memberAbilities(q, user, p.ID, item.space)
+			if err != nil {
+				return view, err
+			}
+			canHistory := ops.Has("history")
+			page := shareInvitationPage{ID: p.ID, HistoryID: p.HistoryID, Title: p.Title, Revision: p.Revision, State: p.State, CanHistory: canHistory}
+			if !canHistory && !p.current {
+				page.Title = user.lang.text("已无权查看的页面")
+				page.Unreadable = true
+			}
+			view.Pages = append(view.Pages, page)
+			if firstPageOnly {
+				break
+			}
+		}
+		if len(view.Pages) == 0 {
+			return view, sql.ErrNoRows
+		}
+		return view, nil
 	}
 	active := item.active(q)
 	rows, err := q.Query(`SELECT p.id,p.title,c.state FROM share_page_consents c JOIN pages p ON p.id=c.page_id
@@ -445,13 +492,27 @@ func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView
 			return err
 		}
 	}
-	return item.notifyDecisions(tx, author, changed, published)
+	if err := item.notifyDecisions(tx, author, changed, published); err != nil {
+		return err
+	}
+	if item.Fixed {
+		if err := auditShareChange(tx, item.space, author, item.ID, "share.consent", "historyId,state"); err != nil {
+			return err
+		}
+		if !item.Prepared && changed["withdrawn"] > 0 {
+			return item.trimFixed(tx)
+		}
+	}
+	return nil
 }
 
 func (s *Server) shareInvitation(w http.ResponseWriter, r *http.Request, user User) error {
 	var in struct {
-		InvitationID int64           `json:"invitationId"`
-		Decisions    []shareDecision `json:"decisions"`
+		InvitationID int64 `json:"invitationId"`
+		Decisions    []struct {
+			shareDecision
+			HistoryID int64 `json:"historyId"`
+		} `json:"decisions"`
 	}
 	if r.Method == http.MethodPatch {
 		if err := read(w, r, &in); err != nil {
@@ -478,7 +539,18 @@ func (s *Server) shareInvitation(w http.ResponseWriter, r *http.Request, user Us
 		if in.InvitationID != view.InvitationID {
 			return problem{409, "分享邀请已更新，请刷新后再试"}
 		}
-		if err := decideShareConsents(tx, item, &view, user.ID, in.Decisions); err != nil {
+		decisions := make([]shareDecision, len(in.Decisions))
+		versions := map[int64]int64{}
+		for _, page := range view.Pages {
+			versions[page.ID] = page.HistoryID
+		}
+		for i, d := range in.Decisions {
+			if item.Fixed && (d.HistoryID == 0 || d.HistoryID != versions[d.PageID]) {
+				return staleDelivery
+			}
+			decisions[i] = d.shareDecision
+		}
+		if err := decideShareConsents(tx, item, &view, user.ID, decisions); err != nil {
 			return err
 		}
 	}

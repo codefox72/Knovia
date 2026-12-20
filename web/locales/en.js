@@ -1,4 +1,23 @@
 export default {
+  "空间规则已变化。请取消分享，再按新规则设置期限与密码并生成清单。": "The space policy changed. Cancel sharing and prepare a new manifest with the required expiry and password.",
+  "使用最新版本并重新邀请受影响的作者": "Use latest versions and invite affected authors again",
+  "固定版本分享": "Fixed version share",
+  "仅授权这里列出的固定版本。后续修改需重新授权，你可随时撤回。": "Your approval covers only the listed versions. Later changes need your approval again. You can withdraw at any time.",
+  "正式版本已变化": "Published version changed",
+  "文件缺失或无权下载": "File missing or download unavailable",
+  "当前正式版本": "Current published version",
+  "《{0}》的版本": "Version of “{0}”",
+  "移除此分支": "Remove branch",
+  "保留占用 {0} 字节，共用文件只计一次。": "Retained size is {0} bytes. Shared files count once.",
+  "链接已到期。请先取消分享，再生成新清单。": "This link has expired. Revoke it before preparing a new manifest.",
+  "锁定正式版本、章节顺序和附件。后续修改和新增章节不会加入。其他作者需逐版同意。": "This locks published versions, chapter order and files. Later changes and new chapters stay out. Other authors must approve each version.",
+  "发布前需获全部授权并备齐文件。可移除受影响分支，或取消后重新选择版本。": "Publication requires all approvals and files. Remove affected branches or cancel and select versions again.",
+  "刷新清单": "Refresh manifest",
+  "确认发布": "Confirm publication",
+  "生成清单后会向相关作者发送邀请，确认发布前无法公开访问。": "Preparing the manifest sends invitations to the authors. The link stays private until you confirm publication.",
+  "生成交付清单": "Prepare manifest",
+  "将影响 {0} 份固定交付清单，相关章节和文件将停止共享。": "This affects {0} fixed manifests. Their affected chapters and files will stop being shared.",
+  "待确认发布": "Awaiting publication",
   "无法访问此页面": "Page unavailable",
   "申请阅读": "Request read access",
   "申请编辑": "Request edit access",
@@ -2074,6 +2093,7 @@ export default {
 }
 
 export const singular = {
+  "将影响 {0} 份固定交付清单，相关章节和文件将停止共享。": "This affects {0} fixed manifest. Its affected chapters and files will stop being shared.",
   "最长有效期为 {0} 天。": "Links can last up to {0} day.",
   '{0} 个会话': '{0} session',
   "已更新 {0} 页的标签": "Updated tags on {0} page",

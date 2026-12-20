@@ -117,7 +117,7 @@ func (s *Server) inspectSharePolicy(tx *sql.Tx, space int64, in sharePolicyReque
 		if link.ExpiresAt != 0 && (out.earliest == 0 || link.ExpiresAt < out.earliest) {
 			out.earliest = link.ExpiresAt
 		}
-		if err = enc.Encode([]any{link.ID, link.PageID, link.CreatorID, link.ExpiresAt, link.AccessGeneration, link.PasswordProtected, link.Descendants, link.SelectedOnly, link.AutoNewChildren, manager, ops}); err != nil {
+		if err = enc.Encode([]any{link.ID, link.PageID, link.CreatorID, link.ExpiresAt, link.AccessGeneration, link.PasswordProtected, link.Descendants, link.SelectedOnly, link.AutoNewChildren, link.Fixed, link.Prepared, manager, ops}); err != nil {
 			return out, err
 		}
 		switch {
@@ -158,7 +158,7 @@ func (link shareRecord) signPolicyScope(tx *sql.Tx, enc *json.Encoder, download 
 			return err
 		}
 	}
-	if !link.Descendants {
+	if !link.Descendants && !link.Fixed {
 		return nil
 	}
 	var consents, selections string

@@ -143,7 +143,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema)
+		_, err = db.Exec(activitySchema + deliverySchema + storageSchema + spaceShortcutSchema + auditSchema + tagSchema)
 	}
 	if err != nil {
 		db.Close()
@@ -484,6 +484,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/spaces/{id}/visit", true, s.visitSpace)
 	s.route("GET /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("PUT /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
+	s.route("GET /api/spaces/{id}/tags", true, s.spaceTags)
+	s.route("POST /api/spaces/{id}/tags", true, s.spaceTags)
+	s.route("PUT /api/spaces/{id}/tags", true, s.spaceTags)
 	s.route("GET /api/spaces/{id}/attachments", true, s.spaceAttachments)
 	s.route("POST /api/spaces/{id}/attachments/cleanup", true, s.cleanSpaceAttachments)
 	s.route("PUT /api/spaces/{id}/storage", true, s.updateMemberStorage)

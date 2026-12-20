@@ -676,6 +676,12 @@ function spaceCommands(space) {
     add(quick, 'home', t('返回页面'), () => visit(0, space.id))
   } else {
     if (space.manageable) add(quick, 'settings', t('空间设置'), () => showSettings('managed'))
+    if (space.manageable) add(quick, 'settings', t('管理标签'), async () => {
+      const { manageTags } = await import('./space-tags.js')
+      await manageTags(space, state.user.id, () => {
+        if (space.id === state.space && !state.page) run(() => loadWorkspace(0, space.id))
+      })
+    })
     if (can(space, 'import')) add(quick, 'upload', t('导入文件'), () => importDialog(space.id))
     if (can(space, 'export')) add(quick, 'download', t('导出空间'), () => exportSpaceMenu(space))
     add(quick, 'clip', t('空间附件'), () => showSpaceAttachments(space, async target => {

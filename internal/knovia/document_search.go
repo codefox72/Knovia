@@ -431,6 +431,12 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			return err
 		}
 	}
+	if exactTag != "" || filters.exactTag {
+		filters.tagRedirects, err = searchTagRedirects(tx, append(slices.Clone(filters.tags), exactTag))
+		if err != nil {
+			return err
+		}
+	}
 	result := make([]documentSearchHit, 0, limit)
 	options := []searchOption{}
 	knownOptions := map[string]bool{}
@@ -579,7 +585,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			if !filters.matches(hit, creator) {
 				continue
 			}
-			if exactTag != "" && !hasPageTag(pageTags(hit.Tags), exactTag) {
+			if exactTag != "" && !filters.tagRedirects.matches(hit.Space, pageTags(hit.Tags), exactTag) {
 				continue
 			}
 			var aliases []string

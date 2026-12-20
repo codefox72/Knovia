@@ -614,6 +614,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		if !*change.Deleted {
+			if err = restoreSpaceTags(tx, space, p.ID); err != nil {
+				return err
+			}
 			if _, err = tx.Exec("DELETE FROM trash_batches WHERE page_id IN (SELECT id FROM pages WHERE deleted=0)"); err != nil {
 				return err
 			}

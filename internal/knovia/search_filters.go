@@ -18,6 +18,7 @@ import (
 const searchPageSize = 30
 
 type searchFilters struct {
+	tagRedirects                          tagRedirects
 	pages, attachments, updated, exactTag bool
 	spaces, directories, creators         []int64
 	tags                                  []string
@@ -120,7 +121,7 @@ func (f searchFilters) matches(hit documentSearchHit, creator int64) bool {
 	}
 	if f.exactTag {
 		tags := pageTags(hit.Tags)
-		return slices.ContainsFunc(f.tags, func(tag string) bool { return hasPageTag(tags, normalizePageTag(tag)) })
+		return slices.ContainsFunc(f.tags, func(tag string) bool { return f.tagRedirects.matches(hit.Space, tags, normalizePageTag(tag)) })
 	}
 	tags := strings.ToLower(hit.Tags)
 	return slices.ContainsFunc(f.tags, func(tag string) bool { return strings.Contains(tags, tag) })

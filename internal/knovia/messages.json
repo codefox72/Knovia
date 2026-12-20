@@ -1,4 +1,5 @@
 {
+  "标签或关联页面已变化，请重新预览": {"en":"Tags or pages changed. Preview again.","zh-TW":"標籤或關聯頁面已變更，請重新預覽"},
   "请填写名称和不含登录信息的 HTTP 或 HTTPS 网址": {"en":"Enter a name and an HTTP or HTTPS URL without credentials.","zh-TW":"請填寫名稱和不含登入資訊的 HTTP 或 HTTPS 網址"},
   "快捷入口已变化，请重新打开后再保存": {"en":"Shortcuts changed. Reopen the list before saving.","zh-TW":"快捷入口已變更，請重新開啟後再儲存"},
   "附件或引用已变化，请刷新后重试": {"en":"Attachments or references changed. Refresh and try again.","zh-TW":"附件或引用已變更，請重新整理後再試"},

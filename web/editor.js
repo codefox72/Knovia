@@ -24,7 +24,7 @@ import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
 import { blockView, stopPreview } from './blocks.js'
 import { codeLanguages, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
-import { api, appPath, draftStoragePath, workspaceScope, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
+import { api, appPath, draftStoragePath, workspaceScope, pageSaveGzip, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
 
 const LocalImage = Image.extend({
@@ -204,6 +204,20 @@ function documentHTML(model) {
   return container.innerHTML
 }
 
+async function compressPageSave(body) {
+  try {
+    // A JSON decoder can replace lone surrogates. In that case keep the
+    // complete server response instead of reusing the local strings.
+    if (/[\uD800-\uDFFF]/u.test(body.html) || /[\uD800-\uDFFF]/u.test(body.body)) return
+    const plain = new Blob([JSON.stringify(body)])
+    const stream = plain.stream().pipeThrough(new CompressionStream('gzip'))
+    const compressed = await new Response(stream).blob()
+    if (compressed.size < plain.size) return compressed
+  } catch {
+    // Local encoding failed before fetch. Send the original JSON once.
+  }
+}
+
 const editorAttachmentEndpoints = new WeakMap()
 
 function attachmentEndpoint(editor, pageID) {
@@ -262,6 +276,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   const doc = initialDocument(page)
   const path = draft?.path ?? `/api/pages/${page.id}`
   const collaborationPath = draft?.room ?? path
+  const scope = workspaceScope
 
   // Only the document is reusable. Title, epoch and the delta's remote
   // baseline must come from the current edit or save attempt.
@@ -508,13 +523,30 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       try {
         const { bytes, state, model, text } = draftContent()
         const delta = page.state ? Y.diffUpdate(bytes, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
-        const saved = await api(path, { method: 'PUT', body: {
+        const body = {
           revision, epoch, title: savedTitle,
           draftId: draft?.id,
           html: documentHTML(model), body: text, state,
           delta: delta && delta.length < bytes.length ? encode(delta) : undefined,
-        } })
-        if (closed) return
+        }
+        let compressedPage
+        if (!draft && pageSaveGzip && body.html && state && typeof CompressionStream === 'function' &&
+            body.html.length + text.length + state.length >= 8192) {
+          compressedPage = await compressPageSave(body)
+          if (closed || scope !== workspaceScope) return
+          // Refresh once before sending. With continuous typing, submit a
+          // marked snapshot so autosave can still make progress.
+          if (checkPermission || !editable() || (attempt === 0 && mark !== changes)) continue
+        }
+        const saved = await api(path, { method: 'PUT', body, compressedPage })
+        if (closed || scope !== workspaceScope) return
+        if (compressedPage && saved.submittedContent === true) {
+          // Use this request's snapshot, even when a newer edit is pending.
+          saved.html = body.html
+          saved.body = text
+          saved.state = state
+          delete saved.submittedContent
+        }
         if (mark === changes) {
           clearTimeout(bumpTimer)
           dirty = false

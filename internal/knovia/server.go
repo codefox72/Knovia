@@ -401,8 +401,14 @@ func maxRequestBody(w http.ResponseWriter, body io.ReadCloser, limit int64) io.R
 	return http.MaxBytesReader(w, body, limit)
 }
 
+const maxJSONBytes = 24 << 20
+
 func read(w http.ResponseWriter, r *http.Request, v any) error {
-	decoder := json.NewDecoder(maxRequestBody(w, r.Body, 24<<20))
+	return readJSON(w, r.Body, v)
+}
+
+func readJSON(w http.ResponseWriter, body io.ReadCloser, v any) error {
+	decoder := json.NewDecoder(maxRequestBody(w, body, maxJSONBytes))
 	if err := decoder.Decode(v); err != nil {
 		return problem{400, "请求格式无效"}
 	}
@@ -786,6 +792,9 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 		"ready": exists, "user": u, "siteOrigin": siteOrigin, "signupEnabled": exists && signupEnabled, "version": s.version,
 		"signupApprovalRequired": approvalRequired,
 		"canCreateSpace":         canCreateSpace,
+	}
+	if u.ID != 0 {
+		session["pageSaveGzip"] = true
 	}
 	if u.ID == 0 && exists && len(s.providers) > 0 {
 		rows, err := s.readers.QueryContext(r.Context(), "SELECT instance,name FROM identity_providers WHERE enabled=1 ORDER BY id")

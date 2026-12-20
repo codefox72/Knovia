@@ -5,6 +5,7 @@ export const $ = (selector, root = document) => root.querySelector(selector)
 export const basePath = new URL(document.baseURI).pathname.replace(/\/$/, '')
 export const appPath = path => basePath + path
 export let workspaceScope
+export let pageSaveGzip = false
 export let draftStoragePath = basePath
 
 export function sessionScope(session) {
@@ -15,6 +16,7 @@ export function sessionScope(session) {
 // editor still contains unsaved changes from the previous workspace.
 export function bindWorkspace(session) {
   workspaceScope = sessionScope(session)
+  pageSaveGzip = Boolean(session.user.id) && session.pageSaveGzip === true
   if (session.workspaceGeneration) draftStoragePath += '@' + session.workspaceGeneration
 }
 
@@ -125,15 +127,19 @@ export async function fetchAttachment(path, options) {
   return response
 }
 
-export async function api(path, { method = 'GET', body, signal, snapshot } = {}) {
+export async function api(path, { method = 'GET', body, signal, snapshot, compressedPage } = {}) {
   const json = body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)
   const previous = snapshot?.current
   const headers = json ? { 'Content-Type': 'application/json' } : {}
   if (workspaceScope && path !== '/api/session') headers['X-Knovia-Workspace'] = workspaceScope
+  if (compressedPage) {
+    headers['Content-Encoding'] = 'gzip'
+    headers['X-Knovia-Page-Ack'] = '1'
+  }
   if (previous) headers['If-None-Match'] = previous.etag
   const response = await fetch(appPath(path), {
     method,
-    body: json ? JSON.stringify(body) : body,
+    body: compressedPage ?? (json ? JSON.stringify(body) : body),
     headers,
     signal,
   })

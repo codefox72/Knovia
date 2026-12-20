@@ -831,7 +831,7 @@ type saveInput struct {
 
 func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	var in saveInput
-	if err := read(w, r, &in); err != nil {
+	if err := s.readPageSave(w, r, u, &in); err != nil {
 		return err
 	}
 	if _, err := base64.StdEncoding.DecodeString(in.State); err != nil {
@@ -869,6 +869,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = u.lang.text("未命名页面")
 	}
+	submitted := in
 	in.HTML, err = s.cleanPageHTML(in.HTML)
 	if err != nil {
 		return err
@@ -879,7 +880,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	contentChanged := p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
 		p.BlockSeed = legacyBlockSeed(p)
-		write(w, 200, p)
+		writeSavedPage(w, r, p, submitted)
 		return nil
 	}
 	// Clearing Yjs starts a new epoch. For consecutive HTML-only saves,
@@ -991,7 +992,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		s.wakeHistory()
 	}
 	s.collab.publish(p.ID, savedRevisionNotice(p, in))
-	write(w, 200, p)
+	writeSavedPage(w, r, p, submitted)
 	return nil
 }
 

@@ -184,7 +184,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive + apiSchema)
+		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + treeTemplateSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive + apiSchema)
 	}
 	if err == nil {
 		err = upgradePageArchive(db)
@@ -733,6 +733,10 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/blocks/{id}/{block}", true, s.readBlock)
 	s.route("GET /api/spaces/{id}/templates", true, s.getPageTemplates)
 	s.route("PUT /api/spaces/{id}/templates", true, s.updatePageTemplate)
+	for _, path := range []string{"/api/spaces/{id}/directory-templates", "/api/space-templates"} {
+		s.route("GET "+path, true, s.getTreeTemplates)
+		s.route("PUT "+path, true, s.updateTreeTemplate)
+	}
 	s.route("POST /api/templates/preview", true, s.previewTemplate)
 	s.route("POST /api/templates", true, s.createTemplateInstance)
 	s.route("POST /api/spaces", true, s.createSpace)

@@ -22,3 +22,16 @@
 .template-manager .template-preview button { margin-block-start: 8px; }
 .template-manager .template-preview .prose { font-size: 14px; max-height: 30dvh; overflow: auto; }
 .template-manager [role=alert] { color: var(--danger); }
+.template-node-list, .template-node-form { display: grid; gap: 8px; min-width: 0; }
+.template-node-list:empty { display: none; }
+.template-node > .template-node-list { padding-inline-start: 6px; }
+.template-node { min-width: 0; border-inline-start: 2px solid var(--rule); }
+.template-node summary { font-size: 14px; font-weight: 600; background: var(--wash); }
+.template-node summary[draggable] { cursor: move; }
+.template-node-form { padding: 8px 0 12px 8px; }
+.template-node-form select { min-width: 0; max-width: 100%; width: 100%; color: var(--ink); background: var(--layer); border: 1px solid var(--rule); border-radius: 6px; padding: 7px; }
+.template-node-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.template-node-actions button { font-size: 13px; }
+.template-picker fieldset.template-starter { border: 1px solid var(--rule); border-radius: 8px; padding: 10px; }
+.template-starter legend { padding-inline: 5px; }
+.template-picker .template-tree small { overflow-wrap: anywhere; }

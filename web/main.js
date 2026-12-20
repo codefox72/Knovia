@@ -1242,7 +1242,7 @@ function createSpace() {
         modal.close()
         await visit(0, created.space)
         notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
-      })
+      }, state.user.admin)
     })], t('创建空间')))
   modal.dataset.spaceCreation = ''
 }

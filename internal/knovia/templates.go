@@ -64,12 +64,27 @@ func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u 
 		return problem{403, "内容不存在或无权访问"}
 	}
 	c.Name = strings.TrimSpace(c.Name)
-	if raw, custom := strings.CutPrefix(c.Template, "custom:"); custom {
-		if id := parseID(raw); id < 1 || raw != strconv.FormatInt(id, 10) || c.Version < 1 || c.Name != "" || len(c.Skip) != 0 || len(c.Token) > 160 {
+	kind, raw, custom := strings.Cut(c.Template, ":")
+	if len(c.Token) > 160 || utf8.RuneCountInString(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 || strings.Contains(c.Name, "{{") {
+		return invalidTemplate
+	}
+	if custom {
+		if id := parseID(raw); id < 1 || raw != strconv.FormatInt(id, 10) || c.Version < 1 {
 			return invalidTemplate
 		}
-	} else if c.Version != 0 || c.Values != nil || c.Name == "" || utf8.RuneCountInString(c.Name) > 100 || strings.IndexFunc(c.Name, unicode.IsControl) >= 0 ||
-		strings.Contains(c.Name, "{{") || len(c.Token) > 160 || len(c.Skip) > len(projectSections) {
+		switch kind {
+		case "custom":
+			if c.Name != "" || len(c.Skip) != 0 {
+				return invalidTemplate
+			}
+		case "directory", "space":
+			if len(c.Skip) > 100 || !templateLine(c.Name, 100) || strings.ContainsAny(c.Name, "{}") {
+				return invalidTemplate
+			}
+		default:
+			return invalidTemplate
+		}
+	} else if c.Version != 0 || c.Values != nil || c.Name == "" || len(c.Skip) > len(projectSections) {
 		return invalidTemplate
 	}
 	if c.createsSpace() {
@@ -88,14 +103,17 @@ func (c *templateCommand) readRequest(w http.ResponseWriter, r *http.Request, u 
 }
 
 type templatePlan struct {
-	Pages       []templateNode `json:"pages"`
-	Destination string         `json:"destination"`
-	Shared      bool           `json:"shared"`
-	Visibility  string         `json:"visibility"`
-	Sharing     bool           `json:"sharing"`
-	DefaultRole string         `json:"defaultRole"`
-	Restricted  bool           `json:"restricted"`
-	Token       string         `json:"token"`
+	StarterPages       []string `json:"starterPages,omitempty"`
+	StarterDirectories []string `json:"starterDirectories,omitempty"`
+	starters           starterTemplates
+	Pages              []templateNode `json:"pages"`
+	Destination        string         `json:"destination"`
+	Shared             bool           `json:"shared"`
+	Visibility         string         `json:"visibility"`
+	Sharing            bool           `json:"sharing"`
+	DefaultRole        string         `json:"defaultRole"`
+	Restricted         bool           `json:"restricted"`
+	Token              string         `json:"token"`
 }
 
 type templateResult struct {
@@ -115,6 +133,10 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 			return plan, err
 		}
 		plan.Destination = c.Name
+		plan.Visibility, plan.DefaultRole, plan.Sharing = c.Visibility, c.DefaultRole, c.Sharing
+		if c.Template == "ops" {
+			plan.addStarters(opsStarters(u))
+		}
 	} else {
 		parent, err := s.bulkTarget(tx, u, bulkDestination{Space: c.Space, Parent: c.Parent})
 		if err != nil {
@@ -151,29 +173,42 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 			return plan, err
 		}
 		plan.Shared = len(shares) > 0
-		if c.directory() {
-			rows, err := tx.Query("SELECT id FROM pages WHERE space_id=? AND parent_id IS nullif(?,0) AND deleted=0 AND title=?", c.Space, c.Parent, c.Name)
-			if err != nil {
-				return plan, err
-			}
-			defer rows.Close()
-			for rows.Next() {
-				var id int64
-				if err = rows.Scan(&id); err != nil {
-					return plan, err
-				}
-				if visible, _ := pageRights(tx, u, id, c.Space); visible {
-					return plan, problem{409, "该位置已有同名目录，请修改名称"}
-				}
-			}
-			if err = rows.Err(); err != nil {
-				return plan, err
-			}
-		}
 	}
-	pages, err := c.templatePages(tx, u, templateDate(issued), space)
+	var pages []templateNode
+	var err error
+	if c.Version != 0 && (c.directory() || c.createsSpace()) {
+		pages, err = c.treePages(tx, u, templateDate(issued), space, &plan)
+	} else {
+		pages, err = c.templatePages(tx, u, templateDate(issued), space)
+	}
 	if err != nil {
 		return plan, err
+	}
+	// Starter templates must also fit the actual space and author names
+	// before showing a preview. The creation transaction validates again.
+	if c.createsSpace() {
+		if _, err := plan.starters.validate(tx, u, space, templateDate(issued), len(pages)); err != nil {
+			return plan, err
+		}
+	}
+	if c.directory() {
+		rows, err := tx.Query("SELECT id FROM pages WHERE space_id=? AND parent_id IS nullif(?,0) AND deleted=0 AND title=?", c.Space, c.Parent, pages[0].Title)
+		if err != nil {
+			return plan, err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err = rows.Scan(&id); err != nil {
+				return plan, err
+			}
+			if visible, _ := pageRights(tx, u, id, c.Space); visible {
+				return plan, problem{409, "该位置已有同名目录，请修改名称"}
+			}
+		}
+		if err = rows.Err(); err != nil {
+			return plan, err
+		}
 	}
 	for i := range pages {
 		pages[i].HTML, err = s.cleanPageHTML(pages[i].HTML)
@@ -184,7 +219,7 @@ func (s *Server) planTemplate(tx *sql.Tx, u User, c templateCommand, nonce strin
 	plan.Pages = pages
 	c.Token = ""
 	mac := hmac.New(sha256.New, permissionPreviewKey[:])
-	if err = json.NewEncoder(mac).Encode([]any{"template.v1", nonce, c, plan, scope, shares}); err != nil {
+	if err = json.NewEncoder(mac).Encode([]any{"template.v1", nonce, c, plan, scope, shares, plan.starters}); err != nil {
 		return plan, err
 	}
 	plan.Token = nonce + "." + hex.EncodeToString(mac.Sum(nil))
@@ -209,11 +244,15 @@ func (s *Server) previewTemplate(w http.ResponseWriter, r *http.Request, u User)
 	if err != nil {
 		return err
 	}
+	plan.previewContent()
+	write(w, 200, plan)
+	return nil
+}
+
+func (plan *templatePlan) previewContent() {
 	for i, n := range plan.Pages {
 		plan.Pages[i].HTML = n.content(plan.Pages, i, 0)
 	}
-	write(w, 200, plan)
-	return nil
 }
 
 // The same check runs before reservation and in the final transaction. Two
@@ -301,7 +340,7 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 	finish()
 	s.storageWork.RLock()
 	defer s.storageWork.RUnlock()
-	b := bulkBatch{s: s, pages: make([]bulkPage, len(plan.Pages))}
+	b := bulkBatch{s: s, indexTags: c.createsSpace() || c.directory() && c.Version != 0, pages: make([]bulkPage, len(plan.Pages))}
 	defer b.close()
 	created := time.Now().Unix()
 	for i, n := range plan.Pages {
@@ -336,6 +375,9 @@ func (s *Server) instantiate(r *http.Request, u User, c templateCommand, out *te
 				return err
 			}
 			d.Space = sp.ID
+			if err := s.installStarters(tx, u, d.Space, plan.starters); err != nil {
+				return err
+			}
 		}
 		out.Root, out.Space = first, d.Space
 		if _, err := tx.Exec("DELETE FROM deleted_template_receipts WHERE expires<unixepoch()"); err != nil {

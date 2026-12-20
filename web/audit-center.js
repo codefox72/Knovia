@@ -7,6 +7,7 @@ const groupActions = {
   'groupHook.test': t('测试群推送'), 'groupHook.pause': t('暂停群推送'), 'groupHook.export': t('导出群推送记录'),
 }
 const workspaceActions = {
+  'spaceTemplate.draft': t('保存空间模板草稿'), 'spaceTemplate.publish': t('发布空间模板'), 'spaceTemplate.disable': t('停用空间模板'),
   'api.enable': t('启用开放 API'), 'api.disable': t('停用开放 API'), 'api.create': t('创建凭证'), 'api.rotate': t('轮换凭证'), 'api.revoke': t('撤销凭证'),
   'api.spaces': t('API 空间列表'), 'api.search': t('API 搜索'), 'api.page': t('API 阅读页面'), 'api.export': t('API 导出 Markdown'),
   'api.file': t('API 文件下载'), 'api.request': t('API 请求'),
@@ -21,6 +22,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'directoryTemplate.draft': t('保存目录模板草稿'), 'directoryTemplate.publish': t('发布目录模板'), 'directoryTemplate.disable': t('停用目录模板'),
   ...groupActions, 'groupHook.save': t('保存群推送订阅'), 'groupHook.delete': t('删除群推送订阅'), 'groupHook.retry': t('重试群推送'),
   'space.sharePolicy.update': t('修改站外分享规则'),
   'share.prepare': t('生成交付清单'), 'share.refresh': t('更新交付版本'), 'share.remove': t('移除交付分支'),
@@ -46,7 +48,7 @@ const spaceActions = {
   'history.label.update': t('修改版本信息'),
 }
 const results = { success: t('成功'), rejected: t('已拒绝'), failed: t('失败') }
-const objects = { api: t('开放 API'), share: t('站外分享'), workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面'), template: t('页面模板') }
+const objects = { api: t('开放 API'), share: t('站外分享'), workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面'), template: t('页面模板'), directoryTemplate: t('目录模板'), spaceTemplate: t('空间模板') }
 const backupStates = {
   verified: t('校验通过'), failed: t('备份失败，请检查存储空间和数据完整性'),
   rotation: t('校验通过，清理旧备份失败'), destination: t('备份目录不可用，请检查路径、权限和剩余空间'),
@@ -85,8 +87,8 @@ export function showAuditCenter(host, userId, spaces, current) {
   const action = select('action', options(actions))
   const result = select('result', options(results))
   const object = select('objectType', options(scope
-    ? { space: objects.space, share: objects.share, page: objects.page, history: objects.history, template: objects.template }
-    : { workspace: objects.workspace, backup: objects.backup, api: objects.api }))
+    ? { space: objects.space, share: objects.share, page: objects.page, history: objects.history, template: objects.template, directoryTemplate: objects.directoryTemplate }
+    : { workspace: objects.workspace, backup: objects.backup, api: objects.api, spaceTemplate: objects.spaceTemplate }))
   const actor = input('actorId', { type: 'number', min: 0 })
   const target = input('objectId', { type: 'number', min: 0 })
   const request = input('requestId', { maxlength: 256 })

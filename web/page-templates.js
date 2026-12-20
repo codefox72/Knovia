@@ -3,17 +3,45 @@ import { t } from './i18n.js'
 import { recheckTemplateAccess } from './template-access.js'
 import './templates.css'
 
-function status(record) {
+export function templateStatus(record) {
   if (!record.version) return record.disabled ? t('已停用') : t('草稿')
   return record.version === record.revision ? t('已发布') : t('已发布，另有草稿')
 }
 
-export function managePageTemplates({ space, userId }, source) {
-  const path = `/api/spaces/${space}/templates`
+export function templateFields(data, changed) {
+  const fields = e('div', { class: 'template-fields' })
+  const add = button(t('添加变量'), () => {
+    addField({}).focus()
+    changed()
+  })
+  function addField(data) {
+    const label = input('label', { maxlength: 32, required: true, value: data.label })
+    const initial = input('default', { maxlength: 200, value: data.default })
+    const limit = input('limit', { required: true, type: 'number', min: 1, max: 200, value: data.limit ?? 100 })
+    const required = input('required', { type: 'checkbox', checked: data.required })
+    const row = e('div', { class: 'template-field' },
+      field(t('变量名称'), label), field(t('默认值'), initial), field(t('最大长度'), limit),
+      e('label', { class: 'check-line' }, required, t('必填')),
+      button(t('移除变量'), () => {
+        row.remove()
+        add.disabled = false
+        changed()
+        add.focus()
+      }))
+    row.readField = () => ({ label: label.value.trim(), default: initial.value.trim(), limit: Number(limit.value), required: required.checked })
+    fields.append(row)
+    add.disabled = fields.childElementCount >= 12
+    return label
+  }
+  data?.forEach(addField)
+  return { controls: [fields, add], read: () => Array.from(fields.children, row => row.readField()) }
+}
+
+export function templateLibrary({ title, createLabel, path, userId, source }, renderEditor) {
   const listPath = `${path}?userId=${userId}&manage=1`
   const content = e('div', { class: 'template-picker' })
   const error = e('p', { role: 'alert', hidden: true })
-  const modal = dialog(t('管理页面模板'), [content, error])
+  const modal = dialog(title, [content, error])
   modal.classList.add('template-manager')
   modal.templateAccessPath = listPath
   modal.invalidateTemplate = () => recheckTemplateAccess(modal)
@@ -43,22 +71,29 @@ export function managePageTemplates({ space, userId }, source) {
   }
   function library() {
     return request(listPath, rows => {
-      const create = button(t('新建页面模板'), () => edit({ draft: {} }), { class: 'primary' })
+      const create = button(createLabel, () => edit({ draft: {} }), { class: 'primary' })
       content.replaceChildren(create, ...rows.map(row => e('div', { class: 'template-row' },
-        button(row.name, () => request(listPath + '&edit=' + row.id, edit)), e('small', {}, status(row)))))
+        button(row.name, () => request(listPath + '&edit=' + row.id, edit)), e('small', {}, templateStatus(row)))))
       create.focus()
     })
   }
   function edit(record) {
+    renderEditor(record, { content, error, library, submit: body => request(path, edit, body) })
+  }
+  if (source) request(listPath + '&source=' + source, edit)
+  else library()
+  return modal
+}
+
+export function managePageTemplates({ space, userId }, source) {
+  return templateLibrary({
+    title: t('管理页面模板'), createLabel: t('新建页面模板'), path: `/api/spaces/${space}/templates`, userId, source,
+  }, (record, { content, error, library, submit }) => {
     const { id, revision, draft } = record
     const name = input('name', { required: true, maxlength: 80, value: draft.name })
     const title = input('title', { required: true, maxlength: 240, value: draft.title })
     const body = e('textarea', { rows: 6, maxlength: 16000 }, draft.body)
-    const fields = e('div', { class: 'template-fields' })
-    const add = button(t('添加变量'), () => {
-      addField({}).focus()
-      changed()
-    })
+    const variables = templateFields(draft.fields, changed)
     const preview = e('section', { class: 'template-preview', 'aria-live': 'polite' })
     const save = e('button', { type: 'submit', class: 'primary' }, t('保存模板草稿'))
     function changed() {
@@ -66,33 +101,13 @@ export function managePageTemplates({ space, userId }, source) {
       preview.replaceChildren()
       save.disabled = false
     }
-    function addField(data) {
-      const label = input('label', { maxlength: 32, required: true, value: data.label })
-      const initial = input('default', { maxlength: 200, value: data.default })
-      const limit = input('limit', { required: true, type: 'number', min: 1, max: 200, value: data.limit ?? 100 })
-      const required = input('required', { type: 'checkbox', checked: data.required })
-      const row = e('div', { class: 'template-field' },
-        field(t('变量名称'), label), field(t('默认值'), initial), field(t('最大长度'), limit),
-        e('label', { class: 'check-line' }, required, t('必填')),
-        button(t('移除变量'), () => {
-          row.remove()
-          add.disabled = false
-          changed()
-          add.focus()
-        }))
-      row.readField = () => ({ label: label.value.trim(), default: initial.value.trim(), limit: Number(limit.value), required: required.checked })
-      fields.append(row)
-      add.disabled = fields.childElementCount >= 12
-      return label
-    }
-    draft.fields?.forEach(addField)
     function change(action) {
       const data = { userId, id, revision, action }
       if (action === 'draft') data.draft = {
         name: name.value, title: title.value, body: body.value, source: draft.source,
-        fields: Array.from(fields.children, row => row.readField()),
+        fields: variables.read(),
       }
-      return request(path, edit, data)
+      return submit(data)
     }
     if (id) {
       save.disabled = true
@@ -103,7 +118,7 @@ export function managePageTemplates({ space, userId }, source) {
       } else {
         preview.append(e('p', { role: 'alert' }, t('当前示例无法生成，请检查变量和展开后的长度。')))
       }
-      preview.append(e('p', { role: 'status' }, status(record)))
+      preview.append(e('p', { role: 'status' }, templateStatus(record)))
       if (record.preview.title && record.version !== revision) preview.append(button(t('发布页面模板'), () => change('publish'), { class: 'primary' }))
       if (record.version) preview.append(button(t('停用页面模板'), () => change('disable')))
     }
@@ -112,12 +127,9 @@ export function managePageTemplates({ space, userId }, source) {
         draft.source ? e('small', {}, t('已读取保存的正式页文本。请在发布前清除敏感内容。')) : null,
         field(t('模板名称'), name), field(t('页面标题'), title), field(t('模板正文'), body),
         e('small', {}, t('标题和正文可填 {{日期}}、{{当前用户}}、{{空间名称}} 或 {{变量名称}}。行首用 #、##、### 或 - 加空格设置标题或列表。')),
-        fields, add, e('small', {}, t('保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。')), save),
+        variables.controls, e('small', {}, t('保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。')), save),
       preview)
     if (id) preview.scrollIntoView({ block: 'nearest' })
     else name.focus()
-  }
-  if (source) request(listPath + '&source=' + source, edit)
-  else library()
-  return modal
+  })
 }

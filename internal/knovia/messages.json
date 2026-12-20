@@ -1,4 +1,11 @@
 {
+  "新建空间": {"en":"New space","zh-TW":"建立空間"},
+  "系统名称": {"en":"System name","zh-TW":"系統名稱"},
+  "系统上线": {"en":"System launch","zh-TW":"系統上線"},
+  "请检查页面层级、必选根页和模板绑定": {"en":"Check page levels, the required root and template bindings.","zh-TW":"請檢查頁面層級、必選根頁和範本綁定"},
+  "绑定的页面模板已变化，请重新选择版本并保存草稿": {"en":"A linked page template changed. Select a version again and save the draft.","zh-TW":"綁定的頁面範本已變更，請重新選取版本並儲存草稿"},
+  "模板库已有同名模板": {"en":"A template in this library already has that name.","zh-TW":"範本庫已有同名範本"},
+  "每个模板库最多可保存 100 个模板": {"en":"Each library can hold up to 100 templates.","zh-TW":"每個範本庫最多可儲存 100 個範本"},
   "API 设置或凭证已变化，请刷新后重试": {"en":"API settings or credentials changed. Refresh and try again.","zh-TW":"API 設定或憑證已變更，請重新整理後再試"},
   "工作区未启用开放 API": {"en":"API access is disabled for this workspace.","zh-TW":"工作區未啟用開放 API"},
   "请填写用途，选择 1–30 个空间、只读操作及一年内的到期时间": {"en":"Enter a purpose, select 1–30 spaces and read-only actions, and set an expiry within 365 days.","zh-TW":"請填寫用途，選取 1–30 個空間、唯讀操作及一年內的到期時間"},

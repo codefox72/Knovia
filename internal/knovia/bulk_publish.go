@@ -38,6 +38,7 @@ func reservePageIDs(tx *sql.Tx, count int) (int64, error) {
 }
 
 type bulkBatch struct {
+	indexTags                       bool
 	imported                        bool
 	s                               *Server
 	pages                           []bulkPage
@@ -295,6 +296,15 @@ func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, histo
 		if history {
 			if err = b.s.recordHistoryEdit(tx, Page{ID: p.ID}, u.ID); err != nil {
 				return err
+			}
+		}
+	}
+	if b.indexTags {
+		for _, p := range b.pages {
+			for _, name := range pageTags(p.Tags) {
+				if _, err = tx.Exec("INSERT INTO page_tag_links(page_id,tag_key,display) VALUES(?,?,?)", p.ID, normalizePageTag(name), name); err != nil {
+					return err
+				}
 			}
 		}
 	}

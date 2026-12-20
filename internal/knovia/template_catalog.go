@@ -32,11 +32,11 @@ var projectSections = []templateBranch{
 }
 
 func (c templateCommand) createsSpace() bool {
-	return c.Template == "ops" || c.Template == "engineering"
+	return c.Template == "ops" || c.Template == "engineering" || strings.HasPrefix(c.Template, "space:")
 }
 
 func (c templateCommand) directory() bool {
-	return c.Template == "project" || c.Template == "launch"
+	return c.Template == "project" || c.Template == "launch" || strings.HasPrefix(c.Template, "directory:")
 }
 
 func (c templateCommand) builtin(u User, date, space string) ([]templateNode, error) {

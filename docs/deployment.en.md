@@ -271,7 +271,7 @@ Set `host` to match the hostname and port in the URL. For an internal receiver, 
 ### Route one space to four destinations
 
 1. As a workspace administrator, open **Settings → System → Group delivery approvals**. Send a synthetic test to each destination. After confirming receipt, choose spaces and events, enable the destination and save. [Approval example in Chinese](images/webhook-approval.png)
-2. As a space manager, open **Settings → Space → Space group delivery**. Choose the space and an approved destination. Enter a name and select a current space manager to authorize delivery. Choose up to 100 branch roots. **An empty selection subscribes the entire space.** Overlapping branches yield one delivery per subscription.
+2. As a space manager, open **Settings → Space → Space group delivery**. Choose the space and an approved destination. Enter a name and select a current space manager to authorize delivery. Choose up to 100 branch roots. **An empty selection subscribes the entire space.** Overlapping branches yield one delivery per subscription. When there are more than 100 options, search by name or `#ID`. Results come in pages of 50. Selections persist across searches.
 3. Choose events, language, template and retry policy. Review the outgoing fields before enabling delivery. When copying a subscription, check the new destination and authorizing manager. Copies start disabled. [Mobile example in Chinese](images/webhook-subscription.png)
 
 | Connection | Scope | Events |
@@ -286,9 +286,9 @@ For example, publishing **Delivery manual → Installation guide → Checklist**
 ### Pausing and troubleshooting
 
 - The standard template can include a sign-in link built from the site URL in email settings and `base_path`. The compact template omits it. Generic receivers always get stable event codes.
-- Select zero to three retries at intervals of 1, 5 and 30 minutes. Rate limits apply per destination. Consecutive publications on the same page and subscription can coalesce before the first attempt. Retries keep the event ID.
+- Select zero to three retries at intervals of 1, 5 and 30 minutes. Rate limits apply per destination. Each publication gets its own event ID. All destinations and retries use that ID. Autosaves of directly edited pages can trigger publication events. Subscribe only to review outcomes and named versions to reduce traffic.
 - The delivery log shows and exports the latest 50 attempts with event ID, type, time, outcome, duration and attempt count. Workspace tests and each space have separate histories capped at 100 records each. Check the receiver's log before manually retrying exhausted deliveries.
-- Explicit rejection of a live delivery pauses that destination in the affected spaces. Retest and resume separately in each space. If a workspace administrator's test is rejected, test and approve the destination again. Affected space managers receive an [inbox alert](notifications.en.md).
+- Explicit rejection of a live delivery pauses that destination in the affected spaces. Retest and resume separately in each space. New approvals also require a successful retest. Affected space managers receive an [inbox alert](notifications.en.md) for a failed subscription. Rejection of a workspace test on a live destination suspends approval and alerts the workspace administrators who can restore it.
 - Losing the authorizing manager, pausing or deleting a subscription cancels its queue. Changing the receiver URL or signing key on the host or restoring a backup requires a fresh test and authorization. Earlier events cannot transfer to a new destination.
 
 ### Verify generic deliveries

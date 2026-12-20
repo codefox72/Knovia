@@ -64,6 +64,10 @@ func expandTemplate(text string, values map[string]string) (string, error) {
 	}
 }
 
+func automaticTemplateValues(user, space, date string) map[string]string {
+	return map[string]string{"date": date, "日期": date, "user": user, "当前用户": user, "目前使用者": user, "space": space, "空间名称": space, "空間名稱": space}
+}
+
 func (d pageTemplateText) render(user, space, date string, supplied map[string]string, sample bool) (templateNode, error) {
 	page := templateNode{parent: -1, rich: d.Rich, source: d.Source}
 	if d.Name == "" || !templateLine(d.Name, 80) || d.Title == "" || !templateLine(d.Title, 240) || utf8.RuneCountInString(d.Body) > 16000 ||
@@ -73,7 +77,7 @@ func (d pageTemplateText) render(user, space, date string, supplied map[string]s
 	if len(d.Fields) > 12 || len(supplied) > len(d.Fields) {
 		return page, invalidTemplateField
 	}
-	values := map[string]string{"date": date, "日期": date, "user": user, "当前用户": user, "目前使用者": user, "space": space, "空间名称": space, "空間名稱": space}
+	values := automaticTemplateValues(user, space, date)
 	provided := 0
 	for _, field := range d.Fields {
 		key := field.Label

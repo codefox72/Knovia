@@ -3,6 +3,7 @@ import { t } from './i18n.js'
 import { templateFields, templateLibrary, templateStatus } from './page-templates.js'
 import { templateBody } from './rich-template-body.js'
 import { treePreview, templateFiles } from './templates.js'
+import { approvedStarters } from './template-submissions.js'
 
 const templateName = value => input('name', { required: true, maxlength: 80, value })
 const pageTitle = value => input('title', { required: true, maxlength: 240, value })
@@ -114,7 +115,7 @@ export function manageTreeTemplates({ space, parent, userId }, pages, source) {
   const workspace = !space
   const pagePath = `/api/spaces/${space}/templates?userId=${userId}&parent=${parent}`
   return templateLibrary({
-    refreshChoices: workspace ? null : async () => { pages = await api(pagePath) },
+    space, kind: 'directory', refreshChoices: workspace ? null : async () => { pages = await api(pagePath) },
     path: workspace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`, userId, source,
     title: workspace ? t('管理空间模板') : t('管理目录模板'),
     createLabel: workspace ? t('新建空间模板') : t('新建目录模板'),
@@ -221,6 +222,11 @@ export function manageTreeTemplates({ space, parent, userId }, pages, source) {
       e('div', { class: 'template-node-list' }, tree.controls))
     if (workspace) form.append(e('h3', {}, t('新空间的模板库')),
       e('small', {}, t('每个新空间都能独立修改这些模板。可按名称将起始页面模板绑定到上方页面或起始目录中。')),
+      ...approvedStarters(userId, request, (directory, copy) => {
+        const label = addStarter(directory, copy)
+        changed()
+        label.focus()
+      }),
       starterPages, button(t('添加起始页面模板'), () => { addStarter(false).focus(); changed() }),
       starterDirs, button(t('添加起始目录模板'), () => { addStarter(true).focus(); changed() }))
     if (!workspace) form.append(button(t('刷新页面模板版本'), refreshVersions))

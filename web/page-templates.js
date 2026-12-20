@@ -4,6 +4,7 @@ import { recheckTemplateAccess } from './template-access.js'
 import { watchTemplateInputs } from './template-edits.js'
 import { templateBody } from './rich-template-body.js'
 import { templateFiles } from './templates.js'
+import { submissionViews } from './template-submissions.js'
 import './templates.css'
 
 export function templateStatus(record) {
@@ -40,7 +41,7 @@ export function templateFields(data, changed) {
   return { controls: [fields, add], read: () => Array.from(fields.children, row => row.readField()) }
 }
 
-export function templateLibrary({ title, createLabel, path, userId, source, refreshChoices }, renderEditor) {
+export function templateLibrary({ title, createLabel, path, userId, space, kind, source, refreshChoices }, renderEditor) {
   const listPath = `${path}?userId=${userId}&manage=1`
   const content = e('div', { class: 'template-picker' })
   const error = e('p', { role: 'alert', hidden: true })
@@ -136,8 +137,13 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
       onRefresh(library)
       modal.templateAccessPath = listPath
       const create = button(createLabel, () => edit({ draft: {} }), { class: 'primary' })
-      content.replaceChildren(create, ...rows.map(row => e('div', { class: 'template-row' },
-        button(row.name, () => request(listPath + '&edit=' + row.id, edit)), e('small', {}, templateStatus(row)))))
+      const submissions = submissionViews({ userId, space, kind, content, request, library, access: path => {
+        onRefresh(null)
+        modal.templateAccessPath = path
+        error.hidden = true
+      } })
+      content.replaceChildren(create, submissions.browse, ...rows.map(row => e('div', { class: 'template-row' },
+        button(row.name, () => request(listPath + '&edit=' + row.id, edit)), e('small', {}, templateStatus(row)), submissions.action(row))))
       create.focus()
     })
   }
@@ -156,7 +162,7 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
 
 export function managePageTemplates({ space, userId }, source) {
   return templateLibrary({
-    title: t('管理页面模板'), createLabel: t('新建页面模板'), path: `/api/spaces/${space}/templates`, userId, source,
+    space, kind: 'page', title: t('管理页面模板'), createLabel: t('新建页面模板'), path: `/api/spaces/${space}/templates`, userId, source,
   }, (record, { content, error, library, submit }) => {
     const { id, revision, draft } = record
     const name = input('name', { required: true, maxlength: 80, value: draft.name })

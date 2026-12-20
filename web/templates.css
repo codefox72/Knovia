@@ -15,7 +15,7 @@
 .template-preview:empty { display: none; }
 .template-picker .field, .template-picker .form, .template-picker input, .template-picker textarea { min-width: 0; max-width: 100%; }
 .template-picker .field:has(input[required]) > span::after { content: ' *'; color: var(--danger); }
-.template-manager .template-row { display: flex; align-items: center; gap: 10px; }
+.template-manager .template-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 .template-manager .template-row button { flex: 1; text-align: start; white-space: normal; overflow-wrap: anywhere; }
 .template-fields { display: grid; gap: 10px; }
 .template-field { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(120px,100%),1fr)); align-items: end; gap: 8px; padding: 10px; border: 1px solid var(--rule); border-radius: 8px; }
@@ -42,3 +42,7 @@
 .template-body [data-template-link], .template-body [data-page-ref] { text-decoration: underline; }
 .template-picker select[name=librarySpace] { min-width: 0; width: 100%; padding: 8px; color: var(--ink); background: var(--layer); border: 1px solid var(--rule); border-radius: 6px; }
 .template-picker :is(.template-tree, .template-preview, .prose) { min-width: 0; max-width: 100%; }
+.template-manager .template-row > button { min-width: min(100%, 7em); }
+.template-copy-node { border-inline-start: 2px solid var(--rule); margin-block: 10px; padding-inline-start: 8px; }
+.template-copy-node p { white-space: pre-wrap; margin: 6px 0; }
+.template-manager .check-line { white-space: normal; }

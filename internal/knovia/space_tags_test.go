@@ -125,3 +125,105 @@ func TestTagAdminLossCancelsChange(t *testing.T) {
 		t.Fatalf("changed %q: %v", tags, err)
 	}
 }
+
+func TestTagMergeRejectsChangedDestinationAndReconcilesIndex(t *testing.T) {
+	f := setupFixture(t)
+	target := f.page(1, 0, "Docs")
+	mixed := f.page(1, 0, "mixed")
+	source := f.page(1, 0, "source")
+	set := func(page Page, tags string) {
+		f.request(f.admin, "PATCH", page.api(), 200, map[string]string{"tags": tags}, nil)
+	}
+	set(target, "Docs")
+	set(mixed, "docs, old")
+	set(source, "old")
+	f.request(f.admin, "GET", manageTags, 200, nil, nil)
+	if _, err := f.app.db.Exec("DELETE FROM page_tag_links WHERE page_id=? AND tag_key='old'", mixed.ID); err != nil {
+		t.Fatal(err)
+	}
+	action := map[string]any{"from": "old", "to": "docs", "userId": 1}
+	var p struct {
+		Token           string
+		Affected, Total int
+	}
+	f.request(f.admin, "POST", manageTags, 200, action, &p)
+	if p.Total != 3 || p.Affected != 2 {
+		t.Errorf("preview %+v", p)
+	}
+	action["token"] = p.Token
+	set(f.page(1, 0, "added"), "Docs")
+	f.request(f.admin, "PUT", manageTags, 409, action, nil)
+	f.request(f.admin, "PUT", manageTags, 409, action, nil)
+	var rejected int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE result='rejected' AND fields='tags'").Scan(&rejected); err != nil || rejected != 1 {
+		t.Errorf("rejected %d: %v", rejected, err)
+	}
+	f.request(f.admin, "POST", manageTags, 200, action, &p)
+	action["token"] = p.Token
+	f.request(f.admin, "PUT", manageTags, 200, action, nil)
+	f.request(f.admin, "GET", mixed.api(), 200, nil, &mixed)
+	if mixed.Tags != "Docs" {
+		t.Fatalf("display %q", mixed.Tags)
+	}
+}
+
+func TestTagReusingRetiredNameAfterTrash(t *testing.T) {
+	f := setupFixture(t)
+	for _, remove := range []bool{true, false} {
+		name := "old"
+		command := map[string]any{"userId": 1, "remove": remove, "from": name}
+		if !remove {
+			command["to"] = "Next"
+		}
+		p := f.page(1, 0, "first")
+		f.request(f.admin, "PATCH", p.api(), 200, map[string]string{"tags": name}, nil)
+		var preview struct{ Token string }
+		f.request(f.admin, "POST", manageTags, 200, command, &preview)
+		command["token"] = preview.Token
+		f.request(f.admin, "PUT", manageTags, 200, command, nil)
+		later := f.page(1, 0, "reused")
+		f.request(f.admin, "PATCH", later.api()+"/tags", 200, map[string]string{"name": name}, nil)
+		f.request(f.admin, "PATCH", later.api(), 200, map[string]bool{"deleted": true}, nil)
+		f.request(f.admin, "PATCH", later.api(), 200, map[string]bool{"deleted": false}, &later)
+		if later.Tags != name {
+			t.Fatalf("new tags changed after restore: %q", later.Tags)
+		}
+	}
+}
+
+func TestTagChangesRequireAuditAndCombinePendingTrashChanges(t *testing.T) {
+	f := setupFixture(t)
+	active := f.page(1, 0, "active")
+	trash := f.page(1, 0, "trash")
+	for _, p := range []Page{active, trash} {
+		f.request(f.admin, "PATCH", p.api(), 200, map[string]string{"tags": "old"}, nil)
+	}
+	f.request(f.admin, "PATCH", trash.api(), 200, map[string]bool{"deleted": true}, nil)
+	change := func(from, to string, status int) {
+		action := map[string]any{"from": from, "to": to, "userId": 1}
+		var preview struct {
+			Token      string
+			TrashCount int
+		}
+		f.request(f.admin, "POST", manageTags, 200, action, &preview)
+		if preview.TrashCount != 1 {
+			t.Fatalf("pending pages %d", preview.TrashCount)
+		}
+		action["token"] = preview.Token
+		f.request(f.admin, "PUT", manageTags, status, action, nil)
+	}
+	if _, err := f.app.db.Exec(`CREATE TRIGGER fail_tag_audit BEFORE INSERT ON audit_events BEGIN SELECT RAISE(ABORT,'unavailable'); END`); err != nil {
+		t.Fatal(err)
+	}
+	change("old", "cancelled", 500)
+	if _, err := f.app.db.Exec("DROP TRIGGER fail_tag_audit"); err != nil {
+		t.Fatal(err)
+	}
+	change("old", "Middle", 200)
+	change("Middle", "Final", 200)
+	f.request(f.admin, "PATCH", trash.api(), 200, map[string]bool{"deleted": false}, &trash)
+	f.request(f.admin, "GET", active.api(), 200, nil, &active)
+	if active.Tags != "Final" || trash.Tags != active.Tags {
+		t.Fatalf("changes not applied: %+v %+v", active.Tags, trash.Tags)
+	}
+}

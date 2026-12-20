@@ -174,7 +174,7 @@ func (s *Server) spaceShortcuts(w http.ResponseWriter, r *http.Request, user Use
 		reject := func(reason error) error {
 			if _, ok := reason.(problem); ok {
 				tx.Rollback()
-				auditShortcutRejection(r.Context(), db, user.ID, space)
+				auditSpaceRejection(r.Context(), db, user.ID, space, "space.shortcuts.update", "shortcuts")
 			}
 			return reason
 		}

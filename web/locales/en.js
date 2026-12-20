@@ -1,6 +1,8 @@
 export default {
   "管理标签": "Manage tags",
   "筛选标签": "Filter tags",
+  "合并后共 {0} 个页面": "Total pages after merging {0}",
+  "另有 {0} 个回收站页面会在恢复时更新标签": "Pages in Trash that will update on restore {0}",
   "页面数 {0}": "Pages {0}",
   "预览变更": "Preview changes",
   "移除标签关联": "Remove tag from pages",

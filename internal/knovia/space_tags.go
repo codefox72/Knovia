@@ -3,8 +3,9 @@ package knovia
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
+	"maps"
 	"net/http"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -19,6 +20,10 @@ CREATE TABLE IF NOT EXISTS page_tag_links (
 );
 CREATE TRIGGER IF NOT EXISTS invalidate_page_tags AFTER UPDATE OF tags ON pages
 WHEN old.tags<>new.tags BEGIN DELETE FROM page_tag_links WHERE page_id=new.id; END;
+CREATE TABLE IF NOT EXISTS trash_tag_updates (
+ page_id INTEGER PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+ tags TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS space_tag_redirects (
  space_id INTEGER NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
  tag_key TEXT NOT NULL, target_key TEXT NOT NULL, display TEXT NOT NULL,
@@ -47,6 +52,9 @@ type tagPage struct {
 }
 
 type tagPreview struct {
+	Total      int `json:"total"`
+	TrashCount int `json:"trashCount"`
+	pending    map[int64]string
 	From       string    `json:"from"`
 	To         string    `json:"to"`
 	Affected   int       `json:"affected"`
@@ -57,8 +65,9 @@ type tagPreview struct {
 }
 
 func refreshTagLinks(tx *sql.Tx, space int64) error {
-	rows, err := tx.Query(`SELECT id,tags FROM pages p WHERE space_id=? AND deleted=0 AND tags<>''
- AND NOT EXISTS(SELECT 1 FROM page_tag_links WHERE page_id=p.id)`, space)
+	rows, err := tx.Query(`SELECT p.id,p.tags,
+    (SELECT json_group_object(tag_key,display) FROM page_tag_links WHERE page_id=p.id)
+    FROM pages p WHERE space_id=? AND deleted=0 AND (tags<>'' OR EXISTS(SELECT 1 FROM page_tag_links WHERE page_id=p.id))`, space)
 	if err != nil {
 		return err
 	}
@@ -66,10 +75,18 @@ func refreshTagLinks(tx *sql.Tx, space int64) error {
 	var pending []tagPage
 	for rows.Next() {
 		var item tagPage
-		if err = rows.Scan(&item.ID, &item.Tags); err != nil {
+		var encoded string
+		if err = rows.Scan(&item.ID, &item.Tags, &encoded); err != nil {
 			return err
 		}
-		pending = append(pending, item)
+		normalized := map[string]string{}
+		for _, tag := range pageTags(item.Tags) {
+			normalized[normalizePageTag(tag)] = tag
+		}
+		var indexed map[string]string
+		if json.Unmarshal([]byte(encoded), &indexed) != nil || !maps.Equal(indexed, normalized) {
+			pending = append(pending, item)
+		}
 	}
 	if err = rows.Err(); err != nil || len(pending) == 0 {
 		return err
@@ -80,6 +97,9 @@ func refreshTagLinks(tx *sql.Tx, space int64) error {
 	}
 	defer statement.Close()
 	for _, p := range pending {
+		if _, err = tx.Exec("DELETE FROM page_tag_links WHERE page_id=?", p.ID); err != nil {
+			return err
+		}
 		tags := pageTags(p.Tags)
 		for _, name := range tags {
 			if _, err = statement.Exec(p.ID, normalizePageTag(name), name); err != nil {
@@ -164,7 +184,24 @@ func previewSpaceTags(tx *sql.Tx, space int64, in tagCommand) (tagPreview, error
 		return out, tagConflict()
 	}
 	out.Affected = len(out.Pages)
-	out.Token = impactToken(space, in.UserID, out, previous)
+	var destination string
+	if !in.Remove {
+		var existing int
+		if err = tx.QueryRow(`SELECT count(*),json_group_array(page_id ORDER BY page_id) FROM page_tag_links
+	     JOIN pages p ON p.id=page_id WHERE p.space_id=? AND p.deleted=0 AND tag_key=?`, space, target).Scan(&existing, &destination); err != nil {
+			return out, err
+		}
+		out.Total = out.Affected
+		if target != source {
+			out.Total += existing - out.Duplicates
+		}
+	}
+	out.pending, err = pendingTrashTags(tx, space, source, out.To)
+	if err != nil {
+		return out, err
+	}
+	out.TrashCount = len(out.pending)
+	out.Token = impactToken(space, in.UserID, out, previous, destination, out.pending)
 	return out, nil
 }
 
@@ -186,7 +223,13 @@ func mappedTags(raw string, targets map[string]string) string {
 
 func applySpaceTags(tx *sql.Tx, space, actor int64, plan tagPreview) error {
 	from, to := normalizePageTag(plan.From), normalizePageTag(plan.To)
-	targets := map[string]string{from: plan.To}
+	targets := map[string]string{from: plan.To, to: plan.To}
+	for id, tags := range plan.pending {
+		if _, err := tx.Exec(`INSERT INTO trash_tag_updates(page_id,tags) VALUES(?,?)
+	   ON CONFLICT(page_id) DO UPDATE SET tags=excluded.tags`, id, tags); err != nil {
+			return err
+		}
+	}
 	for _, p := range plan.Pages {
 		if _, err := tx.Exec("UPDATE pages SET tags=? WHERE id=? AND space_id=? AND deleted=0", mappedTags(p.Tags, targets), p.ID, space); err != nil {
 			return err
@@ -246,13 +289,20 @@ func (s *Server) spaceTags(w http.ResponseWriter, r *http.Request, user User) er
 		if in.UserID != user.ID {
 			return sql.ErrNoRows
 		}
+		reject := func(reason error) error {
+			if _, ok := reason.(problem); ok && r.Method == http.MethodPut {
+				tx.Rollback()
+				auditSpaceRejection(r.Context(), s.db, user.ID, space, "space.tags.update", "tags")
+			}
+			return reason
+		}
 		preview, err := previewSpaceTags(tx, space, in)
 		if err != nil {
-			return err
+			return reject(err)
 		}
 		if r.Method == http.MethodPut {
 			if in.Token != preview.Token {
-				return tagConflict()
+				return reject(tagConflict())
 			}
 			if err = applySpaceTags(tx, space, user.ID, preview); err != nil {
 				return err
@@ -267,49 +317,37 @@ func (s *Server) spaceTags(w http.ResponseWriter, r *http.Request, user User) er
 	return nil
 }
 
-// Reapply space-level changes only to the branch being restored.
-func restoreSpaceTags(tx *sql.Tx, space, root int64) error {
-	rows, err := tx.Query("SELECT tag_key,display FROM space_tag_redirects WHERE space_id=?", space)
+// Snapshot pending changes only for pages in the trash at preview time.
+// Reusing a retired tag name on a new page must not replay old remaps.
+func pendingTrashTags(tx *sql.Tx, space int64, source, target string) (map[int64]string, error) {
+	rows, err := tx.Query(`SELECT p.id,coalesce(t.tags,p.tags) FROM pages p LEFT JOIN trash_tag_updates t ON t.page_id=p.id
+ WHERE p.space_id=? AND p.deleted=1 AND p.tags<>''`, space)
 	if err != nil {
-		return err
-	}
-	changes := map[string]string{}
-	for rows.Next() {
-		var old, next string
-		if err = rows.Scan(&old, &next); err != nil {
-			rows.Close()
-			return err
-		}
-		changes[old] = next
-	}
-	rows.Close()
-	if err = rows.Err(); err != nil || len(changes) == 0 {
-		return err
-	}
-	rows, err = tx.Query(restoreBranch+"SELECT id,tags FROM pages WHERE space_id=? AND id IN (SELECT id FROM tree) AND tags<>''", root, space)
-	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
-	var affected []tagPage
+	updates := map[int64]string{}
+	targets := map[string]string{source: target, normalizePageTag(target): target}
 	for rows.Next() {
-		var p tagPage
-		if err = rows.Scan(&p.ID, &p.Tags); err != nil {
-			return err
+		var id int64
+		var tags string
+		if err = rows.Scan(&id, &tags); err != nil {
+			return nil, err
 		}
-		if slices.ContainsFunc(pageTags(p.Tags), func(tag string) bool { _, ok := changes[normalizePageTag(tag)]; return ok }) {
-			affected = append(affected, p)
+		if hasPageTag(pageTags(tags), source) {
+			updates[id] = mappedTags(tags, targets)
 		}
 	}
-	if err = rows.Err(); err != nil {
+	return updates, rows.Err()
+}
+
+func restoreSpaceTags(tx *sql.Tx, space, root int64) error {
+	if _, err := tx.Exec(restoreBranch+`UPDATE pages SET tags=t.tags FROM trash_tag_updates t
+  WHERE pages.id=t.page_id AND pages.space_id=? AND pages.id IN (SELECT id FROM tree)`, root, space); err != nil {
 		return err
 	}
-	for _, p := range affected {
-		if _, err = tx.Exec("UPDATE pages SET tags=? WHERE id=?", mappedTags(p.Tags, changes), p.ID); err != nil {
-			return err
-		}
-	}
-	return nil
+	_, err := tx.Exec(restoreBranch+`DELETE FROM trash_tag_updates WHERE page_id IN (SELECT id FROM tree)`, root)
+	return err
 }
 
 type tagRedirects map[int64]map[string]string

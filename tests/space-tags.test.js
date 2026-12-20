@@ -23,6 +23,7 @@ test('space tags preview duplicates, reject stale changes and merge on mobile', 
   await action('预览变更').click()
   await modal.getByText('内部操作手册').waitFor()
   await modal.getByText('2 个页面，1 处重复').waitFor()
+  await modal.getByText('合并后共 2 个页面').waitFor()
   assert.ok(await modal.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
   await setTags(two.id, '运维,开发')
   await action('确认合并').click()

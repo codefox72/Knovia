@@ -85,6 +85,8 @@ export async function manageTags(space, userId, onSave) {
           const label = removeTag ? t('确认移除') : result.operation === 'merge' ? t('确认合并') : t('确认重命名')
           preview.append(e('strong', {}, removeTag ? result.from : [result.from, ' → ', result.to]),
             e('p', {}, t`${result.affected} 个页面，${result.duplicates} 处重复`),
+            ...(result.operation === 'merge' ? [e('p', {}, t`合并后共 ${result.total} 个页面`)] : []),
+            ...(result.trashCount ? [e('small', {}, t`另有 ${result.trashCount} 个回收站页面会在恢复时更新标签`)] : []),
             e('ul', {}, result.pages.map(page => e('li', {}, page.title))),
             button(label, () => submit(removeTag, result.token), { class: 'primary' }))
           preview.querySelector('button').focus()

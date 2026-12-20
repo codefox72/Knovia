@@ -664,7 +664,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = revokeInvalidShares(tx, space); err != nil {
 			return err
 		}
-		if err = refreshAccessDependents(tx, space); err != nil {
+		if err = refreshAffectedAccess(tx, space, verificationScope{root: p.ID}); err != nil {
 			return err
 		}
 	}

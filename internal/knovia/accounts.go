@@ -195,7 +195,7 @@ func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role str
 		}
 		return sql.ErrNoRows
 	}
-	if err = refreshAccessDependents(tx, 0); err != nil {
+	if err = refreshAffectedAccess(tx, 0, verificationScope{owner: member}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -246,7 +246,7 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 			return err
 		}
 	}
-	if err = refreshAccessDependents(tx, 0); err != nil {
+	if err = refreshAffectedAccess(tx, 0, verificationScope{owner: member, includeManaged: true}); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

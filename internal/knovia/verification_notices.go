@@ -144,9 +144,39 @@ func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned 
 	return err
 }
 
-func refreshVerificationAccess(tx *sql.Tx, space int64) error {
-	rows, err := tx.Query(`SELECT p.id,p.space_id FROM page_owners o JOIN pages p ON p.id=o.page_id
- JOIN active_spaces s ON s.id=p.space_id WHERE o.enabled=1 AND p.deleted=0 AND (?=0 OR p.space_id=?)`, space, space)
+// Restrict the expensive per-page eligibility check before reading any plans.
+// Suspending or restoring a manager can freeze or unfreeze a whole space and
+// changes the recipients of every outstanding handover there.
+type verificationScope struct {
+	owner, root    int64
+	includeManaged bool
+}
+
+func refreshVerificationAccess(tx *sql.Tx, space int64, scope verificationScope) error {
+	query := `SELECT p.id,p.space_id FROM page_owners o JOIN pages p ON p.id=o.page_id
+ JOIN active_spaces s ON s.id=p.space_id WHERE o.enabled=1 AND p.deleted=0`
+	var args []any
+	if space != 0 {
+		query += " AND p.space_id=?"
+		args = append(args, space)
+	}
+	if scope.root != 0 {
+		// Use the (space_id,parent_id) index for each parent, even when
+		// only a single leaf in a very large space changed permissions.
+		query += ` AND o.page_id IN (WITH RECURSIVE branch(id) AS (VALUES(?) UNION ALL
+ SELECT child.id FROM branch b CROSS JOIN pages child WHERE child.space_id=? AND child.parent_id=b.id)
+ SELECT id FROM branch)`
+		args = append(args, scope.root, space)
+	}
+	if scope.includeManaged {
+		query += ` AND o.page_id IN (SELECT page_id FROM page_owners WHERE owner_id=? AND enabled=1
+ UNION SELECT m.id FROM space_administrators a JOIN pages m ON m.space_id=a.space_id WHERE a.user_id=?)`
+		args = append(args, scope.owner, scope.owner)
+	} else if scope.owner != 0 {
+		query += " AND o.owner_id=?"
+		args = append(args, scope.owner)
+	}
+	rows, err := tx.Query(query, args...)
 	if err != nil {
 		return err
 	}

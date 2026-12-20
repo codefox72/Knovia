@@ -291,7 +291,7 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		if err := revokeInvalidShares(tx, space); err != nil {
 			return err
 		}
-		if err := refreshAccessDependents(tx, space); err != nil {
+		if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {
 			return err
 		}
 	}

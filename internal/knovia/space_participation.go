@@ -63,12 +63,6 @@ func (s *Server) participate(w http.ResponseWriter, r *http.Request, u User) err
 	if err = participation(tx, u.ID, space, c); err != nil {
 		return err
 	}
-	if err = refreshAccessDependents(tx, space); err != nil {
-		return err
-	}
-	if err = revokeInvalidShares(tx, space); err != nil {
-		return err
-	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -200,6 +194,22 @@ func participation(tx *sql.Tx, actor, space int64, c spaceSettingsChange) error 
 		}
 	}
 	if _, err = tx.Exec("DELETE FROM space_requests WHERE space_id=? AND user_id=?", space, user); err != nil {
+		return err
+	}
+	// Creating or closing a request alone cannot change any page rights.
+	// Keep the full refresh for manager changes, including handover recipients.
+	switch c.Action {
+	case "withdraw", "reject", "decline", "cancel":
+		return logSpaceAction(tx, space, actor, user, c.Action, "")
+	}
+	plans := verificationScope{owner: user}
+	if c.Action == "resign" || c.Action == "accept" && kind == "manager" {
+		plans = verificationScope{}
+	}
+	if err = refreshAffectedAccess(tx, space, plans); err != nil {
+		return err
+	}
+	if err = revokeInvalidShares(tx, space); err != nil {
 		return err
 	}
 	return logSpaceAction(tx, space, actor, user, c.Action, "")

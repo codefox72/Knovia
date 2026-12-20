@@ -112,6 +112,12 @@ func assignSpaceAdministrator(tx *sql.Tx, actor, space, user int64) error {
 }
 
 func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change spaceSettingsChange) error {
+	// Participation resolves the affected member from the request before
+	// deleting it and refreshes dependents only on a real access change.
+	switch change.Action {
+	case "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
+		return participation(tx, actor.ID, space, change)
+	}
 	if settingsNeedsPreview(change) {
 		impact, err := settingsImpact(tx, actor, space, change)
 		if err != nil {
@@ -142,7 +148,7 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 	if err := revokeInvalidShares(tx, space); err != nil {
 		return err
 	}
-	if change.NameOnly && change.Action == "space" {
+	if change.NameOnly && change.Action == "space" || change.Action == "profile" || change.Action == "set" && change.Set == 0 {
 		return nil
 	}
 	return refreshAccessDependents(tx, space)
@@ -150,8 +156,6 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 
 func applySpaceSettings(tx *sql.Tx, actor, space int64, change spaceSettingsChange) error {
 	switch change.Action {
-	case "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
-		return participation(tx, actor, space, change)
 	case "profile":
 		return updateSpaceProfile(tx, space, change)
 	case "set":

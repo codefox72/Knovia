@@ -179,6 +179,8 @@ Guests can read without a member account. Check the text, images, attachments an
 2. Visitors initially see only a password prompt. Once verified, that browser can use this link for up to eight hours or until its deadline, whichever comes first. Other links and other browsers require separate verification. A member login or a copied attachment address cannot bypass the prompt.
 3. Reset a forgotten password. Changing the password, shortening the deadline, removing a chapter from the share or restarting the server requires verification again. Replacement links keep password protection by default. Removing the password requires confirmation and allows anyone holding the active link to read.
 
+If moving a branch removes chapters from view or a permission change removes access to a shared attachment, visitors must enter the password again. Moving the branch back or restoring permissions will not reactivate the old session. While Knovia is still indexing attachment references, a change in download rights may also prompt another check.
+
 ### Select what to share
 
 | Sharer | Available scope |

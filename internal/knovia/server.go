@@ -128,7 +128,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	db.SetMaxOpenConns(1)
 	source, err := schema.ReadFile("schema.sql")
 	if err == nil {
-		_, err = db.Exec(string(source) + documentSearchSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
+		_, err = db.Exec(string(source) + documentSearchSchema + historyLabelSchema + pageWatchSchema + pageReviewSchema + reviewFilesSchema)
 	}
 	if err == nil {
 		err = upgradeExternalShares(db)
@@ -565,6 +565,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/pages/{id}/permanent", true, s.previewPagePurge)
 	s.route("DELETE /api/pages/{id}/permanent", true, s.purgeLivePage)
 	s.route("GET /api/pages/{id}/history", true, s.history)
+	s.route("PUT /api/pages/{id}/history/label", true, s.updateHistoryLabel)
 	s.route("POST /api/pages/{id}/restore", true, s.restore)
 	s.route("GET /api/pages/{id}/comments", true, s.comments)
 	s.route("POST /api/pages/{id}/comments", true, s.comment)

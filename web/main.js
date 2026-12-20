@@ -188,6 +188,17 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   const remembered = !page && !space && !trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
   if (!await loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })) return false
   if (location.href !== url.href || url.searchParams.has('settings')) return
+  if (state.page?.id === page && url.searchParams.has('version')) {
+    const version = url.searchParams.get('version')
+    const unavailable = t('该版本不存在或你没有历史查看权限。')
+    if (url.searchParams.getAll('version').length !== 1 || !/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version))) return notice(unavailable)
+    try {
+      await showHistory(state.page, { version })
+    } catch (error) {
+      if (location.href === url.href) notice(error.status === 404 ? unavailable : error.message)
+    }
+    return
+  }
   if (state.page?.id === page && url.searchParams.has('block')) {
     const outline = $('.workspace-main .outline-panel')
     if (outline && getComputedStyle(outline.closest('.side-panel')).position === 'fixed') closeDrawerPane(outline)
@@ -296,6 +307,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, 
     currentURL.searchParams.delete('page')
     currentURL.searchParams.delete('comment')
     currentURL.searchParams.delete('block')
+    currentURL.searchParams.delete('version')
     currentURL.searchParams.delete('trash')
     if (space) currentURL.searchParams.set('space', space)
     else currentURL.searchParams.delete('space')
@@ -1840,6 +1852,7 @@ async function openSearchResult(id, target) {
 }
 
 async function showHistory(page, range = {}) {
+  const route = state.route
   await state.controller?.sync()
   const query = new URLSearchParams({ compare: '1' })
   if (range.version) query.set('version', range.version)
@@ -1847,9 +1860,14 @@ async function showHistory(page, range = {}) {
     query.set('from', range.initialFrom)
     query.set('to', range.initialTo)
   }
-  const { versions, current, currentEditors, currentEditorsComplete } = await api(pageAPI(page, '/history?' + query))
+  const result = await api(pageAPI(page, '/history?' + query))
+  if (route !== state.route || state.page?.id !== page.id) return
+  const { current } = result
   return showVersionHistory({
-    page, current, versions, currentEditors, currentEditorsComplete, renderContent: content, ...range,
+    page, ...result, renderContent: content, ...range,
+    onOpenVersion: version => showHistory(page, { version }),
+    onLabel: !current.deleted && can(current, 'properties') && can(current, 'history')
+      ? change => put(pageAPI(page, '/history/label'), change, 'PUT') : undefined,
     onRestore: page.reviewEnabled || page.deleted || !can(page, 'restore') ? undefined : async id => {
       if (!(await flushEditor())) throw new Error(t('源码修改尚未保存。'))
       await put(pageAPI(page, '/restore'), { id })

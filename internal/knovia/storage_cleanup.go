@@ -136,9 +136,7 @@ func (s *Server) expireHistory(now time.Time) error {
 	if c.HistoryDays > 0 {
 		if _, err = tx.Exec(`DELETE FROM history WHERE id IN (
  SELECT h.id FROM history h WHERE h.created<? AND h.id NOT IN (SELECT max(id) FROM history GROUP BY page_id)
- AND NOT EXISTS(SELECT 1 FROM page_review_drafts d WHERE d.page_id=h.page_id AND d.base_revision=h.revision)
- AND NOT EXISTS(SELECT 1 FROM page_watch_digests WHERE from_history_id=h.id OR to_history_id=h.id)
- AND NOT EXISTS(SELECT 1 FROM page_watches WHERE page_id=h.page_id AND last_history_id=h.id)
+ AND NOT `+manualHistoryHold+` AND NOT `+otherHistoryReferences+`
  LIMIT 1000)`, now.AddDate(0, 0, -c.HistoryDays).Unix()); err != nil {
 			return err
 		}

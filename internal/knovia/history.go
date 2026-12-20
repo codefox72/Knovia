@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -292,7 +293,10 @@ type historyEditor struct {
 }
 
 type Version struct {
-	AuthorSuspended           bool `json:"authorSuspended,omitempty"`
+	Label                     historyLabel `json:"label"`
+	Referenced                bool         `json:"referenced,omitempty"`
+	Latest                    bool         `json:"latest,omitempty"`
+	AuthorSuspended           bool         `json:"authorSuspended,omitempty"`
 	ID, Revision, Created     int64
 	Author, Title, HTML, Body string
 	Editors                   []historyEditor
@@ -305,6 +309,9 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
 	p, err := s.access(tx, u, pageID(r), false)
 	if err != nil {
 		return err
@@ -325,11 +332,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	// An attachment can point to a snapshot older than the latest 100.
 	// Select it within the authorized page, independently of watch comparisons.
-	version := parseID(r.URL.Query().Get("version"))
-	if version != 0 && from == 0 {
+	var version int64
+	if values, ok := r.URL.Query()["version"]; ok {
+		if len(values) != 1 || from != 0 || to != 0 {
+			return sql.ErrNoRows
+		}
+		version, err = strconv.ParseInt(values[0], 10, 64)
+		if err != nil || version < 1 {
+			return sql.ErrNoRows
+		}
 		from, to = version, version
 	}
-	versions, err := s.historyVersions(tx, p.ID, from, to)
+	versions, err := s.historyVersions(tx, p.ID, from, to, p.ManagePermissions)
 	if err != nil {
 		return err
 	}
@@ -353,6 +367,13 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		write(w, 200, versions)
 		return nil
+	}
+	var older []olderHistoryLabel
+	if from == 0 && len(versions) == 100 {
+		older, err = olderHistoryLabels(tx, p.ID, versions[len(versions)-1].ID)
+		if err != nil {
+			return err
+		}
 	}
 	var editors []historyEditor
 	var complete bool
@@ -387,22 +408,25 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	write(w, 200, map[string]any{
-		"versions": versions, "current": p, "currentEditors": editors, "currentEditorsComplete": complete,
+		"versions": versions, "olderLabels": older, "current": p, "currentEditors": editors, "currentEditorsComplete": complete,
 	})
 	return nil
 }
 
-func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, error) {
+func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64, manager bool) ([]Version, error) {
 	window := "ORDER BY h.id DESC LIMIT 100"
-	args := []any{page}
+	args := []any{manager, page}
 	if from > 0 {
 		window = "AND h.id BETWEEN ? AND ? ORDER BY h.id DESC"
 		args = append(args, from, to)
 	}
 	rows, err := tx.Query(`SELECT h.id,h.revision,h.created,u.name,u.id IN (SELECT user_id FROM suspended_users),h.title,d.version,coalesce(a.complete,0),
+		coalesce(l.name,''),coalesce(l.description,''),coalesce(l.revision,0),`+manualHistoryHold+`,
+		CASE WHEN ? THEN `+otherHistoryReferences+` ELSE 0 END,h.id=(SELECT max(id) FROM history WHERE page_id=h.page_id),
 		(SELECT json_group_array(json_object('id',m.id,'name',m.name,'suspended',json(iif(m.id IN (SELECT user_id FROM suspended_users),'true','false'))) ORDER BY m.id)
 		 FROM history_editors e JOIN users m ON m.id=e.user_id WHERE e.history_id=h.id)
 		FROM history h JOIN users u ON u.id=h.author_id JOIN history_documents d ON d.history_id=h.id
+		LEFT JOIN history_labels l ON l.history_id=h.id
 		LEFT JOIN history_attribution a ON a.history_id=h.id WHERE h.page_id=? `+window, args...)
 	if err != nil {
 		return nil, err
@@ -412,7 +436,8 @@ func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, e
 	for rows.Next() {
 		var v Version
 		var version, editors string
-		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.AuthorSuspended, &v.Title, &version, &v.EditorsComplete, &editors); err != nil {
+		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.AuthorSuspended, &v.Title, &version, &v.EditorsComplete,
+			&v.Label.Name, &v.Label.Description, &v.Label.Revision, &v.Label.Retained, &v.Referenced, &v.Latest, &editors); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(editors), &v.Editors); err != nil {

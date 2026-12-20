@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -182,6 +183,7 @@ type documentSearchHit struct {
 	rank       int
 	nameTerms  int
 	aliasTerms int
+	creatorID  int64
 }
 
 func documentSearchTerms(query string) []string {
@@ -404,6 +406,21 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 	}
 	titleOnly := params.Get("titleOnly") == "1"
 	includeAttachments := len(terms) != 0 && !titleOnly && params.Get("kind") != "page"
+	paged := params.Get("paged") == "1"
+	limit := maxSearchResults
+	filters := searchFilters{pages: true, attachments: includeAttachments}
+	if paged {
+		var err error
+		filters, err = parseSearchFilters(params, u.ID)
+		if err != nil {
+			return err
+		}
+		limit = searchPageSize + 1
+		space, tag, exactTag = 0, "", ""
+		if len(filters.spaces) == 1 {
+			space = filters.spaces[0]
+		}
+	}
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -414,23 +431,72 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			return err
 		}
 	}
-	result := make([]documentSearchHit, 0, maxSearchResults)
-	type rights struct {
-		ops     abilities
-		manager bool
+	result := make([]documentSearchHit, 0, limit)
+	options := []searchOption{}
+	knownOptions := map[string]bool{}
+	creators := map[int64]string{0: ""}
+	creatorName := func(id int64) (string, error) {
+		if name, ok := creators[id]; ok {
+			return name, nil
+		}
+		var name string
+		err := tx.QueryRow("SELECT name FROM users WHERE id=?", id).Scan(&name)
+		creators[id] = name
+		return name, err
 	}
-	access := map[int64]rights{}
-	check := func(page, space int64) (rights, error) {
+	spaceNames := map[int64]string{}
+	paths := map[int64][]string{}
+	pathFor := func(page Page) ([]string, error) {
+		if path, ok := paths[page.ID]; ok {
+			return path, nil
+		}
+		name, known := spaceNames[page.Space]
+		if !known {
+			if err := tx.QueryRow("SELECT name FROM spaces WHERE id=?", page.Space).Scan(&name); err != nil {
+				return nil, err
+			}
+			spaceNames[page.Space] = name
+		}
+		path, err := documentSearchPath(tx, u, page, name)
+		paths[page.ID] = path
+		return path, err
+	}
+	access := map[int64]searchRights{}
+	visible := map[int64]map[int64]searchRights{}
+	check := func(page, space int64) (searchRights, error) {
+		if paged {
+			tree, ok := visible[space]
+			if !ok {
+				var err error
+				tree, err = searchSpaceRights(tx, u, space)
+				if err != nil {
+					return searchRights{}, err
+				}
+				visible[space] = tree
+			}
+			return tree[page], nil
+		}
 		if known, ok := access[page]; ok {
 			return known, nil
 		}
 		ops, manager, err := memberAbilities(tx, u, page, space)
 		if err != nil && err != sql.ErrNoRows {
-			return rights{}, err
+			return searchRights{}, err
 		}
-		known := rights{ops, manager}
+		known := searchRights{ops: ops, manager: manager}
 		access[page] = known
 		return known, nil
+	}
+	inDirectory := map[int64]bool{0: false}
+	var within func(int64, int64) bool
+	within = func(id, space int64) bool {
+		if inside, ok := inDirectory[id]; ok {
+			return inside
+		}
+		inDirectory[id] = false
+		inside := slices.Contains(filters.directories, id) || within(visible[space][id].parent, space)
+		inDirectory[id] = inside
+		return inside
 	}
 	// Use the reverse file index only for matching candidates. A reference in
 	// a hidden page or a private draft must not advertise a file or its aliases.
@@ -463,11 +529,25 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 	}
 	const filter = ` WHERE pages.deleted=0 AND (?=0 OR pages.space_id=?)
 		AND (?='' OR pages.tags<>'') AND (?='' OR instr(lower(pages.tags),lower(?))>0)`
-	order := ""
-	if len(terms) == 0 {
-		order = " ORDER BY pages.updated DESC,pages.id DESC"
-	}
 	collect := func(fields, from string, attachments bool) error {
+		if len(options) == searchPageSize {
+			return nil
+		}
+		order := ""
+		if len(terms) == 0 {
+			order = " ORDER BY pages.updated DESC,pages.id DESC"
+			if attachments {
+				order = " ORDER BY coalesce(f.uploaded,0) DESC,pages.id DESC,f.file"
+			}
+		}
+		if paged {
+			if attachments {
+				fields += `,coalesce(f.uploader_id,0),coalesce(f.uploaded,0),
+                    EXISTS(SELECT 1 FROM document_attachment_refs WHERE file_id=f.file)`
+			} else {
+				fields += ",coalesce((SELECT creator_id FROM page_creation WHERE page_id=pages.id),0)"
+			}
+		}
 		rows, err := tx.QueryContext(r.Context(), "SELECT "+fields+" FROM "+from+filter+order, space, space, exactTag, tag, tag)
 		if err != nil {
 			return err
@@ -481,9 +561,23 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 				hit.Attachment = &documentSearchAttachment{}
 				extra = append(extra, &hit.Attachment.ID, &hit.Attachment.Name)
 			}
+			var creator, uploaded int64
+			referenced := true
+			if paged {
+				extra = append(extra, &creator)
+				if attachments {
+					extra = append(extra, &uploaded, &referenced)
+				}
+			}
 			hit.Page, err = scanPage(documentSearchRow{rows, extra})
 			if err != nil {
 				return err
+			}
+			if paged && attachments {
+				hit.Updated = uploaded
+			}
+			if !filters.matches(hit, creator) {
+				continue
 			}
 			if exactTag != "" && !hasPageTag(pageTags(hit.Tags), exactTag) {
 				continue
@@ -497,8 +591,14 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			if !hit.match(terms, exact, aliases, titleOnly) {
 				continue
 			}
-			index, _ := slices.BinarySearchFunc(result, hit, compareDocumentSearchHits)
-			if index == maxSearchResults {
+			if filters.after != nil && filters.compare(hit, *filters.after) <= 0 {
+				continue
+			}
+			index, _ := slices.BinarySearchFunc(result, hit, filters.compare)
+			if index == limit {
+				if len(terms) == 0 {
+					break
+				}
 				continue
 			}
 			owner, err := check(hit.ID, hit.Space)
@@ -508,8 +608,14 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			if !owner.ops.Has("read") || attachments && !owner.ops.Has("download") {
 				continue
 			}
+			if len(filters.directories) > 0 && !within(hit.ID, hit.Space) {
+				continue
+			}
 			// Managers also manage unreferenced uploads in the space inventory.
 			if attachments && !owner.manager {
+				if !referenced {
+					continue
+				}
 				visible, err := visibleReference(hit.Attachment.ID, hit.Space)
 				if err != nil {
 					return err
@@ -518,11 +624,37 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 					continue
 				}
 			}
-			if len(result) == maxSearchResults {
-				result = result[:maxSearchResults-1]
+			if filters.options != "" {
+				if filters.options == "creator" {
+					if knownOptions[strconv.FormatInt(creator, 10)] {
+						continue
+					}
+					hit.Creator, err = creatorName(creator)
+					if err != nil {
+						return err
+					}
+				}
+				for _, item := range filters.suggestions(hit, creator, knownOptions) {
+					if filters.options == "directory" {
+						item.Path, err = pathFor(hit.Page)
+						if err != nil {
+							return err
+						}
+					}
+					options = append(options, item)
+					knownOptions[item.key()] = true
+					if len(options) == searchPageSize {
+						return nil
+					}
+				}
+				continue
 			}
+			if len(result) == limit {
+				result = result[:limit-1]
+			}
+			hit.creatorID = creator
 			result = slices.Insert(result, index, hit)
-			if len(terms) == 0 && len(result) == maxSearchResults {
+			if len(terms) == 0 && !attachments && len(result) == limit {
 				break
 			}
 		}
@@ -533,41 +665,52 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		bodyField = "substr(body,1,241)"
 	}
 	pageFields := strings.Replace(listFields, "'','',''", "'',"+bodyField+",''", 1)
-	if err := collect(pageFields+`,coalesce((SELECT aliases FROM page_search_aliases WHERE page_id=pages.id),'[]')`, "pages", false); err != nil {
-		return err
+	if filters.pages {
+		if err := collect(pageFields+`,coalesce((SELECT aliases FROM page_search_aliases WHERE page_id=pages.id),'[]')`, "pages", false); err != nil {
+			return err
+		}
 	}
-	if includeAttachments {
+	if filters.attachments {
 		fields := listFields + `,coalesce((SELECT aliases FROM file_search_aliases WHERE file_id=f.file),'[]'),f.file,f.name`
 		from := `pages JOIN (SELECT id AS file,page_id AS owner,name FROM files) f ON f.owner=pages.id`
+		if paged {
+			from = `pages JOIN (SELECT id AS file,page_id AS owner,name,uploader_id,uploaded FROM files LEFT JOIN file_uploads ON file_id=files.id) f ON f.owner=pages.id`
+		}
 		if err := collect(fields, from, true); err != nil {
 			return err
 		}
 	}
-	spaceNames := map[int64]string{}
-	paths := map[int64][]string{}
+	if filters.options != "" {
+		if err := tx.Commit(); err != nil {
+			return err
+		}
+		write(w, http.StatusOK, options)
+		return nil
+	}
+	next := ""
+	if paged && len(result) > searchPageSize {
+		result = result[:searchPageSize]
+		next = filters.cursor(result[len(result)-1])
+	}
 	for i := range result {
 		hit := &result[i]
-		projectPageParent(tx, u, &hit.Page)
-		path, known := paths[hit.ID]
-		if !known {
-			name, known := spaceNames[hit.Space]
-			if !known {
-				if err := tx.QueryRow("SELECT name FROM spaces WHERE id=?", hit.Space).Scan(&name); err != nil {
-					return err
-				}
-				spaceNames[hit.Space] = name
-			}
-			path, err = documentSearchPath(tx, u, hit.Page, name)
-			if err != nil {
-				return err
-			}
-			paths[hit.ID] = path
+		hit.Creator, err = creatorName(hit.creatorID)
+		if err != nil {
+			return err
 		}
-		hit.Path = path
+		projectPageParent(tx, u, &hit.Page)
+		hit.Path, err = pathFor(hit.Page)
+		if err != nil {
+			return err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	write(w, http.StatusOK, result)
+	if paged {
+		write(w, http.StatusOK, map[string]any{"results": result, "nextCursor": next})
+	} else {
+		write(w, http.StatusOK, result)
+	}
 	return nil
 }

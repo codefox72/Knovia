@@ -2,6 +2,7 @@ import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, iconButton, input, notice } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
+import { filterCount, searchValues, showSearchFilters } from './search-filters.js'
 import { attachmentListPreview } from './attachments.js'
 import './search.css'
 
@@ -44,6 +45,8 @@ function resultPath(hit, pages, spaces) {
   return labels.reverse().join(' › ')
 }
 
+const resultKey = hit => hit.attachment ? `${hit.id}-${hit.attachment.id}` : String(hit.id)
+
 const filter = (label, control) => e('label', { class: 'document-search-filter' }, e('span', {}, label), control)
 
 function visitTime(entry) {
@@ -70,11 +73,33 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     term.focus()
     update(0)
   }, { class: 'icon-button document-search-clear', hidden: !query })
-  const scope = select('space', [[0, t('全部空间')], ...spaceNames])
-  scope.value = String(!showRecent && spaceNames.has(activeSpace) ? activeSpace : 0)
-  const tag = input('tag', { value: restore?.tag ?? initialTag, placeholder: t('任意标签'), autocomplete: 'off' })
+  let state = restore?.filters || {
+    spaces: !showRecent && spaceNames.has(activeSpace) ? [activeSpace] : [],
+    tag: initialTag, exactTag: !!initialTag, titleOnly: !!initialTag, kind: initialTag ? 'page' : '',
+  }
+  let cursors = restore?.cursors || []
+  let nextCursor
+  const scope = select('space', [])
+  const tag = input('tag', { value: state.tag, placeholder: t('任意标签'), autocomplete: 'off' })
+  const count = e('span')
+  const advanced = button([icon('settings'), e('span', {}, t('高级筛选')), count], () => {
+    showSearchFilters(state, spaceNames, filters => {
+      state = filters
+      tag.value = state.tag
+      renderScope()
+      term.focus()
+      update(0)
+    })
+  }, { class: 'search-filter-trigger', 'aria-haspopup': 'dialog', 'aria-label': t('高级筛选') })
+  function renderScope() {
+    const options = [[0, t('全部空间')], ...spaceNames]
+    const multi = state.spaces.length > 1
+    if (multi) options.push(['multi', t`${state.spaces.length} 个空间`])
+    scope.setChoices(options, multi ? 'multi' : state.spaces[0] || 0)
+  }
+  renderScope()
   const searchBox = e('div', { class: 'document-search-input' }, icon('search'), term, clear)
-  const filters = e('div', { class: 'document-search-filters' }, filter(t('空间'), scope), filter(t('标签'), tag))
+  const filters = e('div', { class: 'document-search-filters' }, filter(t('空间'), scope), filter(t('标签'), tag), advanced)
   const description = e('h3')
   const status = e('span', { role: 'status' })
   const updates = button(t('最近更新'), () => selectRecent(false))
@@ -90,6 +115,16 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const message = e('div', { class: 'document-search-message' })
   const results = e('ul', { class: 'document-search-results', 'aria-label': t('文档结果'), role: 'list', hidden: true })
   const viewport = e('div', { class: 'document-search-viewport' }, message, results)
+  const previous = button(t('上一页'), () => {
+    cursors.pop()
+    update(0, true)
+  })
+  const next = button(t('下一页'), () => {
+    cursors.push(nextCursor)
+    update(0, true)
+  })
+  const pageNumber = e('span')
+  const pagination = e('div', { class: 'search-pagination', hidden: true }, previous, pageNumber, next)
   const escapeLabel = e('span', {}, t('退出搜索'))
   const attachments = attachmentListPreview({
     viewport, onChange: open => { escapeLabel.textContent = open ? t('收起预览') : t('退出搜索') },
@@ -98,7 +133,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   const keyboard = e('footer', { class: 'document-search-keyboard', 'aria-hidden': 'true' },
     e('span', {}, e('kbd', {}, '↑'), e('kbd', {}, '↓'), t('切换结果')),
     e('span', {}, e('kbd', {}, 'Enter'), t('打开结果')), e('span', {}, e('kbd', {}, 'Esc'), escapeLabel))
-  const modal = dialog(t('搜索文档'), [filters, statusBar, viewport, keyboard])
+  const modal = dialog(t('搜索文档'), [filters, statusBar, viewport, pagination, keyboard])
   modal.classList.add('document-search-dialog')
   modal.querySelector('header').prepend(searchBox)
   term.focus({ preventScroll: true })
@@ -107,7 +142,10 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   let timer
   function selectRecent(value) {
     showRecent = value
-    if (value) scope.value = '0'
+    if (value) {
+      state.spaces = []
+      renderScope()
+    }
     update(0)
   }
 
@@ -121,7 +159,11 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
   }
   window.addEventListener('storage', storageChanged)
 
-  function update(delay = 160) {
+  function update(delay = 160, pageChange = false) {
+    if (!restore && !pageChange) cursors = []
+    if (pageChange) term.focus()
+    pagination.hidden = true
+    nextCursor = null
     clearTimeout(timer)
     pending?.abort()
     if (results.contains(document.activeElement)) term.focus()
@@ -131,7 +173,12 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     rows = []
     clear.hidden = !term.value
     viewport.scrollTop = 0
-    const hasQuery = Boolean(term.value.trim() || tag.value.trim())
+    const active = filterCount(state)
+    count.textContent = active || ''
+    advanced.classList.toggle('active', !!active)
+    state.tag = tag.value
+    term.placeholder = state.titleOnly ? t('仅标题或文件名') : t('搜索标题、正文、别名或附件')
+    const hasQuery = Boolean(term.value.trim() || tag.value.trim() || active)
     if (hasQuery) showRecent = false
     tabs.hidden = !recent || hasQuery || !!initialTag
     updates.setAttribute('aria-pressed', String(!showRecent))
@@ -156,11 +203,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     const request = new AbortController()
     pending = request
     const active = () => modal.open && pending === request && !request.signal.aborted
-    const values = new URLSearchParams({ q: term.value.trim(), space: scope.value, tag: tag.value.trim() })
-    if (initialTag) {
-      values.set('exactTag', '1')
-      values.set('titleOnly', '1')
-    }
+    const values = searchValues(term.value.trim(), state)
+    if (cursors.length) values.set('cursor', cursors.at(-1))
     let hits
     try {
       if (showRecent) {
@@ -176,7 +220,10 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
         hits = labels.filter(item => current.has(item.id) && (!Number(scope.value) || item.space === Number(scope.value)))
           .map(item => ({ ...item, path: [item.spaceName], entry: current.get(item.id) }))
       } else {
-        hits = await api(`/api/search?${values}`, { signal: request.signal })
+        const page = await api(`/api/search?${values}`, { signal: request.signal })
+        if (!active()) return
+        hits = page.results ?? page
+        nextCursor = page.nextCursor
       }
     } catch (error) {
       if (!active()) return
@@ -187,6 +234,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     if (!active()) return
 
     const keyword = values.get('q')
+    const filtered = Boolean(keyword || values.get('tag') || filterCount(state))
     const pattern = searchPattern(keyword)
     const currentPages = new Map(knownPages)
     for (const hit of hits) currentPages.set(hit.id, hit)
@@ -194,10 +242,10 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       const file = hit.attachment
       const title = file?.name || hit.title
       const path = [hit.path?.join(' › ') || resultPath(hit, currentPages, spaceNames), file && hit.title].filter(Boolean).join(' › ')
-      const key = `${hit.id}${file ? `-${file.id}` : ''}`
+      const key = resultKey(hit)
       const pathID = path ? `document-search-path-${key}` : null
       const preview = excerpt(hit.body, pattern)
-      const updated = !file && hit.updated ? new Date(hit.updated * 1000) : null
+      const updated = hit.updated ? new Date(hit.updated * 1000) : null
       const alias = hit.match?.source === 'pageAlias' || hit.match?.source === 'attachmentAlias' ? hit.match.text : ''
       const aliasID = alias ? `document-search-alias-${key}` : null
       const descriptionIDs = [pathID, aliasID].filter(Boolean).join(' ')
@@ -207,7 +255,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
           e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
           alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? t('附件别名 · ') : t('页面别名 · '), highlight(alias, pattern)) : null,
-          preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, pattern)) : null),
+          preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, state.titleOnly ? null : pattern)) : null,
+          file ? e('span', { class: 'document-search-path' }, t`上传者 · ${hit.creator || t('未记录')}`) : null),
         e('span', { class: 'document-search-meta' },
           hit.entry ? e('span', {}, visitTime(hit.entry)) : null,
           updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
@@ -215,11 +264,11 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       ]
       const attrs = { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null }
       const visit = () => {
-        const target = !file && !hit.entry && (keyword || values.get('tag')) ? {
-          query: term.value, tag: tag.value, space: Number(scope.value), initialTag,
-          scrollTop: viewport.scrollTop, focusID: document.activeElement === term ? null : hit.id,
+        const target = !hit.entry && (filtered || state.spaces.length || cursors.length) ? {
+          query: term.value, filters: state, cursors, initialTag,
+          scrollTop: viewport.scrollTop, focusID: document.activeElement === term ? null : key,
           pattern, revision: hit.revision,
-          source: !initialTag && pattern?.test(hit.body || '') ? 'body' : hit.match?.source,
+          source: !state.titleOnly && !file && pattern?.test(hit.body || '') ? 'body' : hit.match?.source,
         } : null
         modal.close()
         return hit.entry ? continueReading(hit.id) : openPage(hit.id, target)
@@ -235,17 +284,21 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       })
       return e('li', { class: 'recent-page-row' }, row, remove)
     }))
-    status.textContent = hits.length === 100 ? t('显示前 100 项') : t`${hits.length} 项`
+    status.textContent = t`${hits.length} 项`
+    previous.disabled = !cursors.length
+    next.disabled = !nextCursor
+    pageNumber.textContent = t`第 ${cursors.length + 1} 页`
+    pagination.hidden = !nextCursor && !cursors.length
     results.hidden = !hits.length
     message.hidden = Boolean(hits.length)
     message.replaceChildren(...(hits.length ? [] : [
       e('span', { class: 'document-search-empty-icon' }, icon('search')),
-      e('strong', {}, showRecent ? t('暂无访问记录') : keyword || values.get('tag') ? t('没有找到匹配的文档') : t('这里还没有可搜索的文档')),
-      keyword || values.get('tag') ? e('p', {}, t('试试更短的关键词，或调整搜索范围。')) : null,
+      e('strong', {}, showRecent ? t('暂无访问记录') : filtered ? t('没有找到匹配的文档') : t('这里还没有可搜索的文档')),
+      filtered ? e('p', {}, t('试试更短的关键词，或调整搜索范围。')) : null,
     ].filter(Boolean)))
     if (position && document.activeElement === term) {
       viewport.scrollTop = position.scrollTop
-      const row = rows[hits.findIndex(hit => hit.id === position.focusID && !hit.attachment)]
+      const row = rows[hits.findIndex(hit => resultKey(hit) === position.focusID)]
       if (row) {
         row.focus({ preventScroll: true })
         row.scrollIntoView({ block: 'nearest' })
@@ -257,7 +310,12 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     control.addEventListener('input', event => { if (!event.isComposing) update() })
     control.addEventListener('compositionend', () => update())
   }
-  scope.addEventListener('change', () => update(0))
+  scope.addEventListener('change', () => {
+    state.spaces = Number(scope.value) ? [Number(scope.value)] : []
+    renderScope()
+    update(0)
+  })
+  tag.addEventListener('input', () => { state.exactTag = !!initialTag })
   tag.addEventListener('keydown', event => {
     if (event.isComposing || event.key !== 'Enter') return
     event.preventDefault()

@@ -93,7 +93,7 @@ test('document search shows paths and matches and opens the keyboard-selected re
   await search.getByRole('textbox', { name: '标签', exact: true }).fill('发布')
   const secondResult = results.getByRole('button', { name: second.title, exact: true })
   await secondResult.waitFor()
-  assert.deepEqual(requests.at(-1), { q: '[指南]', space: '0', tag: '发布' })
+  assert.deepEqual(requests.at(-1), { paged: '1', q: '[指南]', space: '0', tag: '发布' })
   assert.match(await secondResult.innerText(), /项目归档/)
   const bounds = await search.boundingBox()
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390)

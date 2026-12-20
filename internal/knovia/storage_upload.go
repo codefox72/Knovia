@@ -182,6 +182,9 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 	if err = putObject(tx, "upload", id, page, space, u.ID, size); err != nil {
 		return err
 	}
+	if _, err = tx.Exec("INSERT INTO file_uploads(file_id,uploader_id) VALUES(?,?)", id, u.ID); err != nil {
+		return err
+	}
 	if size > 0 {
 		if err = s.checkStorage(tx, space, u.ID, 0, true); err != nil {
 			return err

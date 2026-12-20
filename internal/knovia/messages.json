@@ -150,6 +150,8 @@
   "授权对象不存在或不属于此空间": {"en":"The recipient does not exist or is outside this space","zh-TW":"授權對象不存在或不屬於此空間"},
   "授权状态已变化，请刷新后再试": {"en":"Permission status changed. Refresh and try again.","zh-TW":"授權狀態已變化，請重新整理後再試"},
   "排序目标已变化": {"en":"The sort target changed","zh-TW":"排序目標已變化"},
+  "搜索筛选条件无效": {"en":"Invalid search filters","zh-TW":"搜尋篩選條件無效"},
+  "分页信息已失效，请重新搜索": {"en":"Search page expired. Please search again.","zh-TW":"分頁資訊已失效，請重新搜尋"},
   "搜索词最多 512 个字符": {"en":"Search terms cannot exceed 512 characters","zh-TW":"搜尋詞最多 512 個字元"},
   "撤回 %s 页": {"en":"Withdrawn: %s","zh-TW":"撤回 %s 頁"},
   "操作失败": {"en":"Operation failed","zh-TW":"操作失敗"},

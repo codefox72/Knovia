@@ -19,6 +19,14 @@ CREATE TABLE IF NOT EXISTS storage_objects (
  oid TEXT NOT NULL, page_id INTEGER NOT NULL, space_id INTEGER NOT NULL,
  user_id INTEGER NOT NULL, bytes INTEGER NOT NULL CHECK(bytes>=0), PRIMARY KEY(kind,oid)
 );
+-- Billing ownership can change. Only direct uploads (including draft
+-- uploads) establish provenance. Copies, imports and legacy files stay unknown.
+CREATE TABLE IF NOT EXISTS file_uploads (
+ file_id TEXT PRIMARY KEY, kind TEXT NOT NULL DEFAULT 'upload' CHECK(kind='upload'),
+ uploader_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+ uploaded INTEGER NOT NULL DEFAULT (unixepoch()),
+ FOREIGN KEY(kind,file_id) REFERENCES storage_objects(kind,oid) ON DELETE CASCADE
+);
 CREATE INDEX IF NOT EXISTS storage_by_page ON storage_objects(page_id);
 CREATE INDEX IF NOT EXISTS storage_by_space ON storage_objects(space_id,bytes);
 CREATE INDEX IF NOT EXISTS storage_by_user ON storage_objects(user_id,bytes);

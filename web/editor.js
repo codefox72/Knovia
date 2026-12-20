@@ -459,12 +459,20 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (remote.revision < revision) return true
     // A reply echoing our own PUT adds nothing to a newer local edit.
     // Actual Yjs updates always invalidate the body in the listener above.
-    if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
+    if (!dirty || remote.state !== submittedState) cachedContent = undefined
+    // A merge can synchronously assign block IDs and capture a draft.
+    // Give that draft its new base without encoding the same body twice.
+    const previous = page
+    page = remote
+    try {
+      if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
+    } catch (error) {
+      page = previous
+      cachedContent = undefined
+      throw error
+    }
     if (!titleDirty) setTitleValue(title, remote.title)
     revision = remote.revision
-    page = remote
-    // Editor callbacks during applyUpdate can still see the previous base.
-    if (!dirty || remote.state !== submittedState) cachedContent = undefined
     onPage(remote)
     renderCursors(cursors)
     renderComments()

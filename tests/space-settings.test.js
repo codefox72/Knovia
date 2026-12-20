@@ -16,19 +16,30 @@ async function openWorkspace(t) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
-  const listener = createServer()
-  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
-  const listen = `127.0.0.1:${listener.address().port}`
-  await new Promise(resolve => listener.close(resolve))
-  const baseURL = `http://${listen}`
-  const child = spawn(binary, ['-listen', listen, '-data', dir, '-trusted-proxies', '127.0.0.1/32'])
-  t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
-    child.once('exit', resolve)
-    child.kill()
-  }))
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (await fetch(`${baseURL}/api/session`).then(res => res.ok).catch(() => false)) break
-    await delay(100)
+  let baseURL
+  for (let attempt = 0; ; attempt++) {
+    const listener = createServer()
+    await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
+    const listen = `127.0.0.1:${listener.address().port}`
+    await new Promise(resolve => listener.close(resolve))
+    baseURL = `http://${listen}`
+    const child = spawn(binary, ['-listen', listen, '-data', dir, '-trusted-proxies', '127.0.0.1/32'])
+    let log = ''
+    child.stderr.on('data', bytes => { log = (log + bytes).slice(-2048) })
+    t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
+      child.once('exit', resolve)
+      child.kill()
+    }))
+    let ready = false
+    for (let poll = 0; poll < 150 && child.exitCode === null && child.signalCode === null; poll++) {
+      ready = await fetch(`${baseURL}/api/session`, { signal: AbortSignal.timeout(1000) }).then(res => res.ok).catch(() => false)
+      if (ready) break
+      await delay(100)
+    }
+    if (ready) break
+    // Another test can acquire the released port before the Go process binds.
+    if (attempt < 2 && child.exitCode !== null && /address already in use/i.test(log)) continue
+    throw new Error('Knovia did not become ready at ' + baseURL + '\n' + log)
   }
 
   const browser = process.env.KNOVIA_BROWSER === 'webkit'

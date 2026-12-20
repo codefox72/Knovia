@@ -182,7 +182,10 @@ func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) err
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM sessions;
+	if _, err = tx.ExecContext(ctx, `DELETE FROM mattermost_connections;
+ DELETE FROM mattermost_throttle;
+ DELETE FROM activity_alerts WHERE kind='mattermostFailure';
+ DELETE FROM sessions;
   DELETE FROM storage_objects WHERE kind='reserved';
   UPDATE smtp_settings SET host='',username='',password='',signup_enabled=0;`); err != nil {
 		return err

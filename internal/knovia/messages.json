@@ -1,4 +1,11 @@
 {
+  "你有一条新通知。": {"en":"You have a new notification.","zh-TW":"你有一則新通知。"},
+  "请检查私信连接、授权范围和通知类型": {"en":"Check the direct message connection, access and notification types.","zh-TW":"請檢查私訊連線、授權範圍與通知類型"},
+  "私信设置已变化或未经验证，请重新检查": {"en":"Direct message settings changed or are unverified. Check again.","zh-TW":"私訊設定已變更或尚未驗證，請重新檢查"},
+  "验证码无效或已过期，请重新检查": {"en":"The code is invalid or expired. Check again.","zh-TW":"驗證碼無效或已過期，請重新檢查"},
+  "请输入个人 Mattermost 用户名": {"en":"Enter your individual Mattermost username.","zh-TW":"請輸入個人 Mattermost 使用者名稱"},
+  "Knovia 私信验证码为 %s，5 分钟内有效。请勿转发。": {"en":"Your Knovia direct message code is %s. It expires in 5 minutes. Do not share this code.","zh-TW":"Knovia 私訊驗證碼為 %s，5 分鐘內有效。請勿轉傳。"},
+  "测试私信发送失败，请检查用户名和连接设置": {"en":"Could not send the test message. Check your username and connection settings.","zh-TW":"無法傳送測試私訊，請檢查使用者名稱及連線設定"},
   "已绑定 %s 账号": {"en":"%s account linked","zh-TW":"已綁定 %s 帳號"},
   "已解除 %s 绑定": {"en":"%s account unlinked","zh-TW":"已解除 %s 綁定"},
   "%s 登录已停用": {"en":"%s sign-in disabled","zh-TW":"%s 登入已停用"},

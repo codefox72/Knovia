@@ -234,6 +234,8 @@ func pruneWatchDeliveries(tx *sql.Tx, target watchPruneTarget) error {
 	rows, err := tx.Query(`WITH targets(page_id,user_id) AS (
         SELECT d.page_id,d.user_id FROM page_watch_pending d WHERE `+condition+`
         UNION SELECT d.page_id,d.user_id FROM page_watch_digests d WHERE d.available_at>unixepoch() AND `+condition+`
+        UNION SELECT d.page_id,d.user_id FROM page_watch_digests d JOIN mattermost_outbox o
+            ON o.user_id=d.user_id AND o.kind='pageWatch' AND o.alert_id=d.id WHERE `+condition+`
         UNION SELECT d.page_id,d.user_id FROM page_watch_digests d JOIN notification_outbox o
             ON o.user_id=d.user_id AND o.kind='pageWatch' AND o.alert_id=d.id WHERE `+condition+`
     ) SELECT p.id,p.space_id,p.deleted,t.user_id FROM targets t JOIN pages p ON p.id=t.page_id`, args...)
@@ -263,6 +265,8 @@ func pruneWatchDeliveries(tx *sql.Tx, target watchPruneTarget) error {
 		for _, query := range []string{
 			`DELETE FROM page_watch_pending WHERE page_id=? AND user_id=?`,
 			`DELETE FROM page_watch_digests WHERE page_id=? AND user_id=? AND available_at>unixepoch()`,
+			`DELETE FROM mattermost_outbox WHERE kind='pageWatch' AND user_id=?2 AND alert_id IN
+             (SELECT id FROM page_watch_digests WHERE page_id=?1 AND user_id=?2)`,
 			`DELETE FROM notification_outbox WHERE kind='pageWatch' AND user_id=?2 AND alert_id IN
              (SELECT id FROM page_watch_digests WHERE page_id=?1 AND user_id=?2)`,
 		} {

@@ -176,7 +176,7 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return true
 	case "spaceTrashed", "spacePurged", "spaceDeletionCancelled":
 		return true
-	case "spaceDeletion", "signupApproval", "backupFailure", "providerFailure":
+	case "spaceDeletion", "signupApproval", "backupFailure", "providerFailure", "mattermostFailure":
 		return user.Admin
 	default:
 		return false
@@ -233,8 +233,9 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
-	case "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure":
-		if kind == "providerFailure" && !user.Admin {
+	case "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure", "mattermostFailure":
+		adminOnly := kind == "providerFailure" || kind == "mattermostFailure"
+		if adminOnly && !user.Admin {
 			return sql.ErrNoRows
 		}
 		tx, err := s.db.BeginTx(r.Context(), nil)
@@ -242,7 +243,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 			return err
 		}
 		defer tx.Rollback()
-		if err = verifyAccountSession(tx, r, user.ID, kind == "providerFailure"); err != nil {
+		if err = verifyAccountSession(tx, r, user.ID, adminOnly); err != nil {
 			return err
 		}
 		if err = tx.QueryRow("UPDATE activity_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=? RETURNING id", id, user.ID, kind).Scan(&id); err != nil {

@@ -39,6 +39,8 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
+	mattermost          map[string]*webhook
+	mattermostWorkers   sync.WaitGroup
 	identityFlows       identityFlows
 	providers           map[string]*identityProvider
 	backups             *backupScheduler
@@ -97,16 +99,17 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
-	IdentitySite      string
-	IdentityProviders []IdentityProvider
-	BackupDirectories map[string]string
-	offlineDrill      bool
-	BackupOnly        bool
-	TrustedProxies    string
-	LocalSetupOnly    bool
-	BasePath          string
-	SecureCookie      bool
-	Version           string
+	MattermostWebhooks []MattermostWebhook
+	IdentitySite       string
+	IdentityProviders  []IdentityProvider
+	BackupDirectories  map[string]string
+	offlineDrill       bool
+	BackupOnly         bool
+	TrustedProxies     string
+	LocalSetupOnly     bool
+	BasePath           string
+	SecureCookie       bool
+	Version            string
 }
 
 var pathPrefix = regexp.MustCompile(`^(?:/[A-Za-z0-9_-][A-Za-z0-9._~-]*)*$`)
@@ -167,10 +170,13 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema)
+		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + handoverSchema + shareReminderSchema + mattermostSchema)
 	}
 	if err == nil {
 		err = upgradePageWatches(db)
+	}
+	if err == nil {
+		err = installMattermost(db)
 	}
 	if err != nil {
 		db.Close()
@@ -221,6 +227,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	// Only a restore into a new data directory changes this value. Cache it
 	// for the lifetime of the exclusive lock, including all editor requests.
 	if err = db.QueryRow("SELECT coalesce((SELECT generation FROM restore_generation WHERE singleton=1),'')").Scan(&s.restoreGeneration); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.configureMattermost(options.MattermostWebhooks); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -281,6 +291,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	go s.runVerificationReminders(ctx)
 	s.mailDone = make(chan struct{})
 	go s.runNotificationMail(ctx)
+	for key := range s.mattermost {
+		s.mattermostWorkers.Go(func() { s.runMattermost(ctx, key) })
+	}
 	go s.runHistory(ctx)
 	opened = true
 	return s, nil
@@ -303,6 +316,7 @@ func (s *Server) Close() error {
 		}
 		<-s.historyDone
 		<-s.mailDone
+		s.mattermostWorkers.Wait()
 		<-s.verificationDone
 		<-s.trashDone
 		<-s.attachmentIndexDone
@@ -569,6 +583,10 @@ func (s *Server) user(r *http.Request) (User, error) {
 }
 
 func (s *Server) routes(assets fs.FS) {
+	s.route("GET /api/admin/mattermost", true, s.adminMattermost)
+	s.route("POST /api/admin/mattermost/{key}", true, s.adminMattermost)
+	s.route("GET /api/account/mattermost", true, s.accountMattermost)
+	s.route("POST /api/account/mattermost", true, s.accountMattermost)
 	s.route("GET /api/session", false, s.session)
 	s.route("POST /api/login/{key}", false, s.providerLogin)
 	s.route("GET /api/account/identities", true, s.loginMethods)

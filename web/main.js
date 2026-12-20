@@ -194,6 +194,11 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   const remembered = !page && !space && !trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
   if (!await loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })) return false
   if (location.href !== url.href || url.searchParams.has('settings')) return
+  if (url.searchParams.get('notifications') === '1') {
+    url.searchParams.delete('notifications')
+    history.replaceState(history.state, '', url)
+    return showNotifications(openNotification)
+  }
   if (state.page?.id === page && url.searchParams.has('version')) {
     const version = url.searchParams.get('version')
     const unavailable = t('该版本不存在或你没有历史查看权限。')
@@ -1730,6 +1735,7 @@ async function openNotification(alert) {
   if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
   if (['identityLinked', 'identityUnlinked', 'providerDisabled'].includes(alert.Kind)) return showSettings('identities')
+  if (alert.Kind === 'mattermostFailure') return showSettings('integrations')
   if (alert.Kind === 'providerFailure') return showSettings('providers')
   if (alert.Kind === 'backupFailure') return showSettings('backups')
   if (alert.Kind === 'personalQuota') return showSettings('profile')
@@ -2058,11 +2064,11 @@ function returnToWorkspace() {
 async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
   prepareSettingsHistory(key)
-  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail']]]]
+  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail'], ['mattermost', t('Mattermost 私信'), 'bell']]]]
   const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['integrations', t('私信集成'), 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
   }
   if (managedSpaces.length) {
     groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ['space-audit', t('空间审计'), 'clock']]])
@@ -2089,6 +2095,10 @@ async function renderSettings(key, focus = false) {
     if (focus || previous) await refreshSession()
   }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
+  else if (section === 'mattermost' || section === 'integrations') {
+    const { showMattermost } = await import('./mattermost.js')
+    if (view.isConnected) await showMattermost(view, section === 'integrations')
+  }
   else if (section === 'identities' || section === 'providers') {
     const { showIdentitySettings } = await import('./identity-settings.js')
     if (view.isConnected) await showIdentitySettings(view, state.user, section === 'providers')

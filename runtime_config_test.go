@@ -254,3 +254,14 @@ func TestIdentityConfigRequiresSecretReference(t *testing.T) {
 		t.Fatal("accepted a literal secret")
 	}
 }
+
+func TestMattermostOperatorConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"mattermost_webhooks":[{"key":"staff","name":"Staff","host":"chat.test","url_env":"KNOVIA_MM_STAFF","private_ip":"10.1.2.3"}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var o runtimeOptions
+	if err := readRuntimeConfig(path, &o); err != nil {
+		t.Fatal(err)
+	}
+}

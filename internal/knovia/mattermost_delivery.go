@@ -1,0 +1,225 @@
+package knovia
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"slices"
+	"time"
+)
+
+// One worker per approved alias under the process's exclusive workspace
+// lock. A slow receiver cannot delay another connection, mail, or writes.
+func (s *Server) runMattermost(ctx context.Context, key string) {
+	tick := time.NewTicker(600 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+		for ctx.Err() == nil {
+			if err := s.deliverNextMattermost(ctx, key); err != nil {
+				break
+			}
+		}
+	}
+}
+
+type mattermostBatch struct {
+	ids                      []int64
+	recipient, text, version string
+	revision                 int64
+	delivery
+}
+
+func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
+	hook := s.mattermost[key]
+	hook.delivery.Lock()
+	defer hook.delivery.Unlock()
+	var b mattermostBatch
+	err := s.readers.QueryRowContext(ctx, `SELECT id,user_id,kind,alert_id,attempts,revision,version FROM mattermost_outbox
+ WHERE key=? AND failed=0 AND due<=unixepoch() ORDER BY due,id LIMIT 1`, key).Scan(&b.id, &b.user, &b.kind, &b.alert, &b.attempts, &b.revision, &b.version)
+	if err != nil {
+		return err
+	}
+	// Wait for already-running writes, particularly revocations, before
+	// taking a fresh snapshot. Never hold this transaction over HTTPS.
+	if err = b.prepare(ctx, s, key); err != nil {
+		if ctx.Err() == nil {
+			_, err = s.db.ExecContext(ctx, "UPDATE mattermost_outbox SET due=unixepoch()+60 WHERE id=? AND due<=unixepoch()", b.id)
+		}
+		return err
+	}
+	if len(b.ids) == 0 {
+		return nil
+	}
+	result := webhookResult{status: "cancelled"}
+	if b.recipient != "" {
+		result = hook.sendDM(ctx, b.recipient, b.text)
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = b.finish(tx, key, hook.name, result); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) error {
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,alert_id FROM mattermost_outbox
+ WHERE key=?1 AND user_id=?2 AND kind=?3 AND revision=?4 AND version=?5 AND failed=0 AND (
+ (id=?6 AND due<=unixepoch()) OR (kind='pageWatch' AND due<=unixepoch()) OR
+ (kind='commentReply' AND alert_id IN (SELECT id FROM activity_alerts WHERE user_id=?2 AND kind='commentReply'
+ AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?7))
+ AND (due<=unixepoch() OR (attempts=0 AND due=(SELECT created+2 FROM activity_alerts WHERE id=alert_id)))))`,
+		key, b.user, b.kind, b.revision, b.version, b.id, b.alert)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var refs []int64
+	for rows.Next() {
+		var id, alert int64
+		if err = rows.Scan(&id, &alert); err != nil {
+			return err
+		}
+		b.ids = append(b.ids, id)
+		refs = append(refs, alert)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if !slices.Contains(b.ids, b.id) {
+		b.ids = nil
+		return nil
+	}
+	if !slices.Contains(mattermostKinds, b.kind) {
+		return nil
+	}
+	user := User{ID: b.user}
+	var recipient, base string
+	err = tx.QueryRow(`SELECT username,admin,coalesce((SELECT language FROM account_languages WHERE user_id=?1),
+ (SELECT language FROM workspace_language WHERE singleton=1)),(SELECT base_url FROM smtp_settings WHERE singleton=1)
+ FROM mattermost_active a JOIN users u ON a.user_id=u.id
+ WHERE a.user_id=?1 AND key=?2 AND revision=?3 AND version=?4 AND ?5 IN(SELECT value FROM json_each(kinds))
+ AND ?5 IN(SELECT value FROM json_each(approved)) AND (?5<>'personalQuota' OR personal)`, b.user, key, b.revision, b.version, b.kind).Scan(&recipient, &user.Admin, &user.lang, &base)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !mmUsernameAllowed(tx, recipient) {
+		return nil
+	}
+	matches := "id IN (SELECT value FROM json_each(?5))"
+	if b.kind == "pageWatch" {
+		matches = "(" + matches + ` OR (detail='import' AND request IN (SELECT batch FROM page_watch_digests WHERE user_id=?1 AND batch<>0 AND id IN (SELECT value FROM json_each(?5)))))`
+	}
+	items, err := queryNotifications(ctx, tx, user, false, false, 0, " WHERE kind=?4 AND "+matches, b.kind, mmJSON(refs))
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if !mailStillRelevant(tx, user, item) {
+			continue
+		}
+		space := item.Space
+		if item.Kind == "shareInvite" {
+			if err = tx.QueryRow("SELECT space_id FROM external_shares WHERE id=?", item.Request).Scan(&space); err != nil {
+				return err
+			}
+		}
+		if item.Kind != "personalQuota" {
+			if space <= 0 {
+				continue
+			}
+			_, manages, e := spaceAccess(tx, user, space)
+			if e != nil {
+				continue
+			}
+			// Join approvals and administrative group or quota changes are private.
+			if item.Kind == "spaceUpdate" && (manages || item.Detail == "有新的加入申请") {
+				continue
+			}
+			var approved bool
+			err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mattermost_spaces WHERE key=?1 AND id=?2)
+ AND EXISTS(SELECT 1 FROM mattermost_outbox WHERE space_id=?2 AND id IN(SELECT value FROM json_each(?3)))`, key, space, mmJSON(b.ids)).Scan(&approved)
+			if err != nil {
+				return err
+			}
+			if !approved {
+				continue
+			}
+		} else if space != 0 {
+			continue
+		}
+		b.recipient = recipient
+		b.text = user.lang.text("你有一条新通知。")
+		if validSignupOrigin(base) {
+			b.text += "\n" + base + s.basePath + "/?notifications=1"
+		}
+		break
+	}
+	return nil
+}
+
+func (b mattermostBatch) finish(tx *sql.Tx, key, name string, result webhookResult) error {
+	ids := mmJSON(b.ids)
+	var err error
+	switch result.status {
+	case "retry", "unknown":
+		delays := []int64{60, 300, 1800}
+		if b.attempts < len(delays) {
+			_, err = tx.Exec(`UPDATE mattermost_outbox SET attempts=attempts+1,due=unixepoch()+?
+ WHERE id IN(SELECT value FROM json_each(?))`, max(delays[b.attempts], result.after), ids)
+		} else {
+			result.status = "failed"
+			_, err = tx.Exec("UPDATE mattermost_outbox SET failed=1,attempts=attempts+1 WHERE id IN(SELECT value FROM json_each(?))", ids)
+		}
+	case "recipient":
+		_, err = tx.Exec(`UPDATE mattermost_bindings SET enabled=0,verified_until=0 WHERE version=?`, b.version)
+	case "connection":
+		// An explicit hook rejection invalidates the entire connection.
+		res, e := tx.Exec(`UPDATE mattermost_connections SET enabled=0,tested=0,revision=revision+1,result='connection',updated=unixepoch()
+ WHERE key=? AND revision=?`, key, b.revision)
+		if e != nil {
+			return e
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return nil
+		}
+		if _, err = tx.Exec("DELETE FROM mattermost_checks WHERE key=?", key); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE mattermost_bindings SET enabled=0,verified_until=0,result='revoked',updated=unixepoch() WHERE key=?`, key); err != nil {
+			return err
+		}
+		_, err = tx.Exec(`INSERT INTO activity_alerts(user_id,kind,title,detail)
+ SELECT id,'mattermostFailure',?,? FROM users WHERE admin AND id NOT IN (SELECT user_id FROM suspended_users)`, name, key)
+		return err
+	default:
+		_, err = tx.Exec("DELETE FROM mattermost_outbox WHERE id IN(SELECT value FROM json_each(?))", ids)
+	}
+	if err != nil || result.status == "cancelled" {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE mattermost_bindings SET result=?,updated=unixepoch() WHERE version=?`, result.status, b.version); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`UPDATE mattermost_connections SET result=?,updated=unixepoch() WHERE key=? AND revision=?`, result.status, key, b.revision)
+	return err
+}

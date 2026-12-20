@@ -479,3 +479,82 @@ func TestFixedSharePendingPolicyReadiness(t *testing.T) {
 	}
 	f.request(f.admin, "POST", root.api()+"/delivery", 409, d.publish(), nil)
 }
+
+// A pending chapter can become historical after the manifest is prepared.
+// The creator still needs its changed state to refresh it, but loses both
+// direct and cross-chapter file summaries without history on the owner.
+func TestFixedSharePendingHistoryLossHidesFilesAndRetainedBytes(t *testing.T) {
+	f := setupFixture(t)
+	member := f.addAccountTestMember()
+	f.allowDefaultPages(member, "edit")
+	root := shareTestPage(f, f.member, 1, 0, "book")
+	child := shareTestPage(f, f.member, 1, root.ID, "owner")
+	var old, visible map[string]string
+	f.request(f.admin, "POST", child.api()+"/files", 201, uploadBody(t, "old-private.pdf", []byte("old bytes")), &old)
+	f.request(f.admin, "POST", root.api()+"/files", 201, uploadBody(t, "visible.pdf", []byte("public")), &visible)
+	oldRef := `<a href="` + old["url"] + `">old</a>`
+	f.request(f.admin, "PUT", child.api(), 200, saveInput{Title: child.Title, HTML: oldRef}, &child)
+	f.request(f.admin, "PUT", root.api(), 200, saveInput{Title: root.Title, HTML: oldRef + `<a href="` + visible["url"] + `">visible</a>`}, &root)
+	d := prepareDelivery(f, f.member, root, child.ID)
+	if !d.Ready || len(d.Chapters[0].Files) != 2 || len(d.Chapters[1].Files) != 1 {
+		t.Fatal("expected both references before the edit", d)
+	}
+	f.request(f.admin, "PUT", child.api(), 200, saveInput{Title: "replacement", Revision: child.Revision, HTML: "<p>current only</p>"}, nil)
+	item, err := scanShare(f.app.db.QueryRow(selectShare+"WHERE x.id=?", d.Share.ID))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tx, err := f.app.readers.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := item.fixedEntries(tx, false)
+	tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	resources := f.app.inspectFixed(entries)
+	if len(resources[child.ID].refs) != 1 {
+		t.Fatal("missing authorized historical file before revocation")
+	}
+
+	f.request(f.admin, "POST", settingsURL(1), 200, map[string]any{"action": "set", "name": "publisher", "abilities": []string{"share", "download"}}, nil)
+	setPermissionRows(f, child, "set:1")
+	// Compute the allowed total independently from the storage ledger.
+	var want int64
+	if err = f.app.db.QueryRow(`SELECT bytes FROM storage_objects WHERE kind='document' AND oid=(SELECT version FROM page_documents WHERE page_id=?)`, root.ID).Scan(&want); err != nil {
+		t.Fatal(err)
+	}
+	want += int64(len("public"))
+	tx, err = f.app.readers.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	preview, err := f.app.previewFixed(tx, item, sharePolicy{}, resources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if preview.Bytes != want || len(preview.Chapters) != 2 || len(preview.Chapters[0].Files) != 1 || len(preview.Chapters[1].Files) != 0 || preview.Chapters[1].State != "changed" {
+		t.Errorf("already inspected files disclosed after revocation: bytes=%d want=%d, chapters=%+v", preview.Bytes, want, preview.Chapters)
+	}
+	entries, err = item.fixedEntries(tx, false)
+	tx.Rollback()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := f.app.inspectFixed(entries)[child.ID]; ok {
+		t.Error("read an inaccessible historical snapshot during inspection")
+	}
+
+	path := root.api() + "/delivery"
+	var redacted, refreshed deliveryResult
+	raw := string(f.request(f.member, "GET", path, 200, nil, &redacted))
+	if redacted.Ready || len(redacted.Chapters) != 2 || redacted.Chapters[1].State != "changed" || redacted.Chapters[1].Title != "" || len(redacted.Chapters[1].Files) != 0 || len(redacted.Chapters[0].Files) != 1 || redacted.Chapters[0].Files[0].Name != "visible.pdf" || strings.Contains(raw, "old-private.pdf") || redacted.Bytes != want {
+		t.Errorf("restricted summary, want %d retained bytes, got %s", want, raw)
+	}
+	f.request(f.member, "POST", path, 200, map[string]any{"action": "refresh", "id": d.Share.ID, "confirmation": redacted.Confirmation}, &refreshed)
+	if len(refreshed.Chapters) != 2 || refreshed.Chapters[1].State != "approved" || refreshed.Chapters[1].Title != "replacement" || refreshed.Bytes <= want {
+		t.Fatal("current replacement must remain inspectable without history", refreshed)
+	}
+}

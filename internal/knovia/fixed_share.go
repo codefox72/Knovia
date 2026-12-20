@@ -158,10 +158,17 @@ type fixedResources struct {
 	lengths map[string]int64
 }
 
+// A replacement pointer marks a pending snapshot superseded by a newer
+// published version. Keep the changed chapter actionable without exposing
+// its historical resources to a creator who no longer has history access.
+func (p fixedEntry) canInspectResources() bool {
+	return p.present && (p.currentVersion == "" || p.CanHistory)
+}
+
 func (s *Server) inspectFixed(entries []fixedEntry) map[int64]fixedResources {
 	resources := make(map[int64]fixedResources, len(entries))
 	for _, p := range entries {
-		if !p.present {
+		if !p.canInspectResources() {
 			continue
 		}
 		doc, err := s.loadDocument(p.ID, p.version)
@@ -202,7 +209,7 @@ func (s *Server) previewFixed(q reader, item shareRecord, policy sharePolicy, re
 	}
 	downloads := map[int64]bool{}
 	for _, p := range entries {
-		if p.present {
+		if p.canInspectResources() {
 			downloads[p.ID] = p.download
 		}
 	}
@@ -218,7 +225,7 @@ func (s *Server) previewFixed(q reader, item shareRecord, policy sharePolicy, re
 			continue
 		}
 		r, ok := resources[p.ID]
-		if !ok || r.version != p.version || !p.intact {
+		if !p.canInspectResources() || !ok || r.version != p.version || !p.intact {
 			p.State = "missing"
 		} else {
 			out.Bytes += r.size
@@ -450,7 +457,7 @@ func (s *Server) fixedDelivery(w http.ResponseWriter, r *http.Request, u User) e
 		var changed []fixedEntry
 		for _, p := range entries {
 			if p.currentVersion != "" && p.present && p.intact {
-				p.version = p.currentVersion
+				p.version, p.currentVersion = p.currentVersion, ""
 				changed = append(changed, p)
 			}
 		}

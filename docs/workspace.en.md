@@ -225,6 +225,26 @@ For example, add a required variable named `System`. Use `{{date}} · {{System}}
 
 Save and preview the draft before publishing. Members continue to use the published revision while you edit. Disabling a template stops new uses. Changes require a fresh preview and leave existing pages intact.
 
+### Design a folder template for an existing space
+
+A team that manages several systems can create a release folder for each system in the same space. The new folder inherits access from its destination.
+
+1. A space administrator opens **Create from template → Manage folder templates → New folder template**. Name it “Launch checklist”, set the root title to `{{System}} release` and add a required variable named “System”.
+2. Use **Add child page** for “Preparation”, “Optional checks” and “Review”. Add “Rehearsal” under “Optional checks”. Mark “Optional checks” as an **Optional branch**. Drag siblings to reorder them or use **Move up** and **Move down**.
+3. Enter content or tags on each page. To reuse a published page template from this space, choose **Link a page template**. Publishing pins the selected version. To change it, edit the draft, select a new version and publish again. Check that shared variable definitions agree.
+4. Choose **Save template draft**, review the pages and select **Publish folder template**. A member needs permission to create pages at the destination. Applying tags also requires permission to edit properties.
+5. [Try the branch selector](images/template-branch.png). Enter “Orders” and uncheck “Optional checks”. The preview shrinks from five pages to three. Confirm to create “Orders release” with “Preparation” and “Review”. Check the public access warning if a parent automatically shares new pages. If the root name is taken, enter a different folder name and preview again.
+
+### Prepare a space template for a new team
+
+For a new operations group, choose **New space → Choose a space template → Operations team**. [Preview the built-in operations space](images/template-ops.png). It creates three top-level pages for shifts, releases and emergencies with one child each, six pages in total. The space gets independent copies of “Incident review”, “Inspection log” and the “System launch” folder template. Existing spaces are unchanged.
+
+- **Author a template.** A workspace administrator enters an example space name in the new space form and opens **Choose a space template → Manage space templates → New space template**. Set up pages and tags. Choose **Add top-level page** for more sections. Add starter page and folder templates as needed. Save a draft, check the content is safe for everyone who can create spaces, then choose **Publish space template**. Publishing alone creates no space.
+- **Create a space.** Members with permission to create spaces review the name, visibility, default role and external sharing policy. Use the [custom space preview](images/template-space.png) to check the pages, tags and templates to copy. The form sets the access rules. Defaults are private, read-only and external sharing off. The creator becomes the first space administrator. Memberships, grants and reminders are never copied from other spaces.
+- **Update or disable.** Only the corresponding administrators can view drafts. Changes leave existing documents and copies in other spaces intact. Publishing a new version or disabling a template invalidates outstanding previews. Audit records cover publication, disabling and creation. Drafts and previews send no notifications. Created pages follow normal watch rules.
+
+The limit of 100 items includes starter page templates and nodes inside starter folders. Nodes can nest up to ten levels below the root. Content supports text, headings and simple lists. Source attachments are not copied in this version.
+
 ## Editing and review
 
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.

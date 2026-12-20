@@ -65,6 +65,22 @@ export function run(action) {
   return Promise.resolve().then(action).catch(error => notice(error.message))
 }
 
+// Coalesce automatic refreshes only. User actions and permission checks can
+// still force a newer read. Never let a stalled request block the next poll.
+export function watchStatus(refresh, interval = 15000) {
+  let active
+  let started
+  function check() {
+    if (document.hidden || (active && performance.now() - started < interval)) return
+    started = performance.now()
+    const request = active = refresh()
+    request.finally(() => { if (request === active) active = null })
+  }
+  window.addEventListener('focus', check)
+  document.addEventListener('visibilitychange', check)
+  window.setInterval(check, interval)
+}
+
 let messageTimer
 export function notice(text) {
   let toast = $('.toast')

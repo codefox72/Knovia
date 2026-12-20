@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { $, api, button, dialog, element as e, form, input, userName } from './dom.js'
+import { $, api, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
 import './notifications.css'
@@ -34,9 +34,7 @@ export async function refreshNotifications() {
 }
 
 export function watchNotifications() {
-  window.addEventListener('focus', refreshNotifications)
-  document.addEventListener('visibilitychange', refreshNotifications)
-  window.setInterval(refreshNotifications, 15000)
+  watchStatus(refreshNotifications)
 }
 
 const closedReviewLabels = {

@@ -44,6 +44,33 @@ function gate(t) {
 
 test('workspace navigation', { timeout: 90000 }, async t => {
   const { request, create, add, next, last, open } = await workspace(t)
+  await t.test('focus and visibility events share pending notification and share checks', async t => {
+    const { page } = await open(t)
+    const counts = await page.evaluate(async () => {
+      const original = window.fetch
+      const calls = { notifications: 0, sharing: 0 }
+      let release
+      const gate = new Promise(resolve => { release = resolve })
+      window.fetch = async (...args) => {
+        if (args[0].endsWith('/notifications/unread')) calls.notifications++
+        else if (args[0].endsWith('/share-status')) calls.sharing++
+        else return original(...args)
+        await gate
+        return Response.json({ unread: true, shared: true })
+      }
+      window.dispatchEvent(new Event('focus'))
+      document.dispatchEvent(new Event('visibilitychange'))
+      window.dispatchEvent(new Event('focus'))
+      release()
+      await new Promise(requestAnimationFrame)
+      const first = { ...calls }
+      window.dispatchEvent(new Event('focus'))
+      return [first, calls]
+    })
+    assert.deepEqual(counts, [{ notifications: 1, sharing: 1 }, { notifications: 2, sharing: 2 }])
+    await page.locator('[data-notification-bell][data-unread]').waitFor()
+    await page.locator('.page-share-badge').waitFor()
+  })
   await t.test('unchanged directories revalidate and reuse the tree while new entries refresh it', async t => {
     const { page, link, document } = await open(t)
     const original = await link(last).elementHandle()

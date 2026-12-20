@@ -249,28 +249,42 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 	case "login":
 		target = "/"
 	}
+	var subject string
+	var outcome identityOutcome
 	if q.Has("error") {
-		status = "unavailable"
-		if len(q["error"]) == 1 && q.Get("error") == "access_denied" {
-			status = "cancelled"
+		if len(q["error"]) != 1 {
+			status = "unavailable"
+			return
 		}
-		return
+		switch q.Get("error") {
+		case "server_error", "temporarily_unavailable":
+			// Count only recognized availability failures from a current
+			// flow. These callbacks do not require a token exchange.
+			outcome = identityProviderFault
+		case "access_denied":
+			status = "cancelled"
+			return
+		default:
+			status = "unavailable"
+			return
+		}
+	} else {
+		if len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 4096 {
+			return
+		}
+		// Recheck before contacting the provider and again after network I/O.
+		check, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+		if err != nil {
+			return
+		}
+		err = f.check(check, r)
+		check.Rollback()
+		if err != nil {
+			return
+		}
+		subject, outcome = p.subject(r.Context(), f, q.Get("code"))
 	}
-	if len(q["code"]) != 1 || q.Get("code") == "" || len(q.Get("code")) > 4096 {
-		return
-	}
-	// Recheck before contacting the provider and again after network I/O.
-	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
-	if err != nil {
-		return
-	}
-	err = f.check(tx, r)
-	tx.Rollback()
-	if err != nil {
-		return
-	}
-	subject := p.subject(r.Context(), f, q.Get("code"))
-	tx, err = s.db.BeginTx(r.Context(), nil)
+	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return
 	}
@@ -278,11 +292,15 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 	if f.check(tx, r) != nil {
 		return
 	}
-	if identityProviderHealth(tx, p.Key, p.Name, subject != "") != nil {
+	if outcome == identityGrantRejected {
+		status = "unavailable"
+		return
+	}
+	if identityProviderHealth(tx, p.Key, p.Name, outcome == identityVerified) != nil {
 		status = "internal"
 		return
 	}
-	if subject == "" {
+	if outcome == identityProviderFault {
 		status = "unavailable"
 		if err = tx.Commit(); err != nil {
 			status = "internal"

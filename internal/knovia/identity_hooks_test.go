@@ -200,3 +200,73 @@ func TestIdentityConflictDoesNotKeepProviderFailureOpen(t *testing.T) {
 	}
 	f.inbox(f.admin)
 }
+
+func TestIdentityAvailabilityCallbackIncident(t *testing.T) {
+	cfg := githubFixture()
+	f := newIdentityFixture(t, cfg)
+	p := f.issuer()
+	f.activate(p, cfg.Key)
+	fail := func(code, want string) {
+		t.Helper()
+		path := f.start(p, f.guest, cfg.Key, "login") + "&error=" + code + "&error_description=private-provider-detail"
+		w := f.call(f.guest, "GET", path, 303, nil, nil)
+		if got := w.Header().Get("Location"); got != "/wiki/#identity="+want+"&lang=en" {
+			t.Fatalf("unexpected redirect %q", got)
+		}
+	}
+	fail("access_denied", "cancelled")
+	fail("unknown", "unavailable")
+	fail("server_error", "unavailable")
+	f.inbox(f.admin)
+	fail("temporarily_unavailable", "unavailable")
+	id := f.inbox(f.admin, "providerFailure")[0].ID
+	f.inbox(f.member)
+	fail("server_error", "unavailable")
+	if f.inbox(f.admin, "providerFailure")[0].ID != id {
+		t.Fatal("same provider incident opened twice")
+	}
+	f.callback(f.admin, f.start(p, f.admin, cfg.Key, "test"))
+	f.inbox(f.admin)
+}
+
+func TestIdentityStaleAvailabilityCallbackCannotOpenIncident(t *testing.T) {
+	cfg := githubFixture()
+	f := newIdentityFixture(t, cfg)
+	p := f.issuer()
+	f.activate(p, cfg.Key)
+	path := f.start(p, f.guest, cfg.Key, "login") + "&error=server_error"
+	f.exec("UPDATE identity_providers SET revision=revision+1")
+	w := f.call(f.guest, "GET", path, 303, nil, nil)
+	if got := w.Header().Get("Location"); got != "/wiki/#identity=expired&lang=en" {
+		t.Fatalf("stale callback accepted: %q", got)
+	}
+	f.call(f.guest, "GET", f.start(p, f.guest, cfg.Key, "login")+"&error=temporarily_unavailable", 303, nil, nil)
+	f.inbox(f.admin)
+}
+
+func TestIdentityRejectedGrantsDoNotReportProviderFailures(t *testing.T) {
+	for _, cfg := range []IdentityProvider{githubFixture(), oidcFixture()} {
+		t.Run(cfg.Type, func(t *testing.T) {
+			f := newIdentityFixture(t, cfg)
+			p := f.issuer()
+			f.activate(p, cfg.Key)
+			rejected := "invalid_grant"
+			if cfg.Type == "github" {
+				rejected = "bad_verification_code"
+			}
+			for _, code := range []string{rejected, rejected, "access_denied", "timeout"} {
+				p.fail = code
+				if got := f.callback(f.guest, f.start(p, f.guest, cfg.Key, "login")); got != "/wiki/#identity=unavailable&lang=en" {
+					t.Fatalf("unsafe or unexpected grant response %q", got)
+				}
+				f.inbox(f.admin)
+			}
+			f.callback(f.guest, f.start(p, f.guest, cfg.Key, "login"))
+			var items []notification
+			f.call(f.admin, "GET", "/api/notifications", 200, nil, &items)
+			if len(items) != 1 || items[0].Kind != "providerFailure" || items[0].Title != cfg.Name || items[0].Detail != "" {
+				t.Fatalf("expected one transport failure alert, got %+v", items)
+			}
+		})
+	}
+}

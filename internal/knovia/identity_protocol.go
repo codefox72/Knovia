@@ -55,52 +55,69 @@ func (p *identityProvider) authorize(f identityFlow) string {
 	return p.client.AuthCodeURL(f.state, options...)
 }
 
+type identityOutcome uint8
+
+const (
+	identityGrantRejected identityOutcome = iota
+	identityProviderFault
+	identityVerified
+)
+
 // Upstream responses, codes and tokens must never escape this function, even
-// via an error returned to the HTTP logger. Only a verified subject survives.
-func (p *identityProvider) subject(ctx context.Context, f identityFlow, code string) string {
+// via an error returned to the HTTP logger. Return only a verified subject
+// and the coarse outcome needed to distinguish rejected grants from faults.
+func (p *identityProvider) subject(ctx context.Context, f identityFlow, code string) (string, identityOutcome) {
 	ctx, cancel := context.WithTimeout(oidc.ClientContext(ctx, p.httpClient), identityTimeout)
 	defer cancel()
 	tok, err := p.client.Exchange(ctx, code, oauth2.VerifierOption(f.verifier))
 	if err != nil {
-		return ""
+		var rejected *oauth2.RetrieveError
+		if errors.As(err, &rejected) {
+			// GitHub can report bad_verification_code in an HTTP 200 response.
+			switch rejected.ErrorCode {
+			case "invalid_grant", "bad_verification_code", "access_denied", "expired_token":
+				return "", identityGrantRejected
+			}
+		}
+		return "", identityProviderFault
 	}
 	if p.Type == "oidc" {
 		raw, _ := tok.Extra("id_token").(string)
 		verified, err := p.verifier.Verify(ctx, raw)
 		if err != nil || verified.Issuer != p.Issuer || verified.Nonce != f.nonce || len(verified.Audience) != 1 {
-			return ""
+			return "", identityProviderFault
 		}
 		if strings.TrimSpace(verified.Subject) == "" || len(verified.Subject) > 255 || verified.IssuedAt.IsZero() || verified.IssuedAt.After(time.Now().Add(time.Minute)) {
-			return ""
+			return "", identityProviderFault
 		}
 		var extra struct {
 			AuthorizedParty string `json:"azp"`
 		}
 		if err = verified.Claims(&extra); err != nil || (extra.AuthorizedParty != "" && extra.AuthorizedParty != p.ClientID) {
-			return ""
+			return "", identityProviderFault
 		}
-		return verified.Subject
+		return verified.Subject, identityVerified
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.github.com/user", nil)
 	if err != nil {
-		return ""
+		return "", identityProviderFault
 	}
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	resp, err := p.httpClient.Do(req)
 	if err != nil {
-		return ""
+		return "", identityProviderFault
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return ""
+		return "", identityProviderFault
 	}
 	data, err := io.ReadAll(resp.Body)
 	var profile struct {
 		ID int64 `json:"id"`
 	}
 	if err != nil || json.Unmarshal(data, &profile) != nil || profile.ID <= 0 {
-		return ""
+		return "", identityProviderFault
 	}
-	return strconv.FormatInt(profile.ID, 10)
+	return strconv.FormatInt(profile.ID, 10), identityVerified
 }

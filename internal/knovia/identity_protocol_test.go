@@ -67,6 +67,12 @@ func (p *identityTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		if p.fail == "timeout" {
 			return nil, context.DeadlineExceeded
 		}
+		if p.fail == "invalid_grant" || p.fail == "bad_verification_code" || p.fail == "access_denied" {
+			if p.fail != "bad_verification_code" {
+				out.StatusCode = http.StatusBadRequest
+			}
+			return respond(map[string]any{"error": p.fail, "error_description": "private-grant-detail"})
+		}
 		if p.fail == "redirect" {
 			out.StatusCode = 307
 			out.Header.Set("Location", "https://id.example.test/token")

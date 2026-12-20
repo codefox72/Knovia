@@ -1,4 +1,4 @@
-import { t, languages, locale } from './i18n.js'
+import { t, languages, locale, entryMessages } from './entry-i18n.js'
 import { api, appPath, button, element as e, field, form, input } from './dom.js'
 import { select } from './select.js'
 
@@ -9,20 +9,23 @@ export const brand = version => e('div', { class: 'brand' },
     version ? e('small', { class: 'brand-version' }, t`版本 ${version}`) : null))
 
 export async function identityFeedback(params) {
-  const messages = {
-    internal: '暂时无法完成操作，请稍后重试。',
-    cancelled: '已取消授权。',
-    unavailable: '第三方登录暂不可用，请使用邮箱和密码登录。',
-    unlinked: '请先使用原账号登录，再到设置中的登录方式绑定账号。',
-    conflict: '无法绑定此账号，请核对后重试。',
-    expired: '登录已过期，请重试。',
-  }
-  const source = Object.hasOwn(messages, params.get('identity')) ? messages[params.get('identity')] : messages.expired
   const lang = params.get('lang')
-  if (!lang || lang === locale) return t(source)
-  const dictionary = lang === 'en' ? await import('./locales/en.js')
-    : lang === 'zh-TW' ? await import('./locales/zh-TW.js') : null
-  return dictionary?.default[source] ?? source
+  const key = params.get('identity')
+  if (!lang || lang === locale) return identityMessage(key, t)
+  const dictionary = await entryMessages(lang)
+  return identityMessage(key, source => dictionary?.default[source] ?? source)
+}
+
+function identityMessage(key, t) {
+  const messages = {
+    internal: t('暂时无法完成操作，请稍后重试。'),
+    cancelled: t('已取消授权。'),
+    unavailable: t('第三方登录暂不可用，请使用邮箱和密码登录。'),
+    unlinked: t('请先使用原账号登录，再到设置中的登录方式绑定账号。'),
+    conflict: t('无法绑定此账号，请核对后重试。'),
+    expired: t('登录已过期，请重试。'),
+  }
+  return Object.hasOwn(messages, key) ? messages[key] : messages.expired
 }
 
 export function auth(app, { ready, signupEnabled, signupApprovalRequired, providers, identityError }, links) {

@@ -1,4 +1,4 @@
-import { originalLabel } from './i18n.js'
+import { originalLabel } from './entry-i18n.js'
 
 const paths = {
   panelOpen: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm5 0v16m5-11 3 3-3 3',

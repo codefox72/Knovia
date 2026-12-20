@@ -5,11 +5,15 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
+import config from '../vite.config.js'
 import { chooseOption } from './select-controls.js'
 
 test('password-protected shares keep secrets out of URLs and off the locked page', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-share-password-'))
-  const server = await createServer({ configFile: false, cacheDir, server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error' })
+  const server = await createServer({
+    configFile: false, plugins: config.plugins, cacheDir,
+    server: { host: '127.0.0.1', port: 0, hmr: false }, logLevel: 'error',
+  })
   t.after(async () => { await server.close(); await rm(cacheDir, { recursive: true, force: true }) })
   await server.listen()
   const browser = process.env.KNOVIA_BROWSER === 'webkit'
@@ -19,7 +23,11 @@ test('password-protected shares keep secrets out of URLs and off the locked page
   const baseURL = 'https://127.0.0.1:' + server.httpServer.address().port
   const secret = 'visitor test password'
   const title = 'Private design notes'
-  for (const [lang, label, width] of [['zh-CN', '访问密码', 360], ['en', 'Access password', 1280], ['zh-TW', '存取密碼', 375]]) {
+  for (const [lang, label, print, width] of [
+    ['zh-CN', '访问密码', '打印为 PDF', 360],
+    ['en', 'Access password', 'Print to PDF', 1280],
+    ['zh-TW', '存取密碼', '列印為 PDF', 375],
+  ]) {
     await t.test(lang, async () => {
       const page = await browser.newPage({ baseURL, viewport: { width, height: 680 } })
       page.setDefaultTimeout(5000)
@@ -107,6 +115,9 @@ test('password-protected shares keep secrets out of URLs and off the locked page
       })
       await page.goto('/notes/share/test-link/2')
       await password.waitFor()
+      const localeBytes = await page.evaluate(() => performance.getEntriesByType('resource')
+        .filter(item => item.name.includes('/web/locales/')).reduce((sum, item) => sum + item.decodedBodySize, 0))
+      assert.ok(localeBytes < 90000, 'locked share dictionary bytes ' + localeBytes)
       assert.equal(documents, 0)
       assert.ok(!(await page.title()).includes(title))
       assert.ok(!(await page.content()).includes('Private'))
@@ -122,6 +133,7 @@ test('password-protected shares keep secrets out of URLs and off the locked page
       await password.fill(secret)
       await save.click()
       await page.getByRole('heading', { name: title }).waitFor()
+      await page.getByRole('button', { name: print, exact: true }).waitFor()
       assert.equal(documents, 1)
       assert.ok(urls.every(url => !url.includes(secret)))
       assert.ok(await page.evaluate(secret => !JSON.stringify([localStorage, sessionStorage]).includes(secret), secret))

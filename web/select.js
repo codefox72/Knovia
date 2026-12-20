@@ -1,4 +1,4 @@
-import { t } from './i18n.js'
+import { t } from './entry-i18n.js'
 import { element as e, openFloatingPanel } from './dom.js'
 import { icon } from './icons.js'
 import './select.css'

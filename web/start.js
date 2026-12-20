@@ -1,6 +1,6 @@
 import './style.css'
 import './entry.css'
-import { t } from './i18n.js'
+import { t, loadEntryLanguage, loadFullLanguage } from './entry-i18n.js'
 import { $, api, appPath, notice, button, bindWorkspace, documentPath, element as e } from './dom.js'
 import { auth, brand, identityFeedback } from './auth.js'
 import { migrateBrowserStorage } from './local-storage.js'
@@ -19,11 +19,11 @@ async function boot() {
       if (event.persisted) { app.replaceChildren(); location.reload() }
     })
     async function open() {
-      const { openPublicPage } = await import('./external-shares.js')
+      const [{ openPublicPage }] = await Promise.all([import('./external-shares.js'), loadFullLanguage()])
       await openPublicPage(app, path, brand)
     }
     if (document.body.hasAttribute('data-share-locked')) {
-      const { promptSharePassword } = await import('./share-password.js')
+      const [{ promptSharePassword }] = await Promise.all([import('./share-password.js'), loadEntryLanguage()])
       return promptSharePassword(app, path, brand, open)
     }
     return open()
@@ -33,7 +33,7 @@ async function boot() {
   const accountLink = hasMailLink() || new URLSearchParams(location.search).get('forgot') === '1'
   const warm = document.body.hasAttribute('data-workspace') && !accountLink
     ? import('./main.js').catch(() => null) : null
-  const session = await api('/api/session')
+  const [session] = await Promise.all([api('/api/session'), warm ? loadFullLanguage() : loadEntryLanguage()])
   if (location.hash.startsWith('#identity=')) {
     session.identityError = await identityFeedback(new URLSearchParams(location.hash.slice(1)))
     history.replaceState(history.state, '', location.pathname + location.search)
@@ -47,6 +47,7 @@ async function boot() {
     warm || import('./main.js'),
     api('/api/account/preferences').catch(() => null),
     api('/api/account/details').catch(() => null),
+    loadFullLanguage(),
   ])
   await (workspace || await import('./main.js')).openWorkspace(session, preferences, details)
   if (session.identityError) notice(session.identityError)
@@ -57,7 +58,8 @@ window.addEventListener('hashchange', () => {
 })
 migrateBrowserStorage(localStorage)
 document.documentElement.dataset.theme = localStorage.getItem('knovia-theme') || 'system'
-boot().catch(error => {
+boot().catch(async error => {
+  await loadEntryLanguage().catch(() => {})
   const request = error.requestPage ? button(t('申请阅读'), async () => {
     const { requestAccess } = await import('./page-access.js')
     requestAccess(error.requestPage, 'read')

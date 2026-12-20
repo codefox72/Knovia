@@ -1,6 +1,24 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { defineConfig } from 'vite'
+import { entryTranslations } from './scripts/translation-keys.mjs'
+import * as english from './web/locales/en.js'
+import * as traditional from './web/locales/zh-TW.js'
+
+// Plain imports keep the original dictionary order for reverse menu lookup.
+function entryLocales() {
+  return {
+    name: 'knovia-entry-locales',
+    enforce: 'pre',
+    transform: {
+      filter: { id: /\/web\/locales\/(?:en|zh-TW)\.js\?entry$/ },
+      handler(code, id) {
+        const dictionary = id.endsWith('/en.js?entry') ? english : traditional
+        return entryTranslations(dirname(dirname(id)), dictionary, file => this.addWatchFile(file))
+      },
+    },
+  }
+}
 
 // Excalidraw 0.18.1 appends esm.sh in createUrls even when diagrams.js sets
 // EXCALIDRAW_ASSET_PATH. Keep its configured sources and omit only that append.
@@ -32,7 +50,7 @@ function localExcalidrawFonts() {
 
 export default defineConfig({
   base: './',
-  plugins: [localExcalidrawFonts()],
+  plugins: [entryLocales(), localExcalidrawFonts()],
   build: {
     manifest: true,
     rolldownOptions: {

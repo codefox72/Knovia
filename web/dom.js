@@ -1,4 +1,4 @@
-import { t, locale } from './i18n.js'
+import { t, locale, loadEntryLanguage } from './entry-i18n.js'
 import { icon, menuIcon } from './icons.js'
 
 export const $ = (selector, root = document) => root.querySelector(selector)
@@ -149,7 +149,11 @@ export async function api(path, { method = 'GET', body, signal, snapshot, compre
     const etag = response.headers.get('ETag')
     snapshot.current = response.ok && etag ? { etag, value } : undefined
   }
-  if (!response.ok) throw new APIError(response.status, value)
+  if (!response.ok) {
+    // The initial session can fail before its fallback message is ready.
+    if (!value?.error) await loadEntryLanguage()
+    throw new APIError(response.status, value)
+  }
   return value
 }
 

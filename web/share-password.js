@@ -1,4 +1,4 @@
-import { t } from './i18n.js'
+import { t } from './entry-i18n.js'
 import { api, element as e, field, input } from './dom.js'
 import { select } from './select.js'
 import './share-password.css'

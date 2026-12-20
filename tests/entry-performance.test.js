@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { testWorkspace } from './test-workspace.js'
 import { enableSharing } from './space-access.js'
+import { memberInviter } from './smtp-inbox.js'
 
 async function scriptBytes(page) {
   return page.evaluate(() => performance.getEntriesByType('resource')
@@ -40,6 +41,20 @@ test('login, public reading and workspace load only the components they need', a
       assert.ok(size > 0 && size < (language === 'zh-CN' ? 90000 : 150000), 'login JS bytes ' + size)
     })
   }
+  await t.test('a fast session error still uses the selected language', async t => {
+    const page = await freshPage(t)
+    const response = await request.put('/api/admin/language', { data: { defaultLanguage: 'en' } })
+    assert.ok(response.ok(), await response.text())
+    t.after(() => request.put('/api/admin/language', { data: { defaultLanguage: 'zh-CN' } }))
+    await page.route(/\/en-[\w-]+\.js$/, async route => {
+      await new Promise(resolve => setTimeout(resolve, 150))
+      await route.continue()
+    })
+    await page.route('**/api/session', route => route.fulfill({ status: 503, json: {} }))
+    await page.goto('/')
+    assert.equal(await page.locator('main h1').innerText(), 'Unable to open Knovia')
+    assert.equal(await page.locator('main p').innerText(), 'Request failed (503)')
+  })
   await t.test('an expired session never starts downloading the editor', async t => {
     const page = await freshPage(t)
     await page.context().addCookies((await context.cookies()).map(c => ({ ...c, value: '0'.repeat(c.value.length) })))
@@ -89,4 +104,48 @@ test('login, public reading and workspace load only the components they need', a
     })
   }
   assert.deepEqual(errors, [])
+})
+
+test('account screens stay small and the protected destination gets full translations without a workspace hint', async t => {
+  const { browser, request, baseURL } = await testWorkspace(t)
+  await memberInviter(t, request, baseURL)
+  const signup = await request.put('/api/admin/signup', { data: { signupEnabled: true } })
+  assert.ok(signup.ok(), await signup.text())
+  for (const [language, register, code, callback, error, invite, member] of [
+    ['en', 'Register for Knovia', 'Email verification code', 'zh-TW', '已取消授權。', 'Invite member', 'Member'],
+    ['zh-TW', '註冊 Knovia', '電子郵件驗證碼', 'en', 'Authorization cancelled.', '邀請成員', '成員'],
+    ['zh-CN', '注册 Knovia', '邮箱验证码', 'zh-CN', '已取消授权。', '邀请成员', '成员'],
+  ]) {
+    await t.test(language, async t => {
+      const response = await request.put('/api/admin/language', { data: { defaultLanguage: language } })
+      assert.ok(response.ok(), await response.text())
+      const page = await browser.newPage({ baseURL })
+      t.after(() => page.close())
+      page.setDefaultTimeout(8000)
+      await page.goto('/?register=1')
+      await page.getByRole('heading', { name: register }).waitFor()
+      await page.locator('input[name=email]').fill('applicant-' + language + '@example.test')
+      await page.locator('form [type=submit]').click()
+      await page.getByLabel(code, { exact: true }).waitFor()
+      const registration = await scriptBytes(page)
+      t.diagnostic('registration JS bytes ' + registration)
+      assert.ok(registration > 0 && registration < 90000, 'registration JS bytes ' + registration)
+
+      // Keep the real session and remove only the optional HTML download hint.
+      await page.route('**/?settings=members', async route => {
+        const response = await route.fetch()
+        await route.fulfill({ response, body: (await response.text()).replace(' data-workspace', '') })
+      })
+      await page.goto('/?settings=members#identity=cancelled&lang=' + callback)
+      assert.equal(await page.getByRole('alert').innerText(), error)
+      const login = await scriptBytes(page)
+      t.diagnostic('sign-in callback JS bytes ' + login)
+      assert.ok(login > 0 && login < 90000, 'sign-in callback JS bytes ' + login)
+      await page.locator('input[name=email]').fill('author@example.test')
+      await page.locator('input[name=password]').fill('navigation test password')
+      await page.locator('form [type=submit]').click()
+      await page.getByRole('button', { name: invite, exact: true }).click()
+      assert.equal(await page.locator('[data-select=role] .select-value').innerText(), member)
+    })
+  }
 })

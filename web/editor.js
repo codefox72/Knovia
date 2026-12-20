@@ -529,7 +529,9 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (!remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
         remote.revision !== revision + 1 || remote.epoch !== epoch || remote.writable !== canWrite() || sourceSave) return false
     const baseState = page.state
-    const candidate = new Y.Doc()
+    // The sender may retain deleted attributes for undo. Do not garbage
+    // collect those bytes when reconstructing the exact saved state.
+    const candidate = new Y.Doc({ gc: false })
     let state
     try {
       Y.applyUpdate(candidate, decode(baseState))

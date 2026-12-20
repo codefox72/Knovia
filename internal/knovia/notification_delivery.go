@@ -231,6 +231,9 @@ func (lang language) notificationMessage(base string, items []notification) (str
 	if a.Kind == "reviewResult" && a.Detail == "returned" {
 		title = "你的草稿已退回修改"
 	}
+	if a.Kind == "pageTask" {
+		title = "页面任务有新动态"
+	}
 	if a.Kind == "pageFeedback" {
 		title = map[string]string{"pending": "有新的内容反馈", "fixed": "你反馈的问题已修复", "declined": "你的内容反馈未被采纳"}[a.Detail]
 	}
@@ -254,6 +257,8 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		}
 		label := fmt.Sprintf(lang.text("「%s」"), strings.Join(strings.Fields(name), " "))
 		switch item.Kind {
+		case "pageTask":
+			label = lang.text("登录查看页面任务")
 		case "pageAccessRequest":
 			label = lang.text("登录查看申请用途和权限范围")
 		case "shareExpiry":

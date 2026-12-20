@@ -180,6 +180,13 @@ func (s *Server) publishDocument(tx *sql.Tx, page int64, version string, refs []
 }
 
 func (s *Server) storeInline(tx *sql.Tx, kind string, id, page, space, user, n int64) error {
+	if kind == "draft" {
+		var size int64
+		if err := tx.QueryRow("SELECT coalesce((SELECT length(CAST(plans AS BLOB)) FROM draft_tasks WHERE draft_id=?),0)", id).Scan(&size); err != nil {
+			return err
+		}
+		n += size
+	}
 	key := strconv.FormatInt(id, 10)
 	var previous int64
 	if err := tx.QueryRow("SELECT coalesce((SELECT bytes FROM storage_objects WHERE kind=? AND oid=?),0)", kind, key).Scan(&previous); err != nil {

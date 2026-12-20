@@ -9,6 +9,7 @@ import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-draw
 import { select } from './select.js'
 import { directoryWindow } from './directory-window.js'
 import { enableSidebarResize } from './sidebar-resize.js'
+import { showMyTasks, restoreTasks } from './page-tasks.js'
 import { mountBlockLinks } from './block-links.js'
 import { documentHeadings } from './document-headings.js'
 import { printDocument, renderBlocks } from './blocks.js'
@@ -645,6 +646,8 @@ function renderWorkspace() {
       space?.writable && !state.trash ? iconButton('plus', t('新建页面'), () => createPage()) : null) : null,
     tree,
     e('footer', { class: 'sidebar-footer' },
+      button([icon('check'), t('我的任务')], () => showMyTasks(locateTask),
+        { class: 'sidebar-item has-icon', 'data-my-tasks': true, 'aria-haspopup': 'dialog' }),
       notificationButton(openNotification),
       button([avatar('sidebar-avatar'),
         e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
@@ -1925,7 +1928,15 @@ async function showAccessRequests(options) {
   if (route === state.route) return accessRequests(options)
 }
 
+async function locateTask(id, block) {
+  await visit(id)
+  if (state.page?.id === id && !state.page.archivedAt && state.source?.panel.hidden) {
+    state.controller?.blockLinks.follow(new URLSearchParams({ block }))
+  }
+}
+
 async function openNotification(alert) {
+  if (alert.Kind === 'pageTask') return locateTask(alert.Page, alert.Block)
   if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
   if (['identityLinked', 'identityUnlinked', 'providerDisabled'].includes(alert.Kind)) return showSettings('identities')
@@ -2183,8 +2194,8 @@ async function showHistory(page, range = {}, active = () => true) {
     onLabel: !current.deleted && can(current, 'properties') && can(current, 'history')
       ? change => put(pageAPI(page, '/history/label'), { ...change, userId }, 'PUT') : undefined,
     onRestore: page.reviewEnabled || page.deleted || !can(page, 'restore') ? undefined : async id => {
-      if (!(await flushEditor())) throw new Error(t('源码修改尚未保存。'))
-      await put(pageAPI(page, '/restore'), { id })
+      if (!(await flushEditor({ close: false }))) throw new Error(t('源码修改尚未保存。'))
+      if (!await restoreTasks(page, id)) return false
       await loadWorkspace(page.id)
     },
   })

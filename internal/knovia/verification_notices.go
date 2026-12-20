@@ -248,6 +248,12 @@ func (s *Server) runVerificationReminders(ctx context.Context) {
 		} else if shares {
 			wait = 100 * time.Millisecond
 		}
+		tasks, taskErr := s.processTaskReminders(ctx, time.Unix(now, 0))
+		if taskErr != nil && ctx.Err() == nil {
+			log.Printf("task reminders: %v", taskErr)
+		} else if tasks {
+			wait = 100 * time.Millisecond
+		}
 		more, err := s.processVerificationReminders(ctx, now)
 		if err != nil && ctx.Err() == nil {
 			log.Printf("verification reminders: %v", err)

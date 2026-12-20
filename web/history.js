@@ -396,7 +396,7 @@ export async function showVersionHistory({ page, current, currentSnapshot, versi
     restore.disabled = true
     error.hidden = true
     try {
-      await onRestore(snapshots[selected].id)
+      if (await onRestore(snapshots[selected].id) === false) return
       modal.close()
     } catch (failure) {
       error.textContent = failure.message || t('恢复版本失败')

@@ -380,6 +380,16 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	}
 	// Publication clears the draft payload below. Release its space in this
 	// transaction before checking the replacement document.
+	page.tasks, err = readDraftTasks(tx, draft.ID)
+	if err != nil {
+		return page, nil, err
+	}
+	if err = s.replacePageTasks(tx, page, page, u.ID); err != nil {
+		return page, nil, err
+	}
+	if err = storeDraftTasks(tx, draft.ID, nil); err != nil {
+		return page, nil, err
+	}
 	if err = s.storeInline(tx, "draft", draft.ID, page.ID, page.Space, 0, int64(len(page.Title))); err != nil {
 		return page, nil, err
 	}

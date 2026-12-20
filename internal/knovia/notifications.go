@@ -7,6 +7,7 @@ import (
 )
 
 type notification struct {
+	Block                             string         `json:",omitempty"`
 	Handover                          []handoverLink `json:",omitempty"`
 	ActorSuspended                    bool           `json:"actorSuspended,omitempty"`
 	ID, Page, Space, Request, Created int64
@@ -116,6 +117,14 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 			alert.Title = invitation.Title
 		} else if alert.Kind == "pageAccessRequest" || alert.Kind == "pageAccessResult" {
 			visible, err := pageAccessVisible(tx, user, alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+		} else if alert.Kind == "pageTask" {
+			visible, err := taskNoticeVisible(tx, user, &alert)
 			if err != nil {
 				return nil, err
 			}
@@ -306,7 +315,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 		}
 		write(w, http.StatusOK, nil)
 		return nil
-	case "pageAccessRequest", "pageAccessResult":
+	case "pageTask", "pageAccessRequest", "pageAccessResult":
 		tx, err := s.db.BeginTx(r.Context(), nil)
 		if err != nil {
 			return err
@@ -396,6 +405,7 @@ var emailEvents = map[string][]string{
 	"emailShareExpiry":          {"shareExpiry"},
 	"emailShareRevoked":         {"shareRevoked"},
 	"emailPageAccessRequests":   {"pageAccessRequest"},
+	"emailPageTask":             {"pageTask"},
 	"emailPageFeedback":         {"pageFeedback"},
 	"emailPageVerification":     {"pageVerification"},
 	"emailPageWatch":            {"pageWatch"},

@@ -1,5 +1,6 @@
 import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu, personName, personNames } from './dom.js'
+import { reviewTaskImpact } from './page-tasks.js'
 import { editorToolbar, mountEditor, titleField } from './editor.js'
 import { renderReviewDiff } from './history.js'
 import { icon } from './icons.js'
@@ -816,6 +817,7 @@ export async function showPageReview(page, user, {
         e('section', {}, e('h3', {}, t('草稿预览')), renderContent(view.after.html)))
         : e('div', { class: 'review-diff', 'aria-label': t`${basis}与本稿的文字差异` },
           e('h3', {}, basis + t(' → 本稿')), renderReviewDiff(before, view.after))
+      if (view.taskImpact?.length) canvas.append(reviewTaskImpact(view.taskImpact))
       canvas.append(body)
     }
     if (previousCanvas?.dataset.view === tab) canvas.scrollTop = previousScroll

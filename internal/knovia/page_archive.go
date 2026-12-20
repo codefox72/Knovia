@@ -56,17 +56,21 @@ END;
 func checkWorkspaceReader(ctx context.Context, db *sql.DB) error {
 	var tables int
 	var locations bool
+	var taskTables int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN ('published_tasks','draft_tasks','task_cycles','task_feedback','task_reminders','task_documents','task_usage')`).Scan(&taskTables); err != nil {
+		return err
+	}
 	if err := db.QueryRowContext(ctx, `SELECT count(*),
  EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='archive_restore_locations')
  FROM sqlite_schema WHERE type='table' AND name IN ('workspace_schema','page_archives','page_archive_epochs','archive_share_exclusions')`).Scan(&tables, &locations); err != nil {
 		return err
 	}
-	if tables == 0 && !locations {
+	if tables == 0 && !locations && taskTables == 0 {
 		return nil
 	}
 	var reader int
 	if tables != 4 || db.QueryRowContext(ctx, "SELECT min_reader FROM workspace_schema WHERE id=1 AND version>=min_reader").Scan(&reader) != nil ||
-		!(reader == 1 && !locations || reader == 2 && locations) {
+		!((reader == 1 && !locations || reader == 2 && locations) && taskTables == 0 || reader == 3 && locations && taskTables == 7) {
 		return errors.New("unsupported Knovia workspace schema")
 	}
 	return nil
@@ -89,7 +93,7 @@ func upgradePageArchive(db *sql.DB) error {
 			return err
 		}
 	}
-	if _, err = tx.Exec(pageArchiveSchema); err != nil {
+	if _, err = tx.Exec(pageArchiveSchema + taskSchema); err != nil {
 		return err
 	}
 	if upgrading {
@@ -367,7 +371,7 @@ func (p archiveItem) apply(tx *sql.Tx, space, actor int64, batch string, now int
 			"DELETE FROM page_watch_digests WHERE page_id=?",
 			"DELETE FROM group_outbox WHERE page_id=?",
 			`DELETE FROM notification_outbox WHERE (user_id,kind,alert_id) IN
- (SELECT user_id,kind,id FROM activity_alerts WHERE page_id=? AND kind IN ('pageVerification','pageFeedback'))`,
+ (SELECT user_id,kind,id FROM activity_alerts WHERE page_id=? AND kind IN ('pageVerification','pageFeedback','pageTask'))`,
 		} {
 			if _, err := tx.Exec(stmt, p.ID); err != nil {
 				return err

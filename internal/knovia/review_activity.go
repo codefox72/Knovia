@@ -132,6 +132,9 @@ func refreshAccessDependents(tx *sql.Tx, space int64) error {
 }
 
 func refreshAffectedAccess(tx *sql.Tx, space int64, plans verificationScope) error {
+	if err := pruneTaskMail(tx, space); err != nil {
+		return err
+	}
 	if err := pruneWatchDeliveries(tx, watchPruneTarget{space: space}); err != nil {
 		return err
 	}

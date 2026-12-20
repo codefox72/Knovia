@@ -26,6 +26,7 @@ import { codeLanguages, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
 import { api, appPath, draftStoragePath, workspaceScope, pageSaveGzip, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
+import { taskSettingsButton, sourceTaskLoss } from './page-tasks.js'
 import { compressPageSave, savedPage } from './page-save.js'
 
 const LocalImage = Image.extend({
@@ -521,7 +522,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         const { bytes, state, model, text } = draftContent()
         const delta = page.state ? Y.diffUpdate(bytes, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
         const body = {
-          revision, epoch, title: savedTitle,
+          revision, epoch, title: savedTitle, taskFormat: 1,
           draftId: draft?.id,
           html: documentHTML(model), body: text, state,
           delta: delta && delta.length < bytes.length ? encode(delta) : undefined,
@@ -809,6 +810,27 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     }
   }
 
+  async function saveTask(expected, change) {
+    if (running) await running
+    const current = sourceState()
+    if (!current?.writable || current.pending || current.localDraft || sourceSave ||
+        current.revision !== expected.revision || current.epoch !== expected.epoch ||
+        !current.document.eq(expected.document) || scope !== workspaceScope) {
+      throw new Error(t('任务或权限已变化，请刷新后重试'))
+    }
+    sourceSave = true
+    try {
+      const { state, model, text } = draftContent()
+      const saved = await api(path, { method: 'PUT', body: {
+        revision, epoch, title: page.title, draftId: draft?.id, taskFormat: 1, taskChanges: [change],
+        html: documentHTML(model), body: text, state,
+      } })
+      if (!closed) merge(saved, state)
+    } finally {
+      sourceSave = false
+    }
+  }
+
   async function saveSource(nextDocument, expected, isActive) {
     if (running) await running
     const current = sourceState()
@@ -823,6 +845,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc))
       const fragment = candidate.getXmlFragment('content')
       prosemirrorToYXmlFragment(nextDocument, fragment)
+      const confirmTaskLoss = await sourceTaskLoss(path, expected, nextDocument)
+      if (!isActive() || closed) throw new Error(t('页面已更新或无法编辑，请重新加载源码。'))
       const latestComments = await api(`${path}/comments`)
       const anchored = latestComments.filter(comment => {
         try {
@@ -845,7 +869,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       }
       const state = Y.encodeStateAsUpdate(candidate)
       const saved = await api(path, { method: 'PUT', body: {
-        revision: expected.revision, epoch: expected.epoch, title: page.title, source: true,
+        revision: expected.revision, epoch: expected.epoch, title: page.title, source: true, taskFormat: 1, confirmTaskLoss,
         html: documentHTML(nextDocument), body: nextDocument.textBetween(0, nextDocument.content.size, '\n'),
         state: encode(state), preservedAnchors,
       } })
@@ -872,7 +896,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   return {
-    editor, sync, sourceState, saveSource, waitForUploads, prepareLeave,
+    editor, sync, sourceState, saveSource, saveTask, draftId: draft?.id, canAssign: !draft || page.abilities?.includes('edit'), waitForUploads, prepareLeave,
     blocks: () => editorBlocks(editor, page.blockSeed),
     highlightBlock(target) {
       // Use a view decoration. Mutating the contenteditable DOM directly
@@ -1233,5 +1257,6 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
   })
   requestAnimationFrame(() => { if (!editor.isDestroyed) position() })
   const actions = element('div', { class: 'editor-actions', role: pinned ? null : 'toolbar', 'aria-label': pinned ? null : t('格式工具') }, insert, tableActions, upload)
+  if (controller.canAssign) actions.append(taskSettingsButton(controller, pageID, controller.draftId))
   return { actions, bar }
 }

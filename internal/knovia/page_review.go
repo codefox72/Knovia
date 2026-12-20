@@ -712,6 +712,9 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 	if err != nil {
 		return err
 	}
+	if err = storeDraftTasks(tx, draftID, page.tasks); err != nil {
+		return err
+	}
 	if _, err = tx.Exec("UPDATE page_review_drafts SET epoch=id WHERE id=?", draftID); err != nil {
 		return err
 	}
@@ -809,6 +812,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		in.Title = u.lang.text("未命名页面")
 	}
 	var err error
+	in.rawHTML = in.HTML
 	in.HTML, err = s.cleanPageHTML(in.HTML)
 	if err != nil {
 		return err
@@ -830,7 +834,11 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		write(w, 409, data)
 		return nil
 	}
-	changed := data.Title != in.Title || data.HTML != in.HTML || data.Body != in.Body || data.State != in.State
+	taskChanged, err := updateDraftTasks(tx, page, draft, data, in.saveInput)
+	if err != nil {
+		return err
+	}
+	changed := taskChanged || data.Title != in.Title || data.HTML != in.HTML || data.Body != in.Body || data.State != in.State
 	if !changed && !in.Source {
 		write(w, 200, data)
 		return nil
@@ -966,6 +974,22 @@ func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, 
 			return err
 		}
 	}
-	write(w, 200, map[string]any{"before": before, "after": after, "round": round, "previous": previous, "feedback": feedback})
+	out := map[string]any{"before": before, "after": after, "round": round, "previous": previous, "feedback": feedback}
+	// A pending draft cannot be edited. Never combine a historical round
+	// with the currently editable draft's assignments.
+	if page.Writable && draft.State != "published" && (round == nil || round.State == "pending") {
+		plans, err := readDraftTasks(tx, draft.ID)
+		if err != nil {
+			return err
+		}
+		changes, err := taskImpact(tx, before, documentContent{HTML: after.HTML, Tasks: plans})
+		if err != nil {
+			return err
+		}
+		if len(changes) > 0 {
+			out["taskImpact"] = changes
+		}
+	}
+	write(w, 200, out)
 	return nil
 }

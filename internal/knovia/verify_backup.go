@@ -392,7 +392,7 @@ func checkBackupContent(ctx context.Context, db *sql.DB, files map[string]*zip.F
 		}
 		dir := fmt.Sprintf("data/documents/%d/%s/", id, version)
 		var content documentContent
-		if err = readBackupJSON(ctx, files[dir+"state.json"], &content); err != nil || content.Format != 1 {
+		if err = readBackupJSON(ctx, files[dir+"state.json"], &content); err != nil || !content.validFormat() {
 			return fmt.Errorf("missing or invalid state for page %d", id)
 		}
 		md := files[dir+"page.md"]

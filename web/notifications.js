@@ -81,6 +81,10 @@ function notificationLabel(alert) {
     case 'pageAccessResult': return [title, {
       approved: t('已同意'), declined: t('已拒绝'), expired: t('已到期'),
     }[detail]].join(' · ')
+    case 'pageTask': return [title, {
+      assigned: t('有任务指派给你'), reassigned: t('有任务改派给你'), soon: t('任务明天到期'),
+      overdue: t('任务已逾期'), feedback: t('任务已收到完成反馈'),
+    }[detail]].join(' · ')
     case 'pageFeedback': return [title, {
       pending: t('有新的内容反馈'), fixed: t('你反馈的问题已修复'), declined: t('你的内容反馈未被采纳'),
     }[detail]].join(' · ')
@@ -112,7 +116,7 @@ function notificationLabel(alert) {
 
 const identityNotices = new Set(['identityLinked', 'identityUnlinked', 'providerDisabled', 'providerFailure'])
 const requiresRefresh = alert => alert.Kind === 'pageAccessRequest' || alert.Kind === 'pageAccessResult' ||
-  alert.Kind === 'pageFeedback' || alert.Kind === 'groupHookFailure' || alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
+  alert.Kind === 'pageTask' || alert.Kind === 'pageFeedback' || alert.Kind === 'groupHookFailure' || alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
 
 function identityDetail(item) {
   const when = new Date(item.Created * 1000)
@@ -132,7 +136,7 @@ const notificationActions = {
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
   pageAccessRequest: t('访问申请'), pageAccessResult: t('访问申请'),
-  pageFeedback: t('内容反馈'), pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
+  pageTask: t('定位任务'), pageFeedback: t('内容反馈'), pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
   shareExpiry: t('查看分享'), shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
   spaceDeletion: t('查看删除申请'), pageWatch: t('查看版本对比'), reviewInvite: t('打开草稿'),
   reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
@@ -348,6 +352,7 @@ const emailGroups = [
     ['emailReviewResults', t('我的草稿被退回或已发布')],
     ['emailPageVerification', t('文档负责人和复核提醒')],
     ['emailPageAccessRequests', t('页面访问申请待审批')],
+    ['emailPageTask', t('任务指派、提醒和完成反馈')],
     ['emailPageFeedback', t('内容反馈和处理结果')],
   ]],
   [t('分享'), [

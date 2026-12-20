@@ -160,6 +160,47 @@ func (d pageTemplateText) render(user, space, date string, supplied map[string]s
 // text looks innocuous. Attributes, document state and file IDs never transfer.
 func templateSourceText(source string) (string, error) {
 	invalid := problem{400, "仅可另存纯文本页面，请移除链接、附件和嵌入内容"}
+	// Tiptap emits a checkbox and an empty decoration before the task
+	// paragraph. Strip only this exact wrapper. The text-only policy still
+	// validates all children, including links, mentions and embedded content.
+	if strings.Contains(source, "taskItem") && strings.Contains(source, "<input") {
+		var err error
+		source, err = rewritePageTree(source, func(root *xhtml.Node) (bool, error) {
+			var wrappers []*xhtml.Node
+			for li := range root.Descendants() {
+				if li.Data != "li" || shareAttr(li, "data-type") != "taskItem" {
+					continue
+				}
+				box := li.FirstChild
+				if box == nil || box.Data != "input" || shareAttr(box, "type") != "checkbox" {
+					continue
+				}
+				span := box.NextSibling
+				if span == nil || span.Data != "span" || span.FirstChild != nil || len(span.Attr) != 0 {
+					continue
+				}
+				container := span.NextSibling
+				if container != nil && container.Data == "div" && len(container.Attr) == 0 && container.NextSibling == nil {
+					wrappers = append(wrappers, li)
+				}
+			}
+			for _, li := range wrappers {
+				li.RemoveChild(li.FirstChild)
+				li.RemoveChild(li.FirstChild)
+				content := li.FirstChild
+				li.RemoveChild(content)
+				for content.FirstChild != nil {
+					child := content.FirstChild
+					content.RemoveChild(child)
+					li.AppendChild(child)
+				}
+			}
+			return len(wrappers) > 0, nil
+		})
+		if err != nil {
+			return "", invalid
+		}
+	}
 	z := xhtml.NewTokenizer(strings.NewReader(source))
 	var out strings.Builder
 	for {

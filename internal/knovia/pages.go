@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,6 +14,7 @@ import (
 )
 
 type Page struct {
+	tasks                      taskPlans
 	ArchivedAt                 int64     `json:"archivedAt,omitempty"`
 	Abilities                  abilities `json:"abilities,omitempty"`
 	CanDelete                  bool      `json:"canDelete,omitempty"`
@@ -89,6 +91,7 @@ func (s *Server) loadPage(p *Page) error {
 	if err != nil {
 		return err
 	}
+	p.tasks = content.Tasks
 	p.HTML, p.Body, p.State, p.HTMLBase = content.HTML, content.Body, content.State, content.HTMLBase
 	return nil
 }
@@ -858,6 +861,10 @@ func orderSiblings(tx *sql.Tx, moving, space, parent, before, after int64) error
 }
 
 type saveInput struct {
+	rawHTML                  string
+	TaskFormat               int
+	TaskChanges              []taskChange
+	ConfirmTaskLoss          []string
 	Revision, Epoch          int64
 	HTML, Body, State, Title string
 	Delta                    string
@@ -906,6 +913,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		in.Title = u.lang.text("未命名页面")
 	}
 	submitted := in
+	in.rawHTML = in.HTML
 	in.HTML, err = s.cleanPageHTML(in.HTML)
 	if err != nil {
 		return err
@@ -913,7 +921,19 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
-	contentChanged := p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
+	previousTasks := p.tasks
+	plans, after, err := in.prepareTasks(previousTasks)
+	if err != nil {
+		return err
+	}
+	var before taskFacts
+	if len(previousTasks) > 0 {
+		before, err = taskBlocks(p.HTML)
+		if err != nil {
+			return err
+		}
+	}
+	contentChanged := !maps.Equal(plans, previousTasks) || p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
 		p.BlockSeed = legacyBlockSeed(p)
 		writeSavedPage(w, r, p, submitted)
@@ -923,7 +943,7 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	// older clients expect the epoch to stay unchanged. Persist the revision
 	// of that HTML base in each subsequent version, even after Yjs returns.
 	clearYjs := in.State == "" && p.State != ""
-	next := Page{ID: p.ID, Title: in.Title, HTML: in.HTML, Body: in.Body, State: in.State, HTMLBase: p.HTMLBase}
+	next := Page{tasks: plans, ID: p.ID, Title: in.Title, HTML: in.HTML, Body: in.Body, State: in.State, HTMLBase: p.HTMLBase}
 	if in.Source || clearYjs {
 		next.HTMLBase = 0
 	} else if in.State == "" && (p.HTML != in.HTML || p.Body != in.Body) {
@@ -969,6 +989,9 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	if in.Title != p.Title && !p.Abilities.Has("properties") {
 		return sql.ErrNoRows
+	}
+	if err = publishTasks(tx, p, u.ID, previousTasks, plans, before, after); err != nil {
+		return err
 	}
 	if in.Source {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
@@ -1072,7 +1095,7 @@ func preserveSourceAnchors(tx *sql.Tx, page Page, preserved map[int64]string) er
 	return err
 }
 func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
-	var in struct{ ID int64 }
+	var in taskRestore
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
@@ -1102,6 +1125,23 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if in.PreviewTasks {
+		if !p.Abilities.Has("history") {
+			return sql.ErrNoRows
+		}
+		return s.previewTaskRestore(tx, w, p, in, content)
+	}
+	if err = s.loadPage(&p); err != nil {
+		return err
+	}
+	if in.TaskFormat != 0 || len(p.tasks)+len(content.Tasks) > 0 {
+		if in.TaskFormat != 1 || in.Revision == nil || *in.Revision != p.Revision || in.Epoch == nil || *in.Epoch != p.Epoch {
+			return staleTask
+		}
+		if err = s.replacePageTasks(tx, p, Page{HTML: content.HTML, tasks: content.Tasks}, u.ID); err != nil {
+			return err
+		}
+	}
 	same, err := s.sameSnapshot(p, snapshotDocument{title: title, version: version})
 	if err != nil {
 		return err
@@ -1122,6 +1162,7 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	next := p
+	next.tasks = content.Tasks
 	next.Title, next.HTML, next.Body, next.State = title, content.HTML, content.Body, content.State
 	if err = publishVerification(tx, next, nil); err != nil {
 		return err

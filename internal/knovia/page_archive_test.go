@@ -231,7 +231,7 @@ func TestPageArchiveShareScopeAndFiles(t *testing.T) {
 func TestPageArchiveUpgradeBackupTrash(t *testing.T) {
 	f := setupFixture(t)
 	p := f.page(1, 0, "legacy")
-	if _, err := f.app.db.Exec("DROP TRIGGER IF EXISTS require_archive_reader; DROP TABLE IF EXISTS archive_restore_locations; DROP TABLE IF EXISTS workspace_schema; DROP TABLE IF EXISTS page_archive_epochs; DROP TABLE IF EXISTS page_archives;DROP TABLE IF EXISTS archive_share_exclusions"); err != nil {
+	if _, err := f.app.db.Exec(dropTaskSchemaForTest + "DROP TRIGGER IF EXISTS require_archive_reader; DROP TABLE IF EXISTS archive_restore_locations; DROP TABLE IF EXISTS workspace_schema; DROP TABLE IF EXISTS page_archive_epochs; DROP TABLE IF EXISTS page_archives;DROP TABLE IF EXISTS archive_share_exclusions"); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
@@ -362,7 +362,7 @@ func TestPageArchivePersonalShareCannotOpenDuringRestore(t *testing.T) {
 func TestPageArchiveFutureWorkspaceRejectedBeforeMigration(t *testing.T) {
 	f := setupFixture(t)
 	f.page(1, 0, "future")
-	if _, err := f.app.db.Exec("UPDATE workspace_schema SET version=3,min_reader=3"); err != nil {
+	if _, err := f.app.db.Exec("UPDATE workspace_schema SET version=4,min_reader=4"); err != nil {
 		t.Fatal(err)
 	}
 	backup := filepath.Join(t.TempDir(), "future.zip")
@@ -661,7 +661,7 @@ func TestPageArchiveV1Upgrade(t *testing.T) {
 	p := f.page(1, 0, "initial")
 	archivePages(f, p, false, false, 1)
 	archivePages(f, p, false, true, 1)
-	if _, err := f.app.db.Exec(`DROP TRIGGER require_archive_reader;
+	if _, err := f.app.db.Exec(dropTaskSchemaForTest + `DROP TRIGGER require_archive_reader;
  DROP TABLE IF EXISTS archive_restore_locations;
  UPDATE workspace_schema SET version=1,min_reader=1;
  CREATE TRIGGER require_archive_reader BEFORE INSERT ON backup_identity WHEN EXISTS(SELECT 1 FROM page_archives)
@@ -671,7 +671,7 @@ func TestPageArchiveV1Upgrade(t *testing.T) {
 	f.app.Close()
 	f.start()
 	var version, reader int
-	if err := f.app.db.QueryRow("SELECT version,min_reader FROM workspace_schema").Scan(&version, &reader); err != nil || version != 2 || reader != 2 {
+	if err := f.app.db.QueryRow("SELECT version,min_reader FROM workspace_schema").Scan(&version, &reader); err != nil || version != 3 || reader != 3 {
 		t.Fatal(err, version, reader)
 	}
 	if _, err := f.app.db.Exec("INSERT OR IGNORE INTO backup_identity VALUES(1,lower(hex(randomblob(16))))"); err == nil {
@@ -691,7 +691,7 @@ func TestPageArchiveV1OrphanBackup(t *testing.T) {
 	var scope struct{ Preview string }
 	f.request(f.admin, "GET", old.api()+"/permanent", 200, nil, &scope)
 	f.request(f.admin, "DELETE", old.api()+"/permanent", 200, scope, nil)
-	if _, err := f.app.db.Exec(`DROP TRIGGER require_archive_reader; DROP TABLE archive_restore_locations;
+	if _, err := f.app.db.Exec(dropTaskSchemaForTest + `DROP TRIGGER require_archive_reader; DROP TABLE archive_restore_locations;
  UPDATE workspace_schema SET version=1,min_reader=1;`); err != nil {
 		t.Fatal(err)
 	}

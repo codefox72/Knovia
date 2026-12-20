@@ -143,6 +143,7 @@ p { margin: 0 0 1em; }
 .prose .selectedCell { background: var(--accent); }
 .prose ul[data-type="taskList"] { list-style: none; padding-left: 0; }
 .prose ul[data-type="taskList"] > li { display: flex; gap: 8px; align-items: baseline; }
+.prose ul[data-type="taskList"] > li > div { min-width: 0; overflow-wrap: anywhere; }
 .document-block iframe { border: 0; width: 100%; min-height: 360px; }
 .document-block p { white-space: pre-wrap; }
 .empty { width: min(100% - 40px, 670px); margin: 14vh auto 0; }

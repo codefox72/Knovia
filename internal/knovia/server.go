@@ -251,6 +251,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("migrate documents: %w", err)
 	}
+	if err = s.rebuildTaskIndex(); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("rebuild task index: %w", err)
+	}
 	if err = s.upgradePageLinkIndex(); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("upgrade page link index: %w", err)
@@ -470,7 +474,7 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/pages/{id}/restore/preview", "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
+	case "POST /api/pages/{id}/tasks/feedback", "POST /api/pages/{id}/restore", "POST /api/pages/{id}/restore/preview", "GET /api/spaces/{id}/trash/preview", "POST /api/spaces/{id}/archive/preview", "POST /api/spaces/{id}/archive",
 		"POST /api/spaces/{id}/share-policy/preview", "POST /api/spaces/{id}/share-policy",
 		"POST /api/pages/{id}/access-requests", "DELETE /api/pages/{id}/access-requests",
 		"POST /api/access-requests/{id}/preview", "POST /api/access-requests/{id}/decision",
@@ -721,6 +725,9 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("DELETE /api/pages/{id}/access-requests", true, s.requestPageAccess)
 	s.route("POST /api/access-requests/{id}/preview", true, s.reviewPageAccess)
 	s.route("POST /api/access-requests/{id}/decision", true, s.reviewPageAccess)
+	s.route("GET /api/tasks", true, s.myPageTasks)
+	s.route("GET /api/pages/{id}/tasks", true, s.pageTasks)
+	s.route("POST /api/pages/{id}/tasks/feedback", true, s.taskFeedback)
 	s.route("GET /api/pages/{id}/feedback", true, s.pageFeedback)
 	s.route("POST /api/pages/{id}/feedback", true, s.changeFeedback)
 	s.route("PUT /api/pages/{id}/feedback", true, s.changeFeedback)

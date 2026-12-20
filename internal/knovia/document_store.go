@@ -15,11 +15,12 @@ import (
 )
 
 type documentContent struct {
-	Format   int    `json:"format"`
-	HTMLBase int64  `json:"htmlBase,omitempty"`
-	HTML     string `json:"html"`
-	Body     string `json:"text"`
-	State    string `json:"yjs"`
+	Tasks    taskPlans `json:"tasks,omitempty"`
+	Format   int       `json:"format"`
+	HTMLBase int64     `json:"htmlBase,omitempty"`
+	HTML     string    `json:"html"`
+	Body     string    `json:"text"`
+	State    string    `json:"yjs"`
 }
 
 var documentVersion = regexp.MustCompile(`^[a-f0-9]{64}$`)
@@ -74,7 +75,11 @@ func (s *Server) storeDocumentVersion(p Page) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	record, err := json.Marshal(documentContent{Format: 1, HTMLBase: p.HTMLBase, HTML: p.HTML, Body: p.Body, State: p.State})
+	format := 1
+	if len(p.tasks) > 0 {
+		format = 2
+	}
+	record, err := json.Marshal(documentContent{Format: format, Tasks: p.tasks, HTMLBase: p.HTMLBase, HTML: p.HTML, Body: p.Body, State: p.State})
 	if err != nil {
 		return "", err
 	}
@@ -129,7 +134,7 @@ func (s *Server) loadDocument(id int64, version string) (documentContent, error)
 	if err = json.Unmarshal(data, &content); err != nil {
 		return content, fmt.Errorf("decode document for page %d: %w", id, err)
 	}
-	if content.Format != 1 {
+	if !content.validFormat() {
 		return content, fmt.Errorf("unsupported document format %d for page %d", content.Format, id)
 	}
 	return content, nil

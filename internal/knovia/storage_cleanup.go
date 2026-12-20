@@ -109,6 +109,7 @@ func (s *Server) reconcileStorage(startup bool) error {
  ON CONFLICT(kind,oid) DO UPDATE SET bytes=excluded.bytes WHERE bytes<>excluded.bytes;
  INSERT INTO storage_objects SELECT 'draft',CAST(d.id AS TEXT),d.page_id,p.space_id,0,
  length(CAST(d.title AS BLOB))+length(CAST(d.html AS BLOB))+length(CAST(d.body AS BLOB))+length(CAST(d.yjs AS BLOB))
+ +coalesce((SELECT length(CAST(plans AS BLOB)) FROM draft_tasks WHERE draft_id=d.id),0)
  FROM page_review_drafts d JOIN pages p ON p.id=d.page_id WHERE true
  ON CONFLICT(kind,oid) DO UPDATE SET bytes=excluded.bytes,space_id=excluded.space_id WHERE bytes<>excluded.bytes OR space_id<>excluded.space_id;
  INSERT INTO storage_objects SELECT 'round',CAST(r.id AS TEXT),d.page_id,p.space_id,0,

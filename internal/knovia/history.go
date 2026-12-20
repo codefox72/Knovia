@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
 	"strconv"
 	"time"
@@ -75,7 +76,7 @@ func (s *Server) sameSnapshot(p Page, snapshot snapshotDocument) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return p.HTML == content.HTML && (p.HTML != "" || p.Body == content.Body), nil
+	return maps.Equal(p.tasks, content.Tasks) && p.HTML == content.HTML && (p.HTML != "" || p.Body == content.Body), nil
 }
 
 // Keep the edits and the document pointer in the same transaction so a restart

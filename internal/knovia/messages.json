@@ -1,4 +1,9 @@
 {
+  "页面任务有新动态": {"en":"Page task update","zh-TW":"頁面任務有新動態"},
+  "登录查看页面任务": {"en":"Sign in to see the page task","zh-TW":"登入查看頁面任務"},
+  "请检查任务、负责人和截止日期": {"en":"Check the task, assignee and due date.","zh-TW":"請檢查任務、負責人與截止日期"},
+  "任务或权限已变化，请刷新后重试": {"en":"The task or permissions changed. Refresh and try again.","zh-TW":"任務或權限已變更，請重新整理後再試"},
+  "请导出未提交的草稿并刷新编辑器以保留任务": {"en":"Export your unsaved draft and refresh the editor to keep task assignments.","zh-TW":"請匯出未送出的草稿並重新整理編輯器以保留任務"},
   "请选择恢复位置": {"en":"Choose a destination","zh-TW":"請選擇還原位置"},
   "原上级已删除或恢复范围已变化，请重新选择位置并预览权限": {"en":"The parent was deleted or the restore scope changed. Choose a destination and review access again.","zh-TW":"原上層頁面已刪除或還原範圍已變更，請重新選擇位置並預覽權限"},
   "页面、权限或分享范围已变化，请重新预览归档操作": {"en":"The page, permissions or sharing scope changed. Preview the archive operation again.","zh-TW":"頁面、權限或分享範圍已變更，請重新預覽封存操作"},

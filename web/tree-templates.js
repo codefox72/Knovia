@@ -224,6 +224,7 @@ export function manageTreeTemplates({ space, parent, userId }, pages, source) {
       e('small', {}, t('每个新空间都能独立修改这些模板。可按名称将起始页面模板绑定到上方页面或起始目录中。')),
       ...approvedStarters(userId, request, (directory, copy) => {
         const label = addStarter(directory, copy)
+        if (!directory) refreshBindings()
         changed()
         label.focus()
       }),

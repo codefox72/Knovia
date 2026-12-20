@@ -210,3 +210,47 @@ test('a delayed preview cannot restore text after the publication is disabled', 
   assert.doesNotMatch(await manager.innerHTML(), /Delayed content|Release|确认提交副本/)
   assert.equal(await manager.locator('input').inputValue(), 'External')
 })
+
+test('approved page copies immediately refresh existing root and starter folder bindings without losing edits', async t => {
+  const { context, request } = await testWorkspace(t)
+  const { id, version } = await publish(request, pagePath, { name: 'Local', title: 'Report', body: 'New body' })
+  const endpoint = '/api/spaces/1/template-submissions'
+  const source = { id, version, kind: 'page', scope: 'workspace', name: 'Approved page' }
+  const { token } = await update(request, endpoint, { action: 'preview', ...source })
+  const sent = await update(request, endpoint, { action: 'submit', ...source, token, confirmed: true })
+  const review = await (await request.get('/api/template-submissions?userId=1&id=' + sent.id)).json()
+  await update(request, '/api/template-submissions', { action: 'approve', id: sent.id, token: review.token })
+  await update(request, '/api/space-templates', { action: 'draft', draft: {
+    name: 'Team draft', nodes: [{ title: 'Root' }, { title: 'Second root' }],
+    starterPages: [{ name: 'Original', title: 'Existing page' }],
+    starterDirectories: [{ name: 'Folder', nodes: [{ title: 'Folder root' }, { depth: 1, title: 'Child' }] }],
+  } })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5500)
+  await tab.goto('/?space=1')
+  await click(tab, '新建空间')
+  await field(tab, '空间名称').fill('Example')
+  await click(tab, '选择空间模板')
+  await click(modal(tab, '从模板创建'), '管理空间模板')
+  const editor = modal(tab, '管理空间模板')
+  await click(editor, 'Team draft')
+  const bindings = editor.getByRole('combobox', { name: '绑定页面模板' })
+  const titles = editor.locator('.template-node input[name=title]')
+  await titles.first().fill('Unsaved root')
+  await titles.last().fill('Unsaved child')
+  await bindings.nth(1).selectOption({ label: 'Original' })
+  await bindings.nth(2).selectOption({ label: 'Original' })
+  await click(editor, '添加已通过的副本')
+  await click(editor, 'Approved page')
+  await click(editor, '作为起始模板添加')
+  await editor.locator('input[name=name][value="Approved page"]').waitFor()
+  assert.equal(await bindings.locator('option').filter({ hasText: 'Approved page' }).count(), 4)
+  assert.equal(await titles.first().inputValue(), 'Unsaved root')
+  assert.equal(await titles.last().inputValue(), 'Unsaved child')
+  assert.deepEqual(await bindings.locator('option:checked').allTextContents(), ['自行填写正文', 'Original', 'Original', '自行填写正文'])
+  await bindings.first().selectOption({ label: 'Approved page' })
+  await bindings.last().selectOption({ label: 'Approved page' })
+  await click(editor, '保存模板草稿')
+  await editor.getByText('草稿预览', { exact: true }).waitFor()
+  assert.deepEqual(await bindings.locator('option:checked').allTextContents(), ['Approved page', 'Original', 'Original', 'Approved page'])
+})

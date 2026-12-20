@@ -33,7 +33,10 @@ function distribution(values) {
   return { median, p95: ordered[Math.ceil(ordered.length * 0.95) - 1] }
 }
 
-test('save and remote visibility for two alternating editors', async t => {
+const conflict = process.env.KNOVIA_PERF_CONFLICT === '1'
+const scenario = conflict ? 'two authors merge, undo and redo' : 'save and remote visibility for two alternating editors'
+
+test(scenario, { timeout: conflict ? 90000 : (rounds + 2) * 60000 }, async t => {
   const { browser, context, request, create, baseURL } = await testWorkspace(t)
   const second = await browser.newContext({ baseURL })
   const credentials = { email: 'second@example.test', password: 'second password' }
@@ -54,6 +57,10 @@ test('save and remote visibility for two alternating editors', async t => {
   assert.ok(seed.ok())
   const editors = await Promise.all([context, second].map(session => openEditor(session, doc.id)))
   await editors[0].page.locator('.presence').getByText(/作者乙/).waitFor({ timeout: 10000 })
+  if (conflict) {
+    assert.ok(paragraphs >= 6, 'The conflict test requires at least six paragraphs')
+    return checkConflict(editors, path, request, body)
+  }
   const samples = []
   let markers = ''
   for (let i = 0; i <= rounds; i++) {
@@ -89,3 +96,87 @@ test('save and remote visibility for two alternating editors', async t => {
   console.log(browser.version(), { paragraphs, rounds })
   console.table(Object.fromEntries(Object.keys(samples[0]).map(key => [key, distribution(samples.map(s => s[key]))])))
 })
+
+async function checkConflict(editors, path, request, body) {
+  // Start from a persisted collaborative state, hold the first author's PUT,
+  // then have the other author save a distinct paragraph first.
+  const [a, b] = editors
+  const target = r => r.request().method() === 'PUT' && new URL(r.url()).pathname === path
+  const accepted = user => user.page.waitForResponse(r => target(r) && r.ok())
+  async function add({ editor }, n, mark) {
+    await editor.evaluate(({ editor }, { n, mark }) => {
+      const state = editor.state
+      let target
+      state.doc.forEach((node, pos, index) => {
+        if (index === n) target = pos + 1 + node.content.size
+      })
+      if (!target) throw Error('missing paragraph')
+      editor.commands.setTextSelection(target)
+      editor.commands.insertContent(mark)
+    }, { n, mark })
+  }
+  const waitForMark = (peer, mark, present = true) => peer.page.waitForFunction(({ mark, present }) =>
+    document.querySelector('article .tiptap[contenteditable=true]')?.editor?.state.doc.textContent.includes(mark) === present,
+  { mark, present }, { polling: 35, timeout: 16000 })
+  const warm = accepted(a)
+  await add(a, 2, '【起始】')
+  await (await warm).finished()
+  await waitForMark(b, '【起始】')
+  // Separate the warmup from edits grouped by the undo manager.
+  await new Promise(resolve => setTimeout(resolve, 750))
+  const release = Promise.withResolvers()
+  const blocked = Promise.withResolvers()
+  let sent = false
+  await a.page.route('**' + path, async route => {
+    if (!sent && route.request().method() === 'PUT') {
+      sent = true
+      blocked.resolve()
+      await release.promise
+    }
+    await route.continue()
+  })
+  const rejected = a.page.waitForResponse(r => target(r) && r.status() === 409)
+  const merged = accepted(a)
+  try {
+    await add(a, 0, '【甲改】')
+    await blocked.promise
+    await add(a, 1, '【甲续】')
+    const other = accepted(b)
+    await add(b, 5, '【乙改】')
+    await (await other).finished()
+  } finally {
+    release.resolve()
+  }
+  await rejected
+  const save = await merged
+  await save.finished()
+  console.log('Retried PUT', save.request().headers()['content-encoding'] || 'plain', save.request().postDataBuffer().length, 'bytes')
+  await waitForMark(b, '【甲续】')
+  await waitForMark(a, '【乙改】')
+  body[0] += '【甲改】'
+  body[1] += '【甲续】'
+  body[2] += '【起始】'
+  body[5] += '【乙改】'
+  async function check() {
+    const current = await (await request.get(path)).json()
+    assert.ok(current.body === body.join('\n'), 'persisted content')
+    for (const { editor } of editors) {
+      const doc = await editor.evaluate(({ editor }) => editor.state.doc.textContent)
+      assert.ok(doc === body.join(''), 'visible content')
+    }
+  }
+  await check()
+  const undo = accepted(b)
+  assert.ok(await b.editor.evaluate(({ editor }) => editor.commands.undo()))
+  await (await undo).finished()
+  await waitForMark(a, '【乙改】', false)
+  body[5] = body[5].replace('【乙改】', '')
+  await check()
+  const redo = accepted(b)
+  assert.ok(await b.editor.evaluate(({ editor }) => editor.commands.redo()))
+  await (await redo).finished()
+  await waitForMark(a, '【乙改】')
+  body[5] += '【乙改】'
+  await check()
+  console.log('Conflict, merge, per-user undo/redo and persistence passed')
+}

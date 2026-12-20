@@ -162,6 +162,8 @@ Initial median / P95 · Chromium 159
 | 40 | 546.5 / 864 | 491 / 854 | 20,322 / 20,826 | 21,437.5 / 21,946 |
 | 1,200 | 2,046 / 2,583 | 1,563 / 2,097 | 597,558 / 598,082 | 621,868.5 / 622,395 |
 
+Run `KNOVIA_PERF_CONFLICT=1 node --test scripts/collaboration-performance.mjs` for a separate conflict check. One author continues typing while their save waits. The other saves a different paragraph. The first writer must receive HTTP 409 and merge both changes. The test checks that undo and redo by the second author preserve the first author’s edits in storage and in both editors.
+
 ## Editor assets
 
 The [asset script](../scripts/bundle-assets.mjs) copies Excalidraw fonts and the static Draw.io editor into the build directory. Draw.io releases are cached by version in `$XDG_CACHE_HOME/knovia/`, which defaults to `~/.cache/knovia/`. If GitHub Releases is unavailable, point `KNOVIA_DRAWIO_WAR` to a previously downloaded `draw.war`. Both sources use the same SHA-256 check.

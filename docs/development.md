@@ -162,6 +162,8 @@ KNOVIA_PERF_PARAGRAPHS=1200 node --test scripts/collaboration-performance.mjs
 | 40 | 546.5 / 864 | 491 / 854 | 20,322 / 20,826 | 21,437.5 / 21,946 |
 | 1,200 | 2,046 / 2,583 | 1,563 / 2,097 | 597,558 / 598,082 | 621,868.5 / 622,395 |
 
+执行 `KNOVIA_PERF_CONFLICT=1 node --test scripts/collaboration-performance.mjs` 可单独检查并发冲突。第一个人在保存请求暂缓时继续输入，第二个人先保存另一段。第一个人应收到 HTTP 409 并合并双方修改。随后让第二个人撤销、重做，每一步都核对两端显示和服务端保存的全文，确认第一个人的输入保留。
+
 ## 编辑器资源
 
 [资源脚本](../scripts/bundle-assets.mjs) 把 Excalidraw 字体和 Draw.io 静态编辑器复制到构建目录。Draw.io 发布包按版本缓存在 `$XDG_CACHE_HOME/knovia/`，默认目录为 `~/.cache/knovia/`。无法直接访问 GitHub Releases 时，可用 `KNOVIA_DRAWIO_WAR` 指定预先下载的 `draw.war`。本地文件和网络下载使用同一 SHA-256 校验值。

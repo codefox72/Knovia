@@ -2242,6 +2242,9 @@ function updateWorkspaceSpace({ id, name, sharing, visibility }) {
   }
 }
 
+// The compact menu scrolls with the document. Capture it before replacing
+// the list, since browser traversal can restore against a shorter section.
+let settingsHomePosition
 async function showSettings(section, request = 0) {
   if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
@@ -2250,12 +2253,15 @@ async function showSettings(section, request = 0) {
     ++state.route
     dismissMyPermissions()
     if (!(await flushEditor()) || navigation !== state.navigation) return
+    settingsHomePosition = null
+  } else if (url.searchParams.get('settings') === 'home') {
+    settingsHomePosition = compactSettings() ? { section, top: window.scrollY } : null
   }
   const returning = navigateSettings(section, request)
   if (returning) return returning
   closeFloatingPanel()
-  await renderSettings(section, true)
   window.scrollTo(0, 0)
+  await renderSettings(section, true)
 }
 
 function returnToWorkspace() {
@@ -2298,6 +2304,10 @@ async function renderSettings(key, focus = false) {
     const mobileTarget = key === 'home' ? previousLink || node.querySelector('.settings-name') : node.querySelector('.settings-home-back')
     const target = compactSettings() ? mobileTarget : node.querySelector('[aria-current="page"]')
     target?.focus({ preventScroll: true })
+    if (compactSettings() && key === 'home' && previousLink) {
+      if (settingsHomePosition?.section === previous) window.scrollTo(0, settingsHomePosition.top)
+      previousLink.scrollIntoView({ block: 'nearest' })
+    }
   }
   if (section === 'profile') renderProfile(view)
   else if (section === 'preferences') {

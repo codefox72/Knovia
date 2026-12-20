@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { button, element as e } from './dom.js'
+import { button, element as e, revealCurrent } from './dom.js'
 import { icon } from './icons.js'
 import './settings.css'
 
@@ -26,7 +26,10 @@ function settingsURL(section) {
 export function prepareSettingsHistory(section) {
   if (!section) return
   const current = route()
-  if (compactSettings() && section !== 'home' && current.home == null && !current.details.length) {
+  if (current.home != null || current.details.length) return
+  if (section === 'home') {
+    write('replaceState', location.href, { ...current, home: 0 })
+  } else if (compactSettings()) {
     const target = location.href
     write('replaceState', settingsURL('home'), { ...current, home: 0 })
     write('pushState', target, { ...current, workspace: advance(current.workspace), home: 1 })
@@ -161,6 +164,8 @@ narrow.addEventListener('change', () => {
   const layout = document.querySelector('.settings-layout')
   if (!layout) return
   markCurrent(layout)
+  const sidebar = layout.querySelector('.settings-sidebar')
+  if (sidebar && !compactSettings()) revealCurrent(sidebar)
   prepareSettingsHistory(new URL(location.href).searchParams.get('settings'))
 })
 

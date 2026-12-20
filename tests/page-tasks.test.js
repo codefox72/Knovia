@@ -177,7 +177,7 @@ test('a long English task fits a phone in read and edit mode with My tasks open'
   }
 })
 
-async function taskDraft(t, { assigned = true, guestRole = 'view', namesake = false } = {}) {
+async function taskDraft(t, { assigned = true, guestRole = 'view', namesake = false, guestAuthor = false } = {}) {
   const { context, request, browser, baseURL, create } = await testWorkspace(t)
   const inviter = await memberInviter(t, request, baseURL)
   async function addReader(name) {
@@ -193,10 +193,11 @@ async function taskDraft(t, { assigned = true, guestRole = 'view', namesake = fa
   }
   const guest = await addReader('guest')
   const other = namesake ? await addReader('second') : null
+  const reviewer = guestAuthor ? await addReader('reviewer') : null
   const doc = await create('/api/pages', { space: 1, title: 'Protected rows' })
   const path = '/api/pages/' + doc.id
   const access = role => request.put(path + '/permissions', { data: {
-    restricted: true, defaultRole: 'view', grants: [{ user: guest.id, role }],
+    restricted: true, defaultRole: 'view', grants: [{ user: guest.id, role }, ...(reviewer ? [{ user: reviewer.id, role: 'edit' }] : [])],
   } })
   assert.ok((await access('view')).ok())
   const block = 'kb-' + 'b'.repeat(32)
@@ -206,9 +207,10 @@ async function taskDraft(t, { assigned = true, guestRole = 'view', namesake = fa
   assert.ok((await request.put(path, { data: { title: doc.title, html, taskFormat: 1, taskChanges: assigned ? taskChanges : [] } })).ok())
   const review = path + '/review'
   const draft = review + '/draft'
-  assert.ok((await request.put(review, { data: { enabled: true, reviewer: 1, expectedSettingsRevision: 0, draftMemberIds: [guest.id] } })).ok())
-  assert.equal((await request.post(draft)).status(), 201)
-  if (guestRole === 'edit') assert.ok((await access('edit')).ok())
+  assert.ok((await request.put(review, { data: { enabled: true, reviewer: reviewer?.id ?? 1, expectedSettingsRevision: 0, draftMemberIds: [guest.id] } })).ok())
+  if (guestAuthor) assert.ok((await access('edit')).ok())
+  assert.equal((await (guestAuthor ? guest.tab.request : request).post(draft)).status(), 201)
+  if (guestAuthor || guestRole === 'edit') assert.ok((await access(guestRole)).ok())
   const url = '/?page=' + doc.id
   const tab = namesake ? await context.newPage() : guest.tab
   tab.setDefaultTimeout(6000)
@@ -227,7 +229,7 @@ async function taskDraft(t, { assigned = true, guestRole = 'view', namesake = fa
     assert.equal((await save).status(), 200)
     assert.ok((await draftPage()).html.includes(text))
   }
-  return { guest, other, tab, editor, checks, taskChanges, put, saveText, draft, draftPage, request, access }
+  return { guest, other, tab, editor, checks, taskChanges, put, saveText, review, draft, draftPage, request, access }
 }
 
 test('invited draft writers keep assigned checkboxes intact and can still edit other rows', async t => {
@@ -336,3 +338,66 @@ test('same-name recipients are distinct in task settings and review impact', asy
   await tab.locator('.review-tabs button').last().click()
   await tab.locator('.task-review').getByText('赵辰 (#' + other.id + ')', { exact: false }).waitFor()
 })
+
+for (const code of [404, 409]) {
+  test('a pending review submission stops when task save returns ' + code + ' and requires a fresh confirmation', async t => {
+    const reduced = code === 404
+    const { tab, editor, checks, review, draft, request, access, draftPage, taskChanges, saveText, put } = await taskDraft(t, {
+      guestAuthor: true, assigned: reduced, guestRole: reduced ? 'edit' : 'view',
+    })
+    const submit = tab.getByRole('button', { name: '提交审阅', exact: true })
+    const confirm = tab.getByRole('dialog', { name: '提交审阅', exact: true })
+    const actions = []
+    const isAction = r => r.method() === 'POST' && new URL(r.url()).pathname === review + '/actions'
+    tab.on('request', r => { if (isAction(r)) actions.push(r.postDataJSON().action) })
+    const held = tab.waitForRequest(r => r.method() === 'PUT' && new URL(r.url()).pathname === draft)
+    const release = Promise.withResolvers()
+    await tab.route('**' + draft + '?*', async route => {
+      if (route.request().method() === 'PUT') await release.promise
+      await route.continue()
+    })
+    const reply = tab.waitForResponse(put)
+    let form
+    try {
+      await checks.nth(1).click()
+      await editor.locator('p').last().click()
+      await tab.keyboard.insertText('unsubmitted note')
+      await held
+      await submit.click()
+      await confirm.getByRole('button', { name: '提交审阅', exact: true }).click()
+      form = await confirm.locator('form[data-busy]').elementHandle()
+      if (reduced) assert.ok((await access('view')).ok())
+      else {
+        const current = await draftPage()
+        assert.equal((await request.put(draft, { data: { ...current, taskFormat: 1, taskChanges } })).status(), 200)
+      }
+    } finally {
+      release.resolve()
+    }
+    assert.equal((await reply).status(), code)
+    const recovery = tab.locator('.task-draft-conflict')
+    await recovery.waitFor()
+    await tab.waitForFunction(node => !node.dataset.busy, form)
+    assert.deepEqual(actions, [])
+    const state = async () => (await (await request.get(review)).json()).draft.state
+    assert.equal(await state(), 'draft')
+    assert.doesNotMatch((await draftPage()).html, /unsubmitted note/)
+    assert.equal(await recovery.count(), 1)
+    await recovery.locator('[data-continue-draft]').click()
+    await editor.waitFor()
+    assert.equal(await form.evaluate(node => node.isConnected), false)
+    assert.equal(await confirm.count(), 0)
+    assert.equal(await checks.nth(1).isChecked(), false)
+    assert.equal(await tab.evaluate(() => Object.keys(localStorage).filter(key =>
+      key.includes(':review:') && key.includes(':replaced:') && JSON.parse(localStorage[key]).text.includes('unsubmitted note')).length), 1)
+    await saveText(' explicitly resubmitted')
+    await submit.click()
+    assert.deepEqual(actions, [])
+    const posted = tab.waitForResponse(r => isAction(r.request()))
+    await confirm.getByRole('button', { name: '提交审阅', exact: true }).click()
+    assert.equal((await posted).status(), 200)
+    assert.deepEqual(actions, ['submit'])
+    assert.equal(await state(), 'pending')
+    assert.match((await draftPage()).html, /explicitly resubmitted/)
+  })
+}

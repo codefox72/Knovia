@@ -501,6 +501,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (taskConflict) return true
     if (!dirty || !protectedChecks || keepsDraftTasks(editor.state.doc, protectedChecks)) return false
     taskConflict = true
+    draft.onTaskConflict?.()
     clearTimeout(bumpTimer)
     keepDraft()
     editor.setEditable(false)
@@ -868,7 +869,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       if (pending.size) await waitForUploads()
       if (closed) return
       if (failed.size) throw new Error(t`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
-      if (editor.view.composing || sourceSave) throw unsaved()
+      if (taskConflict || editor.view.composing || sourceSave) throw unsaved()
       const draft = hasLocalDraft()
       if (!running && !dirty && !checkPermission && !syncError && !draft &&
           (!previous || previous.changes === changes)) return { changes }
@@ -880,7 +881,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       if (closed) return
       const accessLost = syncError?.status === 401 || syncError?.status === 404
       if ((syncError && !accessLost) || (dirty && (editable() || !hasLocalDraft()))) throw unsaved()
-      if (editor.view.composing || sourceSave) throw unsaved()
+      if (taskConflict || editor.view.composing || sourceSave) throw unsaved()
     } while (pending.size || failed.size || running || checkPermission)
     return { changes, draft: hasLocalDraft() }
   }
@@ -889,7 +890,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (closed || editor.isDestroyed) return null
     const { pending, failed } = editor.storage.attachmentDrop
     return {
-      revision, epoch, blockSeed: page.blockSeed, writable: canWrite(), pending: dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
+      revision, epoch, blockSeed: page.blockSeed, writable: canWrite(), pending: taskConflict || dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
       localDraft: canWrite() && hasLocalDraft(),
     }
   }
@@ -1004,7 +1005,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       do {
         await waitForUploads()
         await sync()
-        if (dirty) await sync()
+        if (dirty && !taskConflict) await sync()
+        // Archiving an unsent local copy does not save the shared draft.
+        // A pending review action must never receive that remote revision.
+        if (taskConflict) throw new Error(t('草稿保存冲突'))
       } while (pending.size && !closed)
       if (failed.size) throw new Error(t`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
       if (dirty || closed) throw new Error(t('草稿尚未保存，请等待同步后重试。'))

@@ -133,6 +133,7 @@ async function boot() {
     }
     // Back and Forward change the URL before the page has been authorized.
     // Don't let a mode switch on the old page take over the new history entry.
+    closeFloatingPanel()
     if (previous) previous.inert = true
     let loaded = false
     try {
@@ -152,6 +153,7 @@ async function boot() {
     }
     if (!state.space || $('.settings-layout') || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || $('dialog[open]:not(.side-panel), .insert-menu, .action-popover')) return
     event.preventDefault()
+    if ($('.workspace[inert]')) return
     run(() => showSearch(''))
   })
 }
@@ -416,7 +418,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, 
   for (const previous of new Set([state.space, requestedSpace, pageSpace])) {
     if (previous && !available(previous)) forgetSpace(localStorage, basePath, state.user.id, previous)
   }
-  Object.assign(state, { spaces, space, pages, favorites, page, comments: [], trash, readOnly })
+  Object.assign(state, { spaces, space, pages, favorites, loadingFavorites: null, page, comments: [], trash, readOnly })
   if (url) history.pushState({ position: (history.state?.position ?? 0) + 1 }, '', url)
   displayedPosition = history.state?.position ?? 0
   const currentURL = new URL(location.href)
@@ -456,6 +458,7 @@ function showPendingVisit() {
 }
 
 async function visit(id, space = 0, trash = false, home = '') {
+  if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
   closeFloatingPanel()
   const url = new URL(workspaceURL(id, space, trash), location.href)
@@ -482,7 +485,7 @@ async function visit(id, space = 0, trash = false, home = '') {
       $('.tree-link.active')?.classList.remove('active')
       $('.tree-link[aria-current]')?.classList.add('active')
     }
-    if (switching) switching.inert = false
+    if (switching && navigation === state.navigation) switching.inert = false
   }
 }
 
@@ -730,10 +733,21 @@ function renderWorkspace() {
   }
 }
 
+function trackFavorites(request) {
+  state.loadingFavorites = request
+  const finish = items => {
+    if (state.loadingFavorites !== request) return
+    state.loadingFavorites = null
+    state.favorites = items
+  }
+  // A failed request leaves the membership unknown. Retry on the next menu open.
+  request.then(finish, () => finish(null))
+  return request
+}
+
 function refreshPageSidebar(workspace, updateTree) {
-  const { page, controller, favorites, comments } = state
+  const { page, controller, comments } = state
   const [pages, saved] = spaceContents(state.space, state.trash)
-  state.loadingFavorites = saved
   const active = () => workspace.isConnected && controller === state.controller
   const failed = error => { if (active()) notice(error.message) }
   pages.then(items => {
@@ -742,12 +756,7 @@ function refreshPageSidebar(workspace, updateTree) {
     if (active() && [401, 403, 404].includes(error.status)) updateTree([])
     failed(error)
   })
-  saved.then(items => {
-    if (active() && state.favorites === favorites) {
-      state.favorites = items
-      state.loadingFavorites = null
-    }
-  }).catch(failed)
+  trackFavorites(saved).catch(failed)
   api(pageAPI(page, '/comments')).then(items => {
     // A drawer mutation or source replacement can finish before this read.
     if (!active() || state.comments !== comments || state.page.epoch !== page.epoch) return
@@ -1529,8 +1538,7 @@ function favoriteAction(page) {
   let favorite
   const action = button(t('正在加载…'), async () => {
     await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
-    const items = await api(`/api/favorites?space=${page.space}`)
-    if (state.space === page.space) state.favorites = items
+    if (state.space === page.space && state.page) await trackFavorites(api(`/api/favorites?space=${page.space}`))
   }, { disabled: true })
   function update(items) {
     favorite = items.some(item => item.id === page.id)
@@ -1538,8 +1546,12 @@ function favoriteAction(page) {
     action.textContent = favorite ? t('取消收藏') : t('收藏页面')
     if (action.isConnected) decorateMenu([action])
   }
-  if (!state.loadingFavorites) update(state.favorites)
-  else state.loadingFavorites.then(update).catch(() => action.remove())
+  if (state.loadingFavorites) state.loadingFavorites.then(update).catch(() => action.remove())
+  else if (state.favorites) update(state.favorites)
+  else trackFavorites(api(`/api/favorites?space=${page.space}`)).then(update).catch(error => {
+    if (action.isConnected) notice(error.message)
+    action.remove()
+  })
   return action
 }
 
@@ -1969,6 +1981,7 @@ function updateWorkspaceSpace({ id, name, sharing, visibility }) {
 }
 
 async function showSettings(section, request = 0) {
+  if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
   const url = new URL(location.href)
   if (!url.searchParams.has('settings')) {

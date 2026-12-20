@@ -47,12 +47,22 @@ test('workspace navigation', { timeout: 90000 }, async t => {
   await t.test('unchanged directories revalidate and reuse the tree while new entries refresh it', async t => {
     const { page, link, document } = await open(t)
     const original = await link(last).elementHandle()
+    // WebKit's protocol reports a revalidated network response as 200. Check
+    // the actual status exposed to the application by fetch in both engines.
+    await page.evaluate(() => {
+      const send = window.fetch
+      window.fetch = async (...args) => {
+        const response = await send(...args)
+        if (new URL(response.url).pathname === '/api/pages') window.treeStatus = response.status
+        return response
+      }
+    })
     const treeResponse = () => page.waitForResponse(response => new URL(response.url()).pathname === '/api/pages')
     const same = treeResponse()
     await link(next).click()
     await document(next).waitFor()
     const reply = await same
-    assert.equal(reply.status(), 304)
+    await page.waitForFunction(() => window.treeStatus === 304)
     assert.equal(reply.headers().etag, (await reply.request().allHeaders())['if-none-match'])
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     assert.ok(await original.evaluate(node => node.isConnected))
@@ -236,9 +246,20 @@ test('workspace navigation', { timeout: 90000 }, async t => {
     await page.goBack()
     await loading
     assert.ok(await document(next).evaluate(doc => doc.closest('[inert]') !== null))
+    await page.keyboard.press('Control+k')
+    await page.evaluate(() => new Promise(requestAnimationFrame))
+    assert.equal(await page.locator('dialog[open]').count(), 0)
     release.resolve()
     await document(current).waitFor()
     assert.equal(await document(current).evaluate(doc => doc.closest('[inert]')), null)
+  })
+  await t.test('the menu can recover from a transient favorites error', async t => {
+    const { page } = await open(t)
+    await page.route('**/api/favorites?*', route => route.fulfill({ status: 503, json: { error: '收藏暂时不可用' } }), { times: 1 })
+    await page.reload()
+    await page.getByText('收藏暂时不可用').waitFor()
+    await page.locator('.desktop-document-more').click()
+    await page.getByRole('menuitem', { name: '收藏页面', exact: true }).waitFor({ timeout: 2000 })
   })
   await t.test('an open menu waits for the requested favorites and shows the correct action', async t => {
     const { page, current } = await open(t)

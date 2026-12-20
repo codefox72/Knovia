@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"embed"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -30,6 +31,34 @@ func main() {
 	}
 	if options.ShowVersion {
 		fmt.Println(buildVersion)
+		return
+	}
+	if options.VerifyBackup != "" {
+		report, failure := knovia.VerifyBackup(options.VerifyBackup)
+		if failure != nil {
+			report.Error = failure.Error()
+		}
+		if options.JSON {
+			if err := json.NewEncoder(os.Stdout).Encode(report); err != nil {
+				log.Fatal(err)
+			}
+		} else {
+			fmt.Printf("%s (%s)  %d pages, %d versions, %d uploads, %d bytes\n", report.Status, report.Stage, report.Pages, report.Versions, report.Uploads, report.Bytes)
+			if report.MissingLinks > 0 {
+				fmt.Fprintf(os.Stderr, "Warning: %d local links reference unknown uploads.\n", report.MissingLinks)
+			}
+			if failure != nil {
+				fmt.Fprintln(os.Stderr, failure)
+			} else if report.Status == "partial" {
+				fmt.Fprintln(os.Stderr, "No manifest. Per-file SHA-256 verification was unavailable.")
+			}
+		}
+		if failure != nil {
+			os.Exit(1)
+		}
+		if report.Status == "partial" {
+			os.Exit(2)
+		}
 		return
 	}
 	dir, err := filepath.Abs(options.Data)

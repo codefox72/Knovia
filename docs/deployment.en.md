@@ -138,8 +138,19 @@ Stop the instance using the data directory first. Choose a new path for the `-ba
 
 ```sh
 ./knovia -data ./data -backup ./knovia-backup.zip
-unzip -t ./knovia-backup.zip
+./knovia -verify-backup ./knovia-backup.zip
+./knovia -verify-backup ./knovia-backup.zip -json
 ```
+
+New backups are checked before publication. Standalone verification reads the ZIP and checks the database read-only in a private temporary directory. It never opens the workspace, starts a service or sends mail. Allow temporary space for one database. The report counts uncompressed bytes. Limits are 1 TiB, one million entries and 128 MiB per manifest or document state JSON file.
+
+| Exit | Report | Action |
+| --- | --- | --- |
+| 0 | `verified` | The manifest, file hashes, SQLite integrity and foreign keys, page tree, current and historical versions, and registered uploads passed. Review `missingLinks` for references to unregistered local uploads in documents and reviews |
+| 1 | `failed` | Inspect the stage and error. Keep the last verified backup |
+| 2 | `partial` | A compatible older archive has no manifest. File hashes could not be checked. Check its origin and test an isolated restore |
+
+Use backups from trusted sources only. Embedded SHA-256 hashes detect damage but cannot authenticate the source. Rehearse login, permissions, history and attachments in isolation before restoring.
 
 For the systemd configuration above, run the backup as the service account. Move the finished archive to separate storage and restrict access. It contains accounts, private documents and mail configuration.
 

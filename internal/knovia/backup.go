@@ -1,7 +1,6 @@
 package knovia
 
 import (
-	"archive/zip"
 	"context"
 	"fmt"
 	"os"
@@ -49,7 +48,11 @@ func (s *Server) Backup(destination string) error {
 	}
 	defer os.Remove(output.Name())
 	defer output.Close()
-	archive := zip.NewWriter(output)
+	var siteID string
+	if err = s.db.QueryRow("SELECT site FROM backup_identity WHERE singleton=1").Scan(&siteID); err != nil {
+		return err
+	}
+	archive := newBackupArchive(output, siteID, s.version)
 	if err = addArchiveFile(context.Background(), archive, "data/"+databaseName, snapshot); err != nil {
 		return err
 	}
@@ -96,6 +99,11 @@ func (s *Server) Backup(destination string) error {
 	}
 	if err = output.Close(); err != nil {
 		return err
+	}
+	if report, err := VerifyBackup(output.Name()); err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	} else if report.Status != "verified" {
+		return fmt.Errorf("backup verification incomplete")
 	}
 	if err = os.Link(output.Name(), destination); err != nil {
 		return err

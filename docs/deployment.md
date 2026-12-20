@@ -138,8 +138,19 @@ location /knovia/ {
 
 ```sh
 ./knovia -data ./data -backup ./knovia-backup.zip
-unzip -t ./knovia-backup.zip
+./knovia -verify-backup ./knovia-backup.zip
+./knovia -verify-backup ./knovia-backup.zip -json
 ```
+
+新版备份在发布前自动复查。独立的 `-verify-backup` 命令只读取指定 ZIP，把数据库复制到私有临时目录进行只读检查。它不会打开工作区、启动服务或发送邮件。临时目录须容纳一份数据库。报告中的字节数按解压后计算，校验上限为 1 TiB、100 万项，单个清单或正文状态 JSON 上限为 128 MiB。
+
+| 退出码 | 报告 | 处理 |
+| --- | --- | --- |
+| 0 | `verified` | 清单和逐文件 SHA-256、数据库完整性、外键、页面树、历史和当前版本、附件原件检查通过。另看 `missingLinks`，了解正文或审阅内容中指向未登记附件的本地链接数 |
+| 1 | `failed` | 按 `stage` 和错误信息排查。保留上一份通过校验的备份 |
+| 2 | `partial` | 兼容的旧包缺少清单，无法核对逐文件摘要。核对来源并做隔离恢复演练 |
+
+只使用来源可信的备份。包内摘要可发现内容损坏，无法证明来源。恢复前仍须在隔离环境中验证权限、历史、附件和登录。
 
 若使用上面的 systemd 配置，可以用服务账号生成备份。备份完成后把文件转存到独立位置。备份包含账号、私有文档和邮件配置，应限制访问。
 

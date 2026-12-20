@@ -1,0 +1,279 @@
+package knovia
+
+import (
+	"archive/zip"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+// Reports use stable status and stage codes. Never include page titles,
+// member data, arbitrary ZIP paths or database error strings in the output.
+type BackupReport struct {
+	Error        string `json:"error,omitempty"`
+	Status       string `json:"status"`
+	Stage        string `json:"stage"`
+	Site         string `json:"site,omitempty"`
+	Created      int64  `json:"created,omitempty"`
+	Entries      int    `json:"entries"`
+	Bytes        uint64 `json:"bytes"`
+	Pages        int    `json:"pages"`
+	Versions     int    `json:"versions"`
+	Uploads      int    `json:"uploads"`
+	MissingLinks int    `json:"missingLinks"`
+}
+
+const (
+	maxBackupEntries = 1_000_000
+	maxBackupBytes   = 1 << 40
+	maxBackupJSON    = 128 << 20
+)
+
+// VerifyBackup opens neither the live workspace nor an HTTP listener. Only
+// the database goes to disk, under an application-chosen name in a private dir.
+func VerifyBackup(filename string) (report BackupReport, err error) {
+	report.Status = "failed"
+	report.Stage = "archive"
+	z, err := zip.OpenReader(filename)
+	if err != nil {
+		return report, errors.New("cannot read backup ZIP")
+	}
+	defer z.Close()
+	if len(z.File) > maxBackupEntries {
+		return report, errors.New("too many entries")
+	}
+	files := make(map[string]*zip.File, len(z.File))
+	for i, f := range z.File {
+		name := f.Name
+		if !f.Mode().IsRegular() || !fs.ValidPath(name) || strings.ContainsAny(name, "\\\x00") || files[name] != nil ||
+			(name != "manifest.json" && !strings.HasPrefix(name, "data/") && !strings.HasPrefix(name, "reading/")) {
+			return report, fmt.Errorf("invalid or duplicate entry %d", i+1)
+		}
+		if f.UncompressedSize64 > maxBackupBytes-report.Bytes {
+			return report, errors.New("backup exceeds size limit")
+		}
+		report.Bytes += f.UncompressedSize64
+		files[name] = f
+	}
+	report.Entries = len(files)
+	if files["data/"+databaseName] == nil {
+		return report, errors.New("missing database")
+	}
+	report.Stage = "manifest"
+	var manifest backupManifest
+	indexed := files["manifest.json"] != nil
+	if indexed {
+		if err = readBackupJSON(files["manifest.json"], &manifest); err != nil || manifest.Format != 1 ||
+			manifest.Created < 1 || manifest.Created > time.Now().Add(24*time.Hour).Unix() ||
+			len(manifest.Site) != 32 || len(manifest.Files) != len(files)-1 {
+			return report, errors.New("invalid or unsupported manifest")
+		}
+		if _, err = hex.DecodeString(manifest.Site); err != nil {
+			return report, errors.New("invalid site identifier")
+		}
+		report.Site, report.Created = manifest.Site, manifest.Created
+	}
+	dir, err := os.MkdirTemp("", "knovia-check-")
+	if err != nil {
+		return report, errors.New("cannot create verification directory")
+	}
+	defer os.RemoveAll(dir)
+	database := filepath.Join(dir, databaseName)
+	for i, f := range z.File {
+		if f.Name == "manifest.json" {
+			continue
+		}
+		if err = verifyBackupEntry(f, database, manifest.Files, indexed); err != nil {
+			return report, fmt.Errorf("entry %d: %w", i+1, err)
+		}
+	}
+	report.Stage = "database"
+	uri := url.URL{Scheme: "file", Path: database, RawQuery: "mode=ro&immutable=1&_pragma=trusted_schema(0)&_pragma=query_only(1)"}
+	db, err := sql.Open("sqlite", uri.String())
+	if err != nil {
+		return report, errors.New("cannot open snapshot")
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if err = checkBackupDatabase(db, &report); err != nil {
+		return report, err
+	}
+	report.Stage = "content"
+	if err = checkBackupContent(db, files, &report); err != nil {
+		return report, err
+	}
+	report.Stage = "complete"
+	report.Status = "verified"
+	if !indexed {
+		report.Status = "partial"
+	}
+	return report, nil
+}
+
+func readBackupJSON(f *zip.File, value any) error {
+	if f == nil || f.UncompressedSize64 > maxBackupJSON {
+		return errors.New("missing or oversized record")
+	}
+	r, err := f.Open()
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	data, err := io.ReadAll(io.LimitReader(r, maxBackupJSON+1))
+	if err != nil || uint64(len(data)) != f.UncompressedSize64 {
+		return errors.New("record read failed")
+	}
+	return json.Unmarshal(data, value)
+}
+
+func verifyBackupEntry(f *zip.File, database string, index map[string]backupEntry, indexed bool) error {
+	expected, ok := index[f.Name]
+	if indexed && (!ok || expected.Size < 0 || uint64(expected.Size) != f.UncompressedSize64) {
+		return errors.New("missing manifest entry or incorrect size")
+	}
+	input, err := f.Open()
+	if err != nil {
+		return errors.New("cannot open entry")
+	}
+	defer input.Close()
+	sum := sha256.New()
+	var dst io.Writer = sum
+	var out *os.File
+	if f.Name == "data/"+databaseName {
+		out, err = os.OpenFile(database, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
+		if err != nil {
+			return errors.New("cannot stage database")
+		}
+		dst = io.MultiWriter(sum, out)
+	}
+	n, err := io.Copy(dst, io.LimitReader(input, int64(f.UncompressedSize64)+1))
+	if out != nil && out.Close() != nil {
+		return errors.New("database staging failed")
+	}
+	if err != nil || uint64(n) != f.UncompressedSize64 {
+		return errors.New("read or CRC check failed")
+	}
+	if indexed && hex.EncodeToString(sum.Sum(nil)) != expected.SHA256 {
+		return errors.New("SHA-256 mismatch")
+	}
+	return nil
+}
+
+func checkBackupDatabase(db *sql.DB, report *BackupReport) error {
+	var status string
+	if err := db.QueryRow("PRAGMA integrity_check").Scan(&status); err != nil || status != "ok" {
+		return errors.New("database integrity check failed")
+	}
+	var invalid bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&invalid); err != nil || invalid {
+		return errors.New("database foreign key check failed")
+	}
+	if report.Site != "" {
+		var site string
+		if err := db.QueryRow("SELECT site FROM backup_identity WHERE singleton=1").Scan(&site); err != nil || site != report.Site {
+			return errors.New("snapshot site mismatch")
+		}
+	}
+	// Every page, including trash, must belong to a rooted tree in its own space.
+	if err := db.QueryRow(`WITH RECURSIVE tree(id,space_id) AS (
+  SELECT id,space_id FROM pages WHERE parent_id IS NULL
+  UNION ALL SELECT p.id,p.space_id FROM pages p JOIN tree t ON p.parent_id=t.id AND p.space_id=t.space_id
+ ) SELECT (SELECT count(*) FROM pages), (SELECT count(*) FROM tree)<>(SELECT count(*) FROM pages)
+ OR EXISTS(SELECT 1 FROM pages WHERE id NOT IN (SELECT page_id FROM page_documents))
+ OR EXISTS(SELECT 1 FROM history WHERE id NOT IN (SELECT history_id FROM history_documents))`).Scan(&report.Pages, &invalid); err != nil || invalid {
+		return errors.New("incompatible schema, invalid page tree or missing version pointer")
+	}
+	return nil
+}
+
+func checkBackupContent(db *sql.DB, files map[string]*zip.File, report *BackupReport) error {
+	uploads := make(map[string]bool)
+	rows, err := db.Query(`SELECT id FROM files UNION SELECT id FROM retained_files UNION SELECT id FROM detached_files UNION SELECT id FROM review_draft_files`)
+	if err != nil {
+		return errors.New("unsupported upload schema")
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil || !documentVersion.MatchString(id) {
+			return errors.New("invalid upload identifier")
+		}
+		if files["data/uploads/"+id] == nil {
+			return fmt.Errorf("missing upload %s", id)
+		}
+		report.Uploads++
+		uploads[id] = true
+	}
+	if rows.Err() != nil {
+		return errors.New("upload inventory failed")
+	}
+	// A user can paste an already broken URL. Report it separately from a
+	// registered attachment whose original is missing from the archive.
+	checkLinks := func(source string) error {
+		if !strings.Contains(source, "files") && !strings.ContainsAny(source, "%&") {
+			return nil
+		}
+		_, err := rewriteReferences(source, func(raw string) (string, error) {
+			u, err := url.Parse(strings.TrimSpace(raw))
+			if err == nil && u.Scheme == "" && u.Host == "" && strings.HasPrefix(u.Path, "/") {
+				if id := attachmentReference(u); id != "" && !uploads[id] {
+					report.MissingLinks++
+				}
+			}
+			return raw, nil
+		})
+		return err
+	}
+	versions, err := db.Query(liveDocuments)
+	if err != nil {
+		return errors.New("unsupported version schema")
+	}
+	defer versions.Close()
+	for versions.Next() {
+		var id int64
+		var version string
+		if err = versions.Scan(&id, &version); err != nil || id < 1 || !documentVersion.MatchString(version) {
+			return errors.New("invalid document pointer")
+		}
+		dir := fmt.Sprintf("data/documents/%d/%s/", id, version)
+		var content documentContent
+		if err = readBackupJSON(files[dir+"state.json"], &content); err != nil || content.Format != 1 {
+			return fmt.Errorf("missing or invalid state for page %d", id)
+		}
+		if md := files[dir+"page.md"]; md == nil || md.UncompressedSize64 == 0 {
+			return fmt.Errorf("missing Markdown for page %d", id)
+		}
+		if err := checkLinks(content.HTML); err != nil {
+			return fmt.Errorf("invalid content for page %d", id)
+		}
+		report.Versions++
+	}
+	if versions.Err() != nil {
+		return errors.New("version inventory failed")
+	}
+	reviews, err := db.Query("SELECT html FROM page_review_drafts UNION ALL SELECT html FROM page_review_rounds")
+	if err != nil {
+		return errors.New("unsupported review schema")
+	}
+	defer reviews.Close()
+	for reviews.Next() {
+		var html string
+		if err := reviews.Scan(&html); err != nil || checkLinks(html) != nil {
+			return errors.New("invalid review content")
+		}
+	}
+	if reviews.Err() != nil {
+		return errors.New("review inventory failed")
+	}
+	return nil
+}

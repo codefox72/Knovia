@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"os"
 	"os/exec"
@@ -107,4 +108,34 @@ func writeRuntimeConfig(t *testing.T, content string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestVerifyBackupCLI(t *testing.T) {
+	dir := t.TempDir()
+	binary := filepath.Join(dir, "knovia")
+	if out, err := exec.Command("go", "build", "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v, %s", err, out)
+	}
+	archive := filepath.Join(dir, "site.zip")
+	if out, err := exec.Command(binary, "-data", filepath.Join(dir, "site"), "-backup", archive).CombinedOutput(); err != nil {
+		t.Fatalf("backup: %v, %s", err, out)
+	}
+	unused := filepath.Join(dir, "never-open")
+	for _, scenario := range []struct {
+		file, status string
+		code         int
+	}{{archive, "verified", 0}, {filepath.Join(dir, "missing"), "failed", 1}} {
+		cmd := exec.Command(binary, "-data", unused, "-verify-backup", scenario.file, "-json")
+		out, _ := cmd.CombinedOutput()
+		var report struct{ Status string }
+		if json.Unmarshal(out, &report) != nil || report.Status != scenario.status || cmd.ProcessState.ExitCode() != scenario.code {
+			t.Fatalf("invalid result: %s exit=%d", out, cmd.ProcessState.ExitCode())
+		}
+	}
+	if _, err := os.Stat(unused); !os.IsNotExist(err) {
+		t.Fatal("verification opened the workspace")
+	}
+	if err := exec.Command(binary, "-verify-backup", archive, "-backup", filepath.Join(dir, "other.zip")).Run(); err == nil {
+		t.Fatal("simultaneous backup and validation accepted")
+	}
 }

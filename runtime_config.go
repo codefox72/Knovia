@@ -17,6 +17,8 @@ type runtimeOptions struct {
 	BasePath       string `json:"base_path"`
 	SecureCookie   bool   `json:"secure_cookie"`
 	Backup         string `json:"-"`
+	VerifyBackup   string `json:"-"`
+	JSON           bool   `json:"-"`
 	ShowVersion    bool   `json:"-"`
 }
 
@@ -31,11 +33,25 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	flags.StringVar(&cli.BasePath, "base-path", defaults.BasePath, "public URL prefix, for example /knovia")
 	flags.BoolVar(&cli.SecureCookie, "secure-cookie", defaults.SecureCookie, "require HTTPS for session cookies behind a TLS proxy")
 	flags.StringVar(&cli.Backup, "backup", defaults.Backup, "write a ZIP backup while the service is stopped")
+	flags.StringVar(&cli.VerifyBackup, "verify-backup", "", "check a backup ZIP offline without opening a data directory")
+	flags.BoolVar(&cli.JSON, "json", false, "print the verification report in JSON")
 	flags.BoolVar(&cli.ShowVersion, "v", false, "print the build version and exit")
 	if err := flags.Parse(args); err != nil {
 		return runtimeOptions{}, err
 	}
-	if cli.ShowVersion || configPath == "" {
+	var verify bool
+	flags.Visit(func(f *flag.Flag) {
+		if f.Name == "verify-backup" {
+			verify = true
+		}
+	})
+	if verify && (cli.VerifyBackup == "" || cli.Backup != "" || cli.ShowVersion || flags.NArg() != 0) {
+		return runtimeOptions{}, errors.New("use -verify-backup FILE independently of -backup and -v")
+	}
+	if cli.JSON && !verify {
+		return runtimeOptions{}, errors.New("-json requires -verify-backup")
+	}
+	if cli.ShowVersion || verify || configPath == "" {
 		return cli, nil
 	}
 

@@ -575,7 +575,11 @@ func serveExportZip(ctx context.Context, w http.ResponseWriter, releaseDocuments
 	return err
 }
 
-func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+type archiveEntries interface {
+	Create(string) (io.Writer, error)
+}
+
+func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	q := exportQueries{ctx, s.db}
 	byID := make(map[int64]Page, len(pages))
 	files, err := s.collectExportAttachments(q, u, pages, includeAttachments)
@@ -726,7 +730,7 @@ func (set *exportAttachments) reference(parsed *url.URL, original, prefix string
 	return prefix + name + preserveFragment(parsed), nil
 }
 
-func (set *exportAttachments) write(ctx context.Context, archive *zip.Writer, root string) error {
+func (set *exportAttachments) write(ctx context.Context, archive archiveEntries, root string) error {
 	if set == nil {
 		return nil
 	}
@@ -758,7 +762,7 @@ func (r cancelableReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-func addArchiveFile(ctx context.Context, archive *zip.Writer, name, source string) error {
+func addArchiveFile(ctx context.Context, archive archiveEntries, name, source string) error {
 	in, err := os.Open(source)
 	if err != nil {
 		return err

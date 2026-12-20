@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -34,6 +35,20 @@ func pageSaveHeaders() http.Header {
 	}
 }
 
+func (f *fixture) putPageSave(path string, in saveInput, headers http.Header, status int) map[string]any {
+	f.t.Helper()
+	data, err := json.Marshal(in)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	if headers.Get("Content-Encoding") == "gzip" {
+		data = gzipSave(f.t, string(data), gzip.BestSpeed)
+	}
+	var result map[string]any
+	f.request(f.admin, "PUT", path, status, payload{data, "application/json"}, &result, headers)
+	return result
+}
+
 func TestPageSaveNegotiation(t *testing.T) {
 	f := setupFixture(t)
 	var guest, signedIn map[string]any
@@ -48,26 +63,19 @@ func TestPageSaveNegotiation(t *testing.T) {
 	in := saveInput{Title: "新稿", HTML: "<p>" + body + "</p>", Body: body, State: "AQ=="}
 	put := func(headers http.Header, code int) map[string]any {
 		t.Helper()
-		data, err := json.Marshal(in)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if headers.Get("Content-Encoding") == "gzip" {
-			data = gzipSave(t, string(data), gzip.BestSpeed)
-		}
-		var result map[string]any
-		f.request(f.admin, "PUT", p.api(), code, payload{data, "application/json"}, &result, headers)
-		return result
+		return f.putPageSave(p.api(), in, headers, code)
 	}
 	checkFull := func(result map[string]any, html string) {
 		t.Helper()
-		if result["html"] != html || result["body"] != body || result["state"] != "AQ==" || result["submittedContent"] != nil {
+		if result["html"] != html || result["body"] != body || result["state"] != "AQ==" ||
+			result["submittedContent"] != nil || result["submittedBodyAndState"] != nil {
 			t.Fatal("expected complete authoritative document")
 		}
 	}
 	checkAck := func(result map[string]any) {
 		t.Helper()
-		if result["submittedContent"] != true || result["revision"] != 1.0 || result["title"] != "新稿" ||
+		if result["submittedContent"] != true || result["submittedBodyAndState"] != nil ||
+			result["revision"] != 1.0 || result["title"] != "新稿" ||
 			result["writable"] != true || result["blockSeed"] == nil {
 			t.Fatal("missing save confirmation or metadata")
 		}
@@ -88,6 +96,15 @@ func TestPageSaveNegotiation(t *testing.T) {
 	checkFull(put(headers, 409), stored.HTML)
 	in.HTML, in.Revision = stored.HTML, 1
 	checkAck(put(headers, 200)) // unchanged save
+	v2 := headers.Clone()
+	v2.Set("X-Knovia-Page-Ack", "2")
+	checkAck(put(v2, 200))
+	uncompressed := v2.Clone()
+	uncompressed.Del("Content-Encoding")
+	checkFull(put(uncompressed, 200), stored.HTML)
+	ambiguous := v2.Clone()
+	ambiguous.Add("X-Knovia-Page-Ack", "1")
+	checkFull(put(ambiguous, 200), stored.HTML)
 	noAck := headers.Clone()
 	noAck.Del("X-Knovia-Page-Ack")
 	checkFull(put(noAck, 200), stored.HTML)
@@ -96,6 +113,73 @@ func TestPageSaveNegotiation(t *testing.T) {
 	checkFull(put(headers, 200), stored.HTML)
 	in.HTML = "<p>changed</p><script>alert(2)</script>"
 	checkFull(put(headers, 200), "<p>changed</p>")
+}
+
+func TestPageSavePartialAcknowledgment(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "原稿")
+	const body = `It's "中文"`
+	const clean = "<p>It&#39;s &#34;中文&#34;</p>"
+	in := saveInput{Title: p.Title, HTML: "<p>" + body + "</p>", Body: body, State: "AQ=="}
+	headers := pageSaveHeaders()
+	headers.Set("X-Knovia-Page-Ack", "2")
+	checkPartial := func(result map[string]any) {
+		t.Helper()
+		if result["submittedBodyAndState"] != true || result["html"] != clean || result["revision"] != 1.0 ||
+			result["writable"] != true || result["title"] != p.Title || result["blockSeed"] == nil {
+			t.Fatalf("expected canonical HTML and save metadata: %#v", result)
+		}
+		for _, field := range []string{"body", "state", "submittedContent"} {
+			if _, ok := result[field]; ok {
+				t.Fatal("unexpected response field", field)
+			}
+		}
+	}
+	checkPartial(f.putPageSave(p.api(), in, headers, 200))
+	var stored Page
+	f.request(f.admin, "GET", p.api(), 200, nil, &stored)
+	if stored.HTML != clean || stored.Body != in.Body || stored.State != in.State {
+		t.Fatal("stored page must retain the full canonical content")
+	}
+	stale := f.putPageSave(p.api(), in, headers, 409)
+	if stale["html"] != clean || stale["body"] != body || stale["state"] != in.State || stale["submittedBodyAndState"] != nil {
+		t.Fatal("conflict needs the full current page")
+	}
+	in.Revision = 1
+	in.HTML = "<script>alert(1)</script>" + in.HTML
+	checkPartial(f.putPageSave(p.api(), in, headers, 200)) // sanitizer removed a script, no new revision
+	for _, version := range []string{"1", "", "3"} {
+		h := headers.Clone()
+		h.Set("X-Knovia-Page-Ack", version)
+		full := f.putPageSave(p.api(), in, h, 200)
+		if full["html"] != clean || full["body"] != body || full["state"] != in.State ||
+			full["submittedContent"] != nil || full["submittedBodyAndState"] != nil {
+			t.Fatalf("unexpected compact reply to version %q", version)
+		}
+	}
+}
+
+func TestPageSavePartialAcknowledgmentRequiresExactTextAndState(t *testing.T) {
+	submitted := saveInput{HTML: "<p>text</p>", Body: "text", State: "AQ=="}
+	for _, saved := range []Page{
+		{HTML: "<p>clean</p>", Body: "changed", State: "AQ=="},
+		{HTML: "<p>clean</p>", Body: "text", State: "Ag=="},
+		{Body: "text", State: "AQ=="},
+	} {
+		r := httptest.NewRequest("PUT", "/", nil)
+		r.Header = pageSaveHeaders()
+		r.Header.Set("X-Knovia-Page-Ack", "2")
+		w := httptest.NewRecorder()
+		writeSavedPage(w, r, saved, submitted)
+		var result map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result["body"] != saved.Body || result["state"] != saved.State ||
+			result["submittedContent"] != nil || result["submittedBodyAndState"] != nil {
+			t.Fatalf("expected a full response: %#v", result)
+		}
+	}
 }
 
 func TestPageSaveRejectsInvalidCompression(t *testing.T) {
@@ -148,6 +232,7 @@ func TestPageSaveRequiresBoundEditor(t *testing.T) {
 	h := pageSaveHeaders()
 	h.Del("X-Knovia-Workspace")
 	f.request(f.admin, "PUT", p.api(), 400, data, nil, h)
+	h.Set("X-Knovia-Page-Ack", "2")
 	h.Set("X-Knovia-Workspace", "knovia.2.")
 	f.request(f.admin, "PUT", p.api(), 404, data, nil, h)
 	f.addTestMember("viewer@example.test", "只读", "member secret")

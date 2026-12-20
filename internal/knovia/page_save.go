@@ -67,16 +67,28 @@ func (s *Server) readPageSave(w http.ResponseWriter, r *http.Request, u User, in
 }
 
 func writeSavedPage(w http.ResponseWriter, r *http.Request, p Page, submitted saveInput) {
-	if r.Header.Get("X-Knovia-Page-Ack") == "1" && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") &&
+	version := strings.Join(r.Header.Values("X-Knovia-Page-Ack"), ",")
+	if (version == "1" || version == "2") && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") &&
 		p.HTML != "" && p.Body != "" && p.State != "" &&
-		p.HTML == submitted.HTML && p.Body == submitted.Body && p.State == submitted.State {
-		// Only shorten this response copy. Keep all authoritative metadata.
-		p.HTML, p.Body, p.State = "", "", ""
-		write(w, 200, struct {
-			Page
-			SubmittedContent bool `json:"submittedContent"`
-		}{p, true})
-		return
+		p.Body == submitted.Body && p.State == submitted.State {
+		// Only shorten this response copy. V2 can also confirm text and state
+		// when sanitization changed the HTML. Always send that HTML verbatim.
+		if p.HTML == submitted.HTML {
+			p.HTML, p.Body, p.State = "", "", ""
+			write(w, 200, struct {
+				Page
+				SubmittedContent bool `json:"submittedContent"`
+			}{p, true})
+			return
+		}
+		if version == "2" {
+			p.Body, p.State = "", ""
+			write(w, 200, struct {
+				Page
+				SubmittedBodyAndState bool `json:"submittedBodyAndState"`
+			}{p, true})
+			return
+		}
 	}
 	write(w, 200, p)
 }

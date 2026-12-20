@@ -1,6 +1,28 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { savedPage } from '../web/page-save.js'
 import { testWorkspace } from './test-workspace.js'
+
+test('save confirmations restore only explicitly acknowledged fields from the request', () => {
+  const page = { id: 4, htmlBase: 2 }
+  const submitted = { revision: 5, epoch: 1, body: "It's", state: 'AQ==', html: "<p>It's</p>" }
+  const metadata = { ...page, revision: 6, epoch: 1, title: '新稿', writable: true }
+  const exact = { ...metadata, submittedContent: true }
+  const partial = { ...metadata, submittedBodyAndState: true, html: '<p>It&#39;s</p>' }
+  const saved = { ...metadata, body: submitted.body, state: submitted.state, html: submitted.html }
+  assert.deepEqual(savedPage(exact, submitted, page), saved)
+  assert.deepEqual(savedPage(partial, submitted, page), { ...saved, html: partial.html })
+  const full = { ...saved, html: partial.html, body: 'changed', state: 'Ag==' }
+  assert.deepEqual(savedPage(full, submitted, page), full)
+  for (const invalid of [
+    metadata, { ...metadata, html: partial.html }, { ...partial, html: null }, { ...partial, html: '' },
+    { ...partial, submittedBodyAndState: 'true' }, { ...partial, submittedContent: true },
+    { ...partial, body: 'other' }, { ...partial, state: 'Ag==' }, { ...exact, html: partial.html },
+    { ...partial, id: 7 }, { ...partial, epoch: 0 }, { ...partial, revision: 4 }, { ...partial, htmlBase: 3 },
+  ]) {
+    assert.throws(() => savedPage(invalid, submitted, page), JSON.stringify(invalid))
+  }
+})
 
 test('negotiated page saves', { timeout: 60000 }, async t => {
   const { context, create, request } = await testWorkspace(t)
@@ -35,7 +57,12 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
     return { page, editor, path, body, saving, saved, insert, draft }
   }
 
-  await t.test('long document saves omit the echo, preserve later edits and allow undo after acknowledgment', async t => {
+  await t.test('long document saves omit the echo, preserve later edits and allow undo after acknowledgment',
+    t => checkEdits(t, '初次'))
+  await t.test('a save with canonical HTML preserves later edits and allows undo',
+    t => checkEdits(t, `It's "中文"`, 'It&#39;s &#34;中文&#34;'))
+
+  async function checkEdits(t, initial, canonical) {
     const { page, path, body, insert, saving, saved, draft, editor } = await open(t)
     const gates = [Promise.withResolvers(), Promise.withResolvers()]
     let count = 0
@@ -46,9 +73,10 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
     const sent = () => page.waitForRequest(req => req.method() === 'PUT' && req.url().endsWith(path))
     try {
       const first = sent()
-      await insert('初次')
+      await insert(initial)
       const write = await first
       assert.equal(write.headers()['content-encoding'], 'gzip')
+      assert.equal(write.headers()['x-knovia-page-ack'], '2')
       assert.equal(write.headers()['x-knovia-workspace'], 'knovia.1.')
       assert.equal(write.headers()['content-type'], 'application/json')
       await insert('追加')
@@ -57,8 +85,16 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
       const response = saving()
       gates[0].resolve()
       const ack = await (await response).json()
-      assert.equal(ack.submittedContent, true)
-      assert.equal(ack.html ?? ack.body ?? ack.state, undefined)
+      assert.equal(ack.body, undefined)
+      assert.equal(ack.state, undefined)
+      if (canonical) {
+        assert.equal(ack.submittedBodyAndState, true)
+        assert.equal(ack.submittedContent, undefined)
+        assert.ok(ack.html.includes(canonical))
+      } else {
+        assert.equal(ack.submittedContent, true)
+        assert.equal(ack.html, undefined)
+      }
       await second
       assert.deepEqual(await draft(), later)
       assert.equal(await page.locator('.save-status').textContent(), '有待保存的修改')
@@ -67,9 +103,10 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
       const complete = await confirmed
       await saved()
       const sizes = await complete.request().sizes()
-      assert.ok(sizes.requestBodySize < 80000 && sizes.responseBodySize < 2000, JSON.stringify(sizes))
+      assert.ok(sizes.requestBodySize < 80000, JSON.stringify(sizes))
+      if (!canonical) assert.ok(sizes.responseBodySize < 2000, JSON.stringify(sizes))
       const remote = await (await request.get(path)).json()
-      assert.equal(remote.body, '追加初次' + body)
+      assert.equal(remote.body, '追加' + initial + body)
       assert.equal(remote.state, later.state)
       assert.equal(await draft(), null)
       assert.equal(count, 2)
@@ -78,13 +115,43 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
       assert.ok((await undone).ok())
       await saved()
       const updated = await (await request.get(path)).json()
-      assert.ok(updated.body === body || updated.body === '初次' + body)
+      assert.ok(updated.body === body || updated.body === initial + body)
       await page.reload()
       await page.locator('.mode-switch').click()
       assert.equal(await editor.evaluate(({ editor }) => editor.getText({ blockSeparator: '\n' })), updated.body)
     } finally {
       for (const gate of gates) gate.resolve()
     }
+  }
+
+  await t.test('a gzip server ignoring the requested acknowledgment returns the full page', async t => {
+    const { page, path, body, insert, saving, saved, draft } = await open(t, { paragraphs: 100 })
+    await page.route('**' + path, route => route.continue({
+      headers: { ...route.request().headers(), 'x-knovia-page-ack': undefined },
+    }))
+    const sent = saving()
+    await insert("It's")
+    const response = await sent
+    const full = await response.json()
+    assert.equal(response.request().headers()['content-encoding'], 'gzip')
+    assert.equal(full.body, "It's" + body)
+    assert.ok(full.html.includes('It&#39;s') && full.state)
+    await saved()
+    assert.equal(await draft(), null)
+  })
+
+  await t.test('a partial acknowledgment without canonical HTML leaves the draft recoverable', async t => {
+    const { page, path, body, insert, draft } = await open(t, { paragraphs: 100 })
+    const ack = await (await request.get(path)).json()
+    delete ack.html
+    delete ack.body
+    ack.submittedBodyAndState = true
+    ack.revision++
+    await page.route('**' + path, route => route.request().method() === 'PUT'
+      ? route.fulfill({ json: ack }) : route.continue())
+    await insert("It's")
+    await page.locator('.save-status').filter({ hasText: '离线 · 草稿保存在此浏览器' }).waitFor()
+    assert.equal((await draft()).text, "It's" + body)
   })
 
   await t.test('a newer edit during compression replaces the unsent snapshot', async t => {
@@ -191,6 +258,7 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
       await saved()
       assert.equal(writes, 1)
       assert.equal(response.request().headers()['content-encoding'], undefined)
+      assert.equal(response.request().headers()['x-knovia-page-ack'], undefined)
       assert.equal(response.request().postDataJSON().body, '甲' + body)
       assert.equal((await response.json()).body, '甲' + body)
     })

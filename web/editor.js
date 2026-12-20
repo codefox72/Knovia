@@ -26,6 +26,7 @@ import { codeLanguages, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
 import { api, appPath, draftStoragePath, workspaceScope, pageSaveGzip, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
+import { compressPageSave, savedPage } from './page-save.js'
 
 const LocalImage = Image.extend({
   addNodeView() {
@@ -202,20 +203,6 @@ function documentHTML(model) {
   const container = inert.createElement('div')
   DOMSerializer.fromSchema(model.type.schema).serializeFragment(model.content, { document: inert }, container)
   return container.innerHTML
-}
-
-async function compressPageSave(body) {
-  try {
-    // A JSON decoder can replace lone surrogates. In that case keep the
-    // complete server response instead of reusing the local strings.
-    if (/[\uD800-\uDFFF]/u.test(body.html) || /[\uD800-\uDFFF]/u.test(body.body)) return
-    const plain = new Blob([JSON.stringify(body)])
-    const stream = plain.stream().pipeThrough(new CompressionStream('gzip'))
-    const compressed = await new Response(stream).blob()
-    if (compressed.size < plain.size) return compressed
-  } catch {
-    // Local encoding failed before fetch. Send the original JSON once.
-  }
 }
 
 const editorAttachmentEndpoints = new WeakMap()
@@ -538,15 +525,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           // marked snapshot so autosave can still make progress.
           if (checkPermission || !editable() || (attempt === 0 && mark !== changes)) continue
         }
-        const saved = await api(path, { method: 'PUT', body, compressedPage })
+        const reply = await api(path, { method: 'PUT', body, compressedPage })
         if (closed || scope !== workspaceScope) return
-        if (compressedPage && saved.submittedContent === true) {
-          // Use this request's snapshot, even when a newer edit is pending.
-          saved.html = body.html
-          saved.body = text
-          saved.state = state
-          delete saved.submittedContent
-        }
+        // Validate against this request's snapshot before retiring its draft.
+        const saved = compressedPage ? savedPage(reply, body, page) : reply
         if (mark === changes) {
           clearTimeout(bumpTimer)
           dirty = false

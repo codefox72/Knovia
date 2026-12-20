@@ -33,7 +33,9 @@ export function prepareAssets(root) {
     const bytes = readFileSync(file)
     const asset = { tag: digest(bytes) }
     if (generated.has(path) && /-[\w-]{8}\.[a-z0-9]+$/i.test(path)) asset.immutable = true
-    if (bytes.length >= 1024 && compressible(path)) {
+    // Small Vite chunks can be on the critical path through modulepreload.
+    // Keep the size floor for the thousands of copied viewer assets.
+    if ((generated.has(path) || bytes.length >= 1024) && compressible(path)) {
       const gzip = gzipSync(bytes, { level: 9 })
       if (gzip.length < bytes.length) {
         asset.gzip = digest(gzip)

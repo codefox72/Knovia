@@ -189,10 +189,11 @@ test('paragraph menu stays outside the text and remains reachable across the gut
     for (const text of ['标题', '正文', '列表', '引用', '后一列']) {
       const block = prose.getByText(text, { exact: true })
       await block.hover()
-      const bounds = await prose.boundingBox()
+      const cell = text === '后一列' ? await block.locator('..').boundingBox() : null
+      const bounds = await (cell ? block : prose).boundingBox()
       const menu = await trigger.boundingBox()
-      assert.ok(menu && menu.x >= edge && menu.x + menu.width < bounds.x,
-        text + ' ' + JSON.stringify({ menu, bounds }))
+      assert.ok(menu && menu.x >= (cell ? cell.x + 1 : edge) && menu.x + menu.width < bounds.x,
+        text + ' ' + JSON.stringify({ menu, bounds, cell }))
       assert.ok(await block.evaluate(node => {
         const range = document.createRange()
         range.setStart(node.firstChild, 0)
@@ -226,4 +227,71 @@ test('paragraph menu stays outside the text and remains reachable across the gut
   await guest.setViewportSize({ width: 501, height: 900 })
   await guest.goto('/share/' + share.token)
   await check(guest, '.public-document .prose')
+})
+
+test('crossing from a second table cell to the paragraph menu copies that cell', async t => {
+  const { browser, context, request, create, baseURL } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '单元格定位' })
+  const path = '/api/pages/' + doc.id
+  const html = '<table><tbody><tr><td><p>第一列</p></td><td><p>第二列</p></td></tr></tbody></table>'
+  assert.ok((await request.put(path, { data: { title: doc.title, html } })).ok())
+  await enableSharing(request)
+  const { share } = await (await request.put(path + '/share', { data: { descendants: false } })).json()
+  const page = await context.newPage()
+  const guest = await browser.newPage({ baseURL })
+  for (const tab of [page, guest]) {
+    tab.setDefaultTimeout(6000)
+    await tab.addInitScript(() => Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: text => { window.copied = text } },
+    }))
+    await tab.goto(tab === page ? '/?page=' + doc.id : '/share/' + share.token)
+    await tab.locator('.prose td p').filter({ hasText: '第二列' }).hover()
+    const menu = await tab.locator('.block-link-trigger').boundingBox()
+    await tab.mouse.move(menu.x + menu.width / 2, menu.y + menu.height / 2, { steps: 24 })
+    await tab.mouse.down()
+    await tab.mouse.up()
+    await tab.getByRole('menuitem', { name: '复制定位链接' }).click()
+    await tab.waitForFunction(() => window.copied)
+    await tab.goto(await tab.evaluate(() => window.copied))
+    assert.equal(await tab.locator('.prose td .block-link-target').textContent(), '第二列')
+  }
+})
+
+test('a table header menu follows its cell during horizontal scrolling in edit mode', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '宽表格' })
+  const html = '<table><tbody><tr><th><p>第一列</p></th><th><p>第二列多行内容</p></th>' +
+    '<th><p>其余列</p></th>'.repeat(8) + '</tr></tbody></table>'
+  assert.ok((await request.put('/api/pages/' + doc.id, { data: { title: doc.title, html } })).ok())
+  const page = await context.newPage()
+  page.setDefaultTimeout(6000)
+  await page.setViewportSize({ width: 501, height: 900 })
+  await page.goto('/?page=' + doc.id)
+  await page.locator('.mode-switch').click()
+  await page.locator('.tiptap[contenteditable=true]').waitFor()
+  const cell = page.locator('.tiptap th').nth(1)
+  const block = cell.locator('p')
+  const before = await block.boundingBox()
+  await block.hover()
+  const trigger = page.locator('.block-link-trigger')
+  const menu = await trigger.boundingBox()
+  assert.deepEqual(await block.boundingBox(), before)
+  assert.ok(before.height > menu.height * 2)
+  const frame = page.locator('.tiptap .tableWrapper')
+  const scroll = x => frame.evaluate((node, offset) => new Promise(resolve => {
+    node.scrollLeft = offset
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+  }), x)
+  await scroll(12)
+  const after = await trigger.boundingBox()
+  assert.equal(after.x, menu.x - 12)
+  assert.ok(after.x > (await cell.boundingBox()).x)
+  assert.ok(after.x + after.width < (await block.boundingBox()).x)
+  // Stay over the cell padding, away from paragraphs moving under the cursor.
+  const bounds = await cell.boundingBox()
+  await page.mouse.move(bounds.x + 5, bounds.y + 2)
+  await scroll(12 + bounds.x - (await frame.boundingBox()).x + 15)
+  assert.equal(await trigger.isVisible(), false)
+  await scroll(0)
+  assert.deepEqual(await trigger.boundingBox(), menu)
 })

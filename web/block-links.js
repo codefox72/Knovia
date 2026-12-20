@@ -56,9 +56,24 @@ export function mountBlockLinks(root, path, blocks, highlight = highlightSharedB
   function align() {
     if (trigger.hidden) return
     if (!root.contains(hovered)) { trigger.hidden = true; return }
-    trigger.style.top = hovered.getBoundingClientRect().top - host.getBoundingClientRect().top + 'px'
+    const bounds = host.getBoundingClientRect()
+    const cell = hovered.closest('td, th')
+    let offset = 0
+    let clipped = false
+    if (cell) {
+      const left = cell.getBoundingClientRect().left
+      const start = left + parseFloat(getComputedStyle(cell).paddingLeft)
+      offset = start - bounds.left
+      // The trigger lives outside the table's horizontal scroll container.
+      const frame = cell.closest('.tableWrapper')?.getBoundingClientRect()
+      if (frame) clipped = left < frame.left || start > frame.right
+    }
+    trigger.toggleAttribute('data-clipped', clipped)
+    trigger.style.setProperty('--block-offset', offset + 'px')
+    trigger.style.top = hovered.getBoundingClientRect().top - bounds.top + 'px'
   }
   new ResizeObserver(align).observe(host)
+  root.addEventListener('scroll', align, true)
   root.addEventListener('pointerover', point)
   root.addEventListener('pointerdown', point)
   host.addEventListener('pointerleave', () => {

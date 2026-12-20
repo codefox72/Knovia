@@ -2,15 +2,17 @@
 @media screen and (min-width: 501px) {
   /* Leave room for the sidebar resize handle, the button and a gap before the text. */
   .workspace-page > .document, .public-reading > .public-document { max-width: calc(100% - 64px); }
+  /* Keep the path from a paragraph to its menu inside the same cell. */
+  :is(.editor-host, .public-document) .prose :is(td, th) { padding-left: 32px; }
 }
 .block-link-trigger.icon-button {
-  position: absolute; z-index: 2; right: calc(100% + 3px);
+  position: absolute; z-index: 2; right: calc(100% + 3px - var(--block-offset, 0px));
   width: 24px; min-width: 0; height: 28px; min-height: 0; padding: 0; border: 0;
   color: var(--muted); background: var(--paper);
 }
 /* Keep the pointer inside the host while crossing the gap. */
 .block-link-trigger::before { content: ''; position: absolute; inset: 0 -3px 0 100%; }
-.block-link-trigger[hidden] { display: none; }
+.block-link-trigger[hidden], .block-link-trigger[data-clipped] { display: none; }
 .block-link-trigger:hover, .block-link-trigger[aria-expanded=true] { color: var(--tone); background: var(--panel); }
 .block-link-trigger[data-copied] .ui-icon { display: none; }
 .block-link-trigger[data-copied]::after { content: '✓'; color: var(--tone); }

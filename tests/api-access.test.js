@@ -103,3 +103,50 @@ test('credential usage refresh keeps the new form and account changes clear the 
   assert.equal(await page.getByText(/First client|Second client/).count(), 0)
   assert.equal(await action('开放 API').count(), 0)
 })
+
+test('rotating after leaving one space reveals a new credential without reloading', async t => {
+  const { browser, request, baseURL, create } = await testWorkspace(t)
+  const invite = await memberInviter(t, request, baseURL)
+  const member = { email: 'rotating@example.test', password: 'navigation test password' }
+  await invite.add({ ...member, name: 'API member' })
+  const { user, workspaceGeneration } = await (await request.get('/api/session')).json()
+  const headers = { 'X-Knovia-Workspace': `knovia.${user.id}.${workspaceGeneration || ''}` }
+  assert.ok((await request.put('/api/admin/integrations', { headers, data: { enabled: true, revision: 0 } })).ok())
+  const page = await browser.newPage({ baseURL })
+  page.setDefaultTimeout(5000)
+  assert.ok((await page.request.post('/api/login', { data: member })).ok())
+  async function join(name) {
+    const space = await create('/api/spaces', { name, defaultRole: 'view', visibility: 'open' })
+    assert.ok((await page.request.post(`/api/spaces/${space.id}/participation`, { data: { action: 'join' } })).ok())
+    return space.id
+  }
+  const retained = await join('Remaining space')
+  const former = await join('Former space')
+  const action = name => page.getByRole('button', { name, exact: true })
+  await page.goto('/?settings=tokens')
+  await page.getByLabel('用途', { exact: true }).fill('Two spaces')
+  for (const id of [retained, former]) await page.locator(`input[name=space][value="${id}"]`).check()
+  await action('创建凭证').click()
+  const secret = page.getByLabel('完整凭证', { exact: true })
+  const first = await secret.inputValue()
+  await action('已保存').click()
+  await secret.waitFor({ state: 'detached' })
+  assert.ok((await page.request.post(`/api/spaces/${former}/participation`, { data: { action: 'leave' } })).ok())
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.getByText(/不可访问的空间/).waitFor()
+  let navigations = 0
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++ })
+  await action('轮换').click()
+  const response = page.waitForResponse(res => res.request().method() === 'POST' && res.url().includes('/api/account/tokens/'))
+  await action('确认轮换').click()
+  assert.equal((await response).status(), 200)
+  const next = await secret.inputValue()
+  assert.ok(next.length >= 48 && next !== first)
+  const access = value => page.evaluate(async value => {
+    const response = await fetch('/api/v1/spaces', { headers: { Authorization: 'Bearer ' + value } })
+    return response.ok ? (await response.json()).spaces.map(space => space.id) : response.status
+  }, value)
+  assert.equal(await access(first), 401)
+  assert.deepEqual(await access(next), [retained])
+  assert.equal(navigations, 0)
+})

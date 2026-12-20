@@ -282,16 +282,16 @@ func (s *Server) changeAPICredential(w http.ResponseWriter, r *http.Request, u U
 	}
 	if id != 0 {
 		var rev int64
-		var spaces, actions string
-		if err = tx.QueryRow("SELECT revision,expires_at,purpose,spaces,actions FROM api_tokens WHERE id=? AND user_id=?", id, u.ID).Scan(&rev, &in.ExpiresAt, &in.Purpose, &spaces, &actions); err != nil {
+		// Rotation replaces only the secret. Keep the stored scope even
+		// after a membership change and check live access on every read.
+		if err = tx.QueryRow("SELECT revision,expires_at FROM api_tokens WHERE id=? AND user_id=?", id, u.ID).Scan(&rev, &in.ExpiresAt); err != nil {
 			return err
 		}
 		if rev != change.Revision || change.Action == "rotate" && in.ExpiresAt <= time.Now().Unix() {
 			return staleCredential
 		}
-		if err = in.decode(spaces, actions); err != nil {
-			return err
-		}
+	} else if err = in.validate(tx, u); err != nil {
+		return err
 	}
 	status := 200
 	var result any
@@ -301,9 +301,6 @@ func (s *Server) changeAPICredential(w http.ResponseWriter, r *http.Request, u U
 			return err
 		}
 	} else {
-		if err = in.validate(tx, u); err != nil {
-			return err
-		}
 		raw, err := token()
 		if err != nil {
 			return err

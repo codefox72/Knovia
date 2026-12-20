@@ -455,3 +455,55 @@ func TestAPIDownloadWaitingForDocumentLockLeavesReadPoolFree(t *testing.T) {
 		}
 	}
 }
+
+func TestAPIRotateAfterLeavingOneSpace(t *testing.T) {
+	f := setupFixture(t)
+	enableAPI(f)
+	var other Space
+	f.request(f.admin, "POST", "/api/spaces", 201, Space{Name: "Former", DefaultRole: "view"}, &other)
+	f.addSpaceMember(other.ID, 2)
+	remaining := fmt.Sprintf("/api/v1/pages/%d", f.page(1, 0, "Current").ID)
+	former := fmt.Sprintf("/api/v1/pages/%d", f.page(other.ID, 0, "Previous").ID)
+	input := apiIssueInput("read", "export")
+	input["spaces"] = []int64{1, other.ID}
+	var original issuedAPIKey
+	if json.Unmarshal(sessionAPI(f, f.member, "POST", tokenEndpoint, input, 201), &original) != nil {
+		t.Fatal("missing issued credential")
+	}
+	machineAPI(f, original.Token, remaining, 200)
+	machineAPI(f, original.Token, former, 200)
+	f.request(f.member, "POST", fmt.Sprintf("/api/spaces/%d/participation", other.ID), 200, map[string]string{"action": "leave"}, nil)
+	// New grants still require current membership in every selected space.
+	sessionAPI(f, f.member, "POST", tokenEndpoint, input, 404)
+	var rotated issuedAPIKey
+	change := map[string]any{"action": "rotate", "revision": original.Revision}
+	if json.Unmarshal(sessionAPI(f, f.member, "POST", original.endpoint(), change, 200), &rotated) != nil || rotated.ID != original.ID || rotated.Token == original.Token {
+		t.Fatal("could not rotate the existing credential")
+	}
+	var list struct {
+		Tokens []struct {
+			Spaces    []int64
+			ExpiresAt int64
+			Actions   []string
+		}
+	}
+	if json.Unmarshal(sessionAPI(f, f.member, "GET", tokenEndpoint, nil, 200), &list) != nil || len(list.Tokens) != 1 {
+		t.Fatal("expected one credential after rotation")
+	}
+	item := list.Tokens[0]
+	if len(item.Spaces) != 2 || item.Spaces[0] != 1 || item.Spaces[1] != other.ID || item.ExpiresAt != input["expiresAt"] || strings.Join(item.Actions, ",") != "read,export" {
+		t.Fatal("rotation changed the original scope or expiration")
+	}
+	machineAPI(f, original.Token, remaining, 401)
+	machineAPI(f, rotated.Token, remaining+"?format=markdown", 200)
+	machineAPI(f, rotated.Token, former, 404)
+	var visible struct{ Spaces []Space }
+	if json.Unmarshal(machineAPI(f, rotated.Token, "/api/v1/spaces", 200).Body.Bytes(), &visible) != nil || len(visible.Spaces) != 1 || visible.Spaces[0].ID != 1 {
+		t.Fatal("rotated credential did not respect live membership")
+	}
+	// Two calls before rotation and three after leave 55 in the same window.
+	for range 55 {
+		machineAPI(f, rotated.Token, "/api/v1/spaces", 200)
+	}
+	machineAPI(f, rotated.Token, "/api/v1/spaces", 429)
+}

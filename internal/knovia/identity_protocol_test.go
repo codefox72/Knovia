@@ -465,3 +465,22 @@ func TestIdentityLoginFallbackPreservesDestination(t *testing.T) {
 		}
 	}
 }
+
+func TestIdentityAdminAuthorizationFaultBlocksEnable(t *testing.T) {
+	for _, fault := range []string{"unauthorized_client", "invalid_scope", "unsupported_response_type"} {
+		t.Run(fault, func(t *testing.T) {
+			cfg := githubFixture()
+			f := newIdentityFixture(t, cfg)
+			p := f.issuer()
+			start := func() string { return f.start(p, f.admin, cfg.Key, "test") }
+
+			f.callback(f.admin, start())
+			f.call(f.admin, "GET", start()+"&error="+fault+"&code=x", 303, nil, nil)
+			if !f.providers()[0].Tested {
+				t.Fatal("malformed callback cleared test")
+			}
+			f.call(f.admin, "GET", start()+"&error="+fault, 303, nil, nil)
+			f.adminAction(f.admin, cfg.Key, "enable", "admin secret", 409)
+		})
+	}
+}

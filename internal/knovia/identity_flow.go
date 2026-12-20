@@ -264,6 +264,13 @@ func (s *Server) identityCallback(w http.ResponseWriter, r *http.Request) {
 			// Count only recognized availability failures from a current
 			// flow. These callbacks do not require a token exchange.
 			outcome = identityProviderFault
+		case "unauthorized_client", "invalid_scope", "unsupported_response_type", "invalid_client", "invalid_request":
+			// Explicit configuration failures invalidate an administrator's
+			// proof. Individual grants cannot change provider health.
+			outcome = identityGrantRejected
+			if f.purpose == "test" {
+				outcome = identityProviderFault
+			}
 		default:
 			outcome = identityGrantRejected
 		}

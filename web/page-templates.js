@@ -1,6 +1,7 @@
 import { api, button, dialog, element as e, field, htmlView, input, notice } from './dom.js'
 import { t } from './i18n.js'
 import { recheckTemplateAccess } from './template-access.js'
+import { watchTemplateInputs } from './template-edits.js'
 import { templateBody } from './rich-template-body.js'
 import { templateFiles } from './templates.js'
 import './templates.css'
@@ -50,27 +51,23 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
   let pending = false
   let revoked = false
   let refreshAfterRequest = false
-  const changes = new Map()
-  content.addEventListener('input', event => {
-    const control = event.target
-    if (control.matches('textarea, input:not([type=checkbox])')) changes.set(control, control.value)
-    else if (control.isContentEditable && event.data) changes.set(control, (changes.get(control) || '') + event.data)
-  })
+  watchTemplateInputs(content)
   const release = () => content.querySelectorAll('.template-body').forEach(node => node.destroy?.())
   modal.addEventListener('close', release)
   modal.revokeTemplate = () => {
     if (revoked || !modal.open) return
     revoked = true
     const kept = []
-    for (const [control, value] of changes) {
-      if (!value || !content.contains(control)) continue
-      const copy = input('value', { readonly: true, 'aria-label': t`填写内容 ${kept.length + 1}` })
+    for (const control of content.querySelectorAll('input, textarea, .template-body')) {
+      const value = control.templateEdits?.retained()
+      if (!value) continue
+      const attributes = { readonly: true, 'aria-label': t`填写内容 ${kept.length + 1}` }
+      const copy = value.includes('\n') ? e('textarea', attributes) : input('value', attributes)
       copy.value = value
       kept.push(copy)
     }
     if (!kept.length) return modal.close()
     release()
-    changes.clear()
     modal.templateAccessPath = null
     modal.classList.remove('template-manager')
     content.replaceChildren(...kept)
@@ -81,6 +78,15 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
   async function request(url, render, body) {
     if (pending || revoked || !modal.open) return
     pending = true
+    // Our PUT can advance the revision before its response arrives. Ignore
+    // earlier probes, keep checking source access and recheck the revision
+    // returned by this request, including after a failed mutation.
+    const previous = modal.templateAccessPath
+    if (body) {
+      modal.templateCheck = null
+      modal.templateAccessPath = previous.replace(/&revision=\d+$/, '')
+      refreshAfterRequest = true
+    }
     error.hidden = true
     content.inert = true
     try {
@@ -90,6 +96,7 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
       if (modal.open && !revoked) render(result)
     } catch (reason) {
       if (!modal.open || revoked) return
+      if (body) modal.templateAccessPath = previous
       if ([401, 403, 404].includes(reason.status)) {
         modal.revokeTemplate()
         notice(reason.message)
@@ -115,7 +122,6 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
   function library() {
     return request(listPath, rows => {
       release()
-      changes.clear()
       onRefresh(library)
       modal.templateAccessPath = listPath
       const create = button(createLabel, () => edit({ draft: {} }), { class: 'primary' })
@@ -126,7 +132,6 @@ export function templateLibrary({ title, createLabel, path, userId, source, refr
   }
   function edit(record) {
     release()
-    changes.clear()
     onRefresh(null)
     modal.templateAccessPath = record.id ? listPath + '&edit=' + record.id + '&revision=' + record.revision : sourcePath
     renderEditor(record, { content, error, library, request, onRefresh, submit: body => request(path, edit, body) })

@@ -2,6 +2,7 @@ import { api, button, dialog, element as e, field, htmlView, input, notice } fro
 import { t } from './i18n.js'
 import { presets, visibilityOptions } from './space-access.js'
 import { recheckTemplateAccess, templateNavigationAllowed } from './template-access.js'
+import { templateEdits, watchTemplateInputs } from './template-edits.js'
 import { bytes } from './storage.js'
 import './templates.css'
 
@@ -165,10 +166,18 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
     const values = entered.get(template) || new Map()
     if (customPage) entered.set(template, values)
     const variables = (customPage?.fields || []).map(({ label, required, limit, default: initial }, i) => {
-      const control = input('variable-' + i, { required, maxlength: limit, value: values.get(label) ?? initial })
+      const previous = values.get(label)
+      const same = previous?.version === customPage.version
+      const value = same ? previous.edits.text : previous?.edits.retained() ?? initial
+      const control = input('variable-' + i, { required, maxlength: limit, value })
+      if (previous) {
+        control.templateEdits = same ? previous.edits : templateEdits('')
+        control.templateEdits.update(value)
+      }
+      watchTemplateInputs(control)
       control.addEventListener('input', () => {
         control.setCustomValidity('')
-        values.set(label, control.value)
+        values.set(label, { version: customPage.version, edits: control.templateEdits })
       })
       return { label, control, limit }
     })
@@ -264,10 +273,11 @@ export function templates(target, done, manageable = false, managedSpaces = []) 
       // defaultValue attributes and unedited defaults from the dialog.
       generation++
       const kept = []
-      for (const { label, control } of variables) {
-        if (!values.has(label)) continue
+      for (const { control } of variables) {
+        const value = control.templateEdits?.retained()
+        if (!value) continue
         const copy = input(control.name, { readonly: true, 'aria-label': t`填写内容 ${kept.length + 1}` })
-        copy.value = values.get(label)
+        copy.value = value
         kept.push(copy)
       }
       if (!newSpace && (tree || !customPage) && name.value) {

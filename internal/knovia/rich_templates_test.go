@@ -477,3 +477,25 @@ func TestRichTemplateSelectionSkipsOptionalFileDescendants(t *testing.T) {
 	f.request(f.member, "HEAD", path, 404, nil, nil)
 	f.request(f.member, "HEAD", path+"&skip=1", 200, nil, nil)
 }
+
+func TestRichTemplateLiteralFilePath(t *testing.T) {
+	for _, bound := range []bool{false, true} {
+		t.Run(fmt.Sprintf("source=%v", bound), func(t *testing.T) {
+			f := setupFixture(t)
+			member := f.addAccountTestMember()
+			if _, err := f.app.db.Exec(`INSERT INTO permission_sets VALUES(99,1,'Limited','','["read","create","copy"]')`); err != nil {
+				t.Fatal(err)
+			}
+			f.allowDefaultPages(member, "set:99")
+			var source int64
+			if bound {
+				source = f.page(1, 0, "Source").ID
+			}
+			draft := f.changeTemplate("draft", libraryRecord{}, map[string]any{"name": fmt.Sprintf("Literal %d", source), "title": "Examples", "source": source, "rich": true, "body": "<p>Locate /files/ here</p>"}, 200)
+			live := f.changeTemplate("publish", draft, nil, 200)
+			cmd := map[string]any{"template": fmt.Sprintf("custom:%d", live.ID), "userId": member, "space": 1, "version": live.Version}
+			f.request(f.member, "POST", templatePath+"/preview", 200, cmd, nil)
+			f.request(f.member, "HEAD", fmt.Sprintf("%s?userId=%d&selection=%d&version=%d", templateLibraryPath, member, live.ID, live.Version), 200, nil, nil)
+		})
+	}
+}

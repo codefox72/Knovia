@@ -149,10 +149,11 @@ async function publishTemplate(request, path, draft, current = {}) {
   return change('publish', await change('draft', current, draft))
 }
 
-async function privateTemplate(t) {
+async function privateTemplate(t, rich = false) {
   const { context, create, request } = await testWorkspace(t)
   const source = await create('/api/pages', { title: 'Restricted source', space: 1 })
-  const draft = { name: 'Private template', source: source.id, title: 'Private title', body: 'Private body {{Work}}',
+  const draft = { name: 'Private template', source: source.id, title: 'Private title', rich,
+    body: rich ? '<table><tbody><tr><td><p><strong>Private body {{Work}}</strong></p></td></tr></tbody></table>' : 'Private body {{Work}}',
     fields: [{ label: 'Work', limit: 30, default: 'Private default' }] }
   const published = await publishTemplate(request, pageLibrary, draft)
   await publishTemplate(request, treeLibrary, { name: 'Private folder', nodes: [{ source: source.id, title: source.title, body: 'Step' }] })
@@ -356,6 +357,7 @@ test('a creator without upload keeps the form on focus after excluding an option
   const source = await formalPage(workspace)
   const captured = await (await request.get(pageLibrary + '?userId=1&rich=1&source=' + source.id)).json()
   const page = await publishTemplate(request, pageLibrary, captured.draft)
+  await publishTemplate(request, pageLibrary, { name: 'Literal path', title: 'Examples', rich: true, body: '<p>Locate /files/ here</p>' })
   await publishTemplate(request, treeLibrary, { name: 'Optional files', nodes: [
     { title: 'Root' }, { title: 'Files', depth: 1, optional: true },
     { title: 'Record', pageId: page.id, version: page.version, depth: 2, tags: 'files' },
@@ -378,6 +380,13 @@ test('a creator without upload keeps the form on focus after excluding an option
   await tab.goto('/?space=1')
   await click(tab, '从模板创建')
   const picker = tab.getByRole('dialog', { name: '从模板创建' })
+  await click(picker, 'Literal path')
+  await click(picker, '预览创建内容')
+  await picker.getByText('Locate /files/ here').waitFor()
+  const literal = tab.waitForResponse(res => res.url().includes(pageLibrary) && res.request().method() === 'HEAD')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  assert.equal((await literal).status(), 200)
+  await click(picker, '重新选择模板')
   await click(picker, 'Optional files')
   await picker.locator('input[name=name]').fill('Typed')
   await picker.getByLabel('Files', { exact: true }).uncheck()
@@ -387,4 +396,57 @@ test('a creator without upload keeps the form on focus after excluding an option
   assert.equal(await picker.locator('input[name=name]').inputValue(), 'Typed')
   await click(picker, '预览创建内容')
   await picker.getByText('将创建 1 个页面').waitFor()
+})
+
+async function appendText(tab, field, value) {
+  await field.focus()
+  await field.evaluate(node => node.setSelectionRange(node.value.length, node.value.length))
+  await tab.keyboard.insertText(value)
+}
+
+test('revocation recovers only live additions to a partial title, default and plain body', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t)
+  await click(picker, '管理页面模板')
+  const manager = tab.getByRole('dialog', { name: '管理页面模板' })
+  await click(manager, 'Private template')
+  await appendText(tab, manager.getByLabel('页面标题', { exact: true }), ' extra')
+  await appendText(tab, manager.locator('textarea'), 'A12')
+  await tab.keyboard.press('Backspace')
+  await tab.keyboard.press('Backspace')
+  await appendText(tab, manager.getByLabel('默认值', { exact: true }), ' suffix')
+  await restrict()
+  await manager.getByRole('alert').waitFor()
+  assert.deepEqual(await manager.locator('input,textarea').evaluateAll(nodes => nodes.map(node => node.value)), [' extra', 'A', ' suffix'])
+})
+
+test('revocation retains rich pasted text and removes deleted text inside a table', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t, true)
+  await click(picker, '管理页面模板')
+  const manager = tab.getByRole('dialog', { name: '管理页面模板' })
+  await click(manager, 'Private template')
+  const cell = manager.locator('[contenteditable=true] td strong')
+  await cell.click()
+  await cell.evaluate(node => window.getSelection().collapse(node.firstChild, node.textContent.length))
+  await tab.keyboard.insertText('OneDEL')
+  for (let i = 0; i < 3; i++) await tab.keyboard.press('Backspace')
+  await cell.evaluate(node => {
+    const clipboardData = new DataTransfer()
+    clipboardData.setData('text/plain', '粘贴')
+    const paste = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(paste, 'clipboardData', { value: clipboardData })
+    node.dispatchEvent(paste)
+  })
+  assert.match(await manager.locator('[contenteditable=true]').innerText(), /One粘贴/)
+  await restrict()
+  await manager.getByRole('alert').waitFor()
+  assert.equal(await manager.locator('input,textarea').inputValue(), 'One粘贴')
+})
+
+test('revocation never echoes the original default in a partially edited creation field', async t => {
+  const { picker, tab, restrict } = await privateTemplate(t)
+  await click(picker, 'Private template')
+  await appendText(tab, picker.getByLabel('Work', { exact: true }), ' suffix')
+  await restrict()
+  await picker.getByRole('alert').waitFor()
+  assert.equal(await picker.locator('input').inputValue(), ' suffix')
 })

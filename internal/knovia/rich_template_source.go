@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 )
 
@@ -105,7 +104,7 @@ func (s *Server) checkTreeSources(tx *sql.Tx, u User, space int64, nodes []treeN
 		if err != nil {
 			return err
 		}
-		if strings.Contains(n.Body, "/files/") && !p.Abilities.Has("download") {
+		if len(attachmentIDs(n.Body)) != 0 && !p.Abilities.Has("download") {
 			return sql.ErrNoRows
 		}
 	}

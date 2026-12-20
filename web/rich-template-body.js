@@ -1,4 +1,6 @@
 import { Editor, Mark, Node } from '@tiptap/core'
+import { isHistoryTransaction } from '@tiptap/pm/history'
+import { templateEdits } from './template-edits.js'
 import StarterKit from '@tiptap/starter-kit'
 import { TableKit } from '@tiptap/extension-table'
 import TaskList from '@tiptap/extension-task-list'
@@ -61,6 +63,7 @@ export function templateBody(data, changed, standalone = false) {
   const body = e('div', { class: 'template-body' })
   let editor
   let edited = false
+  const plain = (doc, end = doc.content.size) => doc.textBetween(0, end, '\n')
   function start(source) {
     const view = e('div', { class: 'prose' })
     editor = new Editor({
@@ -78,8 +81,23 @@ export function templateBody(data, changed, standalone = false) {
         },
         handleDrop: () => true,
       },
-      onUpdate() { edited = true; changed() },
+      onUpdate({ transaction }) {
+        const step = transaction.steps[0]
+        const selection = step?.slice && transaction.steps.length === 1
+          ? { from: plain(transaction.before, step.from).length, to: plain(transaction.before, step.to).length }
+          : null
+        // Automatic structural transactions can append a trailing paragraph.
+        // They never supply user text, even on the first edit inside a table.
+        const inserted = selection && step.slice.content.firstChild?.isText && !isHistoryTransaction(transaction)
+        body.templateEdits.update(plain(transaction.doc), selection, !!inserted)
+        body.templateEdits.update(plain(editor.state.doc), null, false)
+        edited = true
+        changed()
+      },
     })
+    const initial = plain(editor.state.doc)
+    body.templateEdits = text.templateEdits || templateEdits(initial)
+    body.templateEdits.update(initial, null, false)
     body.destroy = () => editor.destroy()
     const tool = (label, action) => button(label, () => action(editor.chain().focus()).run())
     body.replaceChildren(e('span', {}, t('模板正文')), e('div', { class: 'template-node-actions' },

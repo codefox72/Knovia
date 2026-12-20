@@ -77,7 +77,7 @@ func (s *Server) listPageTemplates(tx *sql.Tx, u User, space int64, manage bool)
 		if err = json.Unmarshal([]byte(fields), &row.Fields); err != nil {
 			return nil, err
 		}
-		row.hasFiles = page.Rich && strings.Contains(page.Body, "/files/")
+		row.hasFiles = page.Rich && len(attachmentIDs(page.Body)) != 0
 		list = append(list, row)
 	}
 	return list, rows.Err()

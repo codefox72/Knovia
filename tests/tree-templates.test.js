@@ -435,3 +435,53 @@ test('a denied preview rechecks access even when the field was edited during the
   assert.doesNotMatch(await picker.innerHTML(), /受限记录|内部编号/)
   assert.equal(await picker.locator('input').inputValue(), '最后的输入')
 })
+
+for (const before of [true, false]) test('own saved revision survives a focus check begun ' + (before ? 'before' : 'during') + ' save', async t => {
+  const { context, request } = await testWorkspace(t)
+  const draft = await updateLibrary(request, directoryLibrary, { name: '管理目录', nodes: [{ title: '第一版' }] }, {}, false)
+  const picker = await openTemplates(context)
+  const tab = picker.page()
+  await click(picker, '管理目录模板')
+  const manager = modal(tab, '管理目录模板')
+  await click(manager, '管理目录')
+  await input(manager, '页面标题').fill('第二版')
+  const focus = () => tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  const committed = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const started = Promise.withResolvers()
+  const editing = req => req.method() === 'HEAD' && req.url().includes(directoryLibrary) && req.url().includes('edit=' + draft.id)
+  await tab.route('**' + directoryLibrary + '*', async route => {
+    if (route.request().method() === 'PUT') {
+      const response = await route.fetch()
+      committed.resolve(response.status())
+      await release.promise
+      return route.fulfill({ response })
+    }
+    if (editing(route.request())) {
+      started.resolve()
+      await committed.promise
+    }
+    return route.continue()
+  })
+  try {
+    const checked = tab.waitForResponse(res => editing(res.request()))
+    if (before) {
+      await focus()
+      await started.promise
+    }
+    await click(manager, '保存模板草稿')
+    assert.equal(await committed.promise, 200)
+    if (!before) await focus()
+    await checked
+    await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    assert.equal(await manager.getByRole('alert').isVisible(), false)
+    const refreshed = tab.waitForResponse(res => editing(res.request()) && res.url().includes('revision=2'))
+    release.resolve()
+    await manager.getByText('草稿预览', { exact: true }).waitFor()
+    assert.equal((await refreshed).status(), 200)
+    assert.equal(await input(manager, '页面标题').inputValue(), '第二版')
+  } finally {
+    release.resolve()
+    committed.resolve()
+  }
+})

@@ -34,6 +34,7 @@ test('body hits use live ranges, reveal collapsed text and restore the keyboard 
     const item = index === 0 ? target : await create('/api/pages', { space: 1, title: '指南 发布 清单 ' + index })
     assert.ok((await request.patch('/api/pages/' + item.id, { data: { tags: '培训' } })).ok())
   }
+  assert.ok((await request.put('/api/account/preferences', { data: { theme: 'system', fullWidth: true, outline: true } })).ok())
   const { tab, search, term, bar, back } = await openSearch(context)
   await tab.setViewportSize({ width: 340, height: 630 })
   const scope = search.getByRole('combobox', { name: '空间' })
@@ -55,6 +56,7 @@ test('body hits use live ranges, reveal collapsed text and restore the keyboard 
   assert.equal(new URL(tab.url()).search, '?page=' + target.id)
   assert.ok(await tab.locator('.tiptap details').evaluate(el => el.open))
   assert.equal(await tab.locator('.tiptap mark').count(), 0)
+  assert.equal(await tab.locator('.side-panel .outline-panel').count(), 0)
   assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth))
   const visibleMatch = () => tab.evaluate(() => {
     const [range] = CSS.highlights.get('search-current')

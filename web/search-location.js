@@ -1,6 +1,7 @@
 import { t } from './i18n.js'
 import { button, element as e, iconButton } from './dom.js'
 import { icon } from './icons.js'
+import { closeDrawerPane } from './page-drawer.js'
 
 // Index rendered text, preserving offsets in the original text nodes. Block
 // boundaries and hard breaks act like spaces in a quoted search phrase.
@@ -120,6 +121,9 @@ export function showSearchLocation(editor, target, revision, reopen) {
   })
   observer.observe(root.parentElement, { attributes: true, attributeFilter: ['hidden'] })
   if (target.source === 'body' && target.pattern) {
+    // The automatic outline overlays the text only on narrow screens.
+    const outline = root.closest('.workspace-main').querySelector('.outline-panel')
+    if (outline && getComputedStyle(outline.closest('.side-panel')).position === 'fixed') closeDrawerPane(outline)
     refresh()
     observer.observe(root, { childList: true, subtree: true, characterData: true })
   } else {

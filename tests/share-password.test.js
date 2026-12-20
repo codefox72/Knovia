@@ -23,6 +23,10 @@ test('password-protected shares keep secrets out of URLs and off the locked page
     await t.test(lang, async () => {
       const page = await browser.newPage({ baseURL, viewport: { width, height: 680 } })
       page.setDefaultTimeout(5000)
+      const errors = []
+      page.on('pageerror', error => errors.push(error.message))
+      // The fixture does not run Vite's live-reload WebSocket.
+      await page.routeWebSocket('wss://127.0.0.1:*/**', () => {})
       // Serve local Vite modules under a secure browser origin, mirroring
       // the localized and subpath-aware entry document returned by Go.
       await page.route('**/*', async route => {
@@ -114,6 +118,7 @@ test('password-protected shares keep secrets out of URLs and off the locked page
       assert.equal(documents, 1)
       assert.ok(urls.every(url => !url.includes(secret)))
       assert.ok(await page.evaluate(secret => !JSON.stringify([localStorage, sessionStorage]).includes(secret), secret))
+      assert.deepEqual(errors, [])
       await page.close()
     })
   }

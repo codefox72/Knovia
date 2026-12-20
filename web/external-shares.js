@@ -357,8 +357,10 @@ export async function managePageShare(page) {
       const { valid, changed } = expiry.read()
       const dirty = !record || changed || protection.changed || withChildren !== record.descendants || n > 0 ||
         (withChildren && auto && auto.checked !== !!record.autoNewChildren)
-      submit.textContent = replacing ? t('生成新链接') : n && !direct ? (record ? t('保存并发送邀请') : t('创建链接并发送邀请'))
+      const submitLabel = replacing ? t('生成新链接') : n && !direct ? (record ? t('保存并发送邀请') : t('创建链接并发送邀请'))
         : record ? t('保存更改') : inherited ? t('创建独立分享链接') : t('创建分享链接')
+      // WebKit cancels a click if input blur replaces its submit text node.
+      if (submit.textContent !== submitLabel) submit.textContent = submitLabel
       submit.disabled = saving || stale || !valid || !protection.valid || !dirty || (withChildren && !ready)
     }
     async function preview() {

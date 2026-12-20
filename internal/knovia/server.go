@@ -559,6 +559,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/spaces/{id}/visit", true, s.visitSpace)
 	s.route("GET /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
 	s.route("PUT /api/spaces/{id}/shortcuts", true, s.spaceShortcuts)
+	s.route("GET /api/spaces/{id}/maintenance", true, s.maintenance)
 	s.route("GET /api/spaces/{id}/tags", true, s.spaceTags)
 	s.route("POST /api/spaces/{id}/tags", true, s.spaceTags)
 	s.route("PUT /api/spaces/{id}/tags", true, s.spaceTags)

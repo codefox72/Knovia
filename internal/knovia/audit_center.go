@@ -42,7 +42,7 @@ type auditPage struct {
 
 // Zero is reserved for workspace facts. A malformed space path must never
 // select that scope, even when the caller is a workspace administrator.
-func verifyAuditScope(tx *sql.Tx, r *http.Request, user User, space int64) error {
+func verifyManagementScope(tx *sql.Tx, r *http.Request, user User, space int64) error {
 	if err := verifyAccountSession(tx, r, user.ID, space == 0); err != nil {
 		return err
 	}
@@ -61,13 +61,13 @@ func verifyAuditScope(tx *sql.Tx, r *http.Request, user User, space int64) error
 // The materialized list may have been read while a manager was being
 // removed. Check the live session in a new snapshot on the writer after any
 // queued permission edit, without holding a writer during the list scan.
-func (s *Server) recheckAuditRead(r *http.Request, user User, space int64) error {
+func (s *Server) recheckManagementScope(r *http.Request, user User, space int64) error {
 	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	return verifyAuditScope(tx, r, user, space)
+	return verifyManagementScope(tx, r, user, space)
 }
 
 func (s *Server) auditCenter(w http.ResponseWriter, r *http.Request, user User) error {
@@ -88,7 +88,7 @@ func (s *Server) auditCenter(w http.ResponseWriter, r *http.Request, user User) 
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAuditScope(tx, r, user, space); err != nil {
+	if err = verifyManagementScope(tx, r, user, space); err != nil {
 		return err
 	}
 	if r.Method == http.MethodHead {
@@ -113,7 +113,7 @@ func (s *Server) auditCenter(w http.ResponseWriter, r *http.Request, user User) 
 		return err
 	}
 	if !export {
-		if err = s.recheckAuditRead(r, user, space); err != nil {
+		if err = s.recheckManagementScope(r, user, space); err != nil {
 			return err
 		}
 		write(w, 200, out)
@@ -131,7 +131,7 @@ func (s *Server) auditCenter(w http.ResponseWriter, r *http.Request, user User) 
 		return err
 	}
 	defer writer.Rollback()
-	if err = verifyAuditScope(writer, r, user, space); err != nil {
+	if err = verifyManagementScope(writer, r, user, space); err != nil {
 		return err
 	}
 	if err = recordAuditAction(writer, user.ID, space, "audit.export", "csv"); err != nil {
@@ -349,7 +349,7 @@ func (s *Server) auditRetention(w http.ResponseWriter, r *http.Request, user Use
 		return err
 	}
 	if !apply {
-		if err = s.recheckAuditRead(r, user, 0); err != nil {
+		if err = s.recheckManagementScope(r, user, 0); err != nil {
 			return err
 		}
 	}

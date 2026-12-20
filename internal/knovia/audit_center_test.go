@@ -126,6 +126,7 @@ func TestAuditCenterRecheckInterruptedRead(t *testing.T) {
 	}{
 		{"POST", spaceAudit + "/export?userId=1", "", "DELETE FROM space_administrators WHERE user_id=1", 404},
 		{"GET", spaceAudit, "", "DELETE FROM space_administrators WHERE user_id=1", 404},
+		{"GET", "/api/spaces/1/maintenance?userId=1", "", "DELETE FROM space_administrators WHERE user_id=1", 404},
 		{"GET", workspaceAudit, "", "DELETE FROM sessions", 401},
 		{"POST", auditPolicy, `{"userId":1,"days":10}`, "UPDATE users SET admin=0 WHERE id=1", 403},
 		{"POST", workspaceAudit + "/export?userId=1", "", "UPDATE users SET admin=0 WHERE id=1", 403},

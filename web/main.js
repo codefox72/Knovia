@@ -724,6 +724,12 @@ function spaceCommands(space) {
   } else {
     if (space.manageable) add(quick, 'settings', t('空间设置'), () => showSettings('managed'))
     if (space.manageable) add(quick, 'clock', t('空间审计'), () => showSettings('space-audit'))
+    if (space.manageable) add(quick, 'list', t('维护中心'), async () => {
+      const { showMaintenance } = await import('./maintenance.js')
+      if (space.id === state.space && state.spaces.includes(space)) {
+        await showMaintenance(space, state.user.id, state.pages, id => visit(id, space.id))
+      }
+    })
     if (space.manageable) add(quick, 'settings', t('管理标签'), async () => {
       const { manageTags } = await import('./space-tags.js')
       await manageTags(space, state.user.id, () => {

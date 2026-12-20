@@ -142,7 +142,16 @@ const notificationActions = {
   reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
 }
 
-export function showNotifications(openAlert, { filter = 'all', space, initialAlert } = {}) {
+function notificationAction(alert) {
+  if (!requiresRefresh(alert) && !alert.Page && !alert.Space &&
+      !['signupApproval', 'personalQuota', 'mattermostFailure', 'backupFailure'].includes(alert.Kind)) return
+  if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) return alert.Detail === 'import' ? t('打开空间') : t('打开页面')
+  if (alert.Kind === 'reviewResult' && !alert.Draft) return t('打开正式页')
+  if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) return t('查看审阅记录')
+  return notificationActions[alert.Kind]
+}
+
+export function showNotifications(openAlert, { filter = 'all', space, initialAlert, dashboard = false } = {}) {
   const filters = e('nav', { class: 'inbox-filters', 'aria-label': t('筛选通知') })
   const body = e('div', { class: 'inbox-body' })
   const footer = e('div', { class: 'inbox-footer' })
@@ -195,7 +204,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     const links = e('div', { class: 'menu notification-list' })
     body.append(links)
     let version = 0
-    async function refresh() {
+    async function refresh(initial) {
       if (!modal.open || current !== request) return
       const generation = ++version
       const active = () => modal.open && current === request && version === generation
@@ -205,9 +214,9 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
       footer.replaceChildren()
       if (document.hidden) return
       try {
-        const item = await api('/api/notifications/' + alert.Kind + '/' + alert.ID)
+        const item = initial || await api('/api/notifications/' + alert.Kind + '/' + alert.ID)
         if (!active()) return
-        heading.textContent = notificationLabel(item)
+        heading.replaceChildren(...[notificationLabel(item)].flat(Infinity))
         if (identityNotices.has(item.Kind)) details.append(identityDetail(item))
         function open(page, feedback = false) {
           if (!active()) return
@@ -222,14 +231,16 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
             if (page.feedback) links.append(button(t`未解决的反馈 ${page.feedback} 条`, () => open(page.id, true)))
           }
         } else {
-          footer.append(button(notificationActions[item.Kind], () => open(item.Page), { class: 'primary' }))
+          const action = notificationAction(item)
+          if (action) footer.append(button(action, () => open(item.Page), { class: 'primary' }))
         }
       } catch (error) {
         if (active()) heading.textContent = error.status === 404 ? t('这条通知已失效或你已无权查看。') : error.message
       }
     }
-    watchLiveNotice(refresh)
-    void refresh()
+    watchLiveNotice(() => refresh())
+    // The dashboard already fetched this exact notification on activation.
+    void refresh(dashboard && alert === initialAlert ? alert : null)
   }
 
   function detail(key, alert, invitation) {
@@ -242,22 +253,18 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     const back = button([icon('back'), t('返回列表')], () => showList(filter, key), { class: 'has-icon inbox-back' })
     const status = e('div', { class: 'inbox-read-status' })
     if (isShare) {
-      body.replaceChildren(back, status, shareInvitationDetails(invitation?.shareId || alert.Request))
+      const expected = dashboard ? invitation?.invitationId || alert.ID : undefined
+      const details = shareInvitationDetails(invitation?.shareId || alert.Request, expected)
+      body.replaceChildren(back, status, details)
+      if (expected) watchLiveNotice(details.refresh)
     } else {
-      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, requiresRefresh(alert) ? '' : notificationLabel(alert)),
+      const live = dashboard || requiresRefresh(alert)
+      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, live ? '' : notificationLabel(alert)),
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
         alert.Created && !identityNotices.has(alert.Kind) ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
-      let action = notificationActions[alert.Kind]
-      if (requiresRefresh(alert)) {
-        action = null
-        showLiveNotice(alert, current)
-      }
-      if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) {
-        action = alert.Detail === 'import' ? t('打开空间') : t('打开页面')
-      }
-      if (alert.Kind === 'reviewResult' && !alert.Draft) action = t('打开正式页')
-      if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = t('查看审阅记录')
-      if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval' || alert.Kind === 'personalQuota' || alert.Kind === 'mattermostFailure' || alert.Kind === 'backupFailure')) footer.append(button(action, async () => {
+      if (live) showLiveNotice(alert, current)
+      const action = !live && notificationAction(alert)
+      if (action) footer.append(button(action, async () => {
         modal.close()
         await openAlert(alert)
       }, { class: 'primary' }))

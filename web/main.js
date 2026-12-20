@@ -23,7 +23,7 @@ import './comments.css'
 import { icon } from './icons.js'
 import { mountSource } from './source.js'
 import { requestSpaceDeletion, retentionNotice, spaceDeletionPolicy, trashDeadline } from './trash.js'
-import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
+import { compactSettings, leaveSettingsHistory, managedApplication, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
 import { searchBeforeRestore, showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
@@ -270,7 +270,7 @@ function recentAvailableSpace(spaces) {
   return spaces.reduce((latest, space) => !latest || space.lastVisit > latest.lastVisit ? space : latest, null)?.id || 0
 }
 
-async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, trash = state.trash, readOnly = state.readOnly, url } = {}) {
+async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, trash = state.trash, readOnly = state.readOnly, url, spaceRequest } = {}) {
   const route = ++state.route
   dismissMyPermissions()
   const previous = await flushEditor({ route, close: false })
@@ -330,7 +330,13 @@ async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, 
     if (previous && !available(previous)) forgetSpace(localStorage, basePath, state.user.id, previous)
   }
   Object.assign(state, { spaces, space, pages, favorites, loadingFavorites: null, page, comments: [], trash, readOnly })
-  if (url) history.pushState({ position: (history.state?.position ?? 0) + 1 }, '', url)
+  if (url) {
+    const entry = { position: (history.state?.position ?? 0) + 1 }
+    if (spaceRequest && url.searchParams.has('settings')) {
+      entry.settingsNavigation = { workspace: 1, home: null, details: [], application: spaceRequest }
+    } else if (spaceRequest) entry.spaceRequest = spaceRequest
+    history.pushState(entry, '', url)
+  }
   displayedPosition = history.state?.position ?? 0
   const currentURL = new URL(location.href)
   if (page && history.state?.pageSpace !== page.space) {
@@ -370,12 +376,13 @@ function showPendingVisit() {
   if (pendingVisit.loading) link.after(pendingVisit.loading)
 }
 
-async function visit(id, space = 0, trash = false, home = '') {
+async function visit(id, space = 0, trash = false, home = '', spaceRequest) {
   if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
   closeFloatingPanel()
   const url = new URL(workspaceURL(id, space, trash), location.href)
   if (home) url.searchParams.set('home', home)
+  else if (spaceRequest) url.searchParams.set('settings', 'managed')
   const switching = space && space !== state.space ? $('.workspace') : null
   if (switching) switching.inert = true
   pendingVisit?.loading?.remove()
@@ -387,7 +394,7 @@ async function visit(id, space = 0, trash = false, home = '') {
     showPendingVisit()
   }, 150)
   try {
-    return await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode })
+    return await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode, spaceRequest })
   } catch (error) {
     if (navigation === state.navigation) throw error
   } finally {
@@ -1960,11 +1967,10 @@ async function openDashboard(restore) {
     async open(item, scope) {
       if (item.kind === 'recent') return continueReading(item.id)
       if (item.kind === 'task') return locateTask(item.pageId, item.block)
-      if (item.kind === 'invite' || item.kind === 'manager') return visit(0, state.space, false, 'invites')
-      if (item.kind === 'apply') {
-        if (scope === 'initiated') return visit(0, state.space, false, 'discover')
-        if (await visit(0, item.spaceId) && state.space === item.spaceId) return showSettings('managed')
-        return
+      if (['invite', 'manager', 'apply'].includes(item.kind)) {
+        const target = { workspaceScope, kind: item.kind, id: item.id, spaceId: item.spaceId }
+        if (item.kind === 'apply' && scope === 'pending') return visit(0, item.spaceId, false, '', target)
+        return visit(0, state.space, false, item.kind === 'apply' ? 'discover' : 'invites', target)
       }
       const kind = { feedback: 'pageFeedback', verification: 'pageVerification' }[item.kind] || item.kind
       return openNotification({ Kind: kind, Page: item.pageId, Space: item.spaceId, Request: item.id })
@@ -2331,6 +2337,7 @@ async function renderSettings(key, focus = false) {
   const sidebarTop = $('.settings-sidebar')?.scrollTop ?? 0
   prepareSettingsHistory(key)
   const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail'], ['mattermost', t('Mattermost 私信'), 'bell']]]]
+  const application = managedApplication()
   const managedSpaces = state.spaces.filter(space => space.manageable)
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
@@ -2364,6 +2371,10 @@ async function renderSettings(key, focus = false) {
       previousLink.scrollIntoView({ block: 'nearest' })
     }
   }
+  if (application && !managedSpaces.some(space => space.id === application.spaceId)) {
+    view.append(e('p', { role: 'status' }, t('事项已处理或权限已变化。')))
+    return
+  }
   if (section === 'profile') renderProfile(view)
   else if (section === 'preferences') {
     renderPreferences(view)
@@ -2396,7 +2407,7 @@ async function renderSettings(key, focus = false) {
     const { showAdminSettings } = await import('./admin-settings.js')
     if (!view.isConnected) return
     await showAdminSettings(view, {
-      section, spaceID: state.space, managedSpaces: section === 'managed' ? managedSpaces : null,
+      section, spaceID: application?.spaceId || state.space, application, managedSpaces: section === 'managed' ? managedSpaces : null,
       signupRequest: state.user.admin && section === 'members' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
       deletionRequest: state.user.admin && section === 'spaces' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
       currentUserID: state.user.id, adminEmail: state.user.email,

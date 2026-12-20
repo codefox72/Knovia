@@ -122,7 +122,7 @@ function directory({ label, search, columns, entries, row, empty, noMatches, fil
   return { node, focusRow, update(items) { records = items; render() } }
 }
 
-export async function showAdminSettings(host, { section, spaceID, managedSpaces, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
+export async function showAdminSettings(host, { section, spaceID, managedSpaces, application, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
   const scoped = managedSpaces != null
   let selectedSpace = scoped && !managedSpaces.some(space => space.id === spaceID) ? managedSpaces[0].id : spaceID
   const spaceEndpoint = id => `/api/spaces/${id}/settings`
@@ -481,6 +481,14 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     }
     if (scoped) {
       const space = data.spaces[0]
+      if (application) {
+        header.append(e('div', { class: 'space-context' }, t('当前空间'), e('strong', {}, space.name)))
+        sections.append(...localSettings(data, change, memberFilter, currentUserID, application))
+        const target = sections.querySelector('.access-row, [role=status]')
+        target.tabIndex = -1
+        target.focus()
+        return
+      }
       const picker = select('space', managedSpaces.map(s => [s.id, s.id === space.id ? space.name : s.name]), { 'aria-label': t('要修改的空间') })
       picker.value = space.id
       picker.addEventListener('change', async () => {

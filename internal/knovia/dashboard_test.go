@@ -287,3 +287,62 @@ func TestDashboardHidesNamesAfterSpaceTrashWithoutChangingInbox(t *testing.T) {
 		t.Fatal(string(body))
 	}
 }
+
+func TestDashboardArchivedReadRequestsStayActionableAndBlind(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "none")
+	reader := addPermissionAccount(f, "reader", space.ID)
+	page := f.page(space.ID, 0, "Private archived minutes")
+	archivePages(f, page, false, false, 1)
+	blind := func() {
+		t.Helper()
+		var out dashboardResult
+		body := f.request(reader.client, "GET", "/api/dashboard", 200, nil, &out)
+		if len(out.Initiated) != 0 || strings.Contains(string(body), page.Title) {
+			t.Fatal(string(body))
+		}
+	}
+	for _, end := range []string{"withdraw", "expire", "deny"} {
+		f.accessSubmit(reader.client, page, "read")
+		blind()
+		f.request(f.admin, "POST", "/api/notifications", 200, nil, nil)
+		requests := f.accessItems(f.admin, "")
+		if len(requests) != 1 || !requests[0].CanHandle {
+			t.Fatal(requests)
+		}
+		got := f.dashboard(f.admin, "pageAccessRequest")
+		if got.Items[0].ID != requests[0].ID || got.Items[0].Title != page.Title || len(got.Unread) != 0 {
+			t.Fatal(got)
+		}
+		switch end {
+		case "withdraw":
+			f.request(reader.client, "DELETE", page.api()+"/access-requests?operation=read", 202, nil, nil)
+		case "expire":
+			if _, err := f.app.db.Exec("UPDATE page_access_requests SET expires_at=unixepoch()-1 WHERE id=?", requests[0].ID); err != nil {
+				t.Fatal(err)
+			}
+		case "deny":
+			f.request(f.admin, "POST", requests[0].path()+"/decision", 200, map[string]string{"decision": "declined", "reason": "Later"}, nil)
+		}
+		f.dashboard(f.admin)
+		blind()
+	}
+}
+
+func TestDashboardArchivePausesEditRequests(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	reader := addPermissionAccount(f, "reader", space.ID)
+	page := f.page(space.ID, 0, "Minutes")
+	f.accessSubmit(reader.client, page, "edit")
+	id := f.dashboard(f.admin, "pageAccessRequest").Items[0].ID
+	archivePages(f, page, false, false, 1)
+	f.dashboard(f.admin)
+	if got := f.dashboard(reader.client); len(got.Initiated) != 0 {
+		t.Fatal(got)
+	}
+	archivePages(f, page, false, true, 1)
+	if got := f.dashboard(f.admin, "pageAccessRequest"); got.Items[0].ID != id {
+		t.Fatal(got)
+	}
+}

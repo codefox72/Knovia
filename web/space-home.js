@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, closeFloatingPanel, element as e, field, form, input, notice, userName } from './dom.js'
+import { api, button, closeFloatingPanel, element as e, field, form, input, notice, userName, workspaceScope } from './dom.js'
 import { icon } from './icons.js'
 import { presets, visibilityOptions } from './space-access.js'
 import './space-home.css'
@@ -38,6 +38,8 @@ export function homePage({ spaces, space, visit, create, canCreate, dashboard })
   const labels = { mine: t('我的空间'), discover: t('发现空间'), invites: t('邀请') }
   const url = new URL(location.href)
   const initial = url.searchParams.get('home')
+  let target = history.state?.spaceRequest
+  if (target?.workspaceScope !== workspaceScope) target = null
   let active = Object.hasOwn(labels, initial) ? initial : space ? 'mine' : ''
   let available, failed, sequence = 0, busy = false
   const searches = { discover: '', invites: '' }
@@ -54,7 +56,10 @@ export function homePage({ spaces, space, visit, create, canCreate, dashboard })
       const next = new URL(location.href)
       if (key === 'mine') next.searchParams.delete('home')
       else next.searchParams.set('home', key)
-      history.replaceState(history.state, '', next)
+      const entry = { ...history.state }
+      delete entry.spaceRequest
+      target = null
+      history.replaceState(entry, '', next)
       tab.focus()
     }
     if (active === 'mine') {
@@ -83,6 +88,15 @@ export function homePage({ spaces, space, visit, create, canCreate, dashboard })
     if (!available) { body.replaceChildren(e('p', { role: 'status' }, t('正在加载…'))); return }
     const invites = active === 'invites'
     const list = e('div', { class: 'home-results' })
+    if (target) {
+      const item = available.find(s => s.id === target.spaceId && s.kind === target.kind && s.request === target.id)
+      const row = item ? directoryRow(item) : e('p', { role: 'status' }, t('事项已处理或权限已变化。'))
+      list.append(row)
+      body.replaceChildren(list)
+      row.tabIndex = -1
+      row.focus()
+      return
+    }
     const search = input('query', { type: 'search', 'aria-label': t('搜索空间'), placeholder: t('搜索空间'), value: searches[active], oninput: render })
     function render() {
       searches[active] = search.value

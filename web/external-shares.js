@@ -462,14 +462,42 @@ export async function managePageShare(page) {
   await load()
 }
 
-export function shareInvitationDetails(id) {
+export function shareInvitationDetails(id, expected) {
   const path = `/api/shares/${id}/invitation`
   const box = e('div', { class: 'share-invitation' }, t('正在读取分享邀请…'))
+  let version = 0, snapshot
   async function load() {
-    try { show(await api(path)) } catch (error) { loadError(box, error, load) }
+    const current = ++version
+    if (expected) {
+      box.hidden = true
+      if (document.hidden) return
+    }
+    try {
+      const invitation = await api(path)
+      if (current === version) show(invitation)
+    } catch (error) {
+      if (current === version) failed(error)
+    }
+  }
+  box.refresh = load
+  function failed(error) {
+    snapshot = undefined
+    box.hidden = false
+    if (expected && (!error || [403, 404, 409].includes(error.status))) {
+      box.replaceChildren(e('p', { role: 'status' }, t('这条通知已失效或你已无权查看。')))
+    } else loadError(box, error, load)
   }
   function show(invitation) {
     if (!box.isConnected) return
+    if (expected) {
+      // This endpoint is per share. A later invitation can reuse the same
+      // URL, but must never inherit a reader's unsubmitted choices.
+      if (invitation.shareId !== id || invitation.invitationId !== expected) return failed()
+      box.hidden = false
+      const next = JSON.stringify(invitation)
+      if (snapshot === next) return
+      snapshot = next
+    }
     const labels = pageLabels(invitation.pages)
     const list = e('ul', { class: 'share-page-list' }, invitation.pages.map(page => {
       const title = labels.get(page.id)
@@ -506,11 +534,16 @@ export function shareInvitationDetails(id) {
         }
       }
       if (!decisions.length) return
+      const current = ++version
       try {
-        show(await api(path, { method: 'PATCH', body: { invitationId: invitation.invitationId, decisions } }))
+        const saved = await api(path, { method: 'PATCH', body: { invitationId: invitation.invitationId, decisions } })
+        if (current === version) show(saved)
+        else if (box.isConnected) void load()
         void refreshShareBadge()
         notice(t('授权决定已保存'))
-      } catch (error) { loadError(box, error, load) }
+      } catch (error) {
+        if (current === version) failed(error)
+      }
     }, [list], t('保存授权决定'))
     const submit = editor.querySelector('[type=submit]')
     submit.disabled = true

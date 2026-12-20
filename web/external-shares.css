@@ -1,4 +1,4 @@
-.space-share-list, .share-invitation { display: grid; gap: 12px; }
+.space-share-list, .share-invitation:not([hidden]) { display: grid; gap: 12px; }
 .page-share-settings p, .share-invitation p { margin: 0; }
 .share-byline, .space-share-row small { color: var(--muted); }
 dialog.page-sharing-dialog[open] {

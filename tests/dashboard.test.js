@@ -171,3 +171,238 @@ test('after mark all read, a second tab can still approve the only pending revie
   await count(first.locator('.personal-dashboard'), 0)
   assert.equal((await (await request.get('/api/dashboard')).json()).count, 0)
 })
+
+async function post(request, path, data) {
+  const response = await request.post(path, { data })
+  assert.ok(response.ok(), await response.text())
+  return response.json()
+}
+
+async function openDashboard(context, width = 1150) {
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.setViewportSize({ width, height: 640 })
+  await tab.goto('/?space=1')
+  if (width < 700) await tab.locator('.mobile-nav-toggle').click()
+  await tab.locator('[data-dashboard]').click()
+  const modal = tab.locator('.personal-dashboard')
+  const picker = modal.locator('select[name=dashboardSpace]')
+  await picker.locator('option').first().waitFor({ state: 'attached' })
+  return { tab, modal, picker }
+}
+
+const stale = '事项已处理或权限已变化。'
+const expired = '这条通知已失效或你已无权查看。'
+
+test('dashboard focuses the selected same-name space invite and manager invitation only', async t => {
+  const { request, member, create, id } = await withReader(t)
+  const first = await create('/api/spaces', { name: 'Minutes' })
+  const chosen = await create('/api/spaces', { name: 'Minutes' })
+  const invite = (space, action) => post(request, '/api/spaces/' + space.id + '/settings', { action, user: id })
+  for (const kind of ['invite', 'manager']) {
+    for (const space of [first, chosen]) await invite(space, kind)
+    const { tab, modal, picker } = await openDashboard(member)
+    await picker.selectOption(String(chosen.id))
+    await count(modal, 1)
+    await modal.locator('[data-kind=' + kind + '] button').click()
+    const row = tab.locator('.directory-row')
+    await row.first().waitFor()
+    assert.equal(await row.count(), 1)
+    assert.ok(await row.evaluate(el => el.contains(document.activeElement)))
+    await row.getByRole('button', { name: '接受' }).click()
+    await tab.waitForURL('**/?space=' + chosen.id)
+    const { items } = await (await member.request.get('/api/dashboard')).json()
+    assert.deepEqual(items.map(item => item.spaceId), [first.id])
+    await post(member.request, '/api/spaces/' + first.id + '/participation', { action: 'accept', request: items[0].id })
+    await tab.close()
+  }
+})
+
+test('dashboard never substitutes a reissued invitation while loading the directory', async t => {
+  const { request, member, create, id } = await withReader(t)
+  const space = await create('/api/spaces', { name: 'Minutes' })
+  const endpoint = '/api/spaces/' + space.id + '/settings'
+  const invite = () => post(request, endpoint, { action: 'invite', user: id })
+  await invite()
+  const { items: [old] } = await (await member.request.get('/api/dashboard')).json()
+  const { tab, modal } = await openDashboard(member)
+  await tab.route('**/api/spaces/directory', async route => {
+    await post(request, endpoint, { action: 'cancel', request: old.id })
+    await invite()
+    await route.continue()
+  }, { times: 1 })
+  await modal.locator('[data-kind=invite] button').click()
+  await tab.locator('.home-content').getByText(stale).waitFor()
+  assert.equal(await tab.locator('.directory-row').count(), 0)
+  await tab.goBack()
+  await count(modal, 1)
+  const { items: [now] } = await (await member.request.get('/api/dashboard')).json()
+  assert.notEqual(now.id, old.id)
+})
+
+test('dashboard returns to its filter and scroll in one Back after opening a specific application', async t => {
+  const { context, request, member, create } = await withReader(t)
+  const space = await create('/api/spaces', { name: 'Minutes', visibility: 'approval' })
+  await post(member.request, '/api/spaces/' + space.id + '/participation', { action: 'apply', note: 'Request for minutes' })
+  for (let i = 0; i < 8; i++) await assign(request, await create('/api/pages', { space: space.id, title: 'Minutes ' + i }), 1)
+  await assign(request, await create('/api/pages', { space: 1, title: 'Other' }), 1)
+  for (const width of [1150, 360]) {
+    const { tab, modal, picker } = await openDashboard(context, width)
+    const start = tab.url()
+    await picker.selectOption(String(space.id))
+    await count(modal, 9)
+    const target = modal.locator('[data-kind=apply] button')
+    await target.scrollIntoViewIfNeeded()
+    const top = () => modal.locator('.dashboard-items').evaluate(list => list.scrollTop)
+    const before = await top()
+    assert.ok(before > 0)
+    await target.click()
+    const row = tab.locator('.settings-layout[data-active=managed] .access-row').filter({ hasText: 'Request for minutes' })
+    await row.waitFor()
+    assert.ok(await row.evaluate(el => el.contains(document.activeElement)))
+    await tab.goBack()
+    await count(modal, 9)
+    assert.equal(tab.url(), start)
+    assert.equal(await picker.inputValue(), String(space.id))
+    assert.equal(await top(), before)
+    if (width === 360) {
+      await target.click()
+      await row.waitFor()
+      await tab.locator('.settings-home-back').click()
+      await count(modal, 9)
+    }
+    await tab.close()
+  }
+})
+
+test('dashboard application withdrawn before managed settings load has no approval action', async t => {
+  const { context, member, create } = await withReader(t)
+  const space = await create('/api/spaces', { name: 'Minutes', visibility: 'approval' })
+  const path = '/api/spaces/' + space.id
+  await post(member.request, path + '/participation', { action: 'apply', note: 'Withdraw me' })
+  const { initiated: [old] } = await (await member.request.get('/api/dashboard')).json()
+  const { tab, modal } = await openDashboard(context)
+  await tab.route('**' + path + '/settings', async route => {
+    await post(member.request, path + '/participation', { action: 'withdraw', request: old.id })
+    await route.continue()
+  }, { times: 1 })
+  await modal.locator('[data-kind=apply] button').click()
+  await tab.locator('.settings-layout').getByText(stale).waitFor()
+  assert.equal(await tab.getByRole('button', { name: '通过', exact: true }).count(), 0)
+  await tab.goBack()
+  await count(modal, 0)
+})
+
+test('dashboard initiated application focuses the right withdrawal and restores the initiated tab', async t => {
+  const { member, create } = await withReader(t)
+  const spaces = []
+  for (let i = 0; i < 2; i++) {
+    const space = await create('/api/spaces', { name: 'Minutes', visibility: 'approval' })
+    spaces.push(space)
+    await post(member.request, '/api/spaces/' + space.id + '/participation', { action: 'apply' })
+  }
+  const { tab, modal, picker } = await openDashboard(member)
+  await picker.selectOption(String(spaces[1].id))
+  await modal.locator('[data-scope=initiated]').click()
+  const apply = modal.locator('[data-kind=apply] button')
+  await apply.click()
+  const row = tab.locator('.directory-row')
+  await row.first().waitFor()
+  assert.equal(await row.count(), 1)
+  assert.ok(await row.evaluate(el => el.contains(document.activeElement)))
+  await tab.goBack()
+  await modal.locator('[data-scope=initiated][aria-pressed=true]').waitFor()
+  assert.equal(await picker.inputValue(), String(spaces[1].id))
+  await apply.click()
+  await row.getByRole('button', { name: '撤回申请' }).click()
+  await tab.locator('.home-content').getByText(stale).waitFor()
+  const { initiated } = await (await member.request.get('/api/dashboard')).json()
+  assert.deepEqual(initiated.map(item => item.spaceId), [spaces[0].id])
+})
+
+test('dashboard detail discards a revoked mention on focus even after the notification was read', async t => {
+  const { request, member, create, id } = await withReader(t)
+  const page = await create('/api/pages', { space: 1, title: 'Confidential minutes' })
+  const path = '/api/pages/' + page.id
+  const save = await request.put(path, { data: { title: page.title, epoch: page.epoch, revision: page.revision,
+    body: '@Reader', html: '<p><span data-mention="' + id + '">@Reader</span></p>' } })
+  assert.ok(save.ok(), await save.text())
+  const { tab, modal } = await openDashboard(member)
+  await modal.locator('[data-scope=unread]').click()
+  let marks = 0
+  tab.on('request', req => { if (req.url().endsWith('/read') && req.method() === 'POST') marks++ })
+  const seen = tab.waitForResponse(res => res.url().endsWith('/read'))
+  await modal.locator('[data-kind=notice] button').filter({ hasText: page.title }).click()
+  const top = tab.locator('.inbox-dialog[open]')
+  await top.locator('.inbox-detail').getByText(page.title, { exact: false }).waitFor()
+  assert.ok((await seen).ok())
+  const revoke = await request.put(path + '/permissions', { data: { defaultRole: 'none' } })
+  assert.ok(revoke.ok(), await revoke.text())
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await top.getByText(expired).waitFor()
+  assert.equal(await top.locator('.inbox-footer button').count(), 0)
+  assert.doesNotMatch(await top.innerText(), /Confidential minutes/)
+  assert.equal(marks, 1)
+  await top.locator('.inbox-back').click()
+  await top.locator('.inbox-filters').waitFor()
+  await tab.keyboard.press('Escape')
+  await modal.locator('[data-scope=unread][aria-pressed=true]').waitFor()
+})
+
+async function shareChapters(t) {
+  const { context, request, member, id, create } = await withReader(t)
+  const space = await create('/api/spaces', { name: 'Publishing', sharing: true, defaultRole: 'edit' })
+  await inviteSpace(request, member.request, space.id, id)
+  const root = await post(member.request, '/api/pages', { space: space.id, title: 'Book' })
+  const chapters = []
+  for (const title of ['First chapter', 'Second chapter', 'Third chapter']) {
+    chapters.push(await create('/api/pages', { space: space.id, parent: root.id, title }))
+  }
+  const linked = await member.request.put('/api/pages/' + root.id + '/share', { data: { descendants: true, expectedAbsent: true, expiresInDays: 7 } })
+  assert.ok(linked.ok(), await linked.text())
+  const endpoint = '/api/shares/' + (await linked.json()).share.id
+  const invite = i => post(member.request, endpoint + '/candidates', { pages: [chapters[i].id] })
+  await invite(0)
+  const { tab, modal } = await openDashboard(context)
+  const box = tab.locator('.inbox-dialog[open] .share-invitation')
+  return { tab, modal, box, invite, path: endpoint + '/invitation' }
+}
+
+test('dashboard invitation rejects new batches arriving before initial display or after visibility changes', async t => {
+  const { tab, modal, box, invite, path } = await shareChapters(t)
+  const open = modal.locator('[data-kind=shareInvite] button')
+  await tab.route('**' + path, async route => {
+    await invite(1)
+    await route.continue()
+  }, { times: 1 })
+  await open.click()
+  await box.getByText(expired).waitFor()
+  assert.equal(await box.locator('input').count(), 0)
+  assert.doesNotMatch(await box.innerText(), /chapter/)
+  await tab.keyboard.press('Escape')
+  await box.waitFor({ state: 'detached' })
+  await modal.locator('[data-dashboard-refresh]').click()
+  await open.click()
+  await box.getByText('Second chapter', { exact: false }).first().waitFor()
+  await invite(2)
+  await tab.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await box.getByText(expired).waitFor()
+  assert.equal(await box.locator('input').count(), 0)
+  assert.doesNotMatch(await box.innerText(), /chapter/)
+})
+
+test('dashboard invitation preserves current decisions on refocus and saves the original batch', async t => {
+  const { tab, modal, box, path } = await shareChapters(t)
+  await modal.locator('[data-kind=shareInvite] button').click()
+  const choice = box.locator('input[value=declined]')
+  await choice.check()
+  const loaded = tab.waitForResponse(res => res.url().endsWith(path) && res.request().method() === 'GET')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  assert.ok((await loaded).ok())
+  await choice.waitFor()
+  assert.ok(await choice.isChecked())
+  await box.getByRole('button', { name: '保存授权决定' }).click()
+  await box.locator('form').waitFor({ state: 'detached' })
+  await tab.keyboard.press('Escape')
+  await count(modal, 0)
+})

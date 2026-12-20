@@ -204,7 +204,12 @@ export function showDashboard({ user, recent, updateContinueReading, open, openR
       if (item.kind === 'notice' || item.kind === 'shareInvite') {
         const path = item.alert ? item.alert.Kind + '/' + item.id : 'shareInvite/' + item.roundId
         const alert = await api('/api/notifications/' + path, { signal })
-        if (modal.open) showNotifications(next => leave(() => openNotification(next)), { initialAlert: alert })
+        if (!modal.open) return
+        if (item.kind === 'shareInvite' && (item.roundId !== alert.ID || item.id !== alert.Request)) {
+          message.textContent = t('事项已处理或权限已变化。')
+          return
+        }
+        showNotifications(next => leave(() => openNotification(next)), { initialAlert: alert, dashboard: true })
         return
       }
       if (item.kind === 'pageAccessRequest') return await openAccess({ id: item.id })

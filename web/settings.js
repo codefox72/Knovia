@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { button, element as e, revealCurrent } from './dom.js'
+import { button, element as e, revealCurrent, workspaceScope } from './dom.js'
 import { icon } from './icons.js'
 import './settings.css'
 
@@ -7,6 +7,13 @@ const narrow = window.matchMedia('(max-width: 700px)')
 export const compactSettings = () => narrow.matches
 const route = () => history.state?.settingsNavigation || { workspace: null, home: null, details: [] }
 const advance = value => value == null ? null : value + 1
+
+// A dashboard application has a direct return to its filtered list, even
+// when rotating into compact mode. Other categories keep the settings home.
+export function managedApplication() {
+  const target = route().application
+  return target?.workspaceScope === workspaceScope ? target : null
+}
 
 function write(method, url, entry) {
   const position = (history.state?.position ?? 0) + (method === 'pushState' ? 1 : 0)
@@ -24,7 +31,7 @@ function settingsURL(section) {
 // A direct category link still has a settings home on compact screens. Keep the
 // original referrer behind that home, and never insert it again on refresh.
 export function prepareSettingsHistory(section) {
-  if (!section) return
+  if (!section || managedApplication()) return
   const current = route()
   if (current.home != null || current.details.length) return
   if (section === 'home') {
@@ -180,7 +187,9 @@ export function settingsShell(groups, active, visit, back, home) {
   const main = e('main', { class: 'settings-main', 'aria-label': t('设置') })
   const currentGroup = groups.find(([, entries]) => entries.some(([key]) => key === active))
   const view = e('div', { class: 'settings-view' })
-  main.append(button([icon('back'), t('设置首页')], () => visit('home'), { class: 'settings-home-back has-icon', 'aria-label': t('返回设置首页') }),
+  const direct = managedApplication()
+  main.append(button([icon('back'), direct ? t('返回 Knovia') : t('设置首页')], direct ? back : () => visit('home'),
+    { class: 'settings-home-back has-icon', 'aria-label': direct ? t('返回 Knovia') : t('返回设置首页') }),
     e('div', { class: 'settings-context' }, t('设置'), e('span', { 'aria-hidden': 'true' }, '/'), currentGroup[0]), view)
   const node = e('div', { class: 'settings-layout', 'data-settings-home': home, 'data-active': active }, sidebar, main)
   markCurrent(node)

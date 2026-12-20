@@ -54,7 +54,7 @@ export function leaveSpace(space, visit) {
     }, { class: 'danger' })))
 }
 
-export function localSettings(data, change, memberFilter, userId) {
+export function localSettings(data, change, memberFilter, userId, application) {
   const space = data.spaces[0]
   const memberIDs = new Set(data.spaceMembers.map(m => m.user_id))
   const users = new Map(data.users.map(u => [u.id, u]))
@@ -66,7 +66,9 @@ export function localSettings(data, change, memberFilter, userId) {
     !banned.has(u.id)).map(u => [u.id, u.name])
   const invite = choices.length ? form(({ user }) => change({ action: 'invite', user: Number(user) }),
     [field(t('工作区成员'), select('user', choices))], t('发送邀请')) : null
-  const incoming = data.requests.filter(r => r.kind !== 'manager').map(r => {
+  const incoming = data.requests.filter(r => application
+    ? space.id === application.spaceId && r.kind === 'apply' && r.id === application.id
+    : r.kind !== 'manager').map(r => {
     const act = (action, note) => change({ action, request: r.id, note })
     return r.kind === 'apply' ? row(memberName(r.user_id, r.name), r.note || t('申请加入'), button(t('通过'), () => act('approve')),
       button(t('拒绝'), () => {
@@ -75,6 +77,7 @@ export function localSettings(data, change, memberFilter, userId) {
         }, [field(t('说明'), input('note', { maxlength: 300 }))], t('确认拒绝')))
       })) : row(memberName(r.user_id, r.name), t('邀请待接受'), button(t('撤销邀请'), () => act('cancel')))
   })
+  if (application) return [panel(t('申请与邀请'), incoming.length ? incoming : e('p', { role: 'status' }, t('事项已处理或权限已变化。')))]
   function memberActions(u) {
     if (u.suspended || managers.includes(u.id)) return null
     const pending = waiting.get(u.id)

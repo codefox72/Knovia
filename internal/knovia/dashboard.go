@@ -281,7 +281,9 @@ func (d *personalDashboard) maintenance(tx *sql.Tx, u User, now int64) error {
 func (d *personalDashboard) access(tx *sql.Tx, u User) error {
 	rows, err := tx.Query(accessItemSQL+` AND r.status='pending' AND r.expires_at>unixepoch()
 	AND (r.requester=?1 AND r.operation='edit' OR r.space_id IN (SELECT space_id FROM active_managers WHERE user_id=?1))
-	AND `+actionablePage+` ORDER BY r.created DESC,r.id DESC`, u.ID)
+	AND EXISTS(SELECT 1 FROM active_managers WHERE space_id=p.space_id)
+	AND (r.operation='read' OR p.id NOT IN (SELECT page_id FROM page_archives))
+	ORDER BY r.created DESC,r.id DESC`, u.ID)
 	if err != nil {
 		return err
 	}

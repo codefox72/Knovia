@@ -24,11 +24,17 @@ func TestVersionFlagPrintsBuildDate(t *testing.T) {
 		t.Fatalf("build Knovia: %v\n%s", err, out)
 	}
 
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	// The first launch of a freshly linked binary with embedded assets can take several seconds.
+	const versionTimeout = 15 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), versionTimeout)
 	defer cancel()
 	data := filepath.Join(dir, "data")
 	command := exec.CommandContext(ctx, binary, "-v", "-config", filepath.Join(dir, "missing.json"), "-data", data)
-	if out, err := command.CombinedOutput(); err != nil || string(out) != version+"\n" {
+	out, err := command.CombinedOutput()
+	if err != nil && ctx.Err() == context.DeadlineExceeded {
+		t.Fatalf("knovia -v timed out after %s (%v), output %q", versionTimeout, err, out)
+	}
+	if err != nil || string(out) != version+"\n" {
 		t.Fatalf("knovia -v = %q (%v), want %q", out, err, version+"\n")
 	}
 	if _, err := os.Stat(data); !os.IsNotExist(err) {

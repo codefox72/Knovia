@@ -50,12 +50,15 @@ export function mountBlockLinks(root, path, blocks, highlight = highlightSharedB
     if (event.type === 'pointerdown') selected = target
     if (hovered === target && !trigger.hidden) return
     hovered = target
-    const box = target.getBoundingClientRect()
-    const bounds = host.getBoundingClientRect()
-    trigger.style.top = box.top - bounds.top + 'px'
-    trigger.style.left = Math.max(-bounds.left, box.left - bounds.left - 26) + 'px'
     trigger.hidden = false
+    align()
   }
+  function align() {
+    if (trigger.hidden) return
+    if (!root.contains(hovered)) { trigger.hidden = true; return }
+    trigger.style.top = hovered.getBoundingClientRect().top - host.getBoundingClientRect().top + 'px'
+  }
+  new ResizeObserver(align).observe(host)
   root.addEventListener('pointerover', point)
   root.addEventListener('pointerdown', point)
   host.addEventListener('pointerleave', () => {

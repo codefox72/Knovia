@@ -1,8 +1,15 @@
 .editor-host, .public-document { position: relative; }
+@media screen and (min-width: 501px) {
+  /* Leave room for the sidebar resize handle, the button and a gap before the text. */
+  .workspace-page > .document, .public-reading > .public-document { max-width: calc(100% - 64px); }
+}
 .block-link-trigger.icon-button {
-  position: absolute; z-index: 2; width: 26px; height: 28px; padding: 0;
+  position: absolute; z-index: 2; right: calc(100% + 3px);
+  width: 24px; min-width: 0; height: 28px; min-height: 0; padding: 0; border: 0;
   color: var(--muted); background: var(--paper);
 }
+/* Keep the pointer inside the host while crossing the gap. */
+.block-link-trigger::before { content: ''; position: absolute; inset: 0 -3px 0 100%; }
 .block-link-trigger[hidden] { display: none; }
 .block-link-trigger:hover, .block-link-trigger[aria-expanded=true] { color: var(--tone); background: var(--panel); }
 .block-link-trigger[data-copied] .ui-icon { display: none; }

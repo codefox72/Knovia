@@ -170,3 +170,60 @@ test('undo of the first edit retains the link of a legacy paragraph ending befor
   await page.goto(url)
   assert.equal(await page.locator('.tiptap .block-link-target').textContent(), '开头')
 })
+
+test('paragraph menu stays outside the text and remains reachable across the gutter', async t => {
+  const { browser, context, request, create, baseURL } = await testWorkspace(t)
+  const doc = await create('/api/pages', { space: 1, title: '段落边距' })
+  const path = '/api/pages/' + doc.id
+  const html = '<h2>标题</h2><p>正文</p><ul><li><p>列表</p></li></ul><blockquote><p>引用</p></blockquote>' +
+    '<table><tbody><tr><td><p>前一列</p></td><td><p>后一列</p></td></tr></tbody></table>'
+  assert.ok((await request.put(path, { data: { title: doc.title, html } })).ok())
+  await enableSharing(request)
+  const { share } = await (await request.put(path + '/share', { data: { descendants: false } })).json()
+  const page = await context.newPage()
+  const guest = await browser.newPage({ baseURL })
+  async function check(tab, selector) {
+    const prose = tab.locator(selector)
+    const trigger = tab.locator('.block-link-trigger')
+    const edge = await tab.evaluate(() => document.querySelector('.sidebar-resizer')?.getBoundingClientRect().right || 0)
+    for (const text of ['标题', '正文', '列表', '引用', '后一列']) {
+      const block = prose.getByText(text, { exact: true })
+      await block.hover()
+      const bounds = await prose.boundingBox()
+      const menu = await trigger.boundingBox()
+      assert.ok(menu && menu.x >= edge && menu.x + menu.width < bounds.x,
+        text + ' ' + JSON.stringify({ menu, bounds }))
+      assert.ok(await block.evaluate(node => {
+        const range = document.createRange()
+        range.setStart(node.firstChild, 0)
+        range.setEnd(node.firstChild, 1)
+        const box = range.getBoundingClientRect()
+        return node.contains(document.elementFromPoint(box.left + 1, box.top + box.height / 2))
+      }))
+    }
+    await prose.getByText('正文', { exact: true }).hover()
+    const menu = await trigger.boundingBox()
+    const y = menu.y + menu.height / 2
+    const left = (await prose.boundingBox()).x
+    await tab.mouse.move(left + 1, y)
+    assert.equal(await trigger.evaluate(node => node.matches(':hover')), false)
+    await tab.mouse.move(left - 1, y)
+    assert.ok(await trigger.isVisible())
+    await tab.mouse.move(menu.x + menu.width / 2, y)
+    assert.ok(await trigger.evaluate(node => node.matches(':hover')))
+    await tab.mouse.down()
+    await tab.mouse.up()
+    await tab.getByRole('menuitem', { name: '复制定位链接' }).waitFor()
+    await tab.keyboard.press('Escape')
+  }
+  for (const tab of [page, guest]) tab.setDefaultTimeout(6000)
+  await page.goto('/?page=' + doc.id)
+  await check(page, '.tiptap')
+  await page.locator('.mode-switch').click()
+  await page.locator('.tiptap[contenteditable=true]').waitFor()
+  await page.setViewportSize({ width: 501, height: 900 })
+  await check(page, '.tiptap')
+  await guest.setViewportSize({ width: 501, height: 900 })
+  await guest.goto('/share/' + share.token)
+  await check(guest, '.public-document .prose')
+})

@@ -2110,6 +2110,7 @@ function returnToWorkspace() {
 
 async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
+  const sidebarTop = $('.settings-sidebar')?.scrollTop ?? 0
   prepareSettingsHistory(key)
   const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail'], ['mattermost', t('Mattermost 私信'), 'bell']]]]
   const managedSpaces = state.spaces.filter(space => space.manageable)
@@ -2130,6 +2131,11 @@ async function renderSettings(key, focus = false) {
   base.searchParams.delete('signupRequest')
   view.dataset.url = base.href
   app.replaceChildren(node)
+  if (!compactSettings()) {
+    const sidebar = node.querySelector('.settings-sidebar')
+    sidebar.scrollTop = sidebarTop
+    revealCurrent(sidebar)
+  }
   if (focus || previous) {
     const previousLink = previous && node.querySelector(`.settings-nav [data-section="${CSS.escape(previous)}"]`)
     const mobileTarget = key === 'home' ? previousLink || node.querySelector('.settings-name') : node.querySelector('.settings-home-back')

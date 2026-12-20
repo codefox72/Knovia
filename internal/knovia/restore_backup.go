@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"errors"
 	"io/fs"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func RestoreBackupContext(ctx context.Context, filename, target, version string)
 	}
 	final := filepath.Join(root, "data")
 	if err = syncRestoredTree(ctx, stage); err != nil {
-		return report, errors.New("cannot sync restored files")
+		return report, err
 	}
 	if err = ctx.Err(); err != nil {
 		return report, err
@@ -97,9 +98,16 @@ func outsideWorkspace(root string) bool {
 }
 
 // Flush files and directories, children first, before making the data visible.
-func syncRestoredTree(ctx context.Context, root string) error {
+func syncRestoredTree(ctx context.Context, root string) (err error) {
+	defer func() {
+		if ctx.Err() != nil {
+			err = ctx.Err()
+		} else if err != nil {
+			err = errors.New("cannot sync restored files")
+		}
+	}()
 	var dirs []string
-	err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -136,6 +144,13 @@ func syncRestoredTree(ctx context.Context, root string) error {
 // The original archive is unchanged. Old public URLs cannot become valid
 // again even if a manager later enables sharing in the restored workspace.
 func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) error {
+	// A pending formal edit may otherwise create a fresh digest on startup
+	// after the operator has already discarded pre-restore mail.
+	if restore != nil {
+		if err := s.flushHistory(ctx, math.MaxInt64); err != nil {
+			return err
+		}
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -153,6 +168,10 @@ func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) err
    UPDATE external_shares SET token='s_'||lower(hex(randomblob(32)));
    UPDATE space_profiles SET sharing=0;
    INSERT OR IGNORE INTO restored_mail_hold(id) SELECT id FROM notification_outbox;
+   -- Seal the old calendar bucket. An edit after recovery on the same day
+   -- must neither release an old digest nor disappear into a held one.
+   UPDATE page_watch_digests SET day=substr(day,1,10)||':restored:'||id
+     WHERE id IN (SELECT alert_id FROM notification_outbox WHERE kind='pageWatch');
    UPDATE backup_schedule SET enabled=0,next_at=0,host='',revision=revision+1;
    UPDATE backup_runs SET state='interrupted',finished=unixepoch() WHERE state IN ('queued','running');`); err != nil {
 			return err
@@ -210,6 +229,12 @@ func ResolveRestoredMail(ctx context.Context, dir, action string) (int64, error)
 	}
 	if count == 0 {
 		return 0, nil
+	}
+	if action == "resume" {
+		config, e := scanSMTPSettings(tx.QueryRowContext(ctx, smtpSettingsQuery))
+		if e != nil || config.Host == "" || config.From == "" || config.BaseURL == "" {
+			return 0, errors.New("configure SMTP, the sender and site URL before resuming held mail")
+		}
 	}
 	query := "DELETE FROM restored_mail_hold"
 	if action == "discard" {

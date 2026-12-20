@@ -230,7 +230,7 @@ func TestRestoreCommandFlags(t *testing.T) {
 		{"-restored-mail discard -data new/data", true},
 		{"-restore-backup safe.zip", false}, {"-restore-backup safe.zip -into new -config config.json", false},
 		{"-restore-backup safe.zip -into new -data live", false}, {"-restore-backup safe.zip -into new -drill", false},
-		{"-restored-mail ignore -data live", false}, {"-restored-mail resume", false}, {"-into new", false},
+		{"-restored-mail ignore -data live", false}, {"-restored-mail resume", false}, {"-into new", false}, {"-data new/data -- -restored-mail discard", false},
 	} {
 		_, err := parseRuntimeOptions(flag.NewFlagSet("restore", flag.ContinueOnError), strings.Fields(tc.args))
 		if (err == nil) != tc.valid {

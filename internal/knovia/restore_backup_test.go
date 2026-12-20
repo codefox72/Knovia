@@ -57,7 +57,7 @@ func TestRestoreBackupQuarantinesCopy(t *testing.T) {
 			if err := app.db.QueryRow("SELECT title FROM pages WHERE id=?", page.ID).Scan(&page.Title); err != nil || page.Title != "private title" {
 				t.Fatal(page.Title, err)
 			}
-			if _, err := app.db.Exec("UPDATE notification_outbox SET due=1"); err != nil {
+			if _, err := app.db.Exec("UPDATE notification_outbox SET due=1,attempts=2"); err != nil {
 				t.Fatal(err)
 			}
 			if err := app.deliverNextNotification(t.Context()); !errors.Is(err, sql.ErrNoRows) {
@@ -72,6 +72,19 @@ func TestRestoreBackupQuarantinesCopy(t *testing.T) {
 			}
 			if err := app.Close(); err != nil {
 				t.Fatal(err)
+			}
+			if action == "resume" {
+				if _, err := ResolveRestoredMail(t.Context(), dir, action); err == nil {
+					t.Fatal("resumed with SMTP disabled")
+				}
+				stage, err := OpenWithOptions(filepath.Join(dir, databaseName), nil, Options{BackupOnly: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				_, err = stage.db.Exec("UPDATE smtp_settings SET host='mail.example.test',sender='admin@example.test',base_url='https://example.test'")
+				if stage.Close() != nil || err != nil {
+					t.Fatal(err)
+				}
 			}
 			if n, err := ResolveRestoredMail(t.Context(), dir, action); err != nil || n != 1 {
 				t.Fatal(n, err)
@@ -137,5 +150,87 @@ func TestRestoreBackupNeverOverwrites(t *testing.T) {
 		if _, err = os.Stat(target); !os.IsNotExist(err) {
 			t.Fatal(scenario, err)
 		}
+	}
+}
+
+func TestRestoreBackupHoldsUnflushedWatches(t *testing.T) {
+	f := setupFixture(t)
+	user := f.addAccountTestMember()
+	f.allowDefaultPages(user, "view")
+	p := f.page(1, 0, "watched")
+	watchScope(f, p, "page", true)
+	if _, err := f.app.db.Exec("INSERT OR IGNORE INTO notification_email_events(user_id,kind) VALUES(?,'pageWatch')", user); err != nil {
+		t.Fatal(err)
+	}
+	change := func(text string) {
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Revision: p.Revision, Body: text, HTML: "<p>" + text + "</p>"}, &p)
+	}
+	change("before recovery")
+	var pending int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM page_watch_pending").Scan(&pending); err != nil || pending != 1 {
+		t.Fatalf("missing pending edit %v %v", pending, err)
+	}
+	source := filepath.Join(t.TempDir(), "src.zip")
+	if err := f.app.Backup(source); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "recovery")
+	report, err := RestoreBackupContext(t.Context(), source, target, "dev")
+	if err != nil || report.Restore == nil || report.Restore.HeldMail != 1 {
+		t.Fatalf("pending mail escaped %+v %v", report.Restore, err)
+	}
+	dir := filepath.Join(target, "data")
+	if n, err := ResolveRestoredMail(t.Context(), dir, "discard"); err != nil || n != 1 {
+		t.Fatal(n, err)
+	}
+	f.app.Close()
+	f.dir = dir
+	f.start()
+	f.request(f.admin, "POST", "/api/login", 200, map[string]string{"email": "admin@example.test", "password": "admin secret"}, nil)
+	check := func(want int) {
+		t.Helper()
+		if err := f.app.flushHistory(t.Context(), 1<<62); err != nil {
+			t.Fatal(err)
+		}
+		var count int
+		if err := f.app.db.QueryRow("SELECT count(*) FROM notification_outbox WHERE id NOT IN (SELECT id FROM restored_mail_hold)").Scan(&count); err != nil || count != want {
+			t.Fatalf("outbox %d want %d %v", count, want, err)
+		}
+	}
+	check(0)
+	change("after recovery")
+	check(1)
+}
+
+type stopDuringSync struct {
+	context.Context
+	checked int
+	cancel  context.CancelFunc
+}
+
+func (c *stopDuringSync) Err() error {
+	c.checked++
+	if c.checked == 2 {
+		c.cancel()
+	}
+	return c.Context.Err()
+}
+
+func TestRestoreBackupSyncCancellation(t *testing.T) {
+	root := t.TempDir()
+	stage := filepath.Join(root, ".stage")
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stage, "test"), []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	if err := syncRestoredTree(&stopDuringSync{Context: ctx, cancel: cancel}, stage); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "data")); !os.IsNotExist(err) {
+		t.Fatal("published after cancellation")
 	}
 }

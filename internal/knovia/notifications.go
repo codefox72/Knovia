@@ -50,7 +50,7 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		WHERE n.user_id=?1 AND ?3 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
 		SELECT n.id,p.id,p.space_id,iif(n.batch<>0,n.batch,n.updates),n.available_at,p.title,'',0,'pageWatch',n.seen,
-               coalesce(n.from_history_id,0),coalesce(n.to_history_id,0),n.day,0,0,
+               coalesce(n.from_history_id,0),coalesce(n.to_history_id,0),substr(n.day,1,10),0,0,
                CASE WHEN n.batch<>0 THEN 'import' WHEN n.added THEN 'added' ELSE '' END
 		FROM page_watch_digests n JOIN pages p ON p.id=n.page_id
 		WHERE n.user_id=?1 AND n.available_at<=unixepoch() AND (NOT ?2 OR n.seen=0)

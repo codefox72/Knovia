@@ -48,22 +48,25 @@ func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, er
 	if err := flags.Parse(args); err != nil {
 		return runtimeOptions{}, err
 	}
+	if flags.NArg() != 0 {
+		return runtimeOptions{}, errors.New("unexpected positional arguments")
+	}
 	set := map[string]bool{}
 	flags.Visit(func(f *flag.Flag) { set[f.Name] = true })
 	if set["restore-backup"] || set["into"] {
-		if cli.RestoreBackup == "" || cli.Into == "" || flags.NArg() != 0 || len(set) > 2 && (!set["json"] || len(set) != 3) {
+		if cli.RestoreBackup == "" || cli.Into == "" || len(set) > 2 && (!set["json"] || len(set) != 3) {
 			return runtimeOptions{}, errors.New("use -restore-backup FILE -into NEW_DIRECTORY [-json] alone")
 		}
 		return cli, nil
 	}
 	if set["restored-mail"] {
-		if !set["data"] || cli.Data == "" || len(set) != 2 || flags.NArg() != 0 || (cli.RestoredMail != "resume" && cli.RestoredMail != "discard") {
+		if !set["data"] || cli.Data == "" || len(set) != 2 || (cli.RestoredMail != "resume" && cli.RestoredMail != "discard") {
 			return runtimeOptions{}, errors.New("use -restored-mail resume|discard -data RESTORED_DATA alone")
 		}
 		return cli, nil
 	}
 	verify := set["verify-backup"]
-	if verify && (cli.VerifyBackup == "" || cli.Backup != "" || cli.ShowVersion || flags.NArg() != 0) {
+	if verify && (cli.VerifyBackup == "" || cli.Backup != "" || cli.ShowVersion) {
 		return runtimeOptions{}, errors.New("use -verify-backup FILE independently of -backup and -v")
 	}
 	if cli.Drill && !verify {

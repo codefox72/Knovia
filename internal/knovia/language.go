@@ -41,11 +41,11 @@ func (s *Server) defaultLanguage() language {
 	return lang
 }
 
-func (s *Server) requestLanguage(r *http.Request) language {
+func (s *Server) entryPreferences(r *http.Request) (language, bool) {
 	if user, err := s.user(r); err == nil && user.lang.valid() {
-		return user.lang
+		return user.lang, user.ID != 0
 	}
-	return s.defaultLanguage()
+	return s.defaultLanguage(), false
 }
 
 func (s *Server) mailLanguage(email string) language {

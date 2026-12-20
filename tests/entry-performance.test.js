@@ -40,6 +40,33 @@ test('login, public reading and workspace load only the components they need', a
       assert.ok(size > 0 && size < (language === 'zh-CN' ? 90000 : 150000), 'login JS bytes ' + size)
     })
   }
+  await t.test('an expired session never starts downloading the editor', async t => {
+    const page = await freshPage(t)
+    await page.context().addCookies((await context.cookies()).map(c => ({ ...c, value: '0'.repeat(c.value.length) })))
+    const requests = []
+    page.on('request', req => requests.push(new URL(req.url()).pathname))
+    await page.goto('/')
+    await page.getByRole('heading', { name: '登录 Knovia' }).waitFor()
+    assert.equal(requests.some(path => /\/main-.*\.js$/.test(path)), false)
+  })
+  for (const action of ['button', 'shortcut']) {
+    await t.test('first print includes offscreen blocks via ' + action, async t => {
+      const page = await freshPage(t)
+      await page.route(/\/(?:math|mermaid)-.*\.js$/, async route => {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        await route.continue()
+      })
+      await page.goto(publicURL)
+      await page.locator('.block-mermaid').first().waitFor({ state: 'attached' })
+      await page.evaluate(() => {
+        window.print = () => { window.printed = !!document.querySelector('.katex') && !!document.querySelector('.block-mermaid img') }
+      })
+      if (action === 'button') await page.getByRole('button', { name: '打印为 PDF' }).click({ timeout: 2000 })
+      else await page.keyboard.press('Control+p')
+      await page.waitForFunction(() => window.printed !== undefined, null, { timeout: 3000 })
+      assert.equal(await page.evaluate(() => window.printed), true)
+    })
+  }
   for (const path of [publicURL, '/?page=' + doc.id]) {
     await t.test(path === publicURL ? 'public reading' : 'workspace reading', async t => {
       const page = await freshPage(t)

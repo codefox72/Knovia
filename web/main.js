@@ -8,7 +8,7 @@ import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-draw
 import { select } from './select.js'
 import { enableSidebarResize } from './sidebar-resize.js'
 import { documentHeadings } from './document-headings.js'
-import { preparePrint, renderBlocks } from './blocks.js'
+import { printDocument, renderBlocks } from './blocks.js'
 import { editorToolbar, mountEditor, titleField } from './editor.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
@@ -1462,7 +1462,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const exports = live && can(page, 'export') ? [
     button(mobile ? t('导出页面') : t('导出'), () => exportMenu(page)),
     button(t('复制为 Markdown'), () => copyPageMarkdown(page)),
-    button(t('打印为 PDF'), async () => { await preparePrint(); window.print() }),
+    button(t('打印为 PDF'), printDocument),
   ] : []
   const deletion = !page.canDelete && !page.deleted ? null : page.deleted
     ? button(t('永久删除'), () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })

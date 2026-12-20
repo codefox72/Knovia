@@ -196,6 +196,8 @@ label.share-page-choice { cursor: pointer; }
 .share-nav-drawer [role=tabpanel]:not([hidden]) { display: flex; flex-direction: column; min-height: 0; }
 body:has(.share-nav-drawer[open]) { overflow: hidden; }
 .share-up { display: inline-block; margin-top: 1.25em; }
+.share-credits { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.share-print { margin-left: auto; font-size: .9rem; color: var(--tone); }
 @media(max-width: 700px) {
   .public-reading:has(> .share-chapters) { display: block; }
   .share-chapters { display: none; }
@@ -207,7 +209,7 @@ body:has(.share-nav-drawer[open]) { overflow: hidden; }
 }
 @media print {
   .public-reading:has(> .share-chapters) { display: block; }
-  .share-chapters, .share-nav-trigger { display: none; }
+  .share-chapters, .share-nav-trigger, .share-print { display: none; }
 }
 .page-share-badge:not([hidden]) {
   display: inline-flex;

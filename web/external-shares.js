@@ -1,6 +1,6 @@
 import { t, locale } from './i18n.js'
 import { api, appPath, button, dialog, element as e, form, htmlView, input, notice, userName } from './dom.js'
-import { renderBlocks } from './blocks.js'
+import { printDocument, renderBlocks } from './blocks.js'
 import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
 import { mountShareNavigation } from './share-navigation.js'
@@ -488,7 +488,8 @@ export async function openPublicPage(host, path, brand) {
       class: 'share-up', href: sharePath(token, page.parent === rootId ? 0 : page.parent),
     }, t('返回上级页面')) : null
     const documentBody = e('article', { class: 'public-document' }, brand(), parent, e('h1', {}, page.title),
-      e('p', { class: 'share-byline' }, t`分享者：${creatorName}`), body)
+      e('div', { class: 'share-credits' }, e('p', { class: 'share-byline' }, t`分享者：${creatorName}`),
+        button(t('打印为 PDF'), printDocument, { class: 'share-print' })), body)
     const files = descendants ? chapterTree(token, rootId, page.id, chapters) : null
     const reading = e('main', { class: 'public-reading' }, documentBody, watermark(creatorName))
     host.replaceChildren(reading)

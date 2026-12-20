@@ -593,7 +593,7 @@ func (s *Server) routes(assets fs.FS) {
 				http.NotFound(w, r)
 				return
 			}
-			lang := s.requestLanguage(r)
+			lang, signedIn := s.entryPreferences(r)
 			w.Header().Set("Cache-Control", "private, no-store")
 			base := []byte(`<base href="` + s.basePath + `/">`)
 			if strings.HasPrefix(r.URL.Path, "/share/") {
@@ -611,7 +611,7 @@ func (s *Server) routes(assets fs.FS) {
 			}
 			// This hint starts the workspace download alongside /api/session.
 			// It contains no identity and grants no access.
-			if _, err := readSessionCookie(r); err == nil && !strings.HasPrefix(r.URL.Path, "/share/") {
+			if signedIn && !strings.HasPrefix(r.URL.Path, "/share/") {
 				b = bytes.Replace(b, []byte("<body>"), []byte("<body data-workspace>"), 1)
 			}
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

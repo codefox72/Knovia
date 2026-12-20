@@ -33,11 +33,26 @@ export function stopPreview(box) {
   pending.delete(box)
 }
 
-export async function preparePrint() {
+async function preparePrint() {
   const jobs = Array.from(document.querySelectorAll('.block-math, .block-mermaid'), startPreview)
   await Promise.all(jobs)
 }
 
+export async function printDocument() {
+  const article = document.querySelector('.public-document, .document')
+  if (!article) return
+  await preparePrint()
+  await document.fonts.ready
+  if (article.isConnected) window.print()
+}
+
+window.addEventListener('keydown', event => {
+  if (event.defaultPrevented || event.altKey || event.shiftKey || !(event.ctrlKey || event.metaKey) ||
+      event.key.toLowerCase() !== 'p' || !document.querySelector('.public-document, .document') ||
+      document.querySelector('dialog[open], .workspace[inert]')) return
+  event.preventDefault()
+  void printDocument()
+})
 window.addEventListener('beforeprint', preparePrint)
 
 export function blockView(kind, source, pageID) {

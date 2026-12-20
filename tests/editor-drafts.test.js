@@ -62,6 +62,49 @@ test('editor drafts and autosave', { timeout: 60000 }, async t => {
     return gates
   }
 
+  async function dismissSearch(page) {
+    await page.keyboard.press('Control+k')
+    const search = page.getByRole('dialog', { name: '搜索文档' })
+    await search.getByRole('searchbox', { name: '搜索词' }).fill('初稿')
+    await page.keyboard.press('Escape')
+  }
+
+  await t.test('dismissing document search restores the caret at the end of the heading for typing and undo', async t => {
+    const doc = await create('/api/pages', { space: 1, title: '初稿' })
+    const seed = await request.put('/api/pages/' + doc.id, { data: { ...doc, html: '<h2>初始段落</h2>', body: '初始段落' } })
+    assert.ok(seed.ok())
+    const { page, editor } = await open(t, { doc })
+    const heading = editor.locator('h2')
+    await heading.click()
+    await dismissSearch(page)
+    await page.keyboard.insertText('实时同步')
+    assert.equal(await heading.textContent(), '初始段落实时同步')
+    assert.ok(await editor.evaluate(({ editor }) => editor.commands.undo()))
+    assert.equal(await heading.textContent(), '初始段落')
+  })
+
+  await t.test('dismissing document search retains the selected text of an unsaved draft and respects title focus', async t => {
+    const { page, editor, path, draft } = await open(t)
+    await holdWrites(t, page, path, 1)
+    await editor.click()
+    await dismissSearch(page)
+    await page.keyboard.insertText('初始段落')
+    assert.equal(await editor.textContent(), '初始段落')
+    await page.keyboard.press('Shift+ArrowLeft')
+    assert.equal(await page.evaluate(() => getSelection().toString()), '落')
+    const before = await draft()
+    await dismissSearch(page)
+    assert.deepEqual(await draft(), before)
+    await page.keyboard.insertText('首')
+    assert.equal(await editor.textContent(), '初始段首')
+    assert.equal((await draft()).text, '初始段首')
+
+    const title = page.getByRole('textbox', { name: '页面标题' })
+    await title.focus()
+    await dismissSearch(page)
+    assert.ok(await title.evaluate(node => node === document.activeElement))
+  })
+
   await t.test('a body edit is durable immediately and encoded once across title edits and a network retry', async t => {
     const { page, editor, path, key, draft, saved } = await open(t)
     const writes = []

@@ -363,6 +363,12 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       ...(scrollInsets && { scrollThreshold: scrollInsets, scrollMargin: scrollInsets }),
       attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': t('文档正文'), 'data-placeholder': t('开始写作，或输入 / 插入内容…') },
       handleDOMEvents: {
+        focus(view, event) {
+          // Closing search can restore focus while the DOM selection stays
+          // in the dialog. Sync the current ProseMirror selection before typing.
+          if (view.editable && !view.composing && event.relatedTarget?.closest?.('.document-search-dialog')) view.focus()
+          return false
+        },
         click(_view, event) {
           if (editor.isEditable && event.target instanceof HTMLImageElement) return false
           return handleAttachmentClick(event)

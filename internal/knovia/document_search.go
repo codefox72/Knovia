@@ -451,6 +451,8 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		return name, err
 	}
 	spaceNames := map[int64]string{}
+	visible := map[int64]map[int64]searchRights{}
+	titles := map[int64]string{}
 	paths := map[int64][]string{}
 	pathFor := func(page Page) ([]string, error) {
 		if path, ok := paths[page.ID]; ok {
@@ -463,12 +465,17 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 			}
 			spaceNames[page.Space] = name
 		}
-		path, err := documentSearchPath(tx, u, page, name)
+		var path []string
+		var err error
+		if paged {
+			path, err = projectedSearchPath(tx, page, name, visible[page.Space], titles)
+		} else {
+			path, err = documentSearchPath(tx, u, page, name)
+		}
 		paths[page.ID] = path
 		return path, err
 	}
 	access := map[int64]searchRights{}
-	visible := map[int64]map[int64]searchRights{}
 	check := func(page, space int64) (searchRights, error) {
 		if paged {
 			tree, ok := visible[space]
@@ -707,7 +714,16 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		if err != nil {
 			return err
 		}
-		projectPageParent(tx, u, &hit.Page)
+		if paged {
+			tree := visible[hit.Space]
+			hit.Parent = tree[hit.ID].parent
+			if _, ok := tree[hit.Parent]; !ok {
+				hit.Parent = 0
+				hit.OriginalPath = ""
+			}
+		} else {
+			projectPageParent(tx, u, &hit.Page)
+		}
 		hit.Path, err = pathFor(hit.Page)
 		if err != nil {
 			return err

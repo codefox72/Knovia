@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -216,5 +217,66 @@ func TestPagedSearchMixedOrderAndBoundedOptions(t *testing.T) {
 	f.request(f.admin, "GET", "/api/search?paged=1&options=directory&hint=档案", 200, nil, &options)
 	if len(options) != 1 || options[0].ID != root.ID {
 		t.Fatal("missing option after narrowing")
+	}
+}
+
+type countedSearchTitles struct {
+	reader
+	n int
+}
+
+func (q *countedSearchTitles) QueryRow(text string, args ...any) *sql.Row {
+	q.n++
+	return q.reader.QueryRow(text, args...)
+}
+
+func TestPagedSearchReusesProjectedAncestors(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	reader := addPermissionAccount(f, "read-depth", space.ID)
+	hidden := f.page(space.ID, 0, "不可见上级")
+	shared := f.page(space.ID, hidden.ID, "公开起点")
+	sub := f.page(space.ID, shared.ID, "二级")
+	a := f.page(space.ID, sub.ID, "同一目录甲")
+	b := f.page(space.ID, sub.ID, "同一目录乙")
+	setPermissionRows(f, hidden, "none")
+	setPermissionRows(f, shared, "view")
+	tx, err := f.app.readers.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tree, err := searchSpaceRights(tx, User{ID: reader.id}, space.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := &countedSearchTitles{reader: tx}
+	names := map[int64]string{}
+	expected := []string{space.Name, shared.Title, sub.Title}
+	for _, p := range []Page{a, b} {
+		path, err := projectedSearchPath(query, p, space.Name, tree, names)
+		if err != nil || !slices.Equal(path, expected) {
+			t.Fatal(path, err)
+		}
+	}
+	if query.n != 2 {
+		t.Fatalf("read %d titles for two distinct visible ancestors", query.n)
+	}
+	if _, ok := names[hidden.ID]; ok {
+		t.Fatal("read hidden title")
+	}
+	tx.Rollback()
+	hits := pagedSearch(f, reader.client, "q=同一目录").Results
+	if len(hits) != 2 {
+		t.Fatal(len(hits))
+	}
+	for _, hit := range hits {
+		if hit.Parent != sub.ID || !slices.Equal(hit.Path, expected) {
+			t.Fatal(hit.Parent, hit.Path)
+		}
+	}
+	hit := pagedSearch(f, reader.client, "q=公开起点").Results
+	if len(hit) != 1 || hit[0].Parent != 0 || !slices.Equal(hit[0].Path, []string{space.Name}) {
+		t.Fatalf("hidden parent disclosed %+v", hit)
 	}
 }

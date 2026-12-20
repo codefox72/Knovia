@@ -273,3 +273,34 @@ func searchSpaceRights(tx *sql.Tx, u User, space int64) (map[int64]searchRights,
 	}
 	return visible, nil
 }
+
+// projectedSearchPath uses the same transaction and visibility map as the
+// paginated search. Only fetch titles for visible ancestors of actual hits.
+// Page IDs are unique and the title cache lives for this request only.
+func projectedSearchPath(q reader, page Page, spaceName string, tree map[int64]searchRights, titles map[int64]string) ([]string, error) {
+	path := []string{}
+	seen := map[int64]bool{page.ID: true}
+	for id := tree[page.ID].parent; id != 0 && !seen[id]; {
+		ancestor, ok := tree[id]
+		if !ok || !ancestor.ops.Has("read") {
+			break
+		}
+		seen[id] = true
+		title, ok := titles[id]
+		if !ok {
+			err := q.QueryRow("SELECT title FROM pages WHERE id=? AND space_id=? AND deleted=0", id, page.Space).Scan(&title)
+			if err == sql.ErrNoRows {
+				break
+			}
+			if err != nil {
+				return nil, err
+			}
+			titles[id] = title
+		}
+		path = append(path, title)
+		id = ancestor.parent
+	}
+	path = append(path, spaceName)
+	slices.Reverse(path)
+	return path, nil
+}

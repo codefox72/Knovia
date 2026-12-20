@@ -5,23 +5,35 @@ import { testWorkspace } from './test-workspace.js'
 
 test('save confirmations restore only explicitly acknowledged fields from the request', () => {
   const page = { id: 4, htmlBase: 2 }
-  const submitted = { revision: 5, epoch: 1, body: "It's", state: 'AQ==', html: "<p>It's</p>" }
+  const submitted = { revision: 5, epoch: 1, title: '新稿', body: "It's", state: 'AQ==', html: "<p>It's</p>" }
   const metadata = { ...page, revision: 6, epoch: 1, title: '新稿', writable: true }
   const exact = { ...metadata, submittedContent: true }
   const partial = { ...metadata, submittedBodyAndState: true, html: '<p>It&#39;s</p>' }
   const saved = { ...metadata, body: submitted.body, state: submitted.state, html: submitted.html }
   assert.deepEqual(savedPage(exact, submitted, page), saved)
   assert.deepEqual(savedPage(partial, submitted, page), { ...saved, html: partial.html })
-  const full = { ...saved, html: partial.html, body: 'changed', state: 'Ag==' }
+  const full = { ...saved, html: partial.html, body: 'changed' }
   assert.deepEqual(savedPage(full, submitted, page), full)
   for (const invalid of [
-    metadata, { ...metadata, html: partial.html }, { ...partial, html: null }, { ...partial, html: '' },
+    { ...full, state: 'Ag==' }, metadata, { ...metadata, html: partial.html }, { ...partial, html: null }, { ...partial, html: '' },
     { ...partial, submittedBodyAndState: 'true' }, { ...partial, submittedContent: true },
     { ...partial, body: 'other' }, { ...partial, state: 'Ag==' }, { ...exact, html: partial.html },
     { ...partial, id: 7 }, { ...partial, epoch: 0 }, { ...partial, revision: 4 }, { ...partial, htmlBase: 3 },
   ]) {
     assert.throws(() => savedPage(invalid, submitted, page), JSON.stringify(invalid))
   }
+})
+
+test('an unchanged revision can only confirm a no-op', () => {
+  const page = { id: 4, revision: 7, epoch: 1, title: '长文', state: 'AQ==', html: '<p>正文</p>', body: '正文', writable: true }
+  const { state, body, html, ...metadata } = page
+  const ack = { ...metadata, submittedContent: true }
+  assert.deepEqual(savedPage(ack, page, page), page)
+  assert.throws(() => savedPage(ack, { ...page, state: 'Ag==' }, page))
+  assert.throws(() => savedPage(ack, { ...page, title: '新标题' }, page))
+  assert.throws(() => savedPage(ack, { ...page, title: '' }, page))
+  const untitled = { ...page, title: 'Untitled page' }
+  assert.deepEqual(savedPage(untitled, { ...page, title: '　' }, untitled), untitled)
 })
 
 test('negotiated page saves', { timeout: 60000 }, async t => {
@@ -153,6 +165,52 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
     await page.locator('.save-status').filter({ hasText: '离线 · 草稿保存在此浏览器' }).waitFor()
     assert.equal((await draft()).text, "It's" + body)
   })
+
+  await t.test('the server can confirm an unchanged revision with sanitized HTML', async t => {
+    const { page, insert, saving, saved, draft } = await open(t, { paragraphs: 100 })
+    const first = saving()
+    await insert("It's")
+    const initial = await (await first).json()
+    await saved()
+    const next = saving()
+    await page.locator('.page-title').dispatchEvent('input')
+    const ack = await (await next).json()
+    assert.equal(ack.revision, initial.revision)
+    assert.equal(ack.submittedBodyAndState, true)
+    await saved()
+    assert.equal(await draft(), null)
+  })
+
+  for (const [name, edit, badState] of [
+    ['a previous confirmation after typing', 'text'],
+    ['a previous confirmation after a title edit', 'title'],
+    ['an invalid base64 state', 'title', '!'],
+    ['a truncated Yjs state', 'title', 'AQ=='],
+  ]) {
+    await t.test(name + ' keeps the local draft', async t => {
+      const { page, path, insert, saving, saved, draft } = await open(t, { paragraphs: 100 })
+      const first = saving()
+      await insert('先')
+      const ack = await (await first).json()
+      assert.equal(ack.submittedContent, true)
+      await saved()
+      const stored = await (await request.get(path)).json()
+      const reply = badState ? { ...stored, revision: stored.revision + 1, title: '修订', state: badState } : ack
+      await page.route('**' + path, route => route.request().method() === 'PUT'
+        ? route.fulfill({ json: reply }) : route.continue())
+      const next = saving()
+      if (edit === 'text') await insert('后')
+      else await page.locator('.page-title').fill('修订')
+      const pending = await draft()
+      assert.ok(pending?.state)
+      await next
+      const status = page.locator('.save-status')
+      await status.filter({ hasText: /已保存|离线/ }).waitFor()
+      assert.equal(await status.textContent(), '离线 · 草稿保存在此浏览器')
+      assert.deepEqual(await draft(), pending)
+      assert.equal((await (await request.get(path)).json()).revision, stored.revision)
+    })
+  }
 
   await t.test('a newer edit during compression replaces the unsent snapshot', async t => {
     const { page, body, path, insert, saved, draft } = await open(t, { paragraphs: 100, setup: () => {

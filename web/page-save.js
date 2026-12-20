@@ -1,3 +1,5 @@
+import { t } from './i18n.js'
+
 export async function compressPageSave(body) {
   try {
     // A JSON decoder can replace lone surrogates. In that case keep the
@@ -21,9 +23,18 @@ export function savedPage(reply, submitted, page) {
       typeof saved.title !== 'string' || typeof saved.writable !== 'boolean') {
     throw new Error('Invalid page save metadata')
   }
+  // The previous PUT's reply has this request's base revision. Only a
+  // genuine no-op can keep that revision, including a normalized blank title.
+  if (saved.revision === submitted.revision) {
+    const title = /^\p{White_Space}*$/u.test(submitted.title) ? t('未命名页面') : submitted.title
+    if (submitted.state !== page.state || title !== page.title || saved.title !== page.title) {
+      throw new Error('Stale page save acknowledgment')
+    }
+  }
   if (submittedContent === undefined && submittedBodyAndState === undefined) {
+    // Full replies must echo the exact Yjs state. Check before draft removal.
     // Empty text and HTML can be omitted by the full-page JSON encoder.
-    if (typeof saved.state !== 'string' || !saved.state ||
+    if (!saved.state || saved.state !== submitted.state ||
         (typeof saved.body !== 'string' && !(saved.body === undefined && submitted.body === '')) ||
         (saved.html !== undefined && typeof saved.html !== 'string')) {
       throw new Error('Incomplete saved page')

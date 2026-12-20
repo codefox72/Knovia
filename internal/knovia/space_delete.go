@@ -353,6 +353,10 @@ func deleteSpaceData(tx *sql.Tx, space int64) error {
 
 // Cleanup is safe to retry after a failed removal or a process restart.
 func (s *Server) cleanupDeletedSpaceFiles() {
+	if !s.reclamation.begin() {
+		return
+	}
+	defer s.reclamation.end()
 	rows, err := s.db.Query("SELECT kind,id FROM deleted_space_files")
 	if err != nil {
 		log.Printf("read pending space file cleanup: %v", err)

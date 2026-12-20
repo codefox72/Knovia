@@ -163,6 +163,10 @@ func (s *Server) recoverBulkUploads() error {
 }
 
 func (s *Server) cleanBulkStage(dir string) error {
+	if !s.reclamation.begin() {
+		return nil
+	}
+	defer s.reclamation.end()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err

@@ -104,6 +104,11 @@ func (s *Server) receiveAttachment(w http.ResponseWriter, r *http.Request, u Use
 			return
 		}
 		if linked && !committed {
+			if !s.reclamation.begin() {
+				// Preserve both names for cleanUploadStages.
+				return
+			}
+			defer s.reclamation.end()
 			_ = os.Remove(final)
 		}
 		_ = os.Remove(stage)

@@ -267,6 +267,10 @@ func (s *Server) pruneDocuments() error {
 	return s.pruneVersions(time.Time{})
 }
 func (s *Server) pruneVersions(cutoff time.Time) error {
+	if !s.reclamation.begin() {
+		return nil
+	}
+	defer s.reclamation.end()
 	rows, err := s.db.Query(`SELECT page_id,version FROM page_documents
 		UNION SELECT page_id,version FROM history_documents JOIN history ON history.id=history_id`)
 	if err != nil {

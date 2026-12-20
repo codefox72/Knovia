@@ -150,6 +150,10 @@ func (s *Server) expireHistory(now time.Time) error {
 // Only collect interrupted uploads with our own staging marker. Metadata-less
 // files from other sources may be needed for recovery and are never guessed at.
 func (s *Server) cleanUploadStages(cutoff time.Time) error {
+	if !s.reclamation.begin() {
+		return nil
+	}
+	defer s.reclamation.end()
 	entries, err := os.ReadDir(s.uploads)
 	if err != nil {
 		return err
@@ -203,6 +207,11 @@ func (s *Server) maintainStorage(now time.Time, daily bool) bool {
 	s.documentWrites.Unlock()
 	if err == nil {
 		err = s.cleanUploadStages(cutoff)
+	}
+	// Failed bulk installs deferred by a backup leave recovery markers.
+	// storageWork excludes in-progress batches during this pass.
+	if err == nil {
+		err = s.recoverBulkUploads()
 	}
 	if err == nil && daily {
 		err = s.reconcileStorage(false)

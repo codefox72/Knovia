@@ -39,6 +39,8 @@ type Server struct {
 	database            string
 	transfers           chan struct{}
 	storageWork         sync.RWMutex
+	backupMu            sync.Mutex
+	reclamation         fileReclamation
 	imports             chan struct{}
 	auth                *authLimits
 	localSetupOnly      bool
@@ -251,6 +253,9 @@ func (s *Server) Close() error {
 	var err error
 	s.closeOnce.Do(func() {
 		close(s.closed)
+		// Keep the workspace lock until any independent backup reader has exited.
+		s.backupMu.Lock()
+		defer s.backupMu.Unlock()
 		if s.stopHistory == nil {
 			err = errors.Join(s.db.Close(), s.dataLock.Close())
 			return

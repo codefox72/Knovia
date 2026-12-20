@@ -22,17 +22,18 @@ import (
 // Reports use stable status and stage codes. Never include page titles,
 // member data, arbitrary ZIP paths or database error strings in the output.
 type BackupReport struct {
-	Error        string `json:"error,omitempty"`
-	Status       string `json:"status"`
-	Stage        string `json:"stage"`
-	Site         string `json:"site,omitempty"`
-	Created      int64  `json:"created,omitempty"`
-	Entries      int    `json:"entries"`
-	Bytes        uint64 `json:"bytes"`
-	Pages        int    `json:"pages"`
-	Versions     int    `json:"versions"`
-	Uploads      int    `json:"uploads"`
-	MissingLinks int    `json:"missingLinks"`
+	Drill        *RestoreDrillReport `json:"drill,omitempty"`
+	Error        string              `json:"error,omitempty"`
+	Status       string              `json:"status"`
+	Stage        string              `json:"stage"`
+	Site         string              `json:"site,omitempty"`
+	Created      int64               `json:"created,omitempty"`
+	Entries      int                 `json:"entries"`
+	Bytes        uint64              `json:"bytes"`
+	Pages        int                 `json:"pages"`
+	Versions     int                 `json:"versions"`
+	Uploads      int                 `json:"uploads"`
+	MissingLinks int                 `json:"missingLinks"`
 }
 
 const (
@@ -43,7 +44,12 @@ const (
 
 // VerifyBackup opens neither the live workspace nor an HTTP listener. Only
 // the database goes to disk, under an application-chosen name in a private dir.
-func VerifyBackup(filename string) (report BackupReport, err error) {
+func VerifyBackup(filename string) (BackupReport, error) {
+	return verifyBackup(filename, nil)
+}
+
+func verifyBackup(filename string, drill *RestoreDrillReport) (report BackupReport, err error) {
+	report.Drill = drill
 	report.Status = "failed"
 	report.Stage = "archive"
 	z, err := zip.OpenReader(filename)
@@ -89,13 +95,22 @@ func VerifyBackup(filename string) (report BackupReport, err error) {
 	if err != nil {
 		return report, errors.New("cannot create verification directory")
 	}
-	defer os.RemoveAll(dir)
+	defer func() {
+		if os.RemoveAll(dir) != nil {
+			report.Status, report.Stage = "failed", "cleanup"
+			err = errors.New("cannot remove private verification directory")
+		}
+	}()
 	database := filepath.Join(dir, databaseName)
 	for i, f := range z.File {
 		if f.Name == "manifest.json" {
 			continue
 		}
-		if err = verifyBackupEntry(f, database, manifest.Files, indexed); err != nil {
+		target := ""
+		if f.Name == "data/"+databaseName {
+			target = database
+		}
+		if err = verifyBackupEntry(f, target, manifest.Files, indexed); err != nil {
 			if errors.Is(err, errBackupStaging) {
 				report.Stage = "staging"
 			}
@@ -116,6 +131,15 @@ func VerifyBackup(filename string) (report BackupReport, err error) {
 	report.Stage = "content"
 	if err = checkBackupContent(db, files, &report); err != nil {
 		return report, err
+	}
+	if drill != nil && indexed {
+		report.Stage = "drill"
+		if err = db.Close(); err != nil {
+			return report, errors.New("cannot close verified snapshot")
+		}
+		if err = runRestoreDrill(database, files, manifest, drill); err != nil {
+			return report, err
+		}
 	}
 	report.Stage = "complete"
 	report.Status = "verified"
@@ -141,7 +165,7 @@ func readBackupJSON(f *zip.File, value any) error {
 	return json.Unmarshal(data, value)
 }
 
-func verifyBackupEntry(f *zip.File, database string, index map[string]backupEntry, indexed bool) error {
+func verifyBackupEntry(f *zip.File, target string, index map[string]backupEntry, indexed bool) error {
 	expected, ok := index[f.Name]
 	if indexed && (!ok || expected.Size < 0 || uint64(expected.Size) != f.UncompressedSize64) {
 		return errors.New("missing manifest entry or incorrect size")
@@ -154,8 +178,8 @@ func verifyBackupEntry(f *zip.File, database string, index map[string]backupEntr
 	sum := sha256.New()
 	var dst io.Writer = sum
 	var out *os.File
-	if f.Name == "data/"+databaseName {
-		out, err = os.OpenFile(database, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
+	if target != "" {
+		out, err = os.OpenFile(target, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
 		if err != nil {
 			return errBackupStaging
 		}

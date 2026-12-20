@@ -81,6 +81,7 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
+	offlineDrill   bool
 	BackupOnly     bool
 	TrustedProxies string
 	LocalSetupOnly bool
@@ -120,6 +121,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	}
 
 	uri := url.URL{Scheme: "file", Path: path, RawQuery: "_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)"}
+	if options.offlineDrill {
+		options.BackupOnly = true
+		uri.RawQuery += "&_pragma=trusted_schema(0)"
+	}
 	db, err := sql.Open("sqlite", uri.String())
 	if err != nil {
 		return nil, err

@@ -34,7 +34,13 @@ func main() {
 		return
 	}
 	if options.VerifyBackup != "" {
-		report, failure := knovia.VerifyBackup(options.VerifyBackup)
+		var report knovia.BackupReport
+		var failure error
+		if options.Drill {
+			report, failure = knovia.DrillBackup(options.VerifyBackup, buildVersion)
+		} else {
+			report, failure = knovia.VerifyBackup(options.VerifyBackup)
+		}
 		if failure != nil {
 			report.Error = failure.Error()
 		}
@@ -44,6 +50,9 @@ func main() {
 			}
 		} else {
 			fmt.Printf("%s (%s)  %d pages, %d versions, %d uploads, %d bytes\n", report.Status, report.Stage, report.Pages, report.Versions, report.Uploads, report.Bytes)
+			if drill := report.Drill; drill != nil {
+				fmt.Printf("Restore drill %s, version %s, %d ms\n", drill.Status, drill.Version, drill.Milliseconds)
+			}
 			if report.MissingLinks > 0 {
 				fmt.Fprintf(os.Stderr, "Warning: %d local links reference unknown uploads.\n", report.MissingLinks)
 			}

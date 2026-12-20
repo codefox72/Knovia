@@ -291,3 +291,56 @@ func TestBackupMustNotSynthesizeMissingHistory(t *testing.T) {
 		t.Fatal("published archive")
 	}
 }
+
+func TestRestoreDrillOnVerifiedCopy(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "restricted sample")
+	var file map[string]string
+	f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, "secret.txt", []byte("test original file bytes")), &file)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, Body: "sample", HTML: "<p>sample</p><a href=\"" + file["url"] + "\">file</a>"}, &p)
+	f.request(f.admin, "POST", p.api()+"/comments", 200, Comment{Body: "private"}, nil)
+	archive := filepath.Join(t.TempDir(), "real.zip")
+	if err := f.app.Backup(archive); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := DrillBackup(archive, "abc")
+	if err != nil || report.Drill == nil || report.Drill.Status != "passed" || report.Pages != 1 || report.Uploads != 1 || report.Versions != 1 || report.Drill.Version != "abc" {
+		t.Fatalf("report %+v %v", report, err)
+	}
+	after, err := os.ReadFile(archive)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatal("modified archive")
+	}
+	f.request(f.admin, "GET", p.api(), 200, nil, &p)
+	if p.Body != "sample" {
+		t.Fatal(p.Body)
+	}
+	var n int
+	if err = f.app.db.QueryRow("SELECT (SELECT count(*) FROM users)+(SELECT count(*) FROM spaces)+(SELECT count(*) FROM comments)").Scan(&n); err != nil || n != 3 {
+		t.Fatal(n, err)
+	}
+	legacy := backupVariant(t, archive, func(name string, data []byte) (string, []byte) {
+		if name == "manifest.json" {
+			return "", nil
+		}
+		return name, data
+	})
+	report, err = DrillBackup(legacy, "abc")
+	if err != nil || report.Status != "partial" || report.Drill.Status != "skipped" {
+		t.Fatalf("legacy %+v %v", report, err)
+	}
+	broken := backupVariant(t, archive, func(name string, data []byte) (string, []byte) {
+		if strings.HasPrefix(name, "data/uploads/") {
+			data[0] ^= 1
+		}
+		return name, data
+	})
+	report, err = DrillBackup(broken, "abc")
+	if err == nil || report.Status != "failed" || report.Drill.Status != "skipped" {
+		t.Fatalf("corrupt %+v %v", report, err)
+	}
+}

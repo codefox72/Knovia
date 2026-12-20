@@ -157,6 +157,20 @@ func TestVerifyBackupCLI(t *testing.T) {
 			t.Fatalf("invalid result: %s exit=%d", out, cmd.ProcessState.ExitCode())
 		}
 	}
+	var drill struct {
+		Status string
+		Drill  struct {
+			Status, Version string
+			Completed       int64
+		}
+	}
+	out, err := exec.Command(binary, "-data", unused, "-verify-backup", archive, "-drill", "-json").CombinedOutput()
+	if err != nil || json.Unmarshal(out, &drill) != nil || drill.Status != "verified" || drill.Drill.Status != "passed" || drill.Drill.Version == "" || drill.Drill.Completed <= 0 {
+		t.Fatalf("drill failed %v, %s", err, out)
+	}
+	if err = exec.Command(binary, "-drill", "-v").Run(); err == nil {
+		t.Fatal("standalone -drill accepted")
+	}
 	if _, err := os.Stat(unused); !os.IsNotExist(err) {
 		t.Fatal("verification opened the workspace")
 	}

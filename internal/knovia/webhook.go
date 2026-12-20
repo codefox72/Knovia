@@ -70,8 +70,9 @@ func newWebhook(host, privateIP, address string) (*webhook, error) {
 }
 
 type webhookResult struct {
-	status string
-	after  int64
+	status  string
+	after   int64
+	limited bool
 }
 
 func webhookRetryAfter(raw string) int64 {
@@ -102,7 +103,7 @@ func (h *webhook) sendDM(ctx context.Context, username, text string) webhookResu
 	defer res.Body.Close()
 	switch {
 	case res.StatusCode == 429 || res.StatusCode == 408 || res.StatusCode >= 500:
-		return webhookResult{status: "retry", after: webhookRetryAfter(res.Header.Get("Retry-After"))}
+		return webhookResult{status: "retry", limited: res.StatusCode == 429, after: webhookRetryAfter(res.Header.Get("Retry-After"))}
 	case res.StatusCode == 400 || res.StatusCode == 422:
 		return webhookResult{status: "recipient"}
 	case res.StatusCode == 200:

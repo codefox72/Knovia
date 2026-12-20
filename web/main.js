@@ -192,13 +192,19 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   const space = Number(url.searchParams.get('space'))
   const trash = url.searchParams.get('trash') === '1'
   const remembered = !page && !space && !trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
-  if (!await loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })) return false
-  if (location.href !== url.href || url.searchParams.has('settings')) return
+  const loading = loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })
+  const route = state.route
+  if (!await loading || route !== state.route) return false
+  // A stale last-space preference can make loadWorkspace repair the URL.
+  // Consume the inbox flag on this navigation only, keeping the repair.
   if (url.searchParams.get('notifications') === '1') {
-    url.searchParams.delete('notifications')
-    history.replaceState(history.state, '', url)
+    const current = new URL(location.href)
+    if (current.searchParams.has('settings') || current.searchParams.get('notifications') !== '1') return
+    current.searchParams.delete('notifications')
+    history.replaceState(history.state, '', current)
     return showNotifications(openNotification)
   }
+  if (location.href !== url.href || url.searchParams.has('settings')) return
   if (state.page?.id === page && url.searchParams.has('version')) {
     const version = url.searchParams.get('version')
     const unavailable = t('该版本不存在或你没有历史查看权限。')

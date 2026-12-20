@@ -196,7 +196,7 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request, user User
 		for _, query := range []string{
 			"UPDATE notifications SET seen=1 WHERE user_id=? AND seen=0",
 			`UPDATE activity_alerts SET seen=1 WHERE user_id=? AND seen=0
-            AND (kind<>'providerFailure' OR EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1))`,
+            AND (kind NOT IN ('providerFailure','mattermostFailure') OR EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1))`,
 			"UPDATE space_deletion_notifications SET seen=1 WHERE user_id=? AND seen=0",
 			"UPDATE page_watch_digests SET seen=1 WHERE user_id=? AND seen=0 AND available_at<=unixepoch()",
 			"UPDATE page_review_alerts SET seen=1 WHERE user_id=? AND seen=0",

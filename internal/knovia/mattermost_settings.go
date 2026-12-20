@@ -99,7 +99,7 @@ func (s *Server) adminMattermost(w http.ResponseWriter, r *http.Request, user Us
 			return changedMattermost
 		}
 		if !mmValidKinds(in.Kinds, mattermostKinds) || (!in.Personal && slices.Contains(in.Kinds, "personalQuota")) ||
-			(in.Enabled && (len(in.Members)+len(in.Groups) == 0 || len(in.Kinds) == 0 || (len(in.Spaces) == 0 && (!in.Personal || len(in.Kinds) != 1)))) {
+			(in.Enabled && (len(in.Members)+len(in.Groups) == 0 || len(in.Kinds) == 0 || (len(in.Spaces) == 0 && (!in.Personal || len(in.Kinds) != 1 || in.Kinds[0] != "personalQuota")))) {
 			return badMattermost
 		}
 		if err = applyMattermost(w, tx, in); err != nil || in.Action == "preview" {

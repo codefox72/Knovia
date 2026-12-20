@@ -107,7 +107,7 @@ func TestMattermostRetryRevocationAndSavedLocale(t *testing.T) {
 	f.deliver()
 	f.message("@alice")
 	f.count("mattermost_outbox WHERE attempts=1 AND due>=unixepoch()+245", 1)
-	f.exec("UPDATE mattermost_outbox SET due=1; UPDATE spaces SET default_role='none'")
+	f.exec("UPDATE mattermost_cooldowns SET until=1; UPDATE mattermost_outbox SET due=1; UPDATE spaces SET default_role='none'")
 	f.response.Store(0)
 	f.deliver()
 	f.quiet()

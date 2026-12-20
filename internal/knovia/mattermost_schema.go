@@ -20,6 +20,9 @@ CREATE TABLE IF NOT EXISTS mattermost_connections(
  revision INTEGER NOT NULL DEFAULT 1, enabled INTEGER NOT NULL DEFAULT 0, tested INTEGER NOT NULL DEFAULT 0,
  personal INTEGER NOT NULL DEFAULT 0,kinds TEXT NOT NULL DEFAULT '[]', result TEXT NOT NULL DEFAULT '',updated INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS mattermost_cooldowns(
+ key TEXT PRIMARY KEY REFERENCES mattermost_connections ON DELETE CASCADE, until INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS mattermost_members(
  key TEXT REFERENCES mattermost_connections ON DELETE CASCADE, id INTEGER REFERENCES users ON DELETE CASCADE, PRIMARY KEY(key,id)
 );
@@ -50,6 +53,7 @@ CREATE TABLE IF NOT EXISTS mattermost_outbox(
 );
 CREATE INDEX IF NOT EXISTS mattermost_due ON mattermost_outbox(key,failed,due);
 CREATE INDEX IF NOT EXISTS mattermost_source ON mattermost_outbox(user_id,kind,alert_id);
+CREATE INDEX IF NOT EXISTS mattermost_space ON mattermost_outbox(space_id);
 CREATE INDEX IF NOT EXISTS mattermost_page ON mattermost_outbox(page_id);
 CREATE VIEW IF NOT EXISTS mattermost_grants AS
  SELECT key,id AS user_id FROM mattermost_members

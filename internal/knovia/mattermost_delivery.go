@@ -40,7 +40,9 @@ func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
 	defer hook.delivery.Unlock()
 	var b mattermostBatch
 	err := s.readers.QueryRowContext(ctx, `SELECT id,user_id,kind,alert_id,attempts,revision,version FROM mattermost_outbox
- WHERE key=? AND failed=0 AND due<=unixepoch() ORDER BY due,id LIMIT 1`, key).Scan(&b.id, &b.user, &b.kind, &b.alert, &b.attempts, &b.revision, &b.version)
+ WHERE key=?1 AND failed=0 AND due<=unixepoch()
+ AND NOT EXISTS (SELECT 1 FROM mattermost_cooldowns WHERE key=?1 AND until>unixepoch())
+ ORDER BY due,id LIMIT 1`, key).Scan(&b.id, &b.user, &b.kind, &b.alert, &b.attempts, &b.revision, &b.version)
 	if err != nil {
 		return err
 	}
@@ -80,12 +82,12 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 	}
 	defer tx.Rollback()
 	rows, err := tx.QueryContext(ctx, `SELECT id,alert_id FROM mattermost_outbox
- WHERE key=?1 AND user_id=?2 AND kind=?3 AND revision=?4 AND version=?5 AND failed=0 AND (
+ WHERE key=?1 AND user_id=?2 AND kind=?3 AND revision=?4 AND version=?5 AND failed=0 AND attempts=?8 AND (
  (id=?6 AND due<=unixepoch()) OR (kind='pageWatch' AND due<=unixepoch()) OR
  (kind='commentReply' AND alert_id IN (SELECT id FROM activity_alerts WHERE user_id=?2 AND kind='commentReply'
  AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?7))
  AND (due<=unixepoch() OR (attempts=0 AND due=(SELECT created+2 FROM activity_alerts WHERE id=alert_id)))))`,
-		key, b.user, b.kind, b.revision, b.version, b.id, b.alert)
+		key, b.user, b.kind, b.revision, b.version, b.id, b.alert, b.attempts)
 	if err != nil {
 		return err
 	}
@@ -147,12 +149,13 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 			if space <= 0 {
 				continue
 			}
-			_, manages, e := spaceAccess(tx, user, space)
+			_, _, e := spaceAccess(tx, user, space)
 			if e != nil {
 				continue
 			}
-			// Join approvals and administrative group or quota changes are private.
-			if item.Kind == "spaceUpdate" && (manages || item.Detail == "有新的加入申请") {
+			// An administrator can step down before a retry. Match the original
+			// known member-facing event, never the recipient's later role.
+			if item.Kind == "spaceUpdate" && !ordinarySpaceUpdate(item.Detail) {
 				continue
 			}
 			var approved bool
@@ -177,7 +180,18 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 	return nil
 }
 
+func ordinarySpaceUpdate(detail string) bool {
+	switch detail {
+	case "邀请你加入空间", "空间已开放，可自行加入", "空间已转为私有，申请已结束":
+		return true
+	}
+	return false
+}
+
 func (b mattermostBatch) finish(tx *sql.Tx, key, name string, result webhookResult) error {
+	if err := limitMattermost(tx, key, result); err != nil {
+		return err
+	}
 	ids := mmJSON(b.ids)
 	var err error
 	switch result.status {
@@ -191,35 +205,111 @@ func (b mattermostBatch) finish(tx *sql.Tx, key, name string, result webhookResu
 			_, err = tx.Exec("UPDATE mattermost_outbox SET failed=1,attempts=attempts+1 WHERE id IN(SELECT value FROM json_each(?))", ids)
 		}
 	case "recipient":
-		_, err = tx.Exec(`UPDATE mattermost_bindings SET enabled=0,verified_until=0 WHERE version=?`, b.version)
+		err = rejectMattermostRecipient(tx, b.version)
 	case "connection":
-		// An explicit hook rejection invalidates the entire connection.
-		res, e := tx.Exec(`UPDATE mattermost_connections SET enabled=0,tested=0,revision=revision+1,result='connection',updated=unixepoch()
- WHERE key=? AND revision=?`, key, b.revision)
-		if e != nil {
-			return e
-		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return nil
-		}
-		if _, err = tx.Exec("DELETE FROM mattermost_checks WHERE key=?", key); err != nil {
-			return err
-		}
-		if _, err = tx.Exec(`UPDATE mattermost_bindings SET enabled=0,verified_until=0,result='revoked',updated=unixepoch() WHERE key=?`, key); err != nil {
-			return err
-		}
-		_, err = tx.Exec(`INSERT INTO activity_alerts(user_id,kind,title,detail)
- SELECT id,'mattermostFailure',?,? FROM users WHERE admin AND id NOT IN (SELECT user_id FROM suspended_users)`, name, key)
-		return err
+		return rejectMattermostConnection(tx, key, name, b.revision)
 	default:
 		_, err = tx.Exec("DELETE FROM mattermost_outbox WHERE id IN(SELECT value FROM json_each(?))", ids)
 	}
 	if err != nil || result.status == "cancelled" {
 		return err
 	}
-	if _, err = tx.Exec(`UPDATE mattermost_bindings SET result=?,updated=unixepoch() WHERE version=?`, result.status, b.version); err != nil {
+	if _, err = tx.Exec(`UPDATE mattermost_bindings SET result=?,updated=unixepoch() WHERE version=? AND enabled=1 AND verified_until>unixepoch()`, result.status, b.version); err != nil {
 		return err
 	}
 	_, err = tx.Exec(`UPDATE mattermost_connections SET result=?,updated=unixepoch() WHERE key=? AND revision=?`, result.status, key, b.revision)
+	return err
+}
+
+// Permission writers run this before commit, so a later re-grant cannot
+// resurrect deferred or exhausted work. The space index bounds the read even
+// on a large workspace. Watch digests use pruneWatchDeliveries separately.
+func pruneMattermostAccess(tx *sql.Tx, space int64) error {
+	condition := "o.space_id>0"
+	var args []any
+	if space != 0 {
+		condition = "o.space_id=?"
+		args = []any{space}
+	}
+	rows, err := tx.Query(`SELECT o.user_id,u.admin,o.kind,json_group_array(o.alert_id)
+ FROM mattermost_outbox o JOIN users u ON u.id=o.user_id
+ WHERE `+condition+` AND o.kind<>'pageWatch' GROUP BY o.user_id,o.kind`, args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type pending struct {
+		user       User
+		kind, refs string
+	}
+	var batches []pending
+	for rows.Next() {
+		var p pending
+		if err = rows.Scan(&p.user.ID, &p.user.Admin, &p.kind, &p.refs); err != nil {
+			return err
+		}
+		batches = append(batches, p)
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, p := range batches {
+		items, err := queryNotifications(context.Background(), tx, p.user, false, false, 0,
+			" WHERE kind=?4 AND id IN (SELECT value FROM json_each(?5))", p.kind, p.refs)
+		if err != nil {
+			return err
+		}
+		var keep []int64
+		for _, item := range items {
+			if mailStillRelevant(tx, p.user, item) {
+				keep = append(keep, item.ID)
+			}
+		}
+		if _, err = tx.Exec(`DELETE FROM mattermost_outbox WHERE user_id=? AND kind=?
+ AND alert_id IN (SELECT value FROM json_each(?)) AND alert_id NOT IN (SELECT value FROM json_each(?))`, p.user.ID, p.kind, p.refs, mmJSON(keep)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Both test sends and normal deliveries share this deadline. It survives
+// restarts and is dropped with the operator's destination on rotation.
+func limitMattermost(tx *sql.Tx, key string, res webhookResult) error {
+	if !res.limited {
+		return nil
+	}
+	after := res.after
+	if after <= 0 {
+		after = 60
+	}
+	_, err := tx.Exec(`INSERT INTO mattermost_cooldowns VALUES(?,unixepoch()+?)
+ ON CONFLICT(key) DO UPDATE SET until=max(until,excluded.until)`, key, after)
+	return err
+}
+
+func rejectMattermostConnection(tx *sql.Tx, key, name string, revision int64) error {
+	res, err := tx.Exec(`UPDATE mattermost_connections SET enabled=0,tested=0,revision=revision+1,result='connection',updated=unixepoch()
+ WHERE key=? AND revision=? AND enabled=1`, key, revision)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil
+	}
+	if _, err = tx.Exec("DELETE FROM mattermost_checks WHERE key=?", key); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`UPDATE mattermost_bindings SET enabled=0,verified_until=0,result='revoked',updated=unixepoch() WHERE key=?`, key); err != nil {
+		return err
+	}
+	_, err = tx.Exec(`INSERT INTO activity_alerts(user_id,kind,title,detail)
+ SELECT id,'mattermostFailure',?,? FROM users WHERE admin AND id NOT IN (SELECT user_id FROM suspended_users)`, name, key)
+	return err
+}
+
+func rejectMattermostRecipient(tx *sql.Tx, version string) error {
+	_, err := tx.Exec(`UPDATE mattermost_bindings SET enabled=0,verified_until=0,result='recipient',updated=unixepoch()
+ WHERE version=? AND verified_until>0`, version)
 	return err
 }

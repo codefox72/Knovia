@@ -135,6 +135,9 @@ func refreshAffectedAccess(tx *sql.Tx, space int64, plans verificationScope) err
 	if err := pruneWatchDeliveries(tx, watchPruneTarget{space: space}); err != nil {
 		return err
 	}
+	if err := pruneMattermostAccess(tx, space); err != nil {
+		return err
+	}
 	if err := refreshVerificationAccess(tx, space, plans); err != nil {
 		return err
 	}

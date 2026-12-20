@@ -34,6 +34,20 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 	if in.Action == "verify" {
 		return s.verifyMattermost(w, r, tx, u, admin, in)
 	}
+	hook := s.mattermost[in.Key]
+	// The worker takes the alias lock before opening its transaction. Never
+	// wait for the lock here while holding the workspace writer.
+	if !hook.delivery.TryLock() {
+		return problem{429, "请求过于频繁，请稍后重试"}
+	}
+	defer hook.delivery.Unlock()
+	var limited bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM mattermost_cooldowns WHERE key=? AND until>unixepoch())", in.Key).Scan(&limited); err != nil {
+		return err
+	}
+	if limited {
+		return problem{429, "请求过于频繁，请稍后重试"}
+	}
 	username := normalizeDM(in.Username)
 	if !mmUsernameAllowed(tx, username) {
 		return problem{400, "请输入个人 Mattermost 用户名"}
@@ -50,9 +64,13 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 			return problem{429, "请求过于频繁，请稍后重试"}
 		}
 	}
+	var version string
 	if !admin {
 		// Changing the destination cancels old work before attempting the test.
 		if _, err := tx.Exec("DELETE FROM mattermost_bindings WHERE user_id=? AND (key<>? OR username<>?)", u.ID, in.Key, username); err != nil {
+			return err
+		}
+		if err := tx.QueryRow("SELECT coalesce((SELECT version FROM mattermost_bindings WHERE user_id=? AND key=? AND username=?),'')", u.ID, in.Key, username).Scan(&version); err != nil {
 			return err
 		}
 	} else if _, err := tx.Exec("UPDATE mattermost_connections SET tested=0 WHERE key=? AND enabled=0", in.Key); err != nil {
@@ -76,8 +94,29 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 	}
 	// No writer transaction during network I/O. A failed or superseded check
 	// never creates a usable proof, even if its message reached the server.
-	result := s.mattermost[in.Key].sendDM(r.Context(), username, fmt.Sprintf(u.lang.text("Knovia 私信验证码为 %s，5 分钟内有效。请勿转发。"), code))
+	result := hook.sendDM(r.Context(), username, fmt.Sprintf(u.lang.text("Knovia 私信验证码为 %s，5 分钟内有效。请勿转发。"), code))
 	if result.status != "sent" {
+		// A delayed refusal only applies to the tested binding or connection.
+		failure, err := s.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer failure.Rollback()
+		if err = limitMattermost(failure, in.Key, result); err != nil {
+			return err
+		}
+		switch {
+		case admin && result.status == "connection":
+			err = rejectMattermostConnection(failure, in.Key, hook.name, in.Revision)
+		case !admin && version != "" && (result.status == "recipient" || result.status == "connection"):
+			err = rejectMattermostRecipient(failure, version)
+		}
+		if err != nil {
+			return err
+		}
+		if err = failure.Commit(); err != nil {
+			return err
+		}
 		return problem{502, "测试私信发送失败，请检查用户名和连接设置"}
 	}
 	proof := digest(string(s.visitorKey) + nonce + code)

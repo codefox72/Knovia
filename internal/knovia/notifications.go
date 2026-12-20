@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"strconv"
 )
 
 type notification struct {
@@ -90,6 +91,11 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 		if err = rows.Scan(&alert.ID, &alert.Page, &alert.Space, &alert.Request, &alert.Created, &alert.Title,
 			&alert.Actor, &alert.ActorSuspended, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round, &alert.Detail); err != nil {
 			return nil, err
+		}
+		switch alert.Kind {
+		case "apiCreated", "apiRotated", "apiRevoked", "apiFailure":
+			alert.To, _ = strconv.ParseInt(alert.Title, 10, 64)
+			alert.Title = ""
 		}
 		if identitySecurityNotice(alert.Kind) || alert.Kind == "providerFailure" {
 			alert.Request, alert.Detail = 0, ""
@@ -187,7 +193,7 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return pageReviewNotificationVisible(q, user, alert)
 	case "reviewBlocked", "draftMember", "reviewComment":
 		return reviewActivityVisible(q, user, *alert)
-	case "personalQuota", "identityLinked", "identityUnlinked", "providerDisabled":
+	case "personalQuota", "apiCreated", "apiRotated", "apiRevoked", "apiFailure", "identityLinked", "identityUnlinked", "providerDisabled":
 		return true
 	case "groupHookFailure":
 		if alert.Space == 0 {
@@ -294,7 +300,7 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 		}
 		write(w, 200, nil)
 		return nil
-	case "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure", "mattermostFailure":
+	case "apiCreated", "apiRotated", "apiRevoked", "apiFailure", "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure", "mattermostFailure":
 		adminOnly := kind == "providerFailure" || kind == "mattermostFailure"
 		if adminOnly && !user.Admin {
 			return sql.ErrNoRows

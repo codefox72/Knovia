@@ -192,6 +192,7 @@ type documentSearchHit struct {
 	aliasTerms int
 	bodyStart  int
 	creatorID  int64
+	apiFile    *apiFileGrant
 }
 
 func documentSearchTerms(query string) []string {
@@ -400,6 +401,10 @@ func documentSearchPath(q reader, u User, page Page, spaceName string) ([]string
 }
 
 func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User) error {
+	return s.searchGrantedDocuments(w, r, u, nil)
+}
+
+func (s *Server) searchGrantedDocuments(w http.ResponseWriter, r *http.Request, u User, api *apiRequest) error {
 	params := r.URL.Query()
 	query := strings.TrimSpace(params.Get("q"))
 	if utf8.RuneCountInString(query) > 512 {
@@ -427,6 +432,9 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		if err != nil {
 			return err
 		}
+		if api != nil && !api.Actions.Has("download") {
+			filters.attachments = false
+		}
 		limit = searchPageSize + 1
 		space, tag, exactTag = 0, "", ""
 		if len(filters.spaces) == 1 {
@@ -446,7 +454,7 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		return err
 	}
 	defer tx.Rollback()
-	if u.ID != 0 {
+	if api == nil && u.ID != 0 {
 		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 			return err
 		}
@@ -654,7 +662,16 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 				continue
 			}
 			// Managers also manage unreferenced uploads in the space inventory.
-			if attachments && !owner.manager {
+			if attachments && api != nil {
+				grant, err := s.apiFileAccess(tx, api, hit.Attachment.ID)
+				if err == sql.ErrNoRows {
+					continue
+				}
+				if err != nil {
+					return err
+				}
+				hit.apiFile = grant
+			} else if attachments && !owner.manager {
 				if !referenced {
 					continue
 				}
@@ -730,6 +747,10 @@ func (s *Server) searchDocuments(w http.ResponseWriter, r *http.Request, u User)
 		if err := collect(fields, from, true); err != nil {
 			return err
 		}
+	}
+	if api != nil {
+		api.searchWindow(filters, result)
+		return tx.Commit()
 	}
 	if filters.options != "" {
 		if err := tx.Commit(); err != nil {

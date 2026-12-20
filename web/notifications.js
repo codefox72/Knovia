@@ -56,6 +56,10 @@ export function notificationLabel(alert) {
   const { Title: title, Detail: detail } = alert
   const actor = userName(alert.Actor, alert.actorSuspended)
   switch (alert.Kind) {
+    case 'apiCreated': return t`已创建 API 凭证 #${alert.Request}，${expiryTime(alert.To)} 到期`
+    case 'apiRotated': return t`已轮换 API 凭证 #${alert.Request}，${expiryTime(alert.To)} 到期`
+    case 'apiRevoked': return t`已撤销 API 凭证 #${alert.Request}，原到期时间为 ${expiryTime(alert.To)}`
+    case 'apiFailure': return t`API 凭证 #${alert.Request} 调用失败（${detail}），${expiryTime(alert.To)} 到期`
     case 'identityLinked': return t`已绑定 ${title} 账号`
     case 'identityUnlinked': return t`已解除 ${title} 绑定`
     case 'providerDisabled': return t`${title} 登录已停用`
@@ -131,6 +135,7 @@ function identityDetail(item) {
 }
 
 const notificationActions = {
+  apiCreated: t('API 凭证'), apiRotated: t('API 凭证'), apiRevoked: t('API 凭证'), apiFailure: t('API 凭证'),
   identityLinked: t('登录方式'), identityUnlinked: t('登录方式'), providerDisabled: t('登录方式'), providerFailure: t('身份与登录'),
   groupHookFailure: t('空间群推送'), mattermostFailure: t('私信集成'), backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
@@ -144,7 +149,7 @@ const notificationActions = {
 
 function notificationAction(alert) {
   if (!requiresRefresh(alert) && !alert.Page && !alert.Space &&
-      !['signupApproval', 'personalQuota', 'mattermostFailure', 'backupFailure'].includes(alert.Kind)) return
+      !['apiCreated', 'apiRotated', 'apiRevoked', 'apiFailure', 'signupApproval', 'personalQuota', 'mattermostFailure', 'backupFailure'].includes(alert.Kind)) return
   if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) return alert.Detail === 'import' ? t('打开空间') : t('打开页面')
   if (alert.Kind === 'reviewResult' && !alert.Draft) return t('打开正式页')
   if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) return t('查看审阅记录')

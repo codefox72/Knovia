@@ -57,6 +57,7 @@ type Server struct {
 	linkCheckSlot       chan struct{}
 	linkSources         []linkSource
 	visitorKey          []byte
+	apiLimits           authLimits
 	auth                *authLimits
 	localSetupOnly      bool
 	db                  *sql.DB
@@ -177,7 +178,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive)
+		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive + apiSchema)
 	}
 	if err == nil {
 		err = upgradePageArchive(db)
@@ -220,6 +221,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	}
 	s := &Server{
 		visitorKey: []byte(rand.Text()),
+		apiLimits:  authLimits{sources: make(map[string]bucket)},
 		auth:       auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
 		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
 		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
@@ -372,6 +374,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		w.Header().Set("Cache-Control", "no-store")
+		if r.URL.Path == "/api/v1" || strings.HasPrefix(r.URL.Path, "/api/v1/") {
+			s.serveReadAPI(w, r)
+			return
+		}
 		if r.Method != "GET" && r.Method != "HEAD" {
 			if origin := r.Header.Get("Origin"); origin != "" {
 				u, err := url.Parse(origin)
@@ -613,6 +619,11 @@ func (s *Server) user(r *http.Request) (User, error) {
 }
 
 func (s *Server) routes(assets fs.FS) {
+	s.route("GET /api/admin/integrations", true, s.apiIntegration)
+	s.route("PUT /api/admin/integrations", true, s.apiIntegration)
+	s.route("GET /api/account/tokens", true, s.apiCredentials)
+	s.route("POST /api/account/tokens", true, s.changeAPICredential)
+	s.route("POST /api/account/tokens/{id}", true, s.changeAPICredential)
 	s.route("GET /api/admin/group-hooks", true, s.groupSettings)
 	s.route("HEAD /api/admin/group-hooks/{key}", true, s.groupSettings)
 	s.route("POST /api/admin/group-hooks/{key}", true, s.groupSettings)

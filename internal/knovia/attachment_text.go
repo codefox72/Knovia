@@ -229,8 +229,21 @@ func (s *Server) indexTextSource(ctx context.Context) (bool, error) {
 	if err != nil {
 		doc.HTML = ""
 	}
+	links := s.directAttachmentLinks(doc.HTML)
+	data, err := json.Marshal(links)
+	if err != nil {
+		return false, err
+	}
+	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO attachment_text_links(page_id,version,file_id,direct)
+  SELECT r.page_id,r.version,r.file_id,coalesce(r.file_id IN (SELECT value FROM json_each(?)),0)
+  FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
+  WHERE r.page_id=? AND r.version=? AND (SELECT enabled FROM attachment_text_settings)`, string(data), page, version)
+	return true, err
+}
+
+func (s *Server) directAttachmentLinks(source string) []string {
 	var links []string
-	tok := html.NewTokenizer(strings.NewReader(doc.HTML))
+	tok := html.NewTokenizer(strings.NewReader(source))
 	for {
 		kind := tok.Next()
 		if kind == html.ErrorToken {
@@ -253,13 +266,5 @@ func (s *Server) indexTextSource(ctx context.Context) (bool, error) {
 			}
 		}
 	}
-	data, err := json.Marshal(links)
-	if err != nil {
-		return false, err
-	}
-	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO attachment_text_links(page_id,version,file_id,direct)
-  SELECT r.page_id,r.version,r.file_id,coalesce(r.file_id IN (SELECT value FROM json_each(?)),0)
-  FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
-  WHERE r.page_id=? AND r.version=? AND (SELECT enabled FROM attachment_text_settings)`, string(data), page, version)
-	return true, err
+	return links
 }

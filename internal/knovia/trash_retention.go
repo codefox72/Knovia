@@ -18,6 +18,7 @@ func (s *Server) runTrashCleanup(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			s.auth.clean(now)
+			s.apiLimits.clean(now)
 			if !now.Before(nextAudit) {
 				if err := pruneAuditEvents(s.db); err != nil {
 					log.Printf("prune audit events: %v", err)

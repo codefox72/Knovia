@@ -1,0 +1,141 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Knovia read-only API",
+    "version": "1.0.0",
+    "description": "Use HTTPS and an Authorization bearer header. Session cookies are ignored. Each credential allows 60 requests per 60-second window, with a separate source limit. Requests must have an empty body and a query string no larger than 8192 bytes. All times are Unix seconds. Each response includes X-Request-ID. The same ID appears in the workspace audit log for requests past the source limit."
+  },
+  "servers": [{"url": "../"}],
+  "security": [{"bearerAuth": []}],
+  "paths": {
+    "/api/v1/spaces": {
+      "get": {
+        "operationId": "listSpaces",
+        "summary": "List selected spaces where the account is currently a member",
+        "responses": {
+          "200": {
+            "description": "Up to 30 spaces",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["spaces"],
+              "properties": {"spaces": {"type": "array", "items": {"$ref": "#/components/schemas/Space"}}}
+            }, "example": {"spaces": [{"id": 1, "name": "Engineering"}]}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/search": {
+      "get": {
+        "operationId": "search",
+        "summary": "Search current published pages and eligible files",
+        "description": "Searches all selected spaces unless space is supplied. File matches, including aliases and indexed text, require download. Results have a maximum size of 30. For the next page, repeat the same filters and set cursor to nextCursor. An empty nextCursor ends the list. Restart pagination on an invalid cursor. Example GET /api/v1/search?space=1&kind=page&q=guide",
+        "parameters": [
+          {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 512}, "description": "Up to 32 terms or quoted phrases"},
+          {"name": "space", "in": "query", "schema": {"$ref": "#/components/schemas/Ids"}, "description": "Repeat for multiple authorized spaces"},
+          {"name": "directory", "in": "query", "schema": {"$ref": "#/components/schemas/Ids"}, "description": "Visible directory roots"},
+          {"name": "creator", "in": "query", "schema": {"type": "array", "maxItems": 30, "items": {"type": "integer", "format": "int64", "minimum": 0}}},
+          {"name": "kind", "in": "query", "schema": {"type": "array", "maxItems": 30, "items": {"type": "string", "enum": ["page", "attachment"]}}},
+          {"name": "tag", "in": "query", "schema": {"type": "array", "maxItems": 30, "items": {"type": "string", "maxLength": 512}}},
+          {"name": "exactTag", "in": "query", "schema": {"type": "integer", "enum": [0, 1]}},
+          {"name": "titleOnly", "in": "query", "schema": {"type": "integer", "enum": [0, 1]}},
+          {"name": "from", "in": "query", "schema": {"type": "integer", "format": "int64"}, "description": "Inclusive lower bound"},
+          {"name": "until", "in": "query", "schema": {"type": "integer", "format": "int64"}, "description": "Exclusive upper bound"},
+          {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["relevance", "updated"]}},
+          {"name": "cursor", "in": "query", "schema": {"type": "string", "maxLength": 512}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Published matches. For file hits, id identifies the owning page and attachment.id identifies the file. Body is an excerpt.",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["results", "nextCursor"],
+              "properties": {
+                "results": {"type": "array", "maxItems": 30, "items": {"$ref": "#/components/schemas/Hit"}},
+                "nextCursor": {"type": "string"}
+              }
+            }}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/pages/{id}": {
+      "get": {
+        "operationId": "readPage",
+        "summary": "Get the current published revision as plain text or Markdown",
+        "description": "Markdown requires export on both the page and credential. It omits internal references and does not include files.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+          {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["markdown"]}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Current page",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}, "example": {"id": 2, "space": 1, "title": "Guide", "revision": 4, "updated": 1767225600, "body": "Getting started"}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/files/{id}": {
+      "get": {
+        "operationId": "downloadFile",
+        "summary": "Download a file referenced by a current published page",
+        "description": "Requires download on the credential, owner and a current, directly referencing page in the same space.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}],
+        "responses": {
+          "200": {
+            "description": "Attachment bytes",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}, "Content-Disposition": {"schema": {"type": "string"}}},
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}},
+    "headers": {"RequestId": {"schema": {"type": "string"}}},
+    "responses": {
+      "RateLimit": {
+        "description": "Too many requests. Retry after the specified number of seconds.",
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}, "X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "Error": {
+        "description": "400 invalid_request, 401 invalid_token (missing, disabled, expired or revoked), 404 not_found (missing or inaccessible), 405 method_not_allowed, 413 request_too_large, 500 internal_error.",
+        "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "Id": {"type": "integer", "format": "int64", "minimum": 1},
+      "Ids": {"type": "array", "maxItems": 30, "items": {"$ref": "#/components/schemas/Id"}},
+      "Space": {"type": "object", "required": ["id", "name"], "properties": {"id": {"$ref": "#/components/schemas/Id"}, "name": {"type": "string"}}},
+      "Page": {
+        "type": "object", "required": ["id", "space", "title", "revision", "updated", "body"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Id"}, "space": {"$ref": "#/components/schemas/Id"}, "title": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"}, "updated": {"type": "integer", "format": "int64"}, "body": {"type": "string"}
+        }
+      },
+      "Hit": {"allOf": [
+        {"$ref": "#/components/schemas/Page"},
+        {"type": "object", "properties": {
+          "match": {"type": "object", "properties": {
+            "source": {"type": "string"}, "text": {"type": "string"}, "line": {"type": "integer"}, "page": {"type": "integer"}, "paragraph": {"type": "integer"}, "heading": {"type": "string"}
+          }},
+          "attachment": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "reason": {"type": "string"}}}
+        }}
+      ]},
+      "Error": {"type": "object", "required": ["code", "requestId"], "properties": {"code": {"type": "string"}, "requestId": {"type": "string"}}}
+    }
+  }
+}

@@ -245,7 +245,47 @@ export function mountSource({ path, controller, onToggle, onReload }) {
   const retryOnline = () => { if (retryable) void apply() }
   window.addEventListener('online', retryOnline)
 
-  return { toggle, panel, refresh, hasChanges, prepareLeave, destroy() {
+  // Keep find/replace on the same autosave, parse and conflict path as typing.
+  const buffer = {
+    element: source,
+    read: () => sourceText(source),
+    writable() {
+      const current = controller.sourceState()
+      return active && baseline && !saving && !composing && canEdit(current) && matches(current, baseline)
+    },
+    locate(range, from, to) {
+      const text = this.read()
+      const walker = document.createTreeWalker(source, NodeFilter.SHOW_TEXT)
+      let offset = 0
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        offset = text.indexOf(node.data, offset)
+        if (offset < 0) return false
+        if (from >= offset && to <= offset + node.length) {
+          range.setStart(node, from - offset)
+          range.setEnd(node, to - offset)
+          return true
+        }
+        offset += node.length
+      }
+      return false
+    },
+    replace(next) {
+      if (!this.writable()) return
+      source.focus({ preventScroll: true })
+      const range = document.createRange()
+      range.selectNodeContents(source)
+      const selection = window.getSelection()
+      selection.removeAllRanges()
+      selection.addRange(range)
+      // Use the plain-text editing host's native undo stack when available.
+      if (!document.execCommand('insertText', false, next) || this.read() !== next) {
+        source.textContent = next
+        edited()
+      }
+    },
+  }
+
+  return { toggle, panel, buffer, refresh, hasChanges, prepareLeave, destroy() {
     const wasActive = active
     close()
     toggle.disabled = true

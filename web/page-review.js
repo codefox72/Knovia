@@ -706,6 +706,11 @@ export async function showPageReview(page, user, {
     attachments.classList.add('review-secondary')
     const more = iconButton('more', t('更多'), () => {
       const items = [button(t('附件'), () => attachments.click())]
+      if (isEditing && controller) items.push(button(t('页内查找'), async () => {
+        const current = controller
+        const { findInPage } = await import('./find-in-page.js')
+        if (controller === current && modal.open) findInPage(current)
+      }))
       if (narrow.matches) {
         items.push(button(t('刷新状态'), refresh))
         if (state.transfer?.draftId === draft.id) items.push(button(t('转交草稿'), showTransfer))

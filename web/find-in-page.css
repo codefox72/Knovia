@@ -1,0 +1,22 @@
+::highlight(knovia-find-current) { background: #f8cd67; color: #282112; }
+.find-panel {
+  position: fixed; z-index: 50; top: max(58px, env(safe-area-inset-top)); right: 15px;
+  display: grid; gap: .5rem; width: min(400px, calc(100vw - 30px)); padding: 12px;
+  border-radius: 12px; border: 1px solid var(--rule); box-shadow: var(--shadow);
+  background: var(--layer); color: var(--ink); font-size: 14px;
+}
+.find-row:not([hidden]) { display: flex; gap: 5px; align-items: center; min-width: 0; }
+.find-row input:not([type=checkbox]) { flex: 1; min-width: 0; width: 0; padding: 7px; }
+.find-row button { flex: none; padding: 6px 8px; }
+.find-row label { display: flex; gap: 6px; align-items: center; margin-right: auto; }
+.find-row span, .find-row small { font-size: 12px; color: var(--muted); }
+.find-preview:empty { display: none; }
+.find-preview { overflow: auto; max-height: 28dvh; border-top: 1px solid var(--rule); padding-top: 8px; }
+.find-preview p { margin-block: 6px; overflow-wrap: anywhere; }
+.find-preview del { color: light-dark(#a44a37, #ffa493); }
+.find-preview ins { color: var(--tone); margin-left: 4px; }
+@media (max-width: 500px) {
+  .find-panel { padding: 8px; width: calc(100vw - 16px); right: 8px; }
+  .find-row button { min-height: 40px; }
+}
+@media print { .find-panel { display: none; } }

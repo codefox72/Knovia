@@ -1463,6 +1463,11 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       }
     }),
     favoriteAction(page),
+    button(t('页内查找'), async () => {
+      const controller = state.controller
+      const { findInPage } = await import('./find-in-page.js')
+      if (state.controller === controller) findInPage(controller, state.source)
+    }),
     button(wide ? t('恢复标准宽度') : t('全宽显示'), () => {
       localStorage.setItem(widthKey(page), wide ? '0' : '1')
       $('.document')?.classList.toggle('document-wide', !wide)

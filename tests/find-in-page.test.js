@@ -1,0 +1,109 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { testWorkspace } from './test-workspace.js'
+
+test('document find and replace', { timeout: 60000 }, async t => {
+  const { browser, baseURL, context, create, request } = await testWorkspace(t)
+  async function open(t, html, edit = true) {
+    const doc = await create('/api/pages', { title: '查找测试', space: 1 })
+    const path = '/api/pages/' + doc.id
+    const saved = await request.put(path, { data: { ...doc, html, body: '查找测试' } })
+    assert.ok(saved.ok(), await saved.text())
+    const page = await context.newPage()
+    t.after(() => page.close())
+    page.setDefaultTimeout(5000)
+    await page.goto('/?page=' + doc.id)
+    if (edit) await page.locator('.mode-switch').click()
+    const body = page.locator('.tiptap')
+    await body.waitFor()
+    const panel = page.getByRole('search', { name: '页内查找' })
+    const find = async query => {
+      await page.locator('.desktop-document-more').click()
+      await page.getByRole('menuitem', { name: '页内查找', exact: true }).click({ timeout: 1800 })
+      await panel.getByLabel('查找内容').fill(query)
+    }
+    const button = name => panel.getByRole('button', { name, exact: true })
+    return { page, panel, body, find, button, path }
+  }
+
+  await t.test('read mode finds literal text without exposing replacement or editing the document', async t => {
+    const { page, panel, body, find, button } = await open(t, '<p>a+b A+B</p><p>甲</p>'.repeat(2), false)
+    const before = await body.innerHTML()
+    await find('a+b')
+    await panel.getByText('1 / 4', { exact: true }).waitFor()
+    await button('下一个匹配项').click()
+    await panel.getByText('2 / 4', { exact: true }).waitFor()
+    await panel.getByLabel('区分大小写').check()
+    await panel.getByText('1 / 2', { exact: true }).waitFor()
+    assert.equal(await panel.getByLabel('替换为').isVisible(), false)
+    await page.keyboard.press('Escape')
+    await panel.waitFor({ state: 'hidden' })
+    assert.equal(await body.innerHTML(), before)
+  })
+
+  await t.test('replace all is one undo, retaining marks, code, link URLs and prior concurrent edits', async t => {
+    const { page, panel, body, find, button } = await open(t,
+      '<p><strong>原词</strong></p>'.repeat(9) + '<p><a href="https://example.test/原词">原词</a></p>' +
+      '<p>原<strong>词</strong></p><pre><code>原词</code></pre><p><code>原词</code></p>')
+    const href = await body.locator('a').first().getAttribute('href')
+    await find('原词')
+    await panel.getByLabel('替换为').fill('新词')
+    await panel.getByText('1 / 10', { exact: true }).waitFor()
+    await panel.getByText(/跳过.*1/).waitFor()
+    await button('预览替换').click()
+    await button('全部替换').waitFor()
+    const other = await browser.newContext({ baseURL, storageState: await context.storageState() })
+    t.after(() => other.close())
+    const peer = await other.newPage()
+    await peer.goto(page.url())
+    await peer.locator('.mode-switch').click()
+    await peer.locator('.tiptap[contenteditable=true]').evaluate(({ editor }) =>
+      editor.commands.insertContentAt(editor.state.doc.content.size, '<p>协作新增</p>'))
+    await body.getByText('协作新增').waitFor()
+    await button('预览替换').waitFor()
+    await button('预览替换').click()
+    await button('全部替换').click()
+    await body.locator('strong').filter({ hasText: '新词' }).first().waitFor()
+    assert.equal(await body.locator('strong').filter({ hasText: '新词' }).count(), 9)
+    assert.equal(await body.locator('a').first().getAttribute('href'), href)
+    assert.equal(await body.locator('a').first().textContent(), '新词')
+    assert.equal(await body.locator('code').filter({ hasText: '原词' }).count(), 2)
+    await page.keyboard.press('Escape')
+    await body.evaluate(({ editor }) => editor.commands.undo())
+    assert.equal(await body.locator('strong').filter({ hasText: '原词' }).count(), 9)
+    assert.ok((await body.innerText()).includes('协作新增'))
+  })
+
+  await t.test('draft replacements never change the published page', async t => {
+    const { page, path, panel, button } = await open(t, '<p>正式说明</p>', false)
+    const response = await request.put(path + '/review', { data: { expectedSettingsRevision: 0, enabled: true, reviewers: [1] } })
+    assert.ok(response.ok(), await response.text())
+    await page.reload()
+    await page.getByRole('button', { name: '创建草稿', exact: true }).click()
+    const draft = page.getByRole('dialog', { name: '页面审阅', exact: true })
+    const body = draft.locator('.review-editor .tiptap')
+    await body.waitFor()
+    await draft.getByRole('button', { name: '更多', exact: true }).click()
+    await page.getByRole('menuitem', { name: '页内查找' }).click()
+    await panel.getByLabel('查找内容').fill('正式')
+    await panel.getByLabel('替换为').fill('暂存')
+    await button('替换当前').click()
+    await body.filter({ hasText: '暂存说明' }).waitFor()
+    await page.keyboard.press('Escape')
+    await draft.getByText('已保存', { exact: true }).first().waitFor()
+    assert.match((await (await request.get(path)).json()).html, /正式说明/)
+  })
+
+  await t.test('source replacement edits the Markdown buffer and saves through existing validation', async t => {
+    const { page, panel, find, button } = await open(t, '<p>甲方与甲方</p>')
+    await page.locator('.source-toggle').click()
+    const source = page.locator('.source-text')
+    await source.waitFor()
+    await find('甲方')
+    await panel.getByLabel('替换为').fill('乙方')
+    await button('替换当前').click()
+    await source.filter({ hasText: '乙方与甲方' }).waitFor()
+    await page.keyboard.press('Escape')
+    await page.getByText('源码已保存', { exact: true }).waitFor()
+  })
+})

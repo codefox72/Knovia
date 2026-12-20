@@ -94,8 +94,48 @@ test('document find and replace', { timeout: 60000 }, async t => {
     assert.match((await (await request.get(path)).json()).html, /正式说明/)
   })
 
+  await t.test('single replace continues past the replacement itself', async t => {
+    const { panel, find, button, body } = await open(t, '<p>foo foo foo</p>')
+    await find('foo')
+    await panel.getByLabel('替换为').fill('foobar')
+    await button('替换当前').click()
+    await button('替换当前').click()
+    assert.equal(await body.innerText(), 'foobar foobar foo')
+  })
+
+  await t.test('external file paths keep searchable labels and nested details open locally', async t => {
+    const { body, panel, find, button } = await open(t,
+      '<p><a href="https://example.test/files/guide">说明</a></p><details><summary>更多</summary><p>说明</p></details>', false)
+    await find('说明')
+    await panel.getByText('1 / 2', { exact: true }).waitFor({ timeout: 1500 })
+    await button('下一个匹配项').click()
+    assert.equal(await body.locator('details').evaluate(el => el.open), true)
+  })
+
+  await t.test('a single native undo restores ten source changes including a trailing newline', async t => {
+    const { page, panel, find, button } = await open(t, '<p>原词</p>'.repeat(10))
+    await page.locator('.source-toggle').click()
+    const source = page.locator('.source-text')
+    await source.waitFor()
+    await find('原词')
+    await panel.getByLabel('替换为').fill('新词')
+    await button('预览替换').click()
+    await button('全部替换').click()
+    assert.equal((await source.innerText()).match(/新词/g)?.length, 10)
+    await page.keyboard.press('Escape')
+    await source.focus()
+    await source.evaluate(() => document.execCommand('undo'))
+    assert.equal((await source.innerText()).match(/原词/g)?.length, 10)
+  })
+
   await t.test('source replacement edits the Markdown buffer and saves through existing validation', async t => {
-    const { page, panel, find, button } = await open(t, '<p>甲方与甲方</p>')
+    const { page, panel, find, button, path } = await open(t, '<p>甲方与甲方</p>')
+    const gate = Promise.withResolvers()
+    t.after(gate.resolve)
+    await page.route('**' + path, async route => {
+      if (route.request().method() === 'PUT') await gate.promise
+      await route.continue()
+    })
     await page.locator('.source-toggle').click()
     const source = page.locator('.source-text')
     await source.waitFor()
@@ -103,7 +143,12 @@ test('document find and replace', { timeout: 60000 }, async t => {
     await panel.getByLabel('替换为').fill('乙方')
     await button('替换当前').click()
     await source.filter({ hasText: '乙方与甲方' }).waitFor()
-    await page.keyboard.press('Escape')
+    await page.getByText('正在保存源码…', { exact: true }).waitFor()
+    if (await button('替换当前').isEnabled()) await button('替换当前').click()
+    gate.resolve()
     await page.getByText('源码已保存', { exact: true }).waitFor()
+    await button('替换当前').click({ timeout: 2000 })
+    await source.filter({ hasText: '乙方与乙方' }).waitFor()
+    await page.keyboard.press('Escape')
   })
 })

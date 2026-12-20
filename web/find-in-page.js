@@ -1,5 +1,6 @@
 import { yUndoPluginKey } from '@tiptap/y-tiptap'
 import { t } from './i18n.js'
+import { attachmentDownloadURL } from './attachments.js'
 import { button, element as e, iconButton, input } from './dom.js'
 import './find-in-page.css'
 
@@ -33,7 +34,7 @@ function scan(model, term, sensitive) {
     }
     block.forEach((node, offset) => {
       if (!node.isText || node.marks.some(mark => mark.type.name === 'code' ||
-          (mark.type.name === 'link' && /\/files\//.test(mark.attrs.href)))) {
+          (mark.type.name === 'link' && attachmentDownloadURL(mark.attrs.href)))) {
         flush()
         return
       }
@@ -126,7 +127,15 @@ export function findInPage(controller, source) {
       range.setEnd(end.node, end.offset)
     }
     if (CSS.highlights && globalThis.Highlight) CSS.highlights.set(highlightName, new Highlight(range))
+    for (let node = range.startContainer.parentElement; node && node !== target; node = node.parentElement) {
+      if (node.matches('details')) node.open = true
+    }
     const rect = range.getBoundingClientRect()
+    const table = range.startContainer.parentElement.closest('.tableWrapper')
+    if (table && table.scrollWidth > table.clientWidth) {
+      const box = table.getBoundingClientRect()
+      if (rect.left < box.left || rect.right > box.right) table.scrollLeft += rect.left - box.left - 16
+    }
     const container = target.closest('.review-canvas')
     if (container) {
       const bounds = container.getBoundingClientRect()
@@ -138,11 +147,12 @@ export function findInPage(controller, source) {
   }
 
   function draw() {
-    actions.hidden = !writable()
+    actions.hidden = buffer ? !target.isContentEditable : !writable()
     if (actions.hidden) confirming = false
     count.textContent = hits.length ? `${current + 1} / ${hits.length}` : '0 / 0'
     info.textContent = skipped ? t`跳过 ${skipped} 处跨格式匹配` : ''
-    previous.disabled = next.disabled = single.disabled = batch.disabled = !hits.length
+    previous.disabled = next.disabled = !hits.length
+    single.disabled = batch.disabled = !hits.length || !writable()
     batch.textContent = confirming ? t('全部替换') : t('预览替换')
     preview.replaceChildren()
     if (confirming) {
@@ -154,13 +164,13 @@ export function findInPage(controller, source) {
     reveal(hits[current])
   }
 
-  function refresh(index = 0) {
+  function refresh(resumeFrom = 0) {
     confirming = false
     model = getModel()
     const result = scan(model, query.value, sensitive.checked)
     hits = result.hits
     skipped = result.skipped
-    current = index < hits.length ? index : 0
+    current = Math.max(0, hits.findIndex(hit => hit.from >= resumeFrom))
     draw()
   }
 
@@ -187,7 +197,7 @@ export function findInPage(controller, source) {
         buffer.replace(parts.join('') + model.slice(offset))
       } else replaceRich(editor, selected, value)
     } finally { updating = false }
-    refresh(all ? 0 : current)
+    refresh(all ? 0 : selected[0].from + value.length)
     replacement.focus({ preventScroll: true })
   }
 
@@ -196,9 +206,9 @@ export function findInPage(controller, source) {
   }
   const observer = new MutationObserver(() => {
     if (!target.isConnected || target.closest('[hidden]')) close()
-    else if (actions.hidden === Boolean(writable())) refresh()
+    else refresh()
   })
-  observer.observe(target, { attributes: true, attributeFilter: ['contenteditable', 'hidden'] })
+  observer.observe(target, { attributes: true, attributeFilter: ['contenteditable', 'hidden', 'data-saving'] })
   if (source) observer.observe(source.panel, { attributes: true, attributeFilter: ['hidden'] })
   if (buffer) target.addEventListener('input', changed, { signal })
   else editor.on('update', changed)

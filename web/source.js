@@ -81,6 +81,7 @@ export function mountSource({ path, controller, onToggle, onReload }) {
     const permission = Boolean(current?.writable)
     const readOnly = !canEdit(current) || Boolean(stale)
     source.hidden = !baseline
+    source.toggleAttribute('data-saving', Boolean(saving))
     const editable = readOnly ? 'false' : 'plaintext-only'
     if (source.getAttribute('contenteditable') !== editable) source.setAttribute('contenteditable', editable)
     source.setAttribute('aria-readonly', String(readOnly))

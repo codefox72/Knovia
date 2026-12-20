@@ -35,6 +35,13 @@ func publishVerification(tx *sql.Tx, p Page, prepared []byte) error {
 	if err != nil {
 		return err
 	}
+	// Only a transition away from the confirmed version supersedes the
+	// assignment. A refresh while already pending must keep its read state.
+	if !same && !v.renewalRequired && v.Status == "pending" {
+		if _, err = tx.Exec(`DELETE FROM activity_alerts WHERE page_id=? AND kind='pageVerification' AND detail='assigned'`, p.ID); err != nil {
+			return err
+		}
+	}
 	return refreshVerificationNotice(tx, p, v, false)
 }
 
@@ -65,8 +72,33 @@ func verificationNoticeVisible(q reader, user User, a notification) (bool, error
 	return false, nil
 }
 
+// A same-owner schedule edit keeps the current assignment or pending
+// review, including the read flag and the original outbox reference.
+func rescheduleVerificationNotice(tx *sql.Tx, page int64, v pageVerification, previousDue int64) error {
+	if previousDue > 0 && v.DueAt != previousDue && v.matches && !v.renewalRequired {
+		// A new owner inside the warning window received a single "soon"
+		// notice. Revert it to "assigned" only if the last change of owner
+		// or deadline was that individual assignment. Ignore edits that
+		// changed the schedule format while keeping the exact same date.
+		if _, err := tx.Exec(`UPDATE activity_alerts SET detail='assigned'
+ WHERE page_id=?1 AND user_id=?2 AND kind='pageVerification' AND detail='soon' AND request_id=?3
+ AND NOT EXISTS(SELECT 1 FROM activity_alerts WHERE page_id=?1 AND kind='pageVerification' AND detail='assigned')
+ AND (SELECT l.action='assign' AND l.owner_id IS NOT prev.owner_id AND l.due_at<=l.created+?4
+ FROM verification_log l JOIN verification_log prev ON prev.page_id=l.page_id AND prev.sequence=l.sequence-1
+ WHERE l.page_id=?1 AND l.sequence>?5
+ AND (l.action<>'assign' OR l.owner_id IS NOT prev.owner_id OR l.due_at<>prev.due_at)
+ ORDER BY l.sequence DESC LIMIT 1)`, page, v.OwnerID, v.Revision-1, verificationWarning, v.confirmed); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(`UPDATE activity_alerts SET request_id=? WHERE page_id=? AND user_id=?
+ AND kind='pageVerification' AND detail IN ('assigned','changed') AND request_id=?`, v.Revision, page, v.OwnerID, v.Revision-1)
+	return err
+}
+
 // A deadline transition atomically cancels the previous reminder. The
-// original assignment stays actionable until reassignment or confirmation.
+// original assignment stays actionable until reassignment, a content
+// change requiring review, or confirmation.
 func refreshVerificationNotice(tx *sql.Tx, p Page, v pageVerification, assigned bool) error {
 	var detail string
 	var next int64

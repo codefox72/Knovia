@@ -381,9 +381,7 @@ func (s *Server) changeVerification(w http.ResponseWriter, r *http.Request, u Us
 	}
 	v.Revision++
 	if in.Action == "assign" && v.OwnerID == previousOwner {
-		// Preserve the assignment row, including its read flag and queued mail.
-		if _, err = tx.Exec(`UPDATE activity_alerts SET request_id=? WHERE page_id=? AND user_id=?
-   AND kind='pageVerification' AND detail='assigned' AND request_id=?`, v.Revision, p.ID, v.OwnerID, v.Revision-1); err != nil {
+		if err = rescheduleVerificationNotice(tx, p.ID, v, previousDue); err != nil {
 			return err
 		}
 	}

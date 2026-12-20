@@ -272,9 +272,11 @@ type handoverLink struct {
 }
 
 // A schedule edit advances the plan revision without ending the assignment.
-// Check the intervening actions too, so returning to an earlier owner cannot
-// reactivate a completed transfer.
-const currentTransfer = `o.enabled=1 AND t.sequence<=o.revision AND NOT EXISTS(
+// Both the transfer itself and every later action must belong to the
+// current owner. Returning to an earlier owner cannot revive a transfer.
+const currentTransfer = `o.enabled=1 AND t.sequence<=o.revision
+ AND o.owner_id=(SELECT owner_id FROM verification_log WHERE page_id=t.page_id AND sequence=t.sequence)
+ AND NOT EXISTS(
  SELECT 1 FROM verification_log l WHERE l.page_id=t.page_id AND l.sequence>t.sequence
  AND (l.action<>'assign' OR l.owner_id IS NOT o.owner_id))`
 

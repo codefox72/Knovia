@@ -112,6 +112,10 @@ func TestSpaceShortcutsValidation(t *testing.T) {
 	external := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1) }))
 	defer external.Close()
 	f.app.basePath = "/team/kb"
+	for _, route := range []string{"?page=01", "?page=1e0", "index.html?page=01", "?page=0x01", "?page=01&page=1"} {
+		f.request(f.admin, "PUT", "/team/kb"+shortcutPath, 400, shortcutChange(0,
+			map[string]any{"url": "http://knovia.test:8001/team/kb/" + route, "title": "Private page"}), nil)
+	}
 	var result shortcutResponse
 	f.request(f.admin, "PUT", "/team/kb"+shortcutPath, 200, shortcutChange(0,
 		map[string]any{"url": external.URL + "/welcome", "title": " Welcome "},

@@ -93,8 +93,13 @@ export function spaceShortcuts(space, visit, userId) {
       const result = await api(path)
       if (!section.isConnected || request !== sequence) return
       if (result.userId !== userId) return clear()
-      if (!result.manageable) modal?.close()
-      if (JSON.stringify(result) === JSON.stringify(current)) return
+      if (JSON.stringify(result) === JSON.stringify(current)) {
+        if (modal?.open) await modal.refreshChoices?.()
+        return
+      }
+      // Changed targets may no longer be visible. Discard both the copied
+      // labels and the picker before publishing the new snapshot.
+      if (modal?.open) modal.close()
       current = result
       render()
     } catch (error) {
@@ -161,6 +166,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
   }
 
   function render(index, control = 2) {
+    delete modal.refreshChoices
     error.textContent = ''
     const list = e('ol', {}, items.map(row))
     const addPage = button([icon('plus'), t('添加页面链接')], () => change(false), { class: 'has-icon', disabled: items.length >= 50 })
@@ -199,7 +205,16 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
       if (!modal.open || !back.isConnected) return
       if (!pages.length) return body.replaceChildren(e('p', {}, t('暂时没有可查看的页面')), back)
       picker = select('pageId', pages.map(page => [page.id, page.title + ' · #' + page.id]))
-      if (item && !item.broken) picker.value = item.pageId
+      if (item && !item.broken) {
+        if (!pages.some(page => page.id === item.pageId)) return modal.close()
+        picker.value = item.pageId
+      }
+      modal.refreshChoices = async () => {
+        const updated = await api(`/api/pages?space=${space.id}`)
+        if (!picker.isConnected) return
+        const labels = source => source.map(page => [page.id, page.title])
+        if (JSON.stringify(labels(updated)) !== JSON.stringify(labels(pages))) modal.close()
+      }
       fields.push(field(t('页面链接'), picker))
     }
     const editor = form(values => {
@@ -211,6 +226,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
         items[index] = { title: values.title.trim(), url: values.url }
       } else {
         const page = pages.find(page => page.id === Number(values.pageId))
+        if (!page) return modal.close()
         items[index] = { pageId: page.id, title: page.title }
       }
       render(index)

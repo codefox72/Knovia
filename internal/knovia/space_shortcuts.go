@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"path"
 	"strconv"
 	"strings"
 	"unicode"
@@ -59,6 +60,33 @@ func validShortcutURL(raw string) bool {
 	return err == nil && strings.Trim(host, ".") != ""
 }
 
+// A local page address cannot fall back to a public label. Browsers accept
+// alternate spellings such as ?page=01 which pageURLTargets deliberately skips.
+func shortcutPageID(site pageLinkSite, raw string) (int64, error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return 0, problem{400, "请求格式无效"}
+	}
+	route := strings.TrimSuffix(path.Clean("/"+u.Path), "/index.html")
+	address := siteAddress(u.Host, u.Scheme, strings.TrimSuffix(route, "/")+"/")
+	if address != site.address && address != site.canonical {
+		return 0, nil
+	}
+	query, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return 0, problem{400, "请求格式无效"}
+	}
+	values := query["page"]
+	if len(values) == 0 {
+		return 0, nil
+	}
+	id := parseID(values[0])
+	if len(values) != 1 || id < 1 || strconv.FormatInt(id, 10) != values[0] {
+		return 0, problem{400, "请求格式无效"}
+	}
+	return id, nil
+}
+
 func saveShortcuts(tx *sql.Tx, site pageLinkSite, space int64, current, next []spaceShortcut) error {
 	existing := map[int64]bool{}
 	for _, item := range current {
@@ -71,7 +99,11 @@ func saveShortcuts(tx *sql.Tx, site pageLinkSite, space int64, current, next []s
 				return problem{400, "请填写名称和不含登录信息的 HTTP 或 HTTPS 网址"}
 			}
 			// Pasted local page links must obey the same rules as the page picker.
-			item.PageID = site.pageID(item.URL)
+			id, err := shortcutPageID(site, item.URL)
+			if err != nil {
+				return err
+			}
+			item.PageID = id
 			if item.PageID == 0 {
 				next[i] = spaceShortcut{Title: item.Title, URL: item.URL}
 				continue

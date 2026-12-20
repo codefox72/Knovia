@@ -36,12 +36,14 @@ Server strings and mail templates use [messages.json](../internal/knovia/message
 ```sh
 make frontend
 go vet ./...
-go test -race -timeout 30m ./...
+go test -race -timeout 60m ./...
 npx playwright install chromium
 npm test
 ```
 
 If Chrome is already installed, set `KNOVIA_CHROME` to the absolute path of its executable to skip the browser download. Once the browser is available, `make test` rebuilds the frontend and runs Go race tests and browser tests. Use `make check` for Go formatting and static analysis.
+
+The Go race suite defaults to 60 minutes per package. Use `make GO_TEST_TIMEOUT=75m test` on slower machines. `npm test` runs up to three test files concurrently. Test workspaces allow 30 seconds for startup and one second per readiness probe. Page performance is measured separately.
 
 Browser tests start independent services in temporary directories. Registration, invitation and notification tests use a local SMTP stub. After changing permissions or collaboration logic, you can run focused tests first.
 
@@ -74,7 +76,7 @@ Local run on December 20, 2026 with Chromium 159 at 1440 × 900. The workspace c
 | Navigate | 700 | 233 | 323 |
 | Start editing | 604 | 231 | 321 |
 
-The PDF preview integration test requires a browser with a built-in PDF viewer. Set `KNOVIA_CHROME` to the full Chrome executable if the headless browser lacks one. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
+The PDF preview tests exercise both browser capabilities, simulating the viewer flag when necessary. They check the preview frame, fallback message and download link in the modal and sidebar flows. They do not check PDF decoding. Set `KNOVIA_CHROME` to a full Chrome executable for an additional run. The Print to PDF action in the workspace and public reader waits for diagrams. The browser's native print menu may show source for diagrams that are still loading.
 
 ### Mobile viewport and long articles
 

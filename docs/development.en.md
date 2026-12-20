@@ -162,6 +162,17 @@ Initial median / P95 · Chromium 159
 | 40 | 546.5 / 864 | 491 / 854 | 20,322 / 20,826 | 21,437.5 / 21,946 |
 | 1,200 | 2,046 / 2,583 | 1,563 / 2,097 | 597,558 / 598,082 | 621,868.5 / 622,395 |
 
+With negotiated gzip uploads and compact acknowledgments · median / P95
+
+| Paragraphs | Save (ms) | Visible to peer (ms) | PUT body (B) | Response body (B) |
+| ---: | ---: | ---: | ---: | ---: |
+| 40 | 499 / 585 | 440.5 / 600 | 2,406.5 / 2,526 | 465 / 510 |
+| 1,200 | 570.5 / 780 | 528.5 / 797 | 42,924 / 43,134 | 465 / 510 |
+
+Request sizes come from the browser's Content-Length header when available. Playwright can report zero for a binary Blob. Both sets of results include the autosave delay. The test text is highly repetitive. Real documents with varied content and long edit histories may compress less. The 20 ms polling interval and browser scheduling add noise to peer visibility times.
+
+Run `KNOVIA_PERF_TEXT=mixed node --test scripts/collaboration-performance.mjs` to fill 1,200 paragraphs with the English and Chinese guides in this repository. Keep the files identical across runs. With guides from `88d6092` there were 1,199 distinct paragraphs. The uncompressed median was 2,356.5 ms to save, 1,686 ms until the peer saw the edit and 758,392 bytes uploaded. In `41cdd89` these fell to 1,552.5 ms, 883 ms and 257,240.5 bytes. The server escaped apostrophes in HTML and returned the complete response of 784,274.5 bytes in both runs. Each profile ran for 30 rounds.
+
 Run `KNOVIA_PERF_CONFLICT=1 node --test scripts/collaboration-performance.mjs` for a separate conflict check. One author continues typing while their save waits. The other saves a different paragraph. The first writer must receive HTTP 409 and merge both changes. The test checks that undo and redo by the second author preserve the first author’s edits in storage and in both editors.
 
 ## Editor assets

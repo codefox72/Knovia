@@ -2,6 +2,7 @@
 // stay on a test SMTP listener. Never connect to a configured workspace.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { readFile } from 'node:fs/promises'
 import { memberInviter } from '../tests/smtp-inbox.js'
 import { testWorkspace } from '../tests/test-workspace.js'
 import { inviteSpace } from '../tests/space-access.js'
@@ -44,6 +45,21 @@ function distribution(values) {
   return { median, p95: ordered[Math.ceil(ordered.length * 0.95) - 1] }
 }
 
+async function sampleText() {
+  if (process.env.KNOVIA_PERF_TEXT !== 'mixed') {
+    return Array.from({ length: paragraphs }, (_, index) =>
+      '第' + (index + 1) + '段 在本地创建的性能测试样本，用于比较协作传输和保存时间。')
+  }
+  // Compare both versions with the same set of public documentation files.
+  const names = ['workspace', 'deployment', 'architecture', 'notifications', 'development']
+    .flatMap(name => [name, name + '.en'])
+  const files = await Promise.all(names.map(name => readFile(new URL('../docs/' + name + '.md', import.meta.url), 'utf8')))
+  const text = Array.from(files.join(' ').replace(/\s+/gu, ' ').replaceAll('&', '＆').replaceAll('<', '＜').replaceAll('>', '＞'))
+  const width = Math.floor(text.length / paragraphs)
+  assert.ok(width >= 12, 'Use fewer paragraphs for this collection of documents')
+  return Array.from({ length: paragraphs }, (_, i) => text.slice(i * width, (i + 1) * width).join('').trim())
+}
+
 const conflict = process.env.KNOVIA_PERF_CONFLICT === '1'
 const scenario = conflict ? 'two authors merge, undo and redo' : 'save and remote visibility for two alternating editors'
 
@@ -59,8 +75,7 @@ test(scenario, { timeout: conflict ? 90000 : (rounds + 2) * 60000 }, async t => 
     data: { action: 'space', name: '知识库', defaultRole: 'edit' },
   })).ok())
   const doc = await create('/api/pages', { space: 1, title: '协作测试' })
-  const body = Array.from({ length: paragraphs }, (_, index) =>
-    '第' + (index + 1) + '段 在本地创建的性能测试样本，用于比较协作传输和保存时间。')
+  const body = await sampleText()
   const path = '/api/pages/' + doc.id
   const seed = await request.put(path, {
     data: { title: doc.title, html: body.map(p => '<p>' + p + '</p>').join(''), body: body.join('\n') },
@@ -105,7 +120,7 @@ test(scenario, { timeout: conflict ? 90000 : (rounds + 2) * 60000 }, async t => 
   for (const { editor } of editors) {
     assert.equal(await editor.evaluate(({ editor }) => editor.state.doc.firstChild.textContent), body[0] + markers)
   }
-  console.log(browser.version(), { paragraphs, rounds })
+  console.log(browser.version(), { paragraphs, rounds, distinct: new Set(body).size })
   console.table(Object.fromEntries(Object.keys(samples[0]).map(key => [key, distribution(samples.map(s => s[key]))])))
 })
 

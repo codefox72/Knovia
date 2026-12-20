@@ -53,12 +53,24 @@ func (s *Server) deliverNextNotification(ctx context.Context) error {
 	// Only authorize a batch after that wait, in one fresh read snapshot.
 	config, configErr := s.accountSMTP(ctx)
 	ids, recipient, alerts, err := s.deliveryBatch(ctx, d)
-	if err != nil || len(ids) == 0 {
-		return err
+	if len(ids) == 0 {
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		// The lookup failed before it could establish the complete batch.
+		ids = []int64{d.id}
 	}
-	keys, err := json.Marshal(ids)
+	keys, encodeErr := json.Marshal(ids)
+	if encodeErr != nil {
+		return encodeErr
+	}
 	if err != nil {
-		return err
+		// A failed lookup must leave the SMTP retry budget intact. Delay
+		// only due references from this snapshot, so other mail can proceed.
+		_, delayErr := s.db.ExecContext(ctx, `UPDATE notification_outbox SET due=unixepoch()+60
+			WHERE id IN (SELECT value FROM json_each(?)) AND due<=unixepoch()
+			AND id NOT IN (SELECT id FROM restored_mail_hold)`, string(keys))
+		return errors.Join(err, delayErr)
 	}
 	if len(alerts) > 0 && validMailbox(recipient.Email) {
 		err = configErr
@@ -89,12 +101,14 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, User, 
 	}
 	defer tx.Rollback()
 	// Snapshot the exact queued IDs. Never consume an event that arrived while
-	// the previous message was in flight. Combine replies to the same thread.
+	// the previous message was in flight. Combine replies to the same thread
+	// within the original two-second window, respecting deferred retries.
 	rows, err := tx.QueryContext(ctx, `SELECT id,alert_id FROM notification_outbox
         WHERE id NOT IN (SELECT id FROM restored_mail_hold) AND user_id=? AND kind=? AND (id=? OR (kind='pageWatch' AND due<=unixepoch())
           OR (kind='commentReply' AND alert_id IN
              (SELECT id FROM activity_alerts WHERE kind='commentReply' AND user_id=?
-              AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?))))`, d.user, d.kind, d.id, d.user, d.alert)
+              AND request_id=(SELECT request_id FROM activity_alerts WHERE id=?))
+              AND (due<=unixepoch() OR due=(SELECT created+2 FROM activity_alerts WHERE id=alert_id))))`, d.user, d.kind, d.id, d.user, d.alert)
 	if err != nil {
 		return nil, User{}, nil, err
 	}
@@ -126,11 +140,11 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, User, 
 		return ids, User{}, nil, nil
 	}
 	if err != nil {
-		return nil, User{}, nil, err
+		return ids, User{}, nil, err
 	}
 	filter, err := json.Marshal(refs)
 	if err != nil {
-		return nil, User{}, nil, err
+		return ids, User{}, nil, err
 	}
 	matches := "id IN (SELECT value FROM json_each(?5))"
 	if d.kind == "pageWatch" {
@@ -144,7 +158,7 @@ func (s *Server) deliveryBatch(ctx context.Context, d delivery) ([]int64, User, 
 	}
 	items, err := queryNotifications(ctx, tx, user, false, false, 0, " WHERE kind=?4 AND "+matches+" ORDER BY id", d.kind, string(filter))
 	if err != nil {
-		return nil, User{}, nil, err
+		return ids, User{}, nil, err
 	}
 	pending := items[:0]
 	for _, a := range items {

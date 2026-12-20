@@ -1,7 +1,7 @@
 import { api, button, dialog, element as e, field, htmlView, input, notice } from './dom.js'
 import { t } from './i18n.js'
+import { recheckTemplateAccess } from './template-access.js'
 import './templates.css'
-import './template-access.js'
 
 function status(record) {
   if (!record.version) return record.disabled ? t('已停用') : t('草稿')
@@ -16,6 +16,7 @@ export function managePageTemplates({ space, userId }, source) {
   const modal = dialog(t('管理页面模板'), [content, error])
   modal.classList.add('template-manager')
   modal.templateAccessPath = listPath
+  modal.invalidateTemplate = () => recheckTemplateAccess(modal)
   let pending = false
   async function request(url, render, body) {
     if (pending || !modal.open) return

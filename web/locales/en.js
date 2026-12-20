@@ -1726,7 +1726,9 @@ export default {
   "保存后仅空间管理员可查看草稿。发布后，有权创建页面的成员可使用这个版本。": "Only space administrators can see saved drafts. After you publish, members who can create pages can use this version.",
   "本空间的页面模板": "Page templates in this space",
   "请检查必填项、长度和花括号": "Check required values and length. Braces are not allowed.",
-  "当前示例无法生成，请检查变量和展开后的长度。": "Unable to generate this sample. Check variables and the length of expanded text."
+  "当前示例无法生成，请检查变量和展开后的长度。": "Unable to generate this sample. Check variables and the length of expanded text.",
+  "填写内容 {0}": "Entered value {0}",
+  "目标位置的访问权限已变化。你可以复制保留的输入。": "Access to the destination changed. You can copy the values you entered."
 }
 
 export const singular = {

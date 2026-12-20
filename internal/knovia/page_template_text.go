@@ -36,7 +36,7 @@ func templateDate(issued time.Time) string {
 }
 
 func templateLine(value string, limit int) bool {
-	return utf8.RuneCountInString(value) <= limit && strings.IndexFunc(value, unicode.IsControl) < 0
+	return utf8.RuneCountInString(value) <= limit && strings.IndexFunc(value, unicode.IsControl) < 0 && !attachmentPath.MatchString(value)
 }
 
 // Only author-written markers are parsed. Substitutions are literal, including
@@ -146,6 +146,11 @@ func (d pageTemplateText) render(user, space, date string, supplied map[string]s
 	if list {
 		body.WriteString("</ul>")
 	}
+	// The attachment index also retains literal paths in text nodes.
+	// Check the full expansion, including paths split across markers.
+	if attachmentPath.MatchString(body.String()) {
+		return page, invalidTemplateText
+	}
 	page.HTML = body.String()
 	return page, nil
 }
@@ -160,7 +165,7 @@ func templateSourceText(source string) (string, error) {
 	for {
 		switch z.Next() {
 		case xhtml.ErrorToken:
-			if z.Err() != io.EOF {
+			if z.Err() != io.EOF || attachmentPath.MatchString(out.String()) {
 				return "", invalid
 			}
 			return strings.TrimSpace(out.String()), nil
@@ -186,6 +191,10 @@ func templateSourceText(source string) (string, error) {
 		case xhtml.EndTagToken:
 			raw, _ := z.TagName()
 			switch string(raw) {
+			case "li":
+				if !strings.HasSuffix(out.String(), "\n") {
+					out.WriteByte('\n')
+				}
 			case "h1", "h2", "h3", "p":
 				out.WriteByte('\n')
 			}

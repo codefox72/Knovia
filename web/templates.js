@@ -1,8 +1,8 @@
 import { api, button, dialog, element as e, field, htmlView, input } from './dom.js'
 import { t } from './i18n.js'
 import { presets, visibilityOptions } from './space-access.js'
+import { recheckTemplateAccess } from './template-access.js'
 import './templates.css'
-import './template-access.js'
 
 const pages = [
   ['incident', t('故障复盘')], ['meeting', t('会议纪要')], ['manual', t('操作手册')],
@@ -23,7 +23,7 @@ export function templates(target, done, manageable = false) {
     modal.classList.add('template-catalog')
     modal.templateAccessPath = `/api/spaces/${target.space}/templates?userId=${target.userId}&parent=${target.parent}`
   }
-  modal.invalidateTemplate = () => {}
+  modal.invalidateTemplate = () => recheckTemplateAccess(modal)
   const search = input('query', { type: 'search', 'aria-label': t('搜索模板'), placeholder: t('搜索模板') })
   const list = e('div')
   let generation = 0
@@ -46,10 +46,12 @@ export function templates(target, done, manageable = false) {
     search.focus()
     filter()
     if (newSpace) return
-    modal.invalidateTemplate = () => {
+    modal.invalidateTemplate = () => recheckTemplateAccess(modal)
+    modal.revokeTemplate = () => {
       generation++
       custom = []
-      if (manage) manage.hidden = true
+      entered.clear()
+      if (manage) manage.remove()
       filter()
     }
     try {
@@ -58,7 +60,9 @@ export function templates(target, done, manageable = false) {
       custom = result.map(row => ['custom:' + row.id, row.name, row])
       filter()
     } catch (error) {
-      if (current === generation && modal.open) body.append(e('p', { role: 'alert' }, error.message))
+      if (current !== generation || !modal.open) return
+      if ([401, 403, 404].includes(error.status)) modal.revokeTemplate()
+      body.append(e('p', { role: 'alert' }, error.message))
     }
   }
   function filter() {
@@ -119,11 +123,33 @@ export function templates(target, done, manageable = false) {
     modal.invalidateTemplate = () => {
       // A response may still report a successful creation. Keep its handler
       // alive, but remove the old destination and contents immediately.
-      for (const { label, control } of variables) {
-        if (!values.has(label)) control.value = ''
-      }
       if (pending) preview.replaceChildren()
       else invalidate()
+      return recheckTemplateAccess(modal)
+    }
+    modal.revokeTemplate = () => {
+      custom = []
+      list.replaceChildren()
+      entered.clear()
+      if (!customPage) {
+        if (pending) preview.replaceChildren()
+        else invalidate()
+        return
+      }
+      // Keep only explicit edits. Replacing the form also removes labels,
+      // defaultValue attributes and unedited defaults from the dialog.
+      generation++
+      const kept = []
+      for (const { label, control } of variables) {
+        if (!values.has(label)) continue
+        const copy = input(control.name, { readonly: true, 'aria-label': t`填写内容 ${kept.length + 1}` })
+        copy.value = values.get(label)
+        kept.push(copy)
+      }
+      body.replaceChildren(e('p', { role: 'alert' }, t('目标位置的访问权限已变化。你可以复制保留的输入。')), ...kept)
+      modal.invalidateTemplate = modal.revokeTemplate = () => {}
+      modal.classList.remove('template-catalog')
+      modal.querySelector('header button').disabled = pending = false
     }
     fields.addEventListener('input', invalidate)
     fields.addEventListener('change', invalidate)
@@ -135,6 +161,7 @@ export function templates(target, done, manageable = false) {
     }
     function failure(reason) {
       if (!modal.open) return
+      if (customPage && [401, 403, 404].includes(reason.status)) return modal.revokeTemplate()
       error.hidden = false
       error.textContent = reason.message
       error.scrollIntoView({ block: 'nearest' })

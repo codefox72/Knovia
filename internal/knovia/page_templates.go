@@ -86,9 +86,9 @@ func (record *pageTemplateRecord) sample(tx *sql.Tx, u User, space int64, requir
 		return err
 	}
 	page, err := record.Draft.render(u.Name, name, templateDate(time.Now()), nil, true)
-	// A longer account or space name can make a saved title exceed its
-	// limit. Managers must still be able to fix the draft or disable it.
-	if !required && err == invalidTemplateText {
+	// Longer automatic names or stricter validation can invalidate saved
+	// drafts. Managers must still be able to edit or disable them.
+	if !required && (err == invalidTemplateText || err == invalidTemplateField) {
 		return nil
 	}
 	record.Preview = page
@@ -139,6 +139,9 @@ func (s *Server) getPageTemplates(w http.ResponseWriter, r *http.Request, u User
 		}
 		if err = s.loadPage(&page); err != nil {
 			return err
+		}
+		if attachmentPath.MatchString(page.Title) {
+			return invalidTemplateText
 		}
 		text, err := templateSourceText(page.HTML)
 		if err != nil {
@@ -212,7 +215,7 @@ func (s *Server) updatePageTemplate(w http.ResponseWriter, r *http.Request, u Us
 		return err
 	}
 	if _, err = tx.Exec(`INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
- VALUES(?,?,?,'web','space',?,?,'success',?,'template,version')`, rand.Text(), space, u.ID, space, action, rand.Text()); err != nil {
+ VALUES(?,?,?,'web','template',?,?,'success',?,'template,version')`, rand.Text(), space, u.ID, record.ID, action, rand.Text()); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

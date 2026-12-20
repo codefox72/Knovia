@@ -74,3 +74,58 @@ test('an administrator publishes a private draft and can refresh a stale preview
   await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
   await editor.waitFor({ state: 'detached' })
 })
+
+async function openAccessTemplate(t) {
+  const { context, request, create } = await testWorkspace(t)
+  const path = '/api/spaces/1/templates'
+  await create('/api/spaces', { name: '其他空间' })
+  const draft = {
+    name: '保密模板', title: '内部标题', body: '{{指派团队}} {{内部编号}}',
+    fields: [{ label: '指派团队', limit: 100, default: '内部团队' }, { label: '内部编号', limit: 100, default: '内部默认编号' }],
+  }
+  const saved = await request.put(path, { data: { userId: 1, action: 'draft', draft } })
+  assert.ok(saved.ok(), await saved.text())
+  const { id, revision } = await saved.json()
+  const published = await request.put(path, { data: { userId: 1, action: 'publish', id, revision } })
+  assert.ok(published.ok(), await published.text())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5500)
+  await tab.goto('/?space=1')
+  await tab.getByRole('button', { name: '从模板创建', exact: true }).click()
+  const modal = tab.getByRole('dialog', { name: '从模板创建' })
+  const click = name => modal.getByRole('button', { name, exact: true }).click()
+  await click('保密模板')
+  await modal.getByLabel('内部编号', { exact: true }).fill('手填值')
+  await click('预览创建内容')
+  await modal.getByText('内部标题', { exact: true }).waitFor()
+  return { tab, modal, click, request }
+}
+
+async function checkTemplateRevoked(modal) {
+  await modal.locator('.template-preview').waitFor({ state: 'detached' })
+  assert.doesNotMatch(await modal.innerHTML(), /指派团队|内部团队|内部编号|内部默认编号|保密模板|内部标题/)
+  assert.deepEqual(await modal.locator('input').evaluateAll(nodes => nodes.map(node => [node.value, node.defaultValue])), [['手填值', '']])
+}
+
+test('loss in another space preserves template values and loss at the target clears private labels and defaults', async t => {
+  const { tab, modal, click, request } = await openAccessTemplate(t)
+  const spaces = await (await request.get('/api/spaces')).json()
+  assert.equal(spaces.length, 2)
+  await tab.route('**/api/spaces', route => route.fulfill({ json: spaces.filter(row => row.id === 1) }))
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await modal.getByRole('button', { name: '确认创建' }).waitFor({ state: 'detached' })
+  assert.equal(await modal.getByLabel('指派团队').inputValue(), '内部团队')
+  assert.equal(await modal.getByLabel('内部编号').inputValue(), '手填值')
+  await click('预览创建内容')
+  await modal.getByText('内部标题', { exact: true }).waitFor()
+  await tab.route('**/api/spaces/1/templates?*', route => route.fulfill({ status: 404, json: { error: '失权' } }))
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await checkTemplateRevoked(modal)
+})
+
+test('a denied confirmation removes all private template data while preserving user input', async t => {
+  const { tab, modal, click } = await openAccessTemplate(t)
+  await tab.route('**/api/templates', route => route.fulfill({ status: 403, json: { error: '失权' } }))
+  await click('确认创建')
+  await checkTemplateRevoked(modal)
+})

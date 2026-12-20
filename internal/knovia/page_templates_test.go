@@ -214,3 +214,64 @@ func TestTemplateLibraryRejectsRichSource(t *testing.T) {
 		}
 	}
 }
+
+func TestTemplateLibraryAttachmentPaths(t *testing.T) {
+	id := strings.Repeat("a", 64)
+	ref := "/files/" + id
+	for _, test := range []struct{ body, initial, value string }{
+		{ref, "", ""},
+		{"{{field}}", ref, ""},
+		{"{{field}}", "", ref},
+		{"/fi{{field}}", "les/" + id, ""},
+		{"/files/" + id[:30] + "{{field}}.txt", "", id[30:]},
+	} {
+		d := pageTemplateText{Name: "text", Title: "title", Body: test.body, Fields: []pageTemplateField{{Label: "field", Limit: 100, Default: test.initial}}}
+		var values map[string]string
+		if test.value != "" {
+			values = map[string]string{"field": test.value}
+		}
+		if page, err := d.render("user", "space", "date", values, values == nil); err == nil {
+			t.Errorf("accepted %v, references %v", test, attachmentIDs(page.HTML))
+		}
+	}
+	if text, err := templateSourceText("<p>/fi<strong>les/</strong>" + id + "</p>"); err == nil || text != "" {
+		t.Errorf("source returned %q %v", text, err)
+	}
+	f := setupFixture(t)
+	d := f.changeTemplate("draft", libraryRecord{}, map[string]any{"name": "文件", "title": "标题", "body": "/fi{{片段}}" + id, "fields": []map[string]any{{"label": "片段", "limit": 10}}}, 200)
+	live := f.changeTemplate("publish", d, nil, 200)
+	f.request(f.admin, "POST", templatePath+"/preview", 400, map[string]any{"space": 1, "userId": 1, "template": "custom:1", "version": live.Version, "values": map[string]string{"片段": "les/"}}, nil)
+}
+
+func TestTemplateLibraryListSource(t *testing.T) {
+	for _, source := range []string{"<ul><li>one</li><li>two</li></ul>", "<ul><li><p>one</p></li><li><p>two</p></li></ul>"} {
+		if got, err := templateSourceText(source + "<p>end</p>"); err != nil || got != "- one\n- two\nend" {
+			t.Errorf("got %q %v", got, err)
+		}
+	}
+}
+
+func TestTemplateLibraryAuditObjects(t *testing.T) {
+	f := setupFixture(t)
+	f.changeTemplate("draft", libraryRecord{}, templateDraft(), 200)
+	draft := templateDraft()
+	draft["name"] = "其他模板"
+	d := f.changeTemplate("draft", libraryRecord{}, draft, 200)
+	live := f.changeTemplate("publish", d, nil, 200)
+	f.changeTemplate("disable", live, nil, 200)
+	var events int
+	if err := f.app.db.QueryRow(`SELECT COUNT(DISTINCT action) FROM audit_events WHERE space_id=1 AND object_type='template' AND object_id=? AND action LIKE 'space.templates.%' AND result='success'`, d.ID).Scan(&events); err != nil || events != 3 {
+		t.Fatal(err, events)
+	}
+}
+
+func TestTemplateLibraryCanDisableLegacyFileDefault(t *testing.T) {
+	f := setupFixture(t)
+	d := f.changeTemplate("draft", libraryRecord{}, templateDraft(), 200)
+	live := f.changeTemplate("publish", d, nil, 200)
+	if _, err := f.app.db.Exec(`UPDATE page_templates SET draft=json_set(draft,'$.fields[0].limit',100,'$.fields[0].default',?) WHERE id=?`, "/files/"+strings.Repeat("a", 64), live.ID); err != nil {
+		t.Fatal(err)
+	}
+	f.changeTemplate("publish", live, nil, 400)
+	f.changeTemplate("disable", live, nil, 200)
+}

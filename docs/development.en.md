@@ -109,6 +109,12 @@ The run on `58c4ecc` used the same device profiles, fixtures and network limits.
 
 The long fixture contains many repeated paragraphs and compresses well. Navigation medians were close in this run. Results depend on the content, network and server load. Profiles ran sequentially on a single machine alongside other regression tests.
 
+### Unthrottled loopback
+
+Use `KNOVIA_PERF_NETWORK=loopback npm run test:performance` to skip network emulation. Transfer size and cache checks remain active. The default throttled profile also enforces the four median timing limits.
+
+On `13560ee` with this test option added, all 30 short desktop rounds succeeded. Median / P95 in milliseconds were 106 / 128 for first open, 71 / 80 for revisit, 42.5 / 55 for navigation and 40 / 53 for edit. The server and browser ran on one machine. A LAN or a deployed site may behave differently.
+
 ### Concurrent reads, saves and online backup
 
 Build the frontend first. By default the opt-in test creates 10,000 pages and 20,000 small files in temporary storage and can take over ten minutes. Prefix the first command with `KNOVIA_LOAD_PAGES=100` for a smoke test.

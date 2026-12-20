@@ -8,6 +8,10 @@ const rounds = Number(process.env.KNOVIA_PERF_ROUNDS || 30)
 const limits = { cold: 1300, warm: 800, navigate: 400, edit: 400 }
 const profile = process.env.KNOVIA_PERF_PROFILE || 'desktop'
 assert.ok(['desktop', 'mobile', 'long'].includes(profile), 'Choose desktop, mobile or long')
+const network = process.env.KNOVIA_PERF_NETWORK || 'throttled'
+assert.ok(['throttled', 'loopback'].includes(network), 'Choose throttled or loopback')
+const throttled = network === 'throttled'
+const networkLabel = throttled ? '80 ms delay, 10/5 Mbps' : 'unthrottled loopback'
 const mobile = profile === 'mobile'
 const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 900 }
 const paragraphsPerPage = profile === 'long' ? 1200 : 40
@@ -70,7 +74,7 @@ async function measure(browser, baseURL, storageState, first, { id: second, epoc
     const cdp = await context.newCDPSession(page)
     if (mobile) await cdp.send('Emulation.setCPUThrottlingRate', { rate: 4 })
     await cdp.send('Network.enable')
-    await cdp.send('Network.emulateNetworkConditions', {
+    if (throttled) await cdp.send('Network.emulateNetworkConditions', {
       offline: false, latency: 80, downloadThroughput: 1250000, uploadThroughput: 625000,
     })
     const open = async () => {
@@ -115,7 +119,7 @@ async function measure(browser, baseURL, storageState, first, { id: second, epoc
   }
 }
 
-test(`authenticated ${profile} ${viewport.width}×${viewport.height}, ${paragraphsPerPage} paragraphs, 80 ms delay, 10/5 Mbps`, async t => {
+test(`authenticated ${profile} ${viewport.width}×${viewport.height}, ${paragraphsPerPage} paragraphs, ${networkLabel}`, async t => {
   assert.ok(Number.isSafeInteger(rounds) && rounds > 0)
   const { browser, baseURL, context, request, create } = await testWorkspace(t)
   const pages = []
@@ -151,7 +155,7 @@ test(`authenticated ${profile} ${viewport.width}×${viewport.height}, ${paragrap
     const ms = samples.map(s => s[action]).sort((a, b) => a - b)
     const median = (ms[Math.floor((ms.length - 1) / 2)] + ms[Math.floor(ms.length / 2)]) / 2
     const item = { action, median, p95: ms[Math.ceil(ms.length * 0.95) - 1] }
-    if (profile === 'desktop') item.limit = limits[action]
+    if (profile === 'desktop' && throttled) item.limit = limits[action]
     return item
   })
   console.log('Chromium', browser.version(), 'ms, successes', samples.length, 'failures', failed.length)

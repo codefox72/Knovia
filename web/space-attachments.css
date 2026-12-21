@@ -64,7 +64,7 @@ dialog.space-inventory[open] {
 .inventory-toggle[aria-expanded=true] .ui-icon { transform: rotate(180deg); }
 .inventory-extra { flex: 0 0 100%; min-width: 0; border-top: 1px dashed var(--rule); padding-top: 3px; }
 .inventory-extra .inventory-page span { overflow-wrap: anywhere; white-space: normal; }
-.inventory-actions { justify-content: flex-end; gap: 4px; }
+.inventory-actions { justify-content: flex-end; gap: var(--control-gap); }
 .inventory-actions a:hover { background: var(--wash); }
 .inventory-more { width: 100%; color: var(--tone); }
 .inventory-selection { max-height: 34dvh; overflow: auto; font-size: 14px; padding-inline-start: 22px; overflow-wrap: anywhere; }
@@ -86,7 +86,7 @@ dialog.space-inventory[open] {
   .inventory-size { grid-row: 1; grid-column: 3; font-size: 12px; text-align: end; }
   .inventory-refs { grid-row: 2; grid-column: 1; gap: 4px; }
   .inventory-state { grid-row: 2; grid-column: 2; font-size: 11px; }
-  .inventory-actions { grid-row: 2; grid-column: 3; gap: 2px; }
+  .inventory-actions { grid-row: 2; grid-column: 3; gap: 6px; }
   .inventory-actions .icon-button { min-width: 27px; min-height: 28px; }
   .inventory-page { font-size: 12px; gap: 4px; }
   .inventory-unused { padding-inline: 4px; }

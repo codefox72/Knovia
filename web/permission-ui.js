@@ -18,7 +18,7 @@ function describeChange({ userName, pageTitle, before, after, treeEntry, beforeA
   return treeEntry ? t`${change}。${userName}可以从页面树顶层进入「${pageTitle}」` : change
 }
 
-function impactContent(impact, { target }) {
+export function impactContent(impact, { target }) {
   const changes = impact.changes ?? []
   const kept = impact.kept ?? []
   const summary = changes.length === 1 ? describeChange(changes[0])

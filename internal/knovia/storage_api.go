@@ -147,7 +147,7 @@ func (s *Server) accountStorage(w http.ResponseWriter, r *http.Request, u User) 
 	return nil
 }
 
-func (s *Server) updateStorage(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) updateStorage(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -171,6 +171,9 @@ func (s *Server) updateStorage(w http.ResponseWriter, r *http.Request, u User) e
 	defer tx.Rollback()
 	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
 		return err
+	}
+	if !change.Preview {
+		defer s.auditRejectedChange(r, tx, &failure, u.ID, 0, 1, "workspace", "quota.update", "limit")
 	}
 	invalid := problem{400, "存储设置无效"}
 	rev, err := storageRevision(tx, 0)

@@ -1,0 +1,444 @@
+package knovia
+
+import (
+	"archive/zip"
+	"bytes"
+	"database/sql"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// A two-page PDF without embedded fonts. The second page deliberately uses
+// Type 3 glyph codes whose Unicode values exist only in ToUnicode (as in Skia).
+func manualPDF(content string) []byte {
+	stream := func(data string) string {
+		return fmt.Sprintf("<< /Length %d >>\nstream\n%s\nendstream", len(data), data)
+	}
+	cmap := "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n1 begincodespacerange\n<00><FF>\nendcodespacerange\n4 beginbfchar\n<01><6545>\n<02><969C>\n<03><8F6C>\n<04><79FB>\nendbfchar\n1 beginbfrange\n<05><07><0041>\nendbfrange\nendcmap\nend\nend"
+	var b bytes.Buffer
+	b.WriteString("%PDF-1.7\n")
+	var offsets []int
+	for i, obj := range []string{
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 600 800] >>",
+		"<< /Type /Page /Parent 2 0 R /Contents 5 0 R >>",
+		"<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 6 0 R /L 9 0 R >> >> /Contents 7 0 R >>",
+		stream("q Q"),
+		"<< /Type /Font /Subtype /Type3 /Encoding << /Differences [1 /g1 /g2 /g3 /g4] >> /ToUnicode 8 0 R >>",
+		stream(content), stream(cmap),
+		"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+	} {
+		offsets = append(offsets, b.Len())
+		fmt.Fprintf(&b, "%d 0 obj\n%s\nendobj\n", i+1, obj)
+	}
+	start := b.Len()
+	fmt.Fprintf(&b, "xref\n0 %d\n0000000000 65535 f \n", len(offsets)+1)
+	for _, p := range offsets {
+		fmt.Fprintf(&b, "%010d 00000 n \n", p)
+	}
+	fmt.Fprintf(&b, "trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", len(offsets)+1, start)
+	return b.Bytes()
+}
+
+func manualDOCX(t *testing.T) []byte {
+	var b bytes.Buffer
+	z := zip.NewWriter(&b)
+	for path, content := range map[string]string{
+		"[Content_Types].xml": `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`,
+		"word/document.xml": `<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>
+   <w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>设备管理</w:t></w:r></w:p>
+   <w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>交接表</w:t></w:r></w:p>
+   <w:tbl><w:tr><w:tc><w:p><w:r><w:t>记录设备</w:t></w:r><w:r><w:t>编码</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+  </w:body></w:document>`,
+	} {
+		w, err := z.Create(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = w.Write([]byte(content)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := z.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+type textHit struct {
+	Page
+	Match struct {
+		Source, Heading       string
+		Page, Line, Paragraph int
+	}
+	Attachment struct{ ID, Name, Reason string }
+}
+
+func TestAttachmentTextLocations(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "操作手册")
+	var html string
+	for _, sample := range []struct {
+		name string
+		data []byte
+	}{
+		{"guide.txt", []byte("一\r\n\r\n核对库存。 Warehouse  42")},
+		{"guide.md", []byte("# 步骤\n\n- 安装日志")},
+		{"guide.docx", manualDOCX(t)},
+		{"guide.pdf", manualPDF("BT /F 12 Tf <0102> Tj [<03> 10 <04050607>] TJ /L 12 Tf ( Fallback42) Tj ET")},
+	} {
+		var file map[string]string
+		f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, sample.name, sample.data), &file)
+		html += `<p><a href="` + file["url"] + `">read</a></p>`
+	}
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html}, &p)
+	for _, sample := range []struct {
+		query, name, contains string
+		page, line, paragraph int
+		heading               string
+	}{
+		{"库存", "guide.txt", "核对库存", 0, 3, 0, ""},
+		{`guide "warehouse 42"`, "guide.txt", "Warehouse 42", 0, 3, 0, ""},
+		{"库存 warehouse", "guide.txt", "核对库存", 0, 3, 0, ""},
+		{"Wa", "guide.txt", "Warehouse", 0, 3, 0, ""},
+		{"日志", "guide.md", "安装日志", 0, 3, 0, ""},
+		{"设备编码", "guide.docx", "记录设备编码", 0, 0, 3, "设备管理 / 交接表"},
+		{"交接表", "guide.docx", "交接表", 0, 0, 2, "设备管理 / 交接表"},
+		{"转移", "guide.pdf", "故障转移ABC", 2, 0, 0, ""},
+		{"Fallback42", "guide.pdf", "Fallback42", 2, 0, 0, ""},
+	} {
+		var out struct{ Results []textHit }
+		for until := time.Now().Add(7 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			f.request(f.admin, "GET", "/api/search?paged=1&kind=attachment&q="+url.QueryEscape(sample.query), 200, nil, &out)
+			if len(out.Results) > 0 {
+				break
+			}
+			if time.Now().After(until) {
+				t.Fatalf("no published attachment matched %q", sample.query)
+			}
+		}
+		h := out.Results[0]
+		if len(out.Results) != 1 || h.ID != p.ID || h.Attachment.Name != sample.name || h.Match.Source != "attachmentContent" || !strings.Contains(h.Body, sample.contains) || h.Match.Page != sample.page || h.Match.Line != sample.line || h.Match.Paragraph != sample.paragraph || h.Match.Heading != sample.heading {
+			t.Fatalf("query %q returned %+v", sample.query, out)
+		}
+	}
+}
+
+const attachmentIndexEndpoint = "/api/admin/attachment-index"
+
+type attachmentJobInfo struct {
+	ID, Name, Reason, Status string
+	Attempts                 int
+}
+type textStatus struct {
+	Enabled                                            bool
+	Bytes, Revision, Pending, Skipped, Failed, Success int
+	Jobs                                               []attachmentJobInfo
+}
+
+func awaitTextIndex(f *fixture, total int) textStatus {
+	f.t.Helper()
+	for until := time.Now().Add(10 * time.Second); ; time.Sleep(80 * time.Millisecond) {
+		var index textStatus
+		f.request(f.admin, "GET", attachmentIndexEndpoint, 200, nil, &index)
+		if index.Success+index.Skipped+index.Failed == total && index.Pending == 0 {
+			return index
+		}
+		if time.Now().After(until) {
+			f.t.Fatalf("extraction did not finish: %+v", index)
+		}
+	}
+}
+
+func TestAttachmentTextAdminLifecycle(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "Files")
+	var html string
+	for _, sample := range []struct {
+		name string
+		data []byte
+	}{
+		{"ok.txt", []byte("可搜索正文")},
+		{"scan.pdf", manualPDF("q Q")},
+		{"invalid.docx", []byte("not a docx")},
+		{"other.bin", []byte("ignored")},
+		{"legacy.txt", []byte{0xff, 0x82}},
+		{"locked.pdf", bytes.Replace(manualPDF("BT ET"), []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt 22 0 R"), 1)},
+		{"oversize.md", bytes.Repeat([]byte{'y'}, 1_000_001)},
+	} {
+		var file map[string]string
+		f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, sample.name, sample.data), &file)
+		html += `<p><a href="` + file["url"] + `">read</a></p>`
+	}
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html}, &p)
+	admin := awaitTextIndex(f, 7)
+	if !admin.Enabled || admin.Bytes < 1 || admin.Success != 1 || admin.Skipped != 5 || admin.Failed != 1 {
+		t.Fatalf("wrong extraction summary: %+v", admin)
+	}
+	want := map[string]string{"scan.pdf": "empty", "invalid.docx": "invalid", "other.bin": "unsupported", "legacy.txt": "encoding", "locked.pdf": "encrypted", "oversize.md": "limit", "ok.txt": ""}
+	var broken string
+	for _, job := range admin.Jobs {
+		if job.Reason != want[job.Name] || job.Attempts != 1 || job.ID == "" {
+			t.Fatalf("wrong job: %+v", job)
+		}
+		delete(want, job.Name)
+		if job.Name == "invalid.docx" {
+			broken = job.ID
+		}
+	}
+	if len(want) > 0 {
+		t.Fatalf("missing jobs: %+v", want)
+	}
+	action := func(name, id string, revision, code int) {
+		f.request(f.admin, "POST", attachmentIndexEndpoint, code, map[string]any{"userId": 1, "revision": revision, "action": name, "id": id}, nil)
+	}
+	action("retry", broken, admin.Revision, 200)
+	action("clear", "", admin.Revision, 409)
+	admin = awaitTextIndex(f, 7)
+	for _, job := range admin.Jobs {
+		if job.ID == broken && job.Attempts != 2 {
+			t.Fatalf("expected retry: %+v", job)
+		}
+	}
+	search := func(query string, want int) []textHit {
+		t.Helper()
+		var hits []textHit
+		f.request(f.admin, "GET", "/api/search?q="+url.QueryEscape(query), 200, nil, &hits)
+		if len(hits) != want {
+			t.Fatalf("%q: %+v", query, hits)
+		}
+		return hits
+	}
+	if hits := search("scan.pdf", 1); hits[0].Attachment.Reason != "empty" {
+		t.Fatalf("scan reason missing: %+v", hits)
+	}
+	action("disable", "", admin.Revision, 200)
+	search("可搜索正文", 0)
+	search("ok.txt", 1)
+	f.app.Close()
+	f.start()
+	f.request(f.admin, "GET", attachmentIndexEndpoint, 200, nil, &admin)
+	if admin.Enabled {
+		t.Fatal("disable did not persist")
+	}
+	action("enable", "", admin.Revision, 200)
+	admin = awaitTextIndex(f, 7)
+	search("可搜索正文", 1)
+	action("clear", "", admin.Revision, 200)
+	admin = awaitTextIndex(f, 0)
+	if admin.Enabled || admin.Bytes != 0 {
+		t.Fatalf("content retained after clearing index: %+v", admin)
+	}
+	search("可搜索正文", 0)
+	action("rebuild", "", admin.Revision, 200)
+	awaitTextIndex(f, 7)
+	search("可搜索正文", 1)
+	var n int
+	if err := f.app.db.QueryRow(`SELECT count(*) FROM audit_events WHERE action LIKE 'attachment.index.%' AND fields NOT LIKE '%invalid.docx%'`).Scan(&n); err != nil || n != 5 {
+		t.Fatalf("audit count %d %v", n, err)
+	}
+}
+
+func TestAttachmentTextRequiresLiveDirectSourceAndBothDownloads(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "view")
+	reader := addPermissionAccount(f, "readfile", space.ID)
+	outsider := addPermissionAccount(f, "outsiderfile", 0)
+	if _, err := f.app.db.Exec("UPDATE users SET admin=1 WHERE id=?", outsider.id); err != nil {
+		t.Fatal(err)
+	}
+	owner := f.page(space.ID, 0, "所属页面")
+	source := f.page(space.ID, 0, "来源页面")
+	hidden := f.page(space.ID, 0, "私密来源")
+	setPermissionRows(f, hidden, "none")
+	var file map[string]string
+	f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, "report.txt", []byte("Confidential 转移")), &file)
+	save := func(p *Page, html string) {
+		t.Helper()
+		f.request(f.admin, "GET", p.api(), 200, nil, p)
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html, Revision: p.Revision, Epoch: p.Epoch}, p)
+	}
+	link := `<p><a href="` + file["url"] + `">read</a></p>`
+	save(&hidden, link)
+	save(&owner, `<p>`+file["url"]+` <a href="https://elsewhere.invalid`+file["url"]+`">external</a></p>`)
+	awaitTextIndex(f, 1)
+	f.request(reader.client, "GET", attachmentIndexEndpoint, 403, nil, nil)
+	f.request(reader.client, "POST", attachmentIndexEndpoint, 403, map[string]string{"action": "clear"}, nil)
+	var stats textStatus
+	f.request(outsider.client, "GET", attachmentIndexEndpoint, 200, nil, &stats)
+	if stats.Success != 0 || stats.Bytes != 0 || len(stats.Jobs) != 0 {
+		t.Fatalf("private job leaked to workspace admin: %+v", stats)
+	}
+	f.request(outsider.client, "POST", attachmentIndexEndpoint, 404, map[string]any{"userId": outsider.id, "revision": stats.Revision, "action": "retry", "id": file["id"]}, nil)
+	assertVisible := func(want int) {
+		t.Helper()
+		var results []textHit
+		var paged struct {
+			Results    []textHit
+			NextCursor string
+		}
+		var creators []searchOption
+		path := "/api/search?q=Confidential"
+		f.request(reader.client, "GET", path, 200, nil, &results)
+		f.request(reader.client, "GET", path+"&paged=1&kind=attachment", 200, nil, &paged)
+		f.request(reader.client, "GET", path+"&paged=1&kind=attachment&options=creator", 200, nil, &creators)
+		if len(results) != want || len(paged.Results) != want || paged.NextCursor != "" || len(creators) != want {
+			t.Errorf("expected %d hits, got %v, %v and %v", want, results, paged, creators)
+		}
+		status := 200
+		if want == 0 {
+			status = 404
+		}
+		f.request(reader.client, "GET", file["url"]+"?preview=1&currentText=1", status, nil, nil)
+		var files []fileMetadata
+		f.request(reader.client, "POST", "/api/files/metadata?currentText=1", 200, []string{file["id"]}, &files)
+		if len(files) != want {
+			t.Errorf("preview after visibility change yielded %d, want %d", len(files), want)
+		}
+	}
+	assertVisible(0)
+	save(&source, link)
+	for until := time.Now().Add(5 * time.Second); ; time.Sleep(40 * time.Millisecond) {
+		var hits []textHit
+		f.request(reader.client, "GET", "/api/search?q=Confidential", 200, nil, &hits)
+		if len(hits) == 1 {
+			break
+		}
+		if time.Now().After(until) {
+			t.Fatal("no hit from second live source")
+		}
+	}
+	assertVisible(1)
+	f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "set", "name": "只看正文", "abilities": []string{"comment"}}, nil)
+	setPermissionRows(f, source, "none", pageGrant{User: reader.id, Role: "set:1"})
+	assertVisible(0)
+	setPermissionRows(f, source, "view")
+	setPermissionRows(f, owner, "none", pageGrant{User: reader.id, Role: "set:1"})
+	assertVisible(0)
+	setPermissionRows(f, owner, "view")
+	assertVisible(1)
+	f.request(f.admin, "PATCH", source.api(), 200, map[string]bool{"deleted": true}, nil)
+	assertVisible(0)
+	f.request(f.admin, "PATCH", source.api(), 200, map[string]bool{"deleted": false}, nil)
+	assertVisible(1)
+	save(&source, "<p>removed</p>")
+	assertVisible(0)
+	save(&hidden, "<p>removed</p>")
+	var hits []textHit
+	f.request(f.admin, "GET", "/api/search?q=Confidential", 200, nil, &hits)
+	if len(hits) != 0 {
+		t.Fatal("history visible even to manager")
+	}
+	awaitTextIndex(f, 0)
+}
+
+func TestAttachmentTextBackfillContinuesPastUnreadablePage(t *testing.T) {
+	f := setupFixture(t)
+	first := f.page(1, 0, "先前")
+	second := f.page(1, 0, "后续")
+	for _, sample := range []struct {
+		page    *Page
+		content string
+	}{{&first, "NotReadable"}, {&second, "StillReadable 库存"}} {
+		var file map[string]string
+		f.request(f.admin, "POST", sample.page.api()+"/files", 201, uploadBody(t, "same.txt", []byte(sample.content)), &file)
+		f.request(f.admin, "PUT", sample.page.api(), 200, saveInput{Title: sample.page.Title, HTML: `<p><a href="` + file["url"] + `">read</a></p>`}, sample.page)
+	}
+	var version string
+	if err := f.app.db.QueryRow("SELECT version FROM page_documents WHERE page_id=?", first.ID).Scan(&version); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(f.app.documents, fmt.Sprint(first.ID), version, "state.json")
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate an existing workspace (including an unreadable source) opened
+	// for the first time by a version with the new derived index.
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "knovia.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`DROP VIEW current_attachment_text; DROP TABLE attachment_text_fts; DROP TABLE attachment_text_jobs;
+ DROP TABLE attachment_text_links; DROP TABLE attachment_text_settings`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(state, state+".off"); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	index := awaitTextIndex(f, 1)
+	if index.Success != 1 {
+		t.Fatalf("wrong jobs: %+v", index)
+	}
+	check := func(term string, want int64) {
+		t.Helper()
+		var hits []textHit
+		f.request(f.admin, "GET", "/api/search?q="+url.QueryEscape(term), 200, nil, &hits)
+		if want == 0 && len(hits) != 0 || want != 0 && (len(hits) != 1 || hits[0].ID != want) {
+			t.Fatalf("search %q returned %v", term, hits)
+		}
+	}
+	check("NotReadable", 0)
+	check("库存", second.ID)
+	check("同名", 0)
+	if err = os.Rename(state+".off", state); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"action": "rebuild", "userId": 1, "revision": index.Revision}, nil)
+	awaitTextIndex(f, 2)
+	check("NotReadable", first.ID)
+	check("StillReadable", second.ID)
+}
+
+func TestAttachmentTextSeparateLimitAndDraftIsolation(t *testing.T) {
+	f := setupFixture(t)
+	space := permissionScenarioSpace(f, "edit")
+	p := f.page(space.ID, 0, "独立上限")
+	reviewer := addPermissionAccount(f, "review-file", space.ID)
+	var index textStatus
+	f.request(f.admin, "GET", attachmentIndexEndpoint, 200, nil, &index)
+	rebuild := func(limit, code int) {
+		t.Helper()
+		f.request(f.admin, "POST", attachmentIndexEndpoint, code, map[string]any{"action": "rebuild", "maxMiB": limit, "userId": 1, "revision": index.Revision}, nil)
+	}
+	rebuild(0, 400)
+	rebuild(21, 400)
+	rebuild(1, 200)
+	var file map[string]string
+	large := append(bytes.Repeat([]byte{' '}, 1<<20), []byte("LargeRecord")...)
+	f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, "record.txt", large), &file)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<a href="` + file["url"] + `">read</a>`}, &p)
+	review := p.api() + "/review"
+	f.request(f.admin, "PUT", review, 200, map[string]any{"expectedSettingsRevision": 0, "enabled": true, "duration": "continuous", "reviewer": reviewer.id}, nil)
+	var status pageReviewStatus
+	f.request(f.admin, "POST", review+"/draft", 201, nil, &status)
+	var private map[string]string
+	f.request(f.admin, "POST", fmt.Sprintf("%s/draft/files?draftId=%d", review, status.Draft.ID), 201, uploadBody(t, "draft.txt", []byte("DraftRecord")), &private)
+	var draft reviewDraftPage
+	f.request(f.admin, "GET", review+"/draft", 200, nil, &draft)
+	f.request(f.admin, "PUT", review+"/draft", 200, map[string]any{"draftId": draft.DraftID, "revision": draft.Revision, "epoch": draft.Epoch, "title": p.Title, "html": `<a href="` + private["url"] + `">draft</a>`}, &draft)
+	index = awaitTextIndex(f, 1)
+	if index.Skipped != 1 || index.Jobs[0].Reason != "limit" {
+		t.Fatalf("expected size refusal %+v", index)
+	}
+	rebuild(2, 200)
+	index = awaitTextIndex(f, 1)
+	if index.Success != 1 || index.Jobs[0].ID != file["id"] {
+		t.Fatalf("wrong active job %+v", index)
+	}
+	for query, n := range map[string]int{"LargeRecord": 1, "DraftRecord": 0, "draft.txt": 0} {
+		var results []textHit
+		f.request(f.admin, "GET", "/api/search?q="+query, 200, nil, &results)
+		if len(results) != n {
+			t.Fatalf("search %q returned %+v", query, results)
+		}
+	}
+}

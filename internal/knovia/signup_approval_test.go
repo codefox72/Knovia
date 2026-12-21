@@ -90,6 +90,9 @@ func TestSignupRequiresAdminApproval(t *testing.T) {
 	}
 	f.request(f.admin, "POST", "/api/admin", 409, decision, nil)
 	checkAccountNotice(t, inbox, email, "注册申请已通过", password)
+	operationEvent(f, 0, 0, request.ID, "signup", "signup.request", "success")
+	operationEvent(f, 0, 1, request.ID, "signup", "signup.approve", "success")
+	checkAuditRedaction(f, email, password, link, request.Name)
 	f.request(visitor, "POST", "/api/login", 200, login, nil)
 	var session struct{ User User }
 	f.request(visitor, "GET", "/api/session", 200, nil, &session)
@@ -111,6 +114,7 @@ func TestInvitationSupersedesUnverifiedSignup(t *testing.T) {
 	f.request(f.member, "POST", "/api/signup/verify", 400, credentials, nil)
 	credentials["token"] = token
 	f.request(f.member, "POST", "/api/account/invitation", 201, credentials, nil)
+	operationEvent(f, 0, 2, 1, "invitation", "invitation.accept", "success")
 	credentials["token"] = link
 	f.request(f.member, "POST", "/api/signup/verify", 400, credentials, nil)
 }
@@ -129,6 +133,7 @@ func TestSignupDeclineRemovesCredentials(t *testing.T) {
 	}
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "declineSignup", "signupRequest": requestID}, nil)
 	checkAccountNotice(t, inbox, email, "注册申请未通过", password)
+	operationEvent(f, 0, 1, requestID, "signup", "signup.decline", "success")
 	f.request(f.admin, "POST", "/api/admin", 409, map[string]any{"action": "approveSignup", "signupRequest": requestID}, nil)
 	f.request(f.member, "POST", "/api/login", 401, map[string]string{"email": email, "password": password}, nil)
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]string{"action": "invite", "email": email}, nil)

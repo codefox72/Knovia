@@ -12,6 +12,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import { absolutePositionToRelativePosition, initProseMirrorDoc, prosemirrorToYXmlFragment, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
 import * as Y from 'yjs'
+import { BlockAttributes, BlockIdentities, editBlockIDs, editorBlocks } from './editor-block-ids.js'
 import { icon } from './icons.js'
 import { internalPageLink } from './page-link-routes.js'
 import { PageReference, configurePageLinks, insertPageLink, pageLinkBookmark, pageLinkShortcut, pageLinkView } from './page-links.js'
@@ -20,16 +21,19 @@ import { sourceExtensions } from './source-extensions.js'
 import { installWebsitePreviews } from './website-previews.js'
 import { attachmentDownloadURL, handleAttachmentClick } from './attachments.js'
 import { AttachmentDrop, queueAttachments } from './attachment-uploads.js'
-import { codeLanguages, highlightCode, highlightedCode } from './code-highlight.js'
+import { blockView, stopPreview } from './blocks.js'
+import { codeLanguages, highlightedCode } from './code-highlight.js'
 import { drawio, drawingSource, excalidraw } from './diagrams.js'
-import { api, appPath, basePath, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
+import { api, appPath, draftStoragePath, workspaceScope, pageSaveGzip, button, contentURL, dialog, documentPath, element, field, form, decorateMenu, iconButton, input, menuGroup, notice, openFloatingPanel, popoverMenu, personName } from './dom.js'
 import { select } from './select.js'
+import { taskSettingsButton, sourceTaskLoss } from './page-tasks.js'
+import { compressPageSave, savedPage } from './page-save.js'
 
 const LocalImage = Image.extend({
   addNodeView() {
     return ({ node }) => {
       const { src, alt, title, width, height } = node.attrs
-      const image = element('img', { src: contentURL(src), alt, title, width, height })
+      const image = element('img', { loading: 'lazy', decoding: 'async', src: contentURL(src), alt, title, width, height })
       const source = attachmentDownloadURL(src)
       if (!source) return { dom: image }
       return { dom: element('div', { class: 'document-image', contenteditable: 'false' }, image,
@@ -63,7 +67,7 @@ const LocalLink = Link.extend({
   },
 })
 
-const schemaExtensions = [
+const baseExtensions = [
   StarterKit.configure({ undoRedo: false, link: false, codeBlock: false }),
   highlightedCode,
   LocalLink.configure({ openOnClick: false }),
@@ -96,16 +100,17 @@ const Block = Node.create({
     return ['div', attrs, source]
   },
   addNodeView() {
+    // Initial node views render before the editor host has a page ancestor.
+    const { pageID } = this.options
     return ({ node, editor, getPos }) => {
-      const page = editor.options.element.closest('[data-page]')?.dataset.page
-      const dom = blockView(node.attrs.kind, node.attrs.source, page)
+      const dom = blockView(node.attrs.kind, node.attrs.source, pageID)
       if (editor.isEditable) dom.append(button(t('编辑块'), () => {
         if (node.attrs.kind === 'drawio' || node.attrs.kind === 'excalidraw') {
-          return openDrawing(editor, page, node.attrs.kind, node.attrs.source, getPos)
+          return openDrawing(editor, pageID, node.attrs.kind, node.attrs.source, getPos)
         }
         return editBlock(editor, getPos(), node.attrs)
       }))
-      return { dom, ignoreMutation: () => true }
+      return { dom, ignoreMutation: () => true, destroy: () => stopPreview(dom) }
     }
   },
 })
@@ -141,16 +146,20 @@ const Mention = Node.create({
   renderHTML({ node }) { return ['span', { 'data-mention': node.attrs.id, class: 'mention' }, `@${node.attrs.label}`] },
   renderText({ node }) { return `@${node.attrs.label}` },
 })
-schemaExtensions.push(Block, Footnote, Mention, PageReference)
-const schema = getSchema(schemaExtensions)
+
+function schemaExtensions(pageID) {
+  return [...baseExtensions, BlockAttributes, Block.configure({ pageID }), Footnote, Mention, PageReference]
+}
+const schema = getSchema(schemaExtensions())
 const localOrigin = Symbol('draft')
 const remoteOrigin = Symbol('remote')
 const cursorKey = new PluginKey('remoteCursors')
 const commentKey = new PluginKey('commentRanges')
+const blockKey = new PluginKey('blockTarget')
 const CursorOverlay = Extension.create({
   name: 'remoteCursors',
   addProseMirrorPlugins() {
-    return [cursorKey, commentKey].map(key => new Plugin({
+    return [cursorKey, commentKey, blockKey].map(key => new Plugin({
       key,
       state: {
         init: () => DecorationSet.empty,
@@ -165,10 +174,12 @@ const CursorOverlay = Extension.create({
 
 
 function decode(string) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(string)
   return Uint8Array.from(atob(string), char => char.charCodeAt(0))
 }
 
 function encode(bytes) {
+  if (bytes.toBase64) return bytes.toBase64()
   let result = ''
   for (let offset = 0; offset < bytes.length; offset += 0x8000) {
     result += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
@@ -190,6 +201,40 @@ function initialDocument(page) {
     seed.destroy()
   }
   return doc
+}
+
+// Invited draft contributors can edit text, but cannot remove an assigned
+// row or change its checkbox. Read the checked state from the saved HTML.
+function draftTaskChecks(page) {
+  if (!page.protectedTaskBlocks?.length) return
+  const checks = new Map(page.protectedTaskBlocks.map(block => [block, undefined]))
+  const template = document.createElement('template')
+  template.innerHTML = page.html
+  for (const p of template.content.querySelectorAll('p[data-knovia-block]')) {
+    const block = p.dataset.knoviaBlock
+    if (checks.has(block)) checks.set(block, p.closest('li')?.dataset.checked === 'true')
+  }
+  return checks
+}
+
+function keepsDraftTasks(doc, checks) {
+  if (!checks) return true
+  const remaining = new Map(checks)
+  doc.descendants(node => {
+    if (node.type.name === 'taskItem') {
+      const block = node.firstChild?.attrs.blockID
+      if (remaining.get(block) === node.attrs.checked) remaining.delete(block)
+    }
+    return !node.isTextblock
+  })
+  return !remaining.size
+}
+
+function archiveLocalDraft(key, value) {
+  // Copy before releasing the active slot. A quota failure leaves it intact.
+  const suffix = crypto.getRandomValues(new Uint32Array(3)).join('-')
+  localStorage.setItem(key + ':replaced:' + suffix, value)
+  if (localStorage.getItem(key) === value) localStorage.removeItem(key)
 }
 
 function documentHTML(model) {
@@ -233,42 +278,89 @@ function setTitleValue(title, value) {
 export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
   onPresence, onComment, onSourceComments, onAccessLost, draft = null, scrollInsets }) {
   let activeComment = 0
-  const canWrite = () => page.writable && (draft !== null || !page.reviewEnabled)
+  let protectedChecks = draftTaskChecks(page)
+  let taskConflict = false
+  const canWrite = () => !taskConflict && page.writable && (draft !== null || !page.reviewEnabled)
   const editable = () => !readOnly && canWrite()
   let revision = page.revision
   let epoch = page.epoch
   let dirty = false
   let titleDirty = false
   let changes = 0
+  let cachedContent
+  let storedDraft
+  let draftWriteFailed = false
   let running
+  let syncError
   let checkPermission = false
   let sourceSave = false
   let closed = false
   let bumpTimer
   let cursors = []
-  const draftKey = () => `knovia-draft${basePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}`
+  // A legacy writer may replace HTML without changing the epoch. Its base
+  // revision survives future Yjs saves, including ones missed while offline.
+  let htmlBase = page.htmlBase
+  const draftKey = () => `knovia-draft${draftStoragePath}:${user.id}:${page.id}:${epoch}${draft ? `:review:${draft.id}` : ''}${htmlBase ? `:html:${htmlBase}` : ''}`
   const doc = initialDocument(page)
   const path = draft?.path ?? `/api/pages/${page.id}`
   const collaborationPath = draft?.room ?? path
+  const scope = workspaceScope
+
+  // Only the document is reusable. Title, epoch and the delta's remote
+  // baseline must come from the current edit or save attempt.
+  function draftContent() {
+    const model = editor.state.doc
+    if (cachedContent?.model !== model) {
+      const bytes = Y.encodeStateAsUpdate(doc)
+      cachedContent = {
+        model, bytes, state: encode(bytes), text: editor.getText({ blockSeparator: '\n' }),
+        // null denotes a collaborative base. Older unmarked drafts remain readable.
+        baseSeed: page.state ? null : page.blockSeed,
+      }
+    }
+    return cachedContent
+  }
 
   function keepDraft() {
-    if (!dirty || !editable()) return
+    if (!dirty) return
     try {
-      localStorage.setItem(draftKey(), JSON.stringify({
-        state: encode(Y.encodeStateAsUpdate(doc)), epoch, title: title.value, titleDirty,
-        text: editor.getText({ blockSeparator: '\n' }),
-      }))
+      const { state, text, baseSeed } = draftContent()
+      const value = JSON.stringify({ state, epoch, title: title.value, titleDirty, text, baseSeed })
+      const key = draftKey()
+      // Only replace a copy we loaded or wrote. A failed quota write can be
+      // retried after another tab has already put newer work in this slot.
+      const current = localStorage.getItem(key)
+      if (current !== value) {
+        if (current !== null && current !== storedDraft) {
+          draftWriteFailed = true
+          status(t('浏览器无法保存离线草稿'))
+          return
+        }
+        localStorage.setItem(key, value)
+      }
+      storedDraft = value
+      draftWriteFailed = false
     } catch {
+      draftWriteFailed = true
       status(t('浏览器无法保存离线草稿'))
     }
   }
 
   function loadDraft() {
     try {
-      const draft = JSON.parse(localStorage.getItem(draftKey()))
+      const value = localStorage.getItem(draftKey())
+      const draft = JSON.parse(value)
       if (!draft || draft.epoch !== epoch || !editable()) return
+      // An HTML-only replacement has no common Yjs ancestry. Never apply
+      // the previous document's edits to a different base, even on reload.
+      if (!page.state && draft.baseSeed !== undefined && draft.baseSeed !== page.blockSeed) {
+        archiveLocalDraft(draftKey(), value)
+        notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
+        return
+      }
       Y.applyUpdate(doc, decode(draft.state), localOrigin)
       if (draft.titleDirty) setTitleValue(title, draft.title)
+      storedDraft = value
       dirty = true
       titleDirty = draft.titleDirty
     } catch {
@@ -279,23 +371,63 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   function hasLocalDraft() {
     try {
-      const draft = JSON.parse(localStorage.getItem(draftKey()))
+      const value = localStorage.getItem(draftKey())
+      // A previous write or another tab's same-epoch draft cannot protect
+      // unsaved changes when permission to save has been revoked.
+      if (dirty) return !draftWriteFailed && value === storedDraft
+      const draft = JSON.parse(value)
       return draft?.epoch === epoch && typeof draft.state === 'string'
     } catch { return false }
   }
 
+  function protectUnsaved(event) {
+    if (!closed && dirty && !hasLocalDraft()) {
+      event.preventDefault()
+      event.returnValue = true
+    }
+  }
+  window.addEventListener('beforeunload', protectUnsaved)
+
+  const protectedMessage = () => status(t('仅页面编辑者可勾选或删除已指派的任务'))
+  const draftGuard = Extension.create({
+    name: 'draftTaskGuard',
+    addProseMirrorPlugins: () => [new Plugin({
+      filterTransaction(tr) {
+        // Remote Yjs transactions have already reached the shared document.
+        if (!tr.docChanged || tr.getMeta(ySyncPluginKey) || keepsDraftTasks(tr.doc, protectedChecks)) return true
+        protectedMessage()
+        return false
+      },
+    })],
+  })
   const editor = new Editor({
     element: host,
     extensions: [
-      ...schemaExtensions, CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
+      ...schemaExtensions(page.id), BlockIdentities.configure({ seed: () => page.blockSeed }), CursorOverlay, AttachmentDrop.configure({ endpoint: draft?.attachments ?? `/api/pages/${page.id}/files` }),
       Collaboration.configure({ document: doc, field: 'content' }),
+      ...(draft ? [draftGuard] : []),
     ],
     editable: editable(),
     editorProps: {
       ...(scrollInsets && { scrollThreshold: scrollInsets, scrollMargin: scrollInsets }),
       attributes: { class: readOnly ? 'prose readonly' : 'prose', 'aria-label': t('文档正文'), 'data-placeholder': t('开始写作，或输入 / 插入内容…') },
       handleDOMEvents: {
+        focus(view, event) {
+          // Closing search can restore focus while the DOM selection stays
+          // in the dialog. Sync the current ProseMirror selection before typing.
+          if (view.editable && !view.composing && event.relatedTarget?.closest?.('.document-search-dialog')) view.focus()
+          return false
+        },
         click(_view, event) {
+          // Cancel the native toggle before Tiptap receives its change event.
+          if (protectedChecks && event.target.matches('input[type=checkbox]')) {
+            const paragraph = event.target.closest('li')?.querySelector(':scope > div > p')
+            if (protectedChecks.has(paragraph?.dataset.knoviaBlock)) {
+              event.preventDefault()
+              protectedMessage()
+              return true
+            }
+          }
           if (editor.isEditable && event.target instanceof HTMLImageElement) return false
           return handleAttachmentClick(event)
         },
@@ -335,17 +467,26 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
 
   configurePageLinks(editor, page.space)
 
+  // Initialize legacy identities in the editable model before capturing
+  // user changes. They travel with the first real edit, outside its undo
+  // item. Merely entering edit mode must not create a draft or a revision.
+  if (editable() && page.blockSeed) {
+    const tr = editBlockIDs([], editor.state, editor.state, page.blockSeed)
+    if (tr) editor.view.dispatch(tr.setMeta('addToHistory', false))
+  }
+
   function changed() {
     if (closed || !editable()) return
     dirty = true
     changes++
     keepDraft()
-    status(t('有待保存的修改'))
+    if (!draftWriteFailed) status(t('有待保存的修改'))
     clearTimeout(bumpTimer)
     bumpTimer = setTimeout(sync, 400)
   }
 
   doc.on('update', (_update, origin) => {
+    cachedContent = undefined
     if (origin !== remoteOrigin) changed()
   })
   function changeTitle() {
@@ -354,23 +495,84 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
   title.addEventListener('input', changeTitle)
 
-  function merge(remote) {
+  // A change of rights or a new assignment can invalidate an unsent
+  // checkbox edit. Retrying that Yjs update can never make it acceptable.
+  function recoverDraftTasks() {
+    if (taskConflict) return true
+    if (!dirty || !protectedChecks || keepsDraftTasks(editor.state.doc, protectedChecks)) return false
+    taskConflict = true
+    draft.onTaskConflict?.()
+    clearTimeout(bumpTimer)
+    keepDraft()
+    editor.setEditable(false)
+    title.readOnly = true
+    status(t('草稿保存冲突'))
+    try {
+      if (!hasLocalDraft()) throw new Error()
+      archiveLocalDraft(draftKey(), storedDraft)
+      dirty = false
+    } catch {
+      // Leave the original text selectable and protect it on unload.
+      status(t('任务或权限已变化，浏览器无法保存本地副本。请保留此页面。'))
+      return true
+    }
+    const modal = dialog(t('草稿保存冲突'), element('div', {},
+      element('p', {}, t('任务或权限已变化。未提交的修改已保留在此浏览器，可从账户面板导出本地草稿。')),
+      button(t('打开最新草稿'), () => modal.close(), { 'data-continue-draft': true })))
+    modal.classList.add('task-draft-conflict')
+    modal.addEventListener('close', () => { if (!closed) onRestore(page) }, { once: true })
+    return true
+  }
+
+  function merge(remote, submittedState) {
     if (draft && remote.draftId !== draft.id) {
       keepDraft()
       onAccessLost?.()
       return false
     }
-    if (remote.epoch !== epoch) {
+    // Older writers can replace HTML without changing the collaboration
+    // epoch. Remount that content instead of advancing only the revision.
+    const htmlReplaced = remote.revision > revision && !remote.state &&
+      (page.state || (remote.html || '') !== (page.html || ''))
+    const replaced = remote.epoch !== epoch || remote.htmlBase !== htmlBase || htmlReplaced
+    const policyChanged = !draft && Boolean(remote.reviewEnabled) !== Boolean(page.reviewEnabled)
+    if (dirty && (replaced || policyChanged)) {
+      // Both onRestore and onPage can remount the editor. Keep this tab's
+      // copy selectable until it has a durable draft of its own.
+      keepDraft()
+      if (!hasLocalDraft()) {
+        page = { ...page, writable: false }
+        editor.setEditable(false)
+        title.readOnly = true
+        status(t('浏览器无法保存离线草稿'))
+        return false
+      }
+    }
+    if (replaced) {
       if (dirty) notice(t('页面已被替换，未提交草稿已保留，可从账户面板导出'))
       closed = true
       onRestore(remote)
       return false
     }
     if (remote.revision < revision) return true
-    if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
+    // A reply echoing our own PUT adds nothing to a newer local edit.
+    // Actual Yjs updates always invalidate the body in the listener above.
+    if (!dirty || remote.state !== submittedState) cachedContent = undefined
+    // A merge can synchronously assign block IDs and capture a draft.
+    // Give that draft its new base without encoding the same body twice.
+    const previous = page
+    page = remote
+    try {
+      if (remote.state) Y.applyUpdate(doc, decode(remote.state), remoteOrigin)
+    } catch (error) {
+      page = previous
+      cachedContent = undefined
+      throw error
+    }
+    protectedChecks = draftTaskChecks(remote)
+    if (recoverDraftTasks()) return false
     if (!titleDirty) setTitleValue(title, remote.title)
     revision = remote.revision
-    page = remote
     onPage(remote)
     renderCursors(cursors)
     renderComments()
@@ -386,12 +588,13 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
         installWebsitePreviews(editor)
       }
       title.readOnly = !editable()
-      status(editable() ? (dirty ? t('有待保存的修改') : t('已保存')) : (dirty ? t('只读 · 草稿保存在此浏览器') : t('只读')))
+      if (dirty && !hasLocalDraft()) status(t('浏览器无法保存离线草稿'))
+      else status(editable() ? (dirty ? t('有待保存的修改') : t('已保存')) : (dirty ? t('只读 · 草稿保存在此浏览器') : t('只读')))
     }
   }
 
   async function attempt() {
-    if (closed) return
+    if (closed || recoverDraftTasks()) return
     for (let attempt = 0; attempt < 5; attempt++) {
       if (checkPermission || !dirty || !editable()) {
         checkPermission = false
@@ -400,23 +603,37 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       const mark = changes
       const savedTitle = titleDirty ? title.value : page.title
       try {
-        const state = Y.encodeStateAsUpdate(doc)
-        const delta = page.state ? Y.diffUpdate(state, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
-        const saved = await api(path, { method: 'PUT', body: {
-          revision, epoch, title: savedTitle,
+        const { bytes, state, model, text } = draftContent()
+        const delta = page.state ? Y.diffUpdate(bytes, Y.encodeStateVectorFromUpdate(decode(page.state))) : null
+        const body = {
+          revision, epoch, title: savedTitle, taskFormat: 1,
           draftId: draft?.id,
-          html: documentHTML(editor.state.doc), body: editor.getText({ blockSeparator: '\n' }),
-          state: encode(state),
-          delta: delta && delta.length < state.length ? encode(delta) : undefined,
-        } })
-        if (closed) return
+          html: documentHTML(model), body: text, state,
+          delta: delta && delta.length < bytes.length ? encode(delta) : undefined,
+        }
+        let compressedPage
+        if (!draft && pageSaveGzip && body.html && state && typeof CompressionStream === 'function' &&
+            body.html.length + text.length + state.length >= 8192) {
+          compressedPage = await compressPageSave(body)
+          if (closed || scope !== workspaceScope) return
+          // Refresh once before sending. With continuous typing, submit a
+          // marked snapshot so autosave can still make progress.
+          if (checkPermission || !editable() || (attempt === 0 && mark !== changes)) continue
+        }
+        const reply = await api(path, { method: 'PUT', body, compressedPage })
+        if (closed || scope !== workspaceScope) return
+        // Validate against this request's snapshot before retiring its draft.
+        const saved = compressedPage ? savedPage(reply, body, page, compressedPage.token) : reply
         if (mark === changes) {
+          clearTimeout(bumpTimer)
           dirty = false
           titleDirty = false
-          localStorage.removeItem(draftKey())
+          if (storedDraft && localStorage.getItem(draftKey()) === storedDraft) localStorage.removeItem(draftKey())
+          storedDraft = undefined
+          draftWriteFailed = false
           status(t('已保存'))
         }
-        if (!merge(saved) || !dirty) return
+        if (!merge(saved, state) || !dirty) return
       } catch (error) {
         if (closed) return
         if (error.status === 404 || error.status === 401) return fetchCurrent()
@@ -438,21 +655,28 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       onAccessLost?.()
     } else if (error.status === 503 && error.value?.code === 'database_busy') {
       status(dirty ? t('数据库暂忙，修改待保存') : t('数据库暂忙，正在等待同步'))
-    } else status(dirty ? t('离线 · 草稿保存在此浏览器') : t('离线'))
+    } else if (dirty && !hasLocalDraft()) status(t('浏览器无法保存离线草稿'))
+    else status(dirty ? t('离线 · 草稿保存在此浏览器') : t('离线'))
   }
 
   function sync() {
     if (!running && !closed && !sourceSave) {
-      running = attempt().catch(handleSyncError).finally(() => { running = undefined })
+      running = attempt().then(() => { syncError = undefined }, error => {
+        syncError = error
+        handleSyncError(error)
+      }).finally(() => { running = undefined })
     }
     return running
   }
 
   async function applyDelta(remote) {
-    if (!remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
+    // A delta cannot convey a newly protected task or its saved checkbox state.
+    if ((draft && !page.abilities?.includes('edit')) || !remote.delta || !page.state || !globalThis.crypto?.subtle || running ||
         remote.revision !== revision + 1 || remote.epoch !== epoch || remote.writable !== canWrite() || sourceSave) return false
     const baseState = page.state
-    const candidate = new Y.Doc()
+    // The sender may retain deleted attributes for undo. Do not garbage
+    // collect those bytes when reconstructing the exact saved state.
+    const candidate = new Y.Doc({ gc: false })
     let state
     try {
       Y.applyUpdate(candidate, decode(baseState))
@@ -480,7 +704,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     if (closed) return
     const endpoint = new URL(appPath(`${collaborationPath}/collaboration`), location.href)
     endpoint.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-    socket = new WebSocket(endpoint)
+    socket = new WebSocket(endpoint, workspaceScope)
     socket.addEventListener('open', sendPresence)
     socket.addEventListener('message', async event => {
       if (closed) return
@@ -636,12 +860,59 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     while (pending.size) await Promise.all(pending)
   }
 
+  // Navigation checks twice: before fetching the destination and immediately
+  // before teardown. Keep the editor's regular polling and explicit sync intact.
+  async function prepareLeave(previous) {
+    const { pending, failed } = editor.storage.attachmentDrop
+    const unsaved = () => new Error(t('草稿尚未保存，请等待同步后重试。'))
+    do {
+      if (pending.size) await waitForUploads()
+      if (closed) return
+      if (failed.size) throw new Error(t`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
+      if (taskConflict || editor.view.composing || sourceSave) throw unsaved()
+      const draft = hasLocalDraft()
+      if (!running && !dirty && !checkPermission && !syncError && !draft &&
+          (!previous || previous.changes === changes)) return { changes }
+      // A second click joins any active write. A read that was already in
+      // flight can finish with newer edits still waiting for their first PUT.
+      if (running || dirty || checkPermission || syncError || (draft && !previous?.draft)) await sync()
+      if (closed) return
+      if (dirty && editable() && !syncError) await sync()
+      if (closed) return
+      const accessLost = syncError?.status === 401 || syncError?.status === 404
+      if ((syncError && !accessLost) || (dirty && (editable() || !hasLocalDraft()))) throw unsaved()
+      if (taskConflict || editor.view.composing || sourceSave) throw unsaved()
+    } while (pending.size || failed.size || running || checkPermission)
+    return { changes, draft: hasLocalDraft() }
+  }
+
   function sourceState() {
     if (closed || editor.isDestroyed) return null
     const { pending, failed } = editor.storage.attachmentDrop
     return {
-      revision, epoch, writable: canWrite(), pending: dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
+      revision, epoch, blockSeed: page.blockSeed, writable: canWrite(), pending: taskConflict || dirty || pending.size > 0 || failed.size > 0, document: editor.state.doc,
       localDraft: canWrite() && hasLocalDraft(),
+    }
+  }
+
+  async function saveTask(expected, change) {
+    if (running) await running
+    const current = sourceState()
+    if (!current?.writable || current.pending || current.localDraft || sourceSave ||
+        current.revision !== expected.revision || current.epoch !== expected.epoch ||
+        !current.document.eq(expected.document) || scope !== workspaceScope) {
+      throw new Error(t('任务或权限已变化，请刷新后重试'))
+    }
+    sourceSave = true
+    try {
+      const { state, model, text } = draftContent()
+      const saved = await api(path, { method: 'PUT', body: {
+        revision, epoch, title: page.title, draftId: draft?.id, taskFormat: 1, taskChanges: [change],
+        html: documentHTML(model), body: text, state,
+      } })
+      if (!closed) merge(saved, state)
+    } finally {
+      sourceSave = false
     }
   }
 
@@ -659,6 +930,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       Y.applyUpdate(candidate, Y.encodeStateAsUpdate(doc))
       const fragment = candidate.getXmlFragment('content')
       prosemirrorToYXmlFragment(nextDocument, fragment)
+      const confirmTaskLoss = await sourceTaskLoss(path, expected, nextDocument)
+      if (!isActive() || closed) throw new Error(t('页面已更新或无法编辑，请重新加载源码。'))
       const latestComments = await api(`${path}/comments`)
       const anchored = latestComments.filter(comment => {
         try {
@@ -681,7 +954,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       }
       const state = Y.encodeStateAsUpdate(candidate)
       const saved = await api(path, { method: 'PUT', body: {
-        revision: expected.revision, epoch: expected.epoch, title: page.title, source: true,
+        revision: expected.revision, epoch: expected.epoch, title: page.title, source: true, taskFormat: 1, confirmTaskLoss,
         html: documentHTML(nextDocument), body: nextDocument.textBetween(0, nextDocument.content.size, '\n'),
         state: encode(state), preservedAnchors,
       } })
@@ -691,6 +964,7 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
           { ...comment, Anchor: JSON.stringify([saved.epoch, ...JSON.parse(comment.Anchor).slice(1)]) } : comment)
         onSourceComments?.(comments)
         epoch = saved.epoch
+        htmlBase = saved.htmlBase
         merge(saved)
         status(editable() ? t('已保存') : t('只读'))
       }
@@ -707,7 +981,21 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
   }
 
   return {
-    editor, sync, sourceState, saveSource, waitForUploads,
+    editor, sync, sourceState, saveSource, saveTask, draftId: draft?.id, waitForUploads, prepareLeave,
+    get canAssign() { return !draft || page.abilities?.includes('edit') },
+    blocks: () => editorBlocks(editor, page.blockSeed),
+    highlightBlock(target) {
+      // Use a view decoration. Mutating the contenteditable DOM directly
+      // would cause ProseMirror to parse the block as user input.
+      const pos = editor.view.posAtDOM(target, 0) - 1
+      const model = editor.state.doc
+      const mark = Decoration.node(pos, pos + model.nodeAt(pos).nodeSize, { class: 'block-link-target' })
+      editor.view.dispatch(editor.state.tr.setMeta(blockKey, DecorationSet.create(model, [mark])))
+      setTimeout(() => {
+        if (!editor.isDestroyed) editor.view.dispatch(editor.state.tr.setMeta(blockKey, DecorationSet.empty))
+      }, 2400)
+      return editor.view.nodeDOM(pos)
+    },
     pageLinkAction() {
       const bookmark = pageLinkBookmark(editor)
       return () => insertPageLink(editor, bookmark)
@@ -717,7 +1005,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       do {
         await waitForUploads()
         await sync()
-        if (dirty) await sync()
+        if (dirty && !taskConflict) await sync()
+        // Archiving an unsent local copy does not save the shared draft.
+        // A pending review action must never receive that remote revision.
+        if (taskConflict) throw new Error(t('草稿保存冲突'))
       } while (pending.size && !closed)
       if (failed.size) throw new Error(t`有 ${failed.size} 个附件未能插入，请在正文中重试或移除。`)
       if (dirty || closed) throw new Error(t('草稿尚未保存，请等待同步后重试。'))
@@ -742,7 +1033,10 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       return true
     },
     close() {
+      window.removeEventListener('beforeunload', protectUnsaved)
       keepDraft()
+      cachedContent = undefined
+      storedDraft = undefined
       closed = true
       clearTimeout(bumpTimer)
       clearTimeout(reconnect)
@@ -755,79 +1049,6 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
       doc.destroy()
     },
   }
-}
-
-function blockView(kind, source, pageID) {
-  const box = element('div', { class: `document-block block-${kind}`, 'data-kind': kind, 'data-source': source })
-  if (kind === 'drawio' || kind === 'excalidraw') {
-    const { preview } = drawingSource(source)
-    box.append(preview ? element('img', { src: contentURL(preview), alt: kind, loading: 'lazy' }) : element('p', {}, kind))
-    return box
-  }
-  if (kind === 'sync-source') {
-    try {
-      const value = JSON.parse(source)
-      box.append(element('p', {}, value.text))
-      if (pageID) box.append(button(t('复制同步引用'), async () => {
-        await navigator.clipboard.writeText(`${pageID}/${value.id}`)
-        notice(t('同步引用已复制'))
-      }))
-    } catch { box.append(t('同步块格式无效')) }
-    return box
-  }
-  if (kind === 'sync') {
-    const target = element('p', {}, t('正在读取同步块…'))
-    box.append(target)
-    if (/^\d+\/[0-9a-f-]{36}$/i.test(source)) {
-      const refresh = () => api(`/api/blocks/${source}`).then(result => {
-        target.textContent = result.text
-        target.title = result.title
-      }).catch(() => { target.textContent = t('源内容不可访问') })
-      refresh()
-      const poll = () => {
-        if (box.isConnected) refresh().finally(() => setTimeout(poll, 3000))
-      }
-      setTimeout(poll, 3000)
-      box.append(button(t('刷新'), refresh))
-    } else target.textContent = t('同步引用格式无效')
-    return box
-  }
-  if (kind === 'embed') {
-    let url
-    try { url = new URL(source) } catch { /* invalid source */ }
-    if (url?.protocol === 'https:' && ['www.figma.com', 'www.loom.com', 'airtable.com', 'docs.google.com', 'www.youtube-nocookie.com', 'embed.diagrams.net', 'excalidraw.com'].includes(url.hostname)) {
-      box.append(element('iframe', { src: url.href, title: t('嵌入内容'), loading: 'lazy', sandbox: 'allow-scripts allow-same-origin allow-popups', referrerpolicy: 'no-referrer' }))
-      return box
-    }
-  }
-  if (kind === 'mermaid') {
-    const target = element('pre', {}, source)
-    box.append(target)
-    import('mermaid').then(async ({ default: mermaid }) => {
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', suppressErrorRendering: true })
-      const { svg } = await mermaid.render(`mermaid-${crypto.randomUUID()}`, source)
-      target.replaceWith(element('img', { alt: t('Mermaid 图表'), src: `data:image/svg+xml,${encodeURIComponent(svg)}` }))
-    }).catch(() => { target.title = t('Mermaid 语法无效') })
-    return box
-  }
-  if (kind === 'math') {
-    const target = element('span', {}, source)
-    box.append(target)
-    import('katex').then(({ default: katex }) => katex.render(source, target, { throwOnError: false, displayMode: true, trust: false }))
-    return box
-  }
-  if (kind === 'fold') {
-    const [label, ...lines] = source.split('\n')
-    box.append(element('details', {}, element('summary', {}, label), element('p', {}, lines.join('\n'))))
-    return box
-  }
-  box.append(element('p', {}, source))
-  return box
-}
-
-export function renderBlocks(root) {
-  highlightCode(root)
-  for (const node of root.querySelectorAll('div[data-kind][data-source]')) node.replaceWith(blockView(node.dataset.kind, node.dataset.source))
 }
 
 function editBlock(editor, position, initial = { kind: 'note', source: '' }) {
@@ -917,7 +1138,22 @@ function openInsertMenu(editor, pageID) {
   ]
   const query = input('command', { type: 'search', placeholder: t('搜索命令'), 'aria-label': t('搜索插入命令') })
   const results = element('div', { class: 'menu' })
-  const caret = editor.view.coordsAtPos(editor.state.selection.from)
+  const trigger = editor.view.dom
+  const { $from } = editor.state.selection
+  const paragraph = editor.view.nodeDOM($from.before())
+  const frames = [paragraph.closest('.tableWrapper'), trigger.closest('.review-canvas')].filter(Boolean)
+  function caret() {
+    if (editor.isDestroyed || !editor.isEditable || !paragraph.isConnected) return
+    const selection = editor.state.selection
+    if (!selection.empty || selection.$from.parent !== $from.parent) return
+    const rect = editor.view.coordsAtPos(selection.from)
+    const outside = bounds => rect.left < bounds.left || rect.left > bounds.right ||
+      rect.bottom <= bounds.top || rect.top >= bounds.bottom
+    if (outside({ left: 0, right: innerWidth, top: 0, bottom: innerHeight })) return
+    if (frames.some(frame => outside(frame.getBoundingClientRect()))) return
+    return rect
+  }
+
   const menu = element('div', { class: 'insert-menu', role: 'dialog', 'aria-label': t('插入内容') }, query, results)
   let active = 0
   function update(selection = 0) {
@@ -926,6 +1162,7 @@ function openInsertMenu(editor, pageID) {
     matches.sort(([a], [b]) => Number(b === term) - Number(a === term))
     active = Math.max(0, Math.min(selection, matches.length - 1))
     results.replaceChildren(...matches.map(([label, command], index) => button(label, () => {
+      if (!menu.isConnected || !caret()) return close()
       close()
       editor.view.focus()
       return command()
@@ -945,7 +1182,11 @@ function openInsertMenu(editor, pageID) {
     }
   })
   update()
-  const close = openFloatingPanel(menu, caret, { trigger: editor.view.dom, onEscape: () => editor.commands.focus() })
+  const dismiss = () => close()
+  editor.on('destroy', dismiss)
+  const close = openFloatingPanel(menu, caret, {
+    trigger, onEscape: () => editor.commands.focus(), onClose: () => editor.off('destroy', dismiss),
+  })
   query.focus({ preventScroll: true })
 }
 
@@ -1105,5 +1346,6 @@ export function editorToolbar(controller, pageID, { pinned = false, inReview = f
   })
   requestAnimationFrame(() => { if (!editor.isDestroyed) position() })
   const actions = element('div', { class: 'editor-actions', role: pinned ? null : 'toolbar', 'aria-label': pinned ? null : t('格式工具') }, insert, tableActions, upload)
+  if (controller.canAssign) actions.append(taskSettingsButton(controller, pageID, controller.draftId))
   return { actions, bar }
 }

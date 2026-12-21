@@ -38,6 +38,8 @@ func reservePageIDs(tx *sql.Tx, count int) (int64, error) {
 }
 
 type bulkBatch struct {
+	indexTags                       bool
+	imported                        bool
 	s                               *Server
 	pages                           []bulkPage
 	stage                           string
@@ -162,6 +164,10 @@ func (s *Server) recoverBulkUploads() error {
 }
 
 func (s *Server) cleanBulkStage(dir string) error {
+	if !s.reclamation.begin() {
+		return nil
+	}
+	defer s.reclamation.end()
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return err
@@ -227,6 +233,11 @@ var errBulkChanged = problem{409, "页面或目录已变更，请刷新后重试
 // All page IDs exist before setting parents and links, even for out-of-order ZIP
 // entries or a subtree whose parent has a higher ID than its children.
 func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history bool, check func(*sql.Tx, User) error) error {
+	return b.publishTo(r, u, &d, history, check)
+}
+
+// A space template creates its destination in the same transaction as its pages.
+func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, history bool, check func(*sql.Tx, User) error) error {
 	if err := b.installUploads(r.Context()); err != nil {
 		return err
 	}
@@ -288,12 +299,31 @@ func (b *bulkBatch) publish(r *http.Request, u User, d bulkDestination, history 
 			}
 		}
 	}
+	if b.indexTags {
+		for _, p := range b.pages {
+			for _, name := range pageTags(p.Tags) {
+				if _, err = tx.Exec("INSERT INTO page_tag_links(page_id,tag_key,display) VALUES(?,?,?)", p.ID, normalizePageTag(name), name); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if b.s.hasGroupHooks() {
+		for _, p := range b.pages {
+			if err = b.s.queueGroupEvent(tx, p.ID, "published"); err != nil {
+				return err
+			}
+		}
+	}
+	if err = recordBulkPageWatches(tx, b.pages, d.Space, created, b.imported); err != nil {
+		return err
+	}
 	if d.Parent != 0 {
 		ids := make([]int64, len(b.pages))
 		for i, p := range b.pages {
 			ids[i] = p.ID
 		}
-		if err = shareNewChapters(tx, d.Space, d.Parent, ids); err != nil {
+		if err = shareNewChapters(tx, d.Space, d.Parent, u.ID, ids); err != nil {
 			return err
 		}
 	}
@@ -341,7 +371,7 @@ func (s *Server) publishImport(r *http.Request, u User, space int64, entries []i
 	finish()
 	s.storageWork.RLock()
 	defer s.storageWork.RUnlock()
-	b := bulkBatch{s: s, sizes: map[string]int64{}, pages: make([]bulkPage, len(entries))}
+	b := bulkBatch{s: s, imported: true, sizes: map[string]int64{}, pages: make([]bulkPage, len(entries))}
 	defer b.close()
 	byPath, byStem := map[string]int64{}, map[string]int64{}
 	for i, e := range entries {
@@ -422,10 +452,11 @@ type copyFile struct {
 	attachment
 }
 type copyManifest struct {
-	target Page
-	site   pageLinkSite
-	pages  []Page
-	files  []copyFile
+	target   Page
+	site     pageLinkSite
+	pages    []Page
+	files    []copyFile
+	excluded []string // IDs for detecting concurrent upload changes only
 }
 
 const liveCopyTree = `WITH RECURSIVE tree(id) AS (
@@ -461,7 +492,7 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 	if err != nil {
 		return m, err
 	}
-	rows, err := tx.Query(liveCopyTree+`SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,p.sort,p.tags,p.revision,p.epoch,coalesce(d.version,''),
+	rows, err := tx.Query(liveCopyTree+`SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,p.sort,p.tags,p.revision,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),coalesce(d.version,''),
         CASE WHEN d.version IS NULL THEN p.html ELSE '' END, CASE WHEN d.version IS NULL THEN p.body ELSE '' END
         FROM tree JOIN pages p USING(id) LEFT JOIN page_documents d ON d.page_id=p.id ORDER BY p.id`, root)
 	if err != nil {
@@ -470,7 +501,7 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 	defer rows.Close()
 	for rows.Next() {
 		var p Page
-		if err := rows.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Tags, &p.Revision, &p.Epoch, &p.document, &p.HTML, &p.Body); err != nil {
+		if err := rows.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Tags, &p.Revision, &p.Epoch, &p.blockEpoch, &p.document, &p.HTML, &p.Body); err != nil {
 			return m, err
 		}
 		m.pages = append(m.pages, p)
@@ -479,19 +510,44 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 		return m, err
 	}
 	rows.Close()
-	files, err := tx.Query(liveCopyTree+`SELECT f.page_id,f.id,f.name,f.mime FROM files f JOIN tree ON tree.id=f.page_id ORDER BY f.id`, root)
+	// Only managers can enumerate all owned uploads. For other copies the
+	// reference and the owner must both be inside this live, copyable branch.
+	files, err := tx.Query(liveCopyTree+`SELECT f.page_id,f.id,f.name,f.mime,
+	  ? OR EXISTS(SELECT 1 FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
+	    WHERE r.file_id=f.id AND r.page_id IN (SELECT id FROM tree))
+	FROM files f JOIN tree ON tree.id=f.page_id ORDER BY f.id`, root, src.ManagePermissions)
 	if err != nil {
 		return m, err
 	}
 	defer files.Close()
 	for files.Next() {
 		var f copyFile
-		if err := files.Scan(&f.owner, &f.id, &f.name, &f.mime); err != nil {
+		var include bool
+		if err := files.Scan(&f.owner, &f.id, &f.name, &f.mime, &include); err != nil {
 			return m, err
 		}
-		m.files = append(m.files, f)
+		if include {
+			m.files = append(m.files, f)
+		} else {
+			m.excluded = append(m.excluded, f.id)
+		}
 	}
-	return m, files.Err()
+	if err = files.Err(); err != nil {
+		return m, err
+	}
+	if len(m.files) != 0 {
+		if !allowed(tx, u, d.Parent, d.Space, "upload") {
+			return m, sql.ErrNoRows
+		}
+		checked := map[int64]bool{}
+		for _, file := range m.files {
+			if !checked[file.owner] && !allowed(tx, u, file.owner, src.Space, "download") {
+				return m, sql.ErrNoRows
+			}
+			checked[file.owner] = true
+		}
+	}
+	return m, nil
 }
 
 func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write bulkDocumentWriter) (int64, error) {
@@ -579,7 +635,15 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 			p.Parent = d.Parent
 			p.Title += u.lang.text("（副本）")
 		}
-		refs, err := copiedAttachmentLinks(src.HTML, files)
+		identified, err := materializeCopyBlocks(src)
+		if err != nil {
+			return 0, err
+		}
+		refs, err := copiedAttachmentLinks(identified, files)
+		if err != nil {
+			return 0, err
+		}
+		refs, err = normalizeBlockIDs(refs, p.ID)
 		if err != nil {
 			return 0, err
 		}
@@ -603,7 +667,8 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(before.target, after.target) || before.site != after.site || !reflect.DeepEqual(before.pages, after.pages) || !slices.Equal(before.files, after.files) {
+		if !reflect.DeepEqual(before.target, after.target) || before.site != after.site || !reflect.DeepEqual(before.pages, after.pages) ||
+			!slices.Equal(before.files, after.files) || !slices.Equal(before.excluded, after.excluded) {
 			return errBulkChanged
 		}
 		return nil

@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify'
 import { marked } from 'marked'
 import { DOMParser, Fragment } from '@tiptap/pm/model'
 import { Transform } from '@tiptap/pm/transform'
+import { withoutBlockIDs } from './editor-block-ids.js'
 import { sourceTokens } from './source-html.js'
 
 const blocks = new Set(['heading', 'list', 'blockquote', 'code', 'table', 'hr'])
@@ -41,8 +42,9 @@ export function markdownDocument(text, schema) {
 }
 
 export function sourceProjection(document, markdown) {
-  if (document.eq(markdown)) return { document, markdown }
-  const blocks = orderedBlocks(document.children, markdown.children)
+  const plain = withoutBlockIDs(document)
+  if (plain.eq(markdown)) return { document, markdown }
+  const blocks = orderedBlocks(plain.children, markdown.children)
   return blocks.some(position => position !== undefined) ? { document, markdown, blocks } : undefined
 }
 

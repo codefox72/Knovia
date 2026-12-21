@@ -152,7 +152,7 @@ func (s *Server) favorites(w http.ResponseWriter, r *http.Request, u User) error
 		return err
 	}
 	pages, err := s.list(tx, "SELECT "+listFields+` FROM pages WHERE deleted=0
-		AND (?=0 OR space_id=?) AND id IN (SELECT page_id FROM page_favorites WHERE user_id=?)
+		AND id NOT IN (SELECT page_id FROM page_archives) AND (?=0 OR space_id=?) AND id IN (SELECT page_id FROM page_favorites WHERE user_id=?)
 		ORDER BY updated DESC,id DESC`, space, space, u.ID)
 	if err != nil {
 		return err

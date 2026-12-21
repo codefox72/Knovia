@@ -5,6 +5,7 @@ import { appendFile, copyFile, cp, mkdir, mkdtemp, rename, rm } from 'node:fs/pr
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { writeLicenses } from './licenses.mjs'
+import { prepareAssets } from './prepare-assets.mjs'
 
 // The checksum is the digest published with this asset by GitHub Releases.
 const version = 'v32.8.3'
@@ -80,3 +81,4 @@ urlParams['pwa'] = '0';
 }
 console.log(`Draw.io ${version} → ${assets}/drawio`)
 await writeLicenses(assets, version)
+await prepareAssets(process.argv[2] || 'dist')

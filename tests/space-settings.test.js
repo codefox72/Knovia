@@ -16,19 +16,30 @@ async function openWorkspace(t) {
   t.after(() => rm(dir, { recursive: true, force: true }))
   const binary = join(dir, 'knovia')
   execFileSync('go', ['build', '-o', binary, '.'], { stdio: 'inherit' })
-  const listener = createServer()
-  await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
-  const listen = `127.0.0.1:${listener.address().port}`
-  await new Promise(resolve => listener.close(resolve))
-  const baseURL = `http://${listen}`
-  const child = spawn(binary, ['-listen', listen, '-data', dir, '-trusted-proxies', '127.0.0.1/32'])
-  t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
-    child.once('exit', resolve)
-    child.kill()
-  }))
-  for (let attempt = 0; attempt < 50; attempt++) {
-    if (await fetch(`${baseURL}/api/session`).then(res => res.ok).catch(() => false)) break
-    await delay(100)
+  let baseURL
+  for (let attempt = 0; ; attempt++) {
+    const listener = createServer()
+    await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
+    const listen = `127.0.0.1:${listener.address().port}`
+    await new Promise(resolve => listener.close(resolve))
+    baseURL = `http://${listen}`
+    const child = spawn(binary, ['-listen', listen, '-data', dir, '-trusted-proxies', '127.0.0.1/32'])
+    let log = ''
+    child.stderr.on('data', bytes => { log = (log + bytes).slice(-2048) })
+    t.after(() => child.exitCode !== null || child.signalCode !== null ? undefined : new Promise(resolve => {
+      child.once('exit', resolve)
+      child.kill()
+    }))
+    let ready = false
+    for (let poll = 0; poll < 150 && child.exitCode === null && child.signalCode === null; poll++) {
+      ready = await fetch(`${baseURL}/api/session`, { signal: AbortSignal.timeout(1000) }).then(res => res.ok).catch(() => false)
+      if (ready) break
+      await delay(100)
+    }
+    if (ready) break
+    // Another test can acquire the released port before the Go process binds.
+    if (attempt < 2 && child.exitCode !== null && /address already in use/i.test(log)) continue
+    throw new Error('Knovia did not become ready at ' + baseURL + '\n' + log)
   }
 
   const browser = process.env.KNOVIA_BROWSER === 'webkit'
@@ -487,6 +498,7 @@ test('a discoverable space requires approval and a second manager must accept be
   await choice('创建及移除本人页面').uncheck()
   assert.ok(!await choice('导入文件').isChecked())
   await manager.setViewportSize({ width: 375, height: 640 })
+  await button(editor, '协作与分享').click()
   await choice('评论').check()
   assert.ok(await editor.evaluate(node => node.scrollWidth === node.clientWidth))
   const save = await button(editor, '保存集合').boundingBox()
@@ -1010,7 +1022,14 @@ test('notification settings separate admin options and reply links open the righ
   const mailPrompt = workspace.getByText('工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。', { exact: true })
   await mailPrompt.waitFor()
   const adminPanel = workspace.getByRole('region', { name: '邮件通知', exact: true })
-  assert.equal(await adminPanel.getByRole('checkbox').count(), 11)
+  assert.equal(await adminPanel.getByRole('checkbox').count(), 16)
+  const adminTasks = adminPanel.getByRole('checkbox', { name: '任务指派、提醒和完成反馈', exact: true })
+  assert.equal(await adminTasks.isChecked(), false)
+  await adminTasks.check()
+  assert.equal(await adminPanel.getByRole('checkbox', { name: '页面访问申请待审批' }).isChecked(), false)
+  assert.equal(await adminPanel.getByRole('checkbox', { name: '内容反馈和处理结果' }).isChecked(), false)
+  assert.equal(await adminPanel.getByRole('checkbox', { name: '我的站外分享即将到期' }).isChecked(), false)
+  assert.equal(await adminPanel.getByRole('checkbox', { name: '文档负责人和复核提醒' }).isChecked(), false)
   for (const width of [375, 1440]) {
     await workspace.setViewportSize({ width, height: 900 })
     // WebKit paints a fieldset's own top border through the middle of its legend.
@@ -1039,18 +1058,36 @@ test('notification settings separate admin options and reply links open the righ
   await inviteSpace(request, member.request, 1, user)
   await workspace.goto('/?settings=email')
   assert.equal(await approvals.isChecked(), true)
+  assert.equal(await adminTasks.isChecked(), true)
   assert.equal(await mailPrompt.count(), 0)
   await member.goto('/?settings=email')
   const panel = member.getByRole('region', { name: '邮件通知', exact: true })
   const replies = panel.getByRole('checkbox', { name: '有人回复我的评论' })
   assert.equal(await replies.isChecked(), false)
-  assert.equal(await panel.getByRole('checkbox').count(), 9)
+  assert.equal(await panel.getByRole('checkbox').count(), 14)
+  const memberTasks = panel.getByRole('checkbox', { name: '任务指派、提醒和完成反馈', exact: true })
+  assert.equal(await memberTasks.isChecked(), false)
+  await memberTasks.check()
+  const accessRequests = panel.getByRole('checkbox', { name: '页面访问申请待审批' })
+  assert.equal(await accessRequests.isChecked(), false)
+  await accessRequests.check()
+  const feedback = panel.getByRole('checkbox', { name: '内容反馈和处理结果' })
+  assert.equal(await feedback.isChecked(), false)
+  await feedback.check()
+  const expiry = panel.getByRole('checkbox', { name: '我的站外分享即将到期' })
+  assert.equal(await expiry.isChecked(), false)
+  await expiry.check()
+  assert.equal(await panel.getByRole('checkbox', { name: '文档负责人和复核提醒' }).isChecked(), false)
   assert.equal(await panel.getByRole('checkbox', { name: '我的空间删除申请有处理结果' }).isChecked(), false)
   await replies.check()
   await panel.getByRole('button', { name: '保存通知偏好' }).click()
   await panel.getByText('通知偏好已保存').waitFor()
   await member.reload()
+  assert.equal(await memberTasks.isChecked(), true)
   assert.equal(await replies.isChecked(), true)
+  assert.equal(await expiry.isChecked(), true)
+  assert.equal(await feedback.isChecked(), true)
+  assert.equal(await accessRequests.isChecked(), true)
   const page = await (await request.post('/api/pages', { data: { space: 1, title: '评论通知测试' } })).json()
   const path = '/api/pages/' + page.id + '/comments'
   const [root] = await (await member.request.post(path, { data: { body: '需要确认' } })).json()
@@ -1442,7 +1479,8 @@ test('home actions, storage details and quota overrides follow the selected spac
   await save(modal)
   await settings.getByText('4 B / 3 B').waitFor()
   assert.equal((await upload('a')).status(), 413)
-  await button(settings, '设置 产品成员 的配额').click()
+  await button(settings, '管理 产品成员').click()
+  await page.getByRole('menuitem', { name: '设置存储配额' }).click()
   const editor = page.getByRole('dialog', { name: '设置成员配额' })
   await chooseOption(editor.getByRole('combobox'), 'unlimited')
   await save(editor)
@@ -1623,7 +1661,7 @@ test('suspended names are marked by account in space members, grants and quota l
   assert.equal(await usage.locator('tr').filter({ hasText: email }).locator('.suspended-user').textContent(), name)
   assert.equal(await page.getByRole('table', { name: '空间用量' }).locator('.suspended-user').count(), 0)
   await page.goto('/?space=' + space.id + '&settings=managed')
-  const section = page.getByRole('region', { name: '成员与存储', exact: true })
+  const section = page.getByRole('region', { name: '成员与用量', exact: true })
   await section.getByText('已停用').waitFor()
   assert.equal(await section.locator('.suspended-user').count(), 1)
   assert.equal(await page.locator('.quota-member .suspended-user').textContent(), name)
@@ -1697,4 +1735,74 @@ test('large inventories scroll continuously and preview one bounded image in pla
   assert.ok(await modal.locator('.inventory-list').evaluate(el => el.scrollWidth <= el.clientWidth))
   await modal.getByRole('button', { name: '收起预览' }).click()
   assert.equal(await image.count(), 0)
+})
+
+test('share expiry on mobile protects a previously opened guest link and allows explicit replacement', { timeout: 60000 }, async t => {
+  const { workspace, manager: guest } = await openWorkspace(t)
+  const request = workspace.request
+  assert.equal((await request.post('/api/setup', { data: {
+    defaultLanguage: 'zh-CN', name: '管理员', email: 'admin@example.test', password: 'initial-password',
+  } })).status(), 201)
+  await enableSharing(request)
+  const page = await (await request.post('/api/pages', { data: { space: 1, title: '内部发布清单' } })).json()
+  await workspace.setViewportSize({ width: 360, height: 640 })
+  await workspace.goto('/?page=' + page.id)
+  const share = workspace.getByRole('button', { name: '分享', exact: true })
+  const panel = workspace.getByRole('dialog', { name: '页面分享' })
+  const duration = panel.getByRole('combobox', { name: '链接有效期' })
+  const current = async () => (await (await request.get(`/api/pages/${page.id}/share`)).json()).share
+  const save = async name => {
+    const [response] = await Promise.all([
+      workspace.waitForResponse(r => r.url().endsWith('/share') && r.request().method() === 'PUT'),
+      panel.getByRole('button', { name, exact: true }).click(),
+    ])
+    assert.equal(response.status(), 200, await response.text())
+    await panel.getByRole('link', { name: '打开公开页' }).waitFor()
+  }
+  await share.click()
+  assert.equal(await duration.textContent(), '7 天')
+  await save('创建分享链接')
+  const initial = await current()
+  assert.ok(initial.expiresAt > Math.floor(Date.now() / 1000) + 6 * 86400)
+  await chooseOption(duration, 'custom')
+  const input = panel.locator('input[type=datetime-local]')
+  await input.fill('2020-04-30T09:30')
+  assert.ok(await panel.getByRole('button', { name: '保存更改' }).isDisabled())
+  await input.fill(`${new Date().getFullYear() + 1}-04-30T09:30`)
+  assert.ok(await panel.evaluate(node => node.querySelector('.share-form-body').scrollWidth <= node.clientWidth))
+  await panel.getByText(/GMT|UTC/).first().waitFor()
+  const expected = await input.evaluate(el => Date.parse(el.value) / 1000)
+  await save('保存更改')
+  assert.equal((await current()).expiresAt, expected)
+  await chooseOption(duration, 'permanent')
+  await save('保存更改')
+  assert.equal((await current()).expiresAt, 0)
+  assert.equal((await current()).token, initial.token)
+  const link = await panel.getByRole('link', { name: '打开公开页' }).getAttribute('href')
+  await panel.getByRole('button', { name: '关闭', exact: true }).click()
+  assert.equal((await guest.goto(link)).status(), 200)
+  await guest.getByRole('heading', { name: page.title }).waitFor()
+  const deadline = Math.floor(Date.now() / 1000) + 3
+  const shortened = await request.put(`/api/pages/${page.id}/share`, { data: {
+    id: initial.id, expectedExpiresAt: 0, expiresAt: deadline,
+  } })
+  assert.equal(shortened.status(), 200)
+  await share.click()
+  await panel.getByRole('link', { name: '打开公开页' }).waitFor()
+  await delay(Math.max(0, deadline * 1000 - Date.now()) + 50)
+  assert.equal((await guest.reload()).status(), 404)
+  await guest.getByRole('heading', { name: '分享链接不可用' }).waitFor()
+  await panel.getByText(/链接已到期/).first().waitFor()
+  assert.equal(await panel.getByRole('link').count(), 0)
+  await save('生成新链接')
+  const replacement = await current()
+  assert.notEqual(replacement.token, initial.token)
+  assert.equal((await guest.goto(link)).status(), 404)
+  await workspace.goto('/?space=1')
+  await workspace.getByRole('button', { name: '站外分享', exact: true }).click()
+  const list = workspace.getByRole('dialog', { name: '站外分享' })
+  await chooseOption(list.getByRole('combobox', { name: '分享状态' }), 'expired')
+  assert.equal(await list.getByRole('article').count(), 0)
+  await chooseOption(list.getByRole('combobox', { name: '分享状态' }), 'active')
+  await list.getByRole('article').getByText(page.title).waitFor()
 })

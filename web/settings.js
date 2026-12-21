@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { button, element as e } from './dom.js'
+import { button, element as e, revealCurrent, workspaceScope } from './dom.js'
 import { icon } from './icons.js'
 import './settings.css'
 
@@ -8,8 +8,16 @@ export const compactSettings = () => narrow.matches
 const route = () => history.state?.settingsNavigation || { workspace: null, home: null, details: [] }
 const advance = value => value == null ? null : value + 1
 
+// A dashboard application has a direct return to its filtered list, even
+// when rotating into compact mode. Other categories keep the settings home.
+export function managedApplication() {
+  const target = route().application
+  return target?.workspaceScope === workspaceScope ? target : null
+}
+
 function write(method, url, entry) {
-  history[method]({ ...history.state, settingsNavigation: entry }, '', url)
+  const position = (history.state?.position ?? 0) + (method === 'pushState' ? 1 : 0)
+  history[method]({ ...history.state, position, settingsNavigation: entry }, '', url)
 }
 
 function settingsURL(section) {
@@ -23,9 +31,12 @@ function settingsURL(section) {
 // A direct category link still has a settings home on compact screens. Keep the
 // original referrer behind that home, and never insert it again on refresh.
 export function prepareSettingsHistory(section) {
-  if (!section) return
+  if (!section || managedApplication()) return
   const current = route()
-  if (compactSettings() && section !== 'home' && current.home == null && !current.details.length) {
+  if (current.home != null || current.details.length) return
+  if (section === 'home') {
+    write('replaceState', location.href, { ...current, home: 0 })
+  } else if (compactSettings()) {
     const target = location.href
     write('replaceState', settingsURL('home'), { ...current, home: 0 })
     write('pushState', target, { ...current, workspace: advance(current.workspace), home: 1 })
@@ -34,13 +45,33 @@ export function prepareSettingsHistory(section) {
 
 let traversal
 function back(steps) {
-  if (!traversal) {
-    traversal = new Promise(resolve => {
-      window.addEventListener('popstate', () => { traversal = null; resolve() }, { once: true })
-    })
-    history.go(-steps)
-  }
+  if (traversal) return traversal
+  // Browsers can evict the original entry. An out-of-range history.go()
+  // silently does nothing, and history.length also includes forward entries.
+  const index = window.navigation?.currentEntry?.index
+  if (steps >= history.length || (index >= 0 && steps > index)) return false
+  const start = location.href
+  const position = history.state?.position
+  traversal = new Promise(resolve => {
+    const moved = () => finish(true)
+    const timer = setTimeout(() => finish(false), 650)
+    function finish(success) {
+      clearTimeout(timer)
+      window.removeEventListener('popstate', moved, true)
+      traversal = null
+      resolve(success || location.href !== start || history.state?.position !== position)
+    }
+    window.addEventListener('popstate', moved, { capture: true })
+    try { history.go(-steps) } catch { queueMicrotask(() => finish(false)) }
+  })
   return traversal
+}
+
+async function backToSection(steps, url, details = []) {
+  if (await back(steps)) return true
+  const home = url.searchParams.get('settings') === 'home' ? 0 : null
+  write('replaceState', url, { workspace: null, home, details })
+  return false
 }
 
 export function navigateSettings(section, request) {
@@ -48,9 +79,9 @@ export function navigateSettings(section, request) {
   const url = settingsURL(section)
   if (request) url.searchParams.set(section === 'members' ? 'signupRequest' : 'deletionRequest', request)
   const current = route()
-  if (section === 'home' && current.home > 0) return back(current.home)
+  if (section === 'home' && current.home > 0) return backToSection(current.home, url)
   if (existing === section && url.href === location.href) {
-    return current.details.length ? back(current.details.length) : null
+    return current.details.length ? backToSection(current.details.length, url) : null
   }
   const workspace = existing ? advance(current.workspace) : 1
   const home = section === 'home' ? 0 : existing ? advance(current.home) : null
@@ -59,14 +90,22 @@ export function navigateSettings(section, request) {
   return null
 }
 
-export function leaveSettingsHistory() {
-  if (route().workspace > 0) return back(route().workspace)
+export async function leaveSettingsHistory() {
+  const { workspace } = route()
+  if (workspace > 0 && await back(workspace)) return true
   const url = new URL(location.href)
   url.searchParams.delete('settings')
   url.searchParams.delete('deletionRequest')
   url.searchParams.delete('signupRequest')
-  history.replaceState(null, '', url)
-  return null
+  const entry = { ...history.state }
+  delete entry.settingsNavigation
+  history.replaceState(entry, '', url)
+  return false
+}
+
+async function closePanels(view, steps) {
+  const url = settingsURL(view.closest('.settings-layout').dataset.active)
+  if (!await backToSection(steps, url, route().details.slice(0, -steps))) restoreSettingsPanels(view)
 }
 
 let opener
@@ -106,7 +145,7 @@ export function settingsPanel(host, title, content, options = {}) {
     }
     write('pushState', target, { workspace: advance(entry.workspace), home: advance(entry.home), details: [...entry.details, key] })
   }
-  panel.close = () => panel.isConnected && !panel.hidden ? back(1) : null
+  panel.close = () => panel.isConnected && !panel.hidden ? closePanels(host, 1) : null
   panel.dismiss = () => {
     panel.remove()
     if (previous) previous.hidden = false
@@ -139,7 +178,7 @@ export function restoreSettingsPanels(view) {
       const link = view.lastElementChild?.querySelector(`[data-settings-link="${CSS.escape(key)}"]`)
       if (!link?.openSettings || link.disabled || !link.getClientRects().length) {
         // A one-time result or an object that is no longer available.
-        back(entry.details.length - common)
+        closePanels(view, entry.details.length - common)
         break
       }
       link.openSettings()
@@ -160,6 +199,8 @@ narrow.addEventListener('change', () => {
   const layout = document.querySelector('.settings-layout')
   if (!layout) return
   markCurrent(layout)
+  const sidebar = layout.querySelector('.settings-sidebar')
+  if (sidebar && !compactSettings()) revealCurrent(sidebar)
   prepareSettingsHistory(new URL(location.href).searchParams.get('settings'))
 })
 
@@ -174,7 +215,9 @@ export function settingsShell(groups, active, visit, back, home) {
   const main = e('main', { class: 'settings-main', 'aria-label': t('设置') })
   const currentGroup = groups.find(([, entries]) => entries.some(([key]) => key === active))
   const view = e('div', { class: 'settings-view' })
-  main.append(button([icon('back'), t('设置首页')], () => visit('home'), { class: 'settings-home-back has-icon', 'aria-label': t('返回设置首页') }),
+  const direct = managedApplication()
+  main.append(button([icon('back'), direct ? t('返回 Knovia') : t('设置首页')], direct ? back : () => visit('home'),
+    { class: 'settings-home-back has-icon', 'aria-label': direct ? t('返回 Knovia') : t('返回设置首页') }),
     e('div', { class: 'settings-context' }, t('设置'), e('span', { 'aria-hidden': 'true' }, '/'), currentGroup[0]), view)
   const node = e('div', { class: 'settings-layout', 'data-settings-home': home, 'data-active': active }, sidebar, main)
   markCurrent(node)

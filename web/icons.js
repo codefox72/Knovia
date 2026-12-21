@@ -1,4 +1,4 @@
-import { originalLabel } from './i18n.js'
+import { originalLabel } from './entry-i18n.js'
 
 const paths = {
   panelOpen: 'M4 4h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm5 0v16m5-11 3 3-3 3',
@@ -66,6 +66,8 @@ export function icon(name) {
 }
 
 const itemIcons = [
+  [/^页内查找$/, 'search'], [/^页面详情$/, 'info'], [/^(页面权限|我的权限|访问申请)$/, 'key'],
+  [/^启用审阅发布$/, 'check'], [/^归档页面$/, 'folder'],
   [/删除|回收站$/, 'trash'], [/宽度|全宽/, 'resize'], [/还原|恢复|历史|最近/, 'clock'], [/表格|单元格|表头|整行|整列|插入行|插入列/, 'table'],
   [/分享|链接|引用页面/, 'link'], [/复制/, 'copy'], [/导出|下载|打印/, 'download'], [/导入|上传/, 'upload'],
   [/收藏/, 'star'], [/移动/, 'move'], [/列表|目录/, 'list'],

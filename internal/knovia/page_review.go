@@ -4,7 +4,9 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -397,7 +399,7 @@ func (s *Server) reviewPage(tx *sql.Tx, r *http.Request, u User, requireDraftAcc
 		return Page{}, User{}, err
 	}
 	page, err := s.live(tx, user, pageID(r), false)
-	if err == nil && r.Method != http.MethodGet && !spaceHasManager(tx, page.Space) {
+	if err == nil && r.Method != http.MethodGet && (page.ArchivedAt != 0 || !spaceHasManager(tx, page.Space)) {
 		return Page{}, User{}, sql.ErrNoRows
 	}
 	if err == nil && requireDraftAccess {
@@ -640,6 +642,9 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 			if err = advanceReviewSettings(tx, page.ID, !page.ReviewEnabled); err != nil {
 				return err
 			}
+			if err = recordOperation(tx, user.ID, page.Space, page.ID, "page", "review.settings", "policy"); err != nil {
+				return err
+			}
 		}
 	} else {
 		_, err = activePageReviewDraft(tx, page.ID)
@@ -650,6 +655,9 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 			return err
 		}
 		err = closeReviewSettings(tx, page.ID, false)
+		if err == nil && page.ReviewEnabled {
+			err = recordOperation(tx, user.ID, page.Space, page.ID, "page", "review.disable", "enabled:true->false")
+		}
 	}
 	if err != nil {
 		return err
@@ -687,6 +695,13 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 	if err != nil {
 		return err
 	}
+	if err := s.startReviewDraft(tx, page, user); err != nil {
+		return err
+	}
+	return writePageReviewStatus(w, tx, page, user, 201)
+}
+
+func (s *Server) startReviewDraft(tx *sql.Tx, page Page, user User) error {
 	enabled, err := pageReviewEnabled(tx, page.ID)
 	if err != nil {
 		return err
@@ -712,18 +727,22 @@ func (s *Server) createPageReviewDraft(w http.ResponseWriter, r *http.Request, u
 	if err != nil {
 		return err
 	}
+	if err = storeDraftTasks(tx, draftID, page.tasks); err != nil {
+		return err
+	}
 	if _, err = tx.Exec("UPDATE page_review_drafts SET epoch=id WHERE id=?", draftID); err != nil {
 		return err
 	}
 	if err = s.storeInline(tx, "draft", draftID, page.ID, page.Space, 0, int64(len(page.Title)+len(page.HTML)+len(page.Body)+len(page.State))); err != nil {
 		return err
 	}
-	return writePageReviewStatus(w, tx, page, user, 201)
+	return nil
 }
 
 type reviewDraftPage struct {
 	Page
-	DraftID int64 `json:"draftId"`
+	DraftID             int64    `json:"draftId"`
+	ProtectedTaskBlocks []string `json:"protectedTaskBlocks,omitempty"`
 }
 
 func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Page, User, reviewDraft, error) {
@@ -739,6 +758,15 @@ func (s *Server) accessPageReviewDraft(tx *sql.Tx, r *http.Request, u User) (Pag
 }
 
 func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPage, error) {
+	// A new draft starts with the published content, including its legacy
+	// block identities. Never infer positions from a different revision.
+	initial := draft.Revision <= 1 && p.Revision == draft.BaseRevision
+	publishedEpoch := p.Epoch
+	if p.blockEpoch.Valid {
+		publishedEpoch = p.blockEpoch.Int64
+		p.blockEpoch = sql.NullInt64{}
+	}
+	canAssign := p.Writable
 	p.Writable = draft.State == "draft"
 	p.ReviewEnabled = false
 	p.Revision, p.Epoch, p.Updated = draft.Revision, draft.Epoch, draft.Updated
@@ -747,7 +775,22 @@ func readReviewPage(q reader, p Page, u User, draft reviewDraft) (reviewDraftPag
 	projectPageParent(q, u, &p)
 	err := q.QueryRow("SELECT title,html,body,yjs FROM page_review_drafts WHERE id=?", draft.ID).
 		Scan(&p.Title, &p.HTML, &p.Body, &p.State)
-	return reviewDraftPage{Page: p, DraftID: draft.ID}, err
+	if initial {
+		p.BlockSeed = legacyBlockSeed(Page{ID: p.ID, Epoch: publishedEpoch, HTML: p.HTML})
+	} else {
+		p.BlockSeed = legacyBlockSeed(p)
+	}
+	data := reviewDraftPage{Page: p, DraftID: draft.ID}
+	// A guest can edit the draft without page edit permission. Only the
+	// protected identities are needed to prevent unsavable local changes.
+	if err == nil && p.Writable && !canAssign {
+		plans, readErr := readDraftTasks(q, draft.ID)
+		if readErr != nil {
+			return reviewDraftPage{}, readErr
+		}
+		data.ProtectedTaskBlocks = slices.Sorted(maps.Keys(plans))
+	}
+	return data, err
 }
 
 func (s *Server) getPageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {
@@ -796,6 +839,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		in.Title = u.lang.text("未命名页面")
 	}
 	var err error
+	in.rawHTML = in.HTML
 	in.HTML, err = s.cleanPageHTML(in.HTML)
 	if err != nil {
 		return err
@@ -817,36 +861,50 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 		write(w, 409, data)
 		return nil
 	}
-	changed := data.Title != in.Title || data.HTML != in.HTML || data.Body != in.Body || data.State != in.State
-	if !changed && !in.Source {
-		write(w, 200, data)
-		return nil
+	changed, err := s.reviseReviewDraft(tx, page, user, draft, &data, in.saveInput)
+	if err != nil {
+		return err
 	}
-	if in.Source {
+	if changed {
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		s.draftCollab.publish(draft.ID, savedRevisionNotice(data.Page, in.saveInput))
+	}
+	write(w, 200, data)
+	return nil
+}
+
+func (s *Server) reviseReviewDraft(tx *sql.Tx, page Page, user User, draft reviewDraft, data *reviewDraftPage, in saveInput) (bool, error) {
+	taskChanged, err := updateDraftTasks(tx, page, draft, *data, in)
+	if err != nil {
+		return false, err
+	}
+	changed := taskChanged || data.Title != in.Title || data.HTML != in.HTML || data.Body != in.Body || data.State != in.State
+	if !changed && !in.Source {
+		return false, nil
+	}
+	if in.Source || in.State == "" && (data.State != "" || data.HTML != in.HTML || data.Body != in.Body) {
 		draft.Epoch++
 	}
 	err = tx.QueryRow(`UPDATE page_review_drafts SET title=?,html=?,body=?,yjs=?,epoch=?,revision=revision+1,
 		updated=unixepoch() WHERE id=? RETURNING revision,updated`, in.Title, in.HTML, in.Body, in.State, draft.Epoch, draft.ID).
 		Scan(&draft.Revision, &draft.Updated)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if changed {
 		if err = s.storeInline(tx, "draft", draft.ID, data.ID, data.Space, 0, int64(len(in.Title)+len(in.HTML)+len(in.Body)+len(in.State))); err != nil {
-			return err
+			return false, err
 		}
 		if _, err = tx.Exec("INSERT OR IGNORE INTO page_review_editors VALUES(?,?)", draft.ID, user.ID); err != nil {
-			return err
+			return false, err
 		}
-	}
-	if err = tx.Commit(); err != nil {
-		return err
 	}
 	data.Title, data.HTML, data.Body, data.State = in.Title, in.HTML, in.Body, in.State
 	data.Epoch, data.Revision, data.Updated = draft.Epoch, draft.Revision, draft.Updated
-	s.draftCollab.publish(draft.ID, savedRevisionNotice(data.Page, in.saveInput))
-	write(w, 200, data)
-	return nil
+	data.BlockSeed = legacyBlockSeed(data.Page)
+	return true, nil
 }
 
 func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, u User) error {
@@ -952,6 +1010,22 @@ func (s *Server) comparePageReviewDraft(w http.ResponseWriter, r *http.Request, 
 			return err
 		}
 	}
-	write(w, 200, map[string]any{"before": before, "after": after, "round": round, "previous": previous, "feedback": feedback})
+	out := map[string]any{"before": before, "after": after, "round": round, "previous": previous, "feedback": feedback}
+	// A pending draft cannot be edited. Never combine a historical round
+	// with the currently editable draft's assignments.
+	if page.Writable && draft.State != "published" && (round == nil || round.State == "pending") {
+		plans, err := readDraftTasks(tx, draft.ID)
+		if err != nil {
+			return err
+		}
+		changes, err := taskImpact(tx, before, documentContent{HTML: after.HTML, Tasks: plans})
+		if err != nil {
+			return err
+		}
+		if len(changes) > 0 {
+			out["taskImpact"] = changes
+		}
+	}
+	write(w, 200, out)
 	return nil
 }

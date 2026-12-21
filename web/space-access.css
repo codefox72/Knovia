@@ -3,7 +3,7 @@
 .access-hint { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 4px 0; overflow-wrap: anywhere; }
 .access-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .access-row > div:first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
-.access-row .actions { flex-wrap: wrap; gap: 6px; }
+.access-row .actions { flex-wrap: wrap; gap: var(--control-gap); }
 .access-check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .access-check input[type="checkbox"] { width: 17px; height: 17px; min-height: 0; margin: 0; }
 .space-section summary { cursor: pointer; font-weight: 600; }
@@ -17,11 +17,8 @@
 
 dialog.permission-set-editor[open] {
   --gutter: 24px;
-  display: flex;
-  flex-direction: column;
-  width: min(728px, calc(100vw - 32px));
+  width: min(780px, calc(100vw - 32px));
   max-height: calc(100dvh - 40px);
-  overflow: hidden;
   border-radius: 16px;
 }
 .permission-set-editor > header { padding: 17px var(--gutter); }
@@ -41,23 +38,24 @@ dialog.permission-set-editor[open] {
   background: var(--accent);
 }
 dialog.permission-set-editor[open] > .dialog-content,
-.permission-set-editor .form { min-height: 0; display: flex; flex-direction: column; gap: 0; padding: 0; }
-.set-body { overflow: auto; overscroll-behavior: contain; padding: 0 var(--gutter); }
+.permission-set-editor .form { gap: 0; padding: 0; }
+.set-body { padding: 0 var(--gutter); }
 .set-identity {
   display: grid;
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 16px;
-  padding-block: 20px 22px;
+  padding-block: 16px;
 }
 .set-identity .field { gap: 7px; }
 .set-identity .field span { color: var(--ink); font-size: 14px; font-weight: 550; }
 .set-identity input { width: 100%; font-size: 14px; padding: 9px 12px; border-radius: 8px; }
+.set-categories { display: none; }
 .set-identity input::placeholder { color: var(--muted); opacity: .78; }
 .set-group {
   display: grid;
   grid-template-columns: 26% minmax(0, 1fr);
   gap: 10px;
-  padding-block: 13px;
+  padding-block: 10px;
   border-top: 1px solid var(--rule);
 }
 .set-group h3 {
@@ -124,12 +122,16 @@ dialog.permission-set-editor[open] > .dialog-content,
     max-height: calc(100dvh - 20px);
   }
   .permission-set-editor > header { padding-block: 12px; }
-  .set-identity { grid-template-columns: minmax(0, 1fr); gap: 10px; padding-block: 14px; }
+  .set-identity { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding-block: 14px; }
   .set-identity input { font-size: 16px; }
-  .set-group { grid-template-columns: minmax(0, 1fr); gap: 2px; padding-block: 9px; }
-  .set-options { gap: 0 6px; }
+  .set-categories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .set-categories button { padding: 6px; min-height: 40px; font-size: 13px; background: var(--panel); }
+  .set-categories button[aria-pressed=true] { color: var(--tone); background: var(--accent); box-shadow: inset 0 0 0 1px currentColor; }
+  .set-group:not([data-selected]), .set-group h3 { display: none; }
+  .set-group { grid-template-columns: minmax(0, 1fr); padding-block: 12px; border: 0; }
+  .set-options { grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr)); gap: 0 8px; }
   .set-option { min-height: 42px; padding-inline: 0; gap: 7px; }
-  .set-footer { padding-block: 12px; gap: 6px; }
+  .set-footer { padding-block: 12px; gap: var(--control-gap); }
   .set-feedback { display: contents; }
   .set-feedback [aria-live]:not(:empty) { grid-row: 1; grid-column: 1 / -1; }
   .set-feedback [aria-live]:empty { display: none; }

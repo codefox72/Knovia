@@ -1,11 +1,11 @@
 dialog.page-permission-dialog[open] {
-  display: flex; flex-direction: column; width: min(760px, calc(100vw - 28px)); height: min(560px, calc(100dvh - 24px)); overflow: hidden;
+  display: flex; flex-direction: column; width: min(760px, calc(100vw - 28px)); min-height: min(560px, calc(100dvh - 36px));
 }
 .page-permission-dialog > header { flex: none; }
 .page-permission-dialog .permission-dialog-title { flex: 1; }
-dialog.page-permission-dialog[open] > .dialog-content { flex: 1; min-height: 0; padding: 0; }
+dialog.page-permission-dialog[open] > .dialog-content { display: flex; flex-direction: column; flex: 1 0 auto; padding: 0; }
 dialog.page-permission-dialog .form, .permission-step {
-  display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 10px; padding: 14px 18px 0;
+  display: flex; flex-direction: column; flex: 1; gap: 10px; padding: 14px 18px 0;
 }
 .page-permission-dialog [hidden] { display: none !important; }
 .permission-default {
@@ -17,7 +17,7 @@ dialog.page-permission-dialog .form, .permission-step {
 .permission-list-heading { display: flex; align-items: center; justify-content: space-between; }
 .permission-list-heading h3 { margin: 0; font-size: 15px; }
 .permission-grant-scroll, .permission-pick .permission-picker-results {
-  min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; border: 1px solid var(--rule); border-radius: 8px;
+  flex: 1; overflow: visible; border: 1px solid var(--rule); border-radius: 8px;
 }
 .permission-grants { margin: 0; padding: 0; list-style: none; }
 .permission-grants li + li { border-top: 1px solid var(--rule); }
@@ -31,7 +31,7 @@ dialog.page-permission-dialog .form, .permission-step {
   flex: none; min-height: 55px; margin: 0 -18px; padding: 8px 18px; border-top: 1px solid var(--rule);
 }
 .permission-step { padding-top: 16px; }
-.permission-step > section, .permission-step > .permission-impact-copy { min-height: 0; flex: 1; overflow: auto; }
+.permission-step > section, .permission-step > .permission-impact-copy { flex: 1; }
 .permission-step .permission-impact-details ul { max-height: none; }
 .permission-step .permission-pick { display: flex; flex-direction: column; gap: 12px; padding-bottom: 14px; }
 .permission-pick .permission-picker-results { max-height: none; }
@@ -53,7 +53,17 @@ dialog.page-permission-dialog .form, .permission-step {
   .page-permission-dialog .permission-cancel { display: none; }
   .page-permission-dialog .permission-editor-actions { padding-inline: 10px; gap: 2px; }
 }
-@media (max-height: 480px) {
-  dialog.page-permission-dialog .form { overflow-y: auto; }
-  .permission-grant-scroll { flex: 1 0 90px; }
+@media (min-width: 720px) {
+  .permission-grants:has(li:nth-child(5)), .permission-pick .permission-picker-results:has(:nth-child(5)) {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-content: start;
+  }
+  .permission-grants:has(li:nth-child(5)) .permission-grant-line { padding: 4px 8px; gap: 6px; }
+  .permission-grants:has(li:nth-child(5)) .permission-grant-person { gap: 5px; }
+  .permission-grants:has(li:nth-child(5)) .permission-grant-controls { grid-template-columns: 110px 32px; }
+  .permission-grants:has(li:nth-child(5)) .permission-principal { line-height: 1.35; }
+  .permission-grants:has(li:nth-child(5)) .permission-source-label { flex: none; max-width: 46%; }
+  :is(.permission-grants, .permission-picker-results):has(:nth-child(5)) > :nth-child(2) { border-top: 0; }
+  :is(.permission-grants, .permission-picker-results):has(:nth-child(5)) > :nth-child(even) { border-inline-start: 1px solid var(--rule); }
 }

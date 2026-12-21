@@ -1,17 +1,29 @@
 package knovia
 
 import (
-	"archive/zip"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
+
+var errBackupBusy = errors.New("backup already running")
 
 // Backup archives a stopped instance. The caller must ensure no other process
 // is modifying the data directory until the archive has been published.
 func (s *Server) Backup(destination string) error {
+	if !s.backupMu.TryLock() {
+		return errBackupBusy
+	}
+	defer s.backupMu.Unlock()
+	if err := checkBackupTree(context.Background(), s.db); err != nil {
+		return err
+	}
 	parent, err := filepath.EvalSymlinks(filepath.Dir(destination))
 	if err != nil {
 		return err
@@ -43,14 +55,29 @@ func (s *Server) Backup(destination string) error {
 	if _, err = s.db.Exec("VACUUM INTO ?", snapshot); err != nil {
 		return err
 	}
+	return s.publishBackup(context.Background(), snapshot, destination, false)
+}
+
+// For online backups the receiver points exclusively at the staged files
+// and database. The stopped command can still walk its original data tree.
+func (s *Server) publishBackup(ctx context.Context, snapshot, destination string, online bool) error {
 	output, err := os.CreateTemp(filepath.Dir(destination), ".knovia-backup-*.zip")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(output.Name())
 	defer output.Close()
-	archive := zip.NewWriter(output)
-	if err = addArchiveFile(context.Background(), archive, "data/"+databaseName, snapshot); err != nil {
+	var siteID string
+	q := exportQueries{ctx, s.db}
+	if err = q.QueryRow("SELECT site FROM backup_identity WHERE singleton=1").Scan(&siteID); err != nil {
+		return err
+	}
+	var writer io.Writer = output
+	if online {
+		writer = &backupWriter{ctx: ctx, file: output}
+	}
+	archive := newBackupArchive(writer, siteID, s.version)
+	if err = addArchiveFile(ctx, archive, "data/"+databaseName, snapshot); err != nil {
 		return err
 	}
 	for _, source := range []string{s.documents, s.uploads} {
@@ -71,21 +98,22 @@ func (s *Server) Backup(destination string) error {
 			if err != nil {
 				return err
 			}
-			return addArchiveFile(context.Background(), archive, "data/"+filepath.ToSlash(relative), filename)
+			return addArchiveFile(ctx, archive, "data/"+filepath.ToSlash(relative), filename)
 		})
 		if err != nil {
 			return err
 		}
 	}
-	pages, err := s.list(s.db, "SELECT "+pageFields+" FROM pages WHERE deleted=0 AND space_id IN (SELECT id FROM active_spaces) ORDER BY id")
+	pages, err := backupReadingPages(q)
 	if err != nil {
 		return err
 	}
-	site, err := s.pageLinkSite(s.db, nil)
+	site, err := s.pageLinkSite(q, nil)
 	if err != nil {
 		return err
 	}
-	if err = s.writeReadingArchive(context.Background(), archive, "reading/", pages, true, true, User{Admin: true}, site); err != nil {
+	source := readingSource{root: "reading/", html: s.backupReadingHTML, attachment: backupReadingAttachment}
+	if err = s.writeReadingArchive(ctx, archive, source, pages, true, true, User{Admin: true}, site); err != nil {
 		return err
 	}
 	if err = archive.Close(); err != nil {
@@ -97,8 +125,74 @@ func (s *Server) Backup(destination string) error {
 	if err = output.Close(); err != nil {
 		return err
 	}
+	if online {
+		info, err := os.Stat(snapshot)
+		if err != nil {
+			return err
+		}
+		if err = backupRoom(os.TempDir(), info.Size()); err != nil {
+			return err
+		}
+	}
+	if report, err := verifyBackupContext(ctx, output.Name(), nil, nil); err != nil {
+		return fmt.Errorf("verify backup: %w", err)
+	} else if report.Status != "verified" {
+		return fmt.Errorf("backup verification incomplete")
+	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
 	if err = os.Link(output.Name(), destination); err != nil {
 		return err
 	}
 	return syncDirectory(filepath.Dir(destination))
+}
+
+// Keep only what the path and title lookups need. The snapshot stays
+// immutable until publication, so each document can be read on demand.
+func backupReadingPages(q reader) ([]Page, error) {
+	rows, err := q.Query(`SELECT p.id,p.space_id,coalesce(p.parent_id,0),p.title,d.version
+ FROM pages p JOIN page_documents d ON d.page_id=p.id
+ WHERE p.deleted=0 AND p.space_id IN (SELECT id FROM active_spaces) ORDER BY p.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var pages []Page
+	for rows.Next() {
+		var p Page
+		if err := rows.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.document); err != nil {
+			return nil, err
+		}
+		pages = append(pages, p)
+	}
+	return pages, rows.Err()
+}
+
+func (s *Server) backupReadingHTML(p Page) (string, error) {
+	if p.ID < 1 || !documentVersion.MatchString(p.document) {
+		return "", errors.New("invalid backup document pointer")
+	}
+	data, err := os.ReadFile(filepath.Join(s.documents, strconv.FormatInt(p.ID, 10), p.document, "state.json"))
+	if err != nil {
+		return "", err
+	}
+	var doc struct {
+		HTML string `json:"html"`
+	}
+	if err = json.Unmarshal(data, &doc); err != nil {
+		return "", err
+	}
+	return doc.HTML, nil
+}
+
+// A private backup can resolve referenced originals even when their former
+// page or space no longer exists. Browser exports keep attachmentAccess.
+func backupReadingAttachment(q reader, id string) (attachment, error) {
+	file := attachment{id: id}
+	err := q.QueryRow(`SELECT name,mime FROM files WHERE id=?1
+ UNION ALL SELECT name,mime FROM retained_files WHERE id=?1
+ UNION ALL SELECT name,mime FROM detached_files WHERE id=?1
+ UNION ALL SELECT name,mime FROM review_draft_files WHERE id=?1 LIMIT 1`, id).Scan(&file.name, &file.mime)
+	return file, err
 }

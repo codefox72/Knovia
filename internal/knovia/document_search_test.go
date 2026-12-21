@@ -100,6 +100,19 @@ func TestDocumentSearchAttachmentAliasesAndAccess(t *testing.T) {
 		f.request(client, "GET", "/api/search?q="+url.QueryEscape(query)+filters, 200, nil, &hits)
 		return hits
 	}
+	if hits := search(reader.client, "日历", ""); len(hits) != 0 {
+		t.Errorf("unfinished upload is searchable: %+v", hits)
+	}
+	link := `<p><a href="` + file["url"] + `">attachment</a></p>`
+	addLink := func(target Page) {
+		t.Helper()
+		f.request(f.admin, "PUT", target.api(), 200, saveInput{Title: target.Title, Revision: target.Revision, Epoch: target.Epoch, HTML: link}, nil)
+	}
+	addLink(parent)
+	if hits := search(reader.client, "release notes", ""); len(hits) != 0 {
+		t.Errorf("private reference is searchable: %+v", hits)
+	}
+	addLink(page)
 	hits := search(reader.client, `轮班 "release notes"`, "")
 	if len(hits) != 1 || hits[0].ID != page.ID || hits[0].Title != page.Title || hits[0].Attachment == nil ||
 		hits[0].Attachment.ID != file["id"] || hits[0].Attachment.Name != "轮班 日历.txt" ||
@@ -121,6 +134,18 @@ func TestDocumentSearchAttachmentAliasesAndAccess(t *testing.T) {
 		t.Fatalf("revoked user saw page alias: %+v", hits)
 	}
 	f.request(reader.client, "GET", file["url"], 404, nil, nil)
+	f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{
+		"action": "set", "name": "仅评论", "abilities": []string{"comment"},
+	}, nil)
+	setPermissionRows(f, page, "none", pageGrant{User: reader.id, Role: "set:1"}, pageGrant{User: editor.id, Role: "edit"})
+	if hits = search(reader.client, "轮班", ""); len(hits) != 1 || hits[0].ID != page.ID || hits[0].Attachment != nil {
+		t.Fatalf("reader without download should see the page only: %+v", hits)
+	}
+	if hits = search(reader.client, "交接 release", ""); len(hits) != 0 {
+		t.Fatalf("attachment alias visible without download permission: %+v", hits)
+	}
+	f.request(reader.client, "GET", file["url"]+"?download=1", 404, nil, nil)
+	f.request(reader.client, "GET", file["url"]+"?preview=1", 404, nil, nil)
 	f.request(editor.client, "PUT", fileAliases, 200, searchAliases{Aliases: []string{}}, &saved)
 	if hits = search(editor.client, "交接 release", ""); len(hits) != 0 || len(saved.Aliases) != 0 {
 		t.Fatalf("deleted aliases remained searchable: %+v", hits)

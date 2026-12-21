@@ -27,10 +27,11 @@ func (site pageLinkSite) target(tag string, attrs []html.Attribute) (id int64, a
 }
 
 type pageTitleLookup struct {
-	site   pageLinkSite
-	q      reader
-	user   User
-	titles map[int64]string
+	site     pageLinkSite
+	q        reader
+	user     User
+	titles   map[int64]string
+	manifest *exportManifest
 }
 
 func newPageTitleLookup(q reader, user User, site pageLinkSite) *pageTitleLookup {
@@ -50,6 +51,13 @@ func (lookup *pageTitleLookup) title(id int64) (string, error) {
 		return "", err
 	} else if allowed, _ := pageRights(lookup.q, lookup.user, id, space); !allowed {
 		title = ""
+	}
+	if title != "" && lookup.manifest != nil {
+		// The lookup cache ensures each projected ID is checked only once.
+		if lookup.manifest.targets == nil {
+			lookup.manifest.targets = make(map[int64][]int64)
+		}
+		lookup.manifest.targets[space] = append(lookup.manifest.targets[space], id)
 	}
 	lookup.titles[id] = title
 	return title, nil
@@ -89,6 +97,22 @@ func (site pageLinkSite) rewrite(source string, rewrite func(*html.Node, int64, 
 	if !strings.Contains(source, "data-page-ref") && !strings.Contains(source, "<a") {
 		return source, nil
 	}
+	return rewritePageTree(source, func(root *html.Node) (bool, error) {
+		changed := false
+		for n := range root.Descendants() {
+			if id, automatic := site.target(n.Data, n.Attr); id > 0 || automatic {
+				updated, err := rewrite(n, id, automatic)
+				if err != nil {
+					return false, err
+				}
+				changed = changed || updated
+			}
+		}
+		return changed, nil
+	})
+}
+
+func rewritePageTree(source string, rewrite func(*html.Node) (bool, error)) (string, error) {
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
 	nodes, err := html.ParseFragment(strings.NewReader(source), root)
 	if err != nil {
@@ -97,15 +121,9 @@ func (site pageLinkSite) rewrite(source string, rewrite func(*html.Node, int64, 
 	for _, n := range nodes {
 		root.AppendChild(n)
 	}
-	changed := false
-	for n := range root.Descendants() {
-		if id, automatic := site.target(n.Data, n.Attr); id > 0 || automatic {
-			updated, err := rewrite(n, id, automatic)
-			if err != nil {
-				return "", err
-			}
-			changed = changed || updated
-		}
+	changed, err := rewrite(root)
+	if err != nil {
+		return "", err
 	}
 	if !changed {
 		return source, nil
@@ -126,7 +144,10 @@ func emptyPageReference(n *html.Node) {
 }
 
 func (s *Server) cleanPageHTML(source string) (string, error) {
-	clean := s.clean.Sanitize(source)
+	clean, err := normalizeBlockIDs(s.clean.Sanitize(source), 0)
+	if err != nil {
+		return "", err
+	}
 	if !strings.Contains(clean, "data-page-ref") {
 		return clean, nil
 	}
@@ -204,6 +225,9 @@ func (site pageLinkSite) copiedPageLinks(source string, copied map[int64]int64) 
 				}
 				params := u.Query()
 				params.Set("page", strconv.FormatInt(newID, 10))
+				if id := params.Get("block"); blockID.MatchString(id) {
+					params.Set("block", copiedBlockID(newID, id))
+				}
 				u.RawQuery = params.Encode()
 				n.Attr[i].Val = u.String()
 			}

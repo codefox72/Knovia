@@ -1,0 +1,330 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "Knovia API",
+    "version": "1.1.0",
+    "description": "Use HTTPS and an Authorization bearer header. Session cookies are ignored. Each credential allows 60 requests per 60-second window, with a separate source limit. GET requests must have an empty body. Query strings are limited to 8192 bytes. Credentials start with read access only. Writes require an explicit action in a selected space and the corresponding live account permissions. JSON requests are limited to 1 MiB of UTF-8 text and reject unknown fields. All times are Unix seconds. Each response includes X-Request-ID. The same ID appears in the workspace audit log for requests past the source limit."
+  },
+  "servers": [{"url": "../"}],
+  "security": [{"bearerAuth": []}],
+  "paths": {
+    "/api/v1/spaces": {
+      "get": {
+        "operationId": "listSpaces",
+        "summary": "List selected spaces where the account is currently a member",
+        "responses": {
+          "200": {
+            "description": "Up to 30 spaces",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["spaces"],
+              "properties": {"spaces": {"type": "array", "items": {"$ref": "#/components/schemas/Space"}}}
+            }, "example": {"spaces": [{"id": 1, "name": "Engineering"}]}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/search": {
+      "get": {
+        "operationId": "search",
+        "summary": "Search current published pages and eligible files",
+        "description": "Searches all selected spaces unless space is supplied. File matches, including aliases and indexed text, require download. Results have a maximum size of 30. For the next page, repeat the same filters and set cursor to nextCursor. An empty nextCursor ends the list. Restart pagination on an invalid cursor. Example GET /api/v1/search?space=1&kind=page&q=guide",
+        "parameters": [
+          {"name": "q", "in": "query", "schema": {"type": "string", "maxLength": 512}, "description": "Up to 32 terms or quoted phrases"},
+          {"name": "space", "in": "query", "schema": {"$ref": "#/components/schemas/Ids"}, "description": "Repeat for multiple authorized spaces"},
+          {"name": "directory", "in": "query", "schema": {"$ref": "#/components/schemas/Ids"}, "description": "Visible directory roots"},
+          {"name": "creator", "in": "query", "schema": {"type": "array", "maxItems": 30, "items": {"type": "integer", "format": "int64", "minimum": 0}}},
+          {"name": "kind", "in": "query", "schema": {"type": "array", "maxItems": 30, "items": {"type": "string", "enum": ["page", "attachment"]}}},
+          {"name": "tag", "in": "query", "schema": {"type": "array", "maxItems": 30, "items": {"type": "string", "maxLength": 512}}},
+          {"name": "exactTag", "in": "query", "schema": {"type": "integer", "enum": [0, 1]}},
+          {"name": "titleOnly", "in": "query", "schema": {"type": "integer", "enum": [0, 1]}},
+          {"name": "from", "in": "query", "schema": {"type": "integer", "format": "int64"}, "description": "Inclusive lower bound"},
+          {"name": "until", "in": "query", "schema": {"type": "integer", "format": "int64"}, "description": "Exclusive upper bound"},
+          {"name": "sort", "in": "query", "schema": {"type": "string", "enum": ["relevance", "updated"]}},
+          {"name": "cursor", "in": "query", "schema": {"type": "string", "maxLength": 512}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Published matches. For file hits, id identifies the owning page and attachment.id identifies the file. Body is an excerpt.",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {
+              "type": "object", "required": ["results", "nextCursor"],
+              "properties": {
+                "results": {"type": "array", "maxItems": 30, "items": {"$ref": "#/components/schemas/Hit"}},
+                "nextCursor": {"type": "string"}
+              }
+            }}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/pages": {
+      "post": {
+        "operationId": "createPage",
+        "summary": "Create a published plain text page",
+        "description": "Requires create at the destination. Omit parent or use 0 for the space root. Matching retries return the same page ID and current revision while both destination and page remain accessible. Changing the payload under the same key returns 409.",
+        "parameters": [{"name": "Idempotency-Key", "in": "header", "required": true, "description": "Unique within a credential, including after rotation. Reuse only for the same request.", "schema": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"}, "example": "manual-2026-12"}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["space", "title"],
+                "properties": {
+                  "space": {"$ref": "#/components/schemas/Id"},
+                  "parent": {"type": "integer", "format": "int64", "minimum": 0},
+                  "title": {"$ref": "#/components/schemas/Title"},
+                  "body": {"$ref": "#/components/schemas/PlainText"}
+                }
+              },
+              "example": {"space": 1, "parent": 0, "title": "Guide", "body": "Getting started"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Page created",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}, "ETag": {"$ref": "#/components/headers/PageTag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PageWrite"}}}
+          },
+          "200": {
+            "description": "Current page identity and revision",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}, "ETag": {"$ref": "#/components/headers/PageTag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PageWrite"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "405": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/pages/{id}": {
+      "get": {
+        "operationId": "readPage",
+        "summary": "Get the current published revision as plain text or Markdown",
+        "description": "Markdown requires export on both the page and credential. It omits internal references and does not include files.",
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}},
+          {"name": "format", "in": "query", "schema": {"type": "string", "enum": ["markdown"]}}
+        ],
+        "responses": {
+          "200": {
+            "description": "Current page",
+            "headers": {"ETag": {"$ref": "#/components/headers/PageTag"}, "X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Page"}, "example": {"id": 2, "space": 1, "title": "Guide", "revision": 4, "updated": 1767225600, "body": "Getting started"}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      },
+      "put": {
+        "operationId": "updatePage",
+        "summary": "Replace plain text on an editable published page",
+        "description": "Requires update and current edit permission. Changing the optional title also requires properties. Review-only publication returns 409. Use drafts on those pages. A stale ETag returns 412. Rich content, task metadata and collaborative state cannot be replaced and return 422.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}, {"name": "If-Match", "in": "header", "required": true, "description": "One strong ETag from the plain published page. Wildcards and weak validators are rejected.", "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["body"],
+                "properties": {"body": {"$ref": "#/components/schemas/PlainText"}, "title": {"$ref": "#/components/schemas/Title"}}
+              },
+              "example": {"body": "Revised guide"}
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Current page identity and revision",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}, "ETag": {"$ref": "#/components/headers/PageTag"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PageWrite"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "405": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "412": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "428": {"$ref": "#/components/responses/Error"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/pages/{id}/drafts": {
+      "post": {
+        "operationId": "changeReviewDraft",
+        "summary": "Start, revise or submit a shared review draft",
+        "description": "Requires draft, active review and current draft eligibility. If-Match always refers to the published page. Create copies the page unless body is supplied. Save and submit require the exact draft ID and revision and a current baseline. Replacements follow the same plain text restrictions as PUT. Only the author can submit to the configured reviewers. No voting or publishing.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}, {"name": "If-Match", "in": "header", "required": true, "description": "One strong ETag from the plain published page. Wildcards and weak validators are rejected.", "schema": {"type": "string"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [{"type": "object", "additionalProperties": false, "required": ["action"], "properties": {"action": {"type": "string", "enum": ["create"]}, "body": {"$ref": "#/components/schemas/PlainText"}}}, {"type": "object", "additionalProperties": false, "required": ["action", "draftId", "revision", "body"], "properties": {"action": {"type": "string", "enum": ["save"]}, "draftId": {"$ref": "#/components/schemas/Id"}, "revision": {"$ref": "#/components/schemas/Id"}, "body": {"$ref": "#/components/schemas/PlainText"}}}, {"type": "object", "additionalProperties": false, "required": ["action", "draftId", "revision"], "properties": {"action": {"type": "string", "enum": ["submit"]}, "draftId": {"$ref": "#/components/schemas/Id"}, "revision": {"$ref": "#/components/schemas/Id"}, "note": {"type": "string", "maxLength": 4000}}}]
+              },
+              "example": {"action": "create", "body": "For review"}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Draft created",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DraftWrite"}}}
+          },
+          "200": {
+            "description": "Draft revised or submitted",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/DraftWrite"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "405": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "412": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "422": {"$ref": "#/components/responses/Error"},
+          "428": {"$ref": "#/components/responses/Error"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/pages/{id}/files": {
+      "post": {
+        "operationId": "uploadFile",
+        "summary": "Upload one attachment to a page or its editable review draft",
+        "description": "Requires upload and permission to upload to this target. For a draft also grant draft and pass draftId. The file is limited to 20 MiB, subject to lower configured limits and quotas. Upload does not insert a reference. Use the editor to link the file. The API cannot download it until a published page references it.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"$ref": "#/components/schemas/Id"}}, {"name": "draftId", "in": "query", "schema": {"$ref": "#/components/schemas/Id"}}],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "multipart/form-data": {
+              "schema": {"type": "object", "additionalProperties": false, "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Attachment stored",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/UploadedFile"}}}
+          },
+          "400": {"$ref": "#/components/responses/Error"},
+          "404": {"$ref": "#/components/responses/Error"},
+          "405": {"$ref": "#/components/responses/Error"},
+          "409": {"$ref": "#/components/responses/Error"},
+          "413": {"$ref": "#/components/responses/Error"},
+          "503": {"$ref": "#/components/responses/Error"},
+          "507": {"$ref": "#/components/responses/Error"},
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    },
+    "/api/v1/files/{id}": {
+      "get": {
+        "operationId": "downloadFile",
+        "summary": "Download a file referenced by a current published page",
+        "description": "Requires download on the credential, owner and a current, directly referencing page in the same space.",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{64}$"}}],
+        "responses": {
+          "200": {
+            "description": "Attachment bytes",
+            "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}, "Content-Disposition": {"schema": {"type": "string"}}},
+            "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}
+          },
+          "429": {"$ref": "#/components/responses/RateLimit"},
+          "default": {"$ref": "#/components/responses/Error"}
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {"bearerAuth": {"type": "http", "scheme": "bearer"}},
+    "headers": {
+      "RequestId": {"schema": {"type": "string"}},
+      "PageTag": {"description": "Strong validator for If-Match. Omitted for Markdown exports.", "schema": {"type": "string"}}
+    },
+    "responses": {
+      "RateLimit": {
+        "description": "Too many requests. Retry after the specified number of seconds.",
+        "headers": {"Retry-After": {"schema": {"type": "integer", "minimum": 1}}, "X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "Error": {
+        "description": "400 invalid_request, 401 invalid_token (missing, disabled, expired or revoked), 404 not_found (missing or inaccessible), 405 method_not_allowed (including missing write action), 409 conflict, 412 precondition_failed, 413 request_too_large (including configured quotas), 422 unsupported_content, 428 precondition_required, 500 internal_error, 503 server_busy, 507 insufficient_storage.",
+        "headers": {"X-Request-ID": {"$ref": "#/components/headers/RequestId"}},
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    },
+    "schemas": {
+      "PlainText": {
+        "type": "string",
+        "description": "Literal text with up to 4096 LF-separated paragraphs. Only LF and tab control characters are accepted. HTML and Markdown are treated literally."
+      },
+      "Title": {"type": "string", "minLength": 1, "maxLength": 240, "description": "Nonblank text without control characters."},
+      "PageWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "revision"],
+        "properties": {"id": {"$ref": "#/components/schemas/Id"}, "revision": {"type": "integer", "format": "int64", "minimum": 0}}
+      },
+      "DraftWrite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "draftId", "revision", "baseRevision", "state"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Id"},
+          "draftId": {"$ref": "#/components/schemas/Id"},
+          "revision": {"$ref": "#/components/schemas/Id"},
+          "baseRevision": {"type": "integer", "format": "int64", "minimum": 0},
+          "state": {"type": "string", "enum": ["draft", "pending"]}
+        }
+      },
+      "UploadedFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "mime"],
+        "properties": {"id": {"type": "string", "pattern": "^[0-9a-f]{64}$"}, "name": {"type": "string"}, "mime": {"type": "string"}}
+      },
+
+      "Id": {"type": "integer", "format": "int64", "minimum": 1},
+      "Ids": {"type": "array", "maxItems": 30, "items": {"$ref": "#/components/schemas/Id"}},
+      "Space": {"type": "object", "required": ["id", "name"], "properties": {"id": {"$ref": "#/components/schemas/Id"}, "name": {"type": "string"}}},
+      "Page": {
+        "type": "object", "required": ["id", "space", "title", "revision", "updated", "body"],
+        "properties": {
+          "id": {"$ref": "#/components/schemas/Id"}, "space": {"$ref": "#/components/schemas/Id"}, "title": {"type": "string"},
+          "revision": {"type": "integer", "format": "int64"}, "updated": {"type": "integer", "format": "int64"}, "body": {"type": "string"}
+        }
+      },
+      "Hit": {"allOf": [
+        {"$ref": "#/components/schemas/Page"},
+        {"type": "object", "properties": {
+          "match": {"type": "object", "properties": {
+            "source": {"type": "string"}, "text": {"type": "string"}, "line": {"type": "integer"}, "page": {"type": "integer"}, "paragraph": {"type": "integer"}, "heading": {"type": "string"}
+          }},
+          "attachment": {"type": "object", "properties": {"id": {"type": "string"}, "name": {"type": "string"}, "reason": {"type": "string"}}}
+        }}
+      ]},
+      "Error": {"type": "object", "required": ["code", "requestId"], "properties": {"code": {"type": "string"}, "requestId": {"type": "string"}}}
+    }
+  }
+}

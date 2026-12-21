@@ -28,6 +28,61 @@ async function until(check, message) {
   throw new Error(message, { cause: error })
 }
 
+async function checkSidebarMenu(page, labels) {
+  const menu = page.getByRole('menu', { name: '侧栏页面操作' })
+  await menu.waitFor()
+  assert.equal(await menu.getByRole('menuitem').count(), labels.length)
+  const bounds = await menu.boundingBox()
+  const { width, height } = page.viewportSize()
+  assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height)
+  let bottom = bounds.y
+  let content = 0
+  for (const name of labels) {
+    const item = menu.getByRole('menuitem', { name, exact: true })
+    const box = await item.boundingBox()
+    assert.ok(box.height > 0 && box.height < 45)
+    assert.ok(box.y >= bottom && box.x >= bounds.x && box.x + box.width <= bounds.x + bounds.width)
+    assert.ok(await item.evaluate(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight))
+    bottom = box.y + box.height
+    content += box.height
+  }
+  // The remaining space fits the border, padding and gap, never a blank row.
+  assert.ok(bottom <= bounds.y + bounds.height && bounds.height - content < 15)
+  if (labels.length === 1) assert.ok(bounds.height < 45)
+  const zipItem = menu.getByRole('menuitem', { name: '导出页面', exact: true })
+  assert.equal(await zipItem.locator('svg').count(), 1)
+  assert.ok((await zipItem.boundingBox()).height < 30)
+  return zipItem
+}
+
+async function resaveDrawing(page, path, kind, ready, save) {
+  const diagram = page.locator(`.tiptap [data-kind="${kind}"]`)
+  async function persistedSource() {
+    const { file, preview } = JSON.parse(await diagram.getAttribute('data-source'))
+    await until(async () => {
+      const { html } = await (await page.request.get(path)).json()
+      return html?.includes(file) && html.includes(preview)
+    }, `${kind} source and preview did not persist`)
+    return { file, preview }
+  }
+
+  const original = await persistedSource()
+  await page.reload()
+  await page.getByRole('switch', { name: '编辑模式' }).click()
+  await diagram.getByRole('button', { name: '编辑块' }).click()
+  await ready.waitFor({ timeout: 12000 })
+  const [upload] = await Promise.all([
+    page.waitForResponse(res => res.request().method() === 'POST' && res.url().endsWith('/files')),
+    save.click(),
+  ])
+  assert.equal(new URL(upload.url()).pathname, path + '/files')
+  assert.equal(upload.status(), 201)
+  await ready.waitFor({ state: 'hidden', timeout: 12000 })
+  const updated = await persistedSource()
+  assert.notEqual(updated.file, original.file)
+  assert.notEqual(updated.preview, original.preview)
+}
+
 async function port() {
   const server = createServer()
   await new Promise((resolve, reject) => server.listen(0, '127.0.0.1', resolve).once('error', reject))
@@ -125,6 +180,9 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await until(async () => (await two.request.get('/api/spaces/directory')).ok(), 'sign in')
   await acceptSpace(two.request, 1)
   await b.goto(a.url())
+  await b.getByRole('button', { name: '合作页面的页面操作', exact: true }).click()
+  await checkSidebarMenu(b, ['导出页面', '批量操作'])
+  await b.keyboard.press('Escape')
   const editorB = b.locator('.tiptap')
   await b.getByRole('switch', { name: '编辑模式' }).click()
   await b.locator('.tiptap[contenteditable=true]').waitFor()
@@ -299,13 +357,15 @@ test('two browsers merge offline edits across a process restart', { timeout: 100
   await a.mouse.down()
   await a.mouse.move(bounds.x + bounds.width * 0.65, bounds.y + bounds.height * 0.57, { steps: 8 })
   await a.mouse.up()
-  await drawing.getByRole('button', { name: '保存图表', exact: true }).click()
+  const saveDrawing = drawing.getByRole('button', { name: '保存图表', exact: true })
+  await saveDrawing.click()
   try {
     await a.locator('.tiptap img[alt="excalidraw"]').waitFor({ timeout: 12000 })
   } catch (error) {
     if (process.env.KNOVIA_SCREENSHOT) await a.screenshot({ path: process.env.KNOVIA_SCREENSHOT })
     throw new Error(`图表未保存：${await a.locator('.toast').textContent({ timeout: 500 }).catch(() => '')}; ${errors.join('; ')}`, { cause: error })
   }
+  await resaveDrawing(a, path, 'excalidraw', canvas, saveDrawing)
   await editorA.locator('p').last().click()
   await a.keyboard.press('End')
   await a.keyboard.press('Enter')
@@ -595,8 +655,16 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.equal(await language.textContent({ timeout: 3000 }), 'JavaScript')
     await chooseOption(language, 'python')
     await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('language-python'), 'changed code language did not save')
-    await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.includes('<h1>粘贴标题</h1>'), 'Markdown paste did not persist')
+    await until(async () => (await (await owner.request.get(scoped(path))).json()).html?.match(/<h1 data-knovia-block="kb-[a-f0-9]{32}">粘贴标题<\/h1>/), 'Markdown paste did not persist')
 
+    await page.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+      configurable: true, value: { writeText: text => { window.copiedBlock = text } },
+    }))
+    await editor.locator('h1').hover()
+    await page.locator('.block-link-trigger').click()
+    await page.getByRole('menuitem', { name: '复制定位链接', exact: true }).click()
+    assert.equal(await page.evaluate(() => window.copiedBlock), page.url() + '&block=' + await editor.locator('h1').getAttribute('data-knovia-block'))
+    await page.evaluate(() => { delete navigator.clipboard })
     const cookie = (await owner.cookies()).find(cookie => cookie.name === 'knovia_session')
     assert.equal(cookie.path, scoped('/'))
     const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aUNsAAAAASUVORK5CYII=', 'base64')
@@ -615,16 +683,15 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     assert.equal(editorURL.origin, base)
     assert.match(editorURL.pathname, /^\/docmost\/assets\/drawio\//)
     const frame = drawio.contentFrame()
-    await frame.getByLabel('Rectangle', { exact: true }).first().click({ timeout: 12000 })
-    await frame.locator('button').filter({ hasText: /^保存$/ }).click({ timeout: 8000 })
+    const rectangle = frame.getByLabel('Rectangle', { exact: true }).first()
+    const saveDrawing = frame.locator('button').filter({ hasText: /^保存$/ })
+    await rectangle.click({ timeout: 12000 })
+    await saveDrawing.click({ timeout: 8000 })
     const preview = page.locator('.tiptap img[alt="drawio"]')
     await preview.waitFor({ timeout: 12000 })
     assert.ok((await preview.getAttribute('src')).startsWith(scoped('/files/')))
-    const diagram = page.locator('.tiptap [data-kind="drawio"]')
-    await diagram.getByRole('button', { name: '编辑块' }).click()
-    await frame.getByLabel('Rectangle', { exact: true }).first().waitFor({ timeout: 12000 })
+    await resaveDrawing(page, scoped(path), 'drawio', rectangle, saveDrawing)
     assert.deepEqual(externalRequests, [])
-    await page.getByRole('dialog', { name: 'Draw.io' }).getByRole('button', { name: '关闭', exact: true }).click()
     await until(async () => {
       const { html } = await (await owner.request.get(scoped(path))).json()
       return html?.includes('alt="drawio"') && html.includes('像素.png')
@@ -689,11 +756,7 @@ test('reverse proxy can strip a public URL prefix', { timeout: 60000 }, async t 
     await page.getByRole('button', { name: '导航', exact: true }).click()
     const tree = page.getByRole('navigation', { name: '页面树' })
     await tree.getByRole('button', { name: '长文档的页面操作', exact: true }).click()
-    const sidebarMenu = page.getByRole('menu', { name: '侧栏页面操作' })
-    const zipItem = sidebarMenu.getByRole('menuitem', { name: '导出页面', exact: true })
-    assert.equal(await zipItem.locator('svg').count(), 1)
-    assert.ok((await sidebarMenu.boundingBox()).height < 45)
-    assert.ok((await zipItem.boundingBox()).height < 30)
+    const zipItem = await checkSidebarMenu(page, ['导出页面', '归档页面', '批量操作'])
     await zipItem.click()
     const exportModal = page.getByRole('dialog', { name: '导出页面', exact: true })
     assert.equal(await exportModal.getByRole('combobox', { name: '文件格式' }).textContent(), 'Markdown')

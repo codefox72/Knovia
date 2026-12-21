@@ -238,7 +238,7 @@ func (m *docmostImporter) run(t map[string][]docmostRow) error {
 		}
 	}
 	for _, r := range t["spaces"] {
-		id := m.exec("INSERT INTO spaces(name,default_role) VALUES(?,'none')", r.str("name"))
+		id := m.exec("INSERT INTO spaces(id,name,default_role) SELECT latest+1,?,'none' FROM space_number WHERE singleton=1", r.str("name"))
 		m.spaces[r.str("id")] = id
 		m.report.Spaces++
 	}
@@ -317,7 +317,7 @@ func (m *docmostImporter) run(t map[string][]docmostRow) error {
 	for _, r := range rows {
 		id := m.pages[r.str("id")]
 		rendered := m.html(r["content"], id)
-		if err := m.s.storePage(m.tx, id, r.str("title"), rendered, plain(rendered), ""); err != nil {
+		if err := m.s.storePage(m.tx, Page{ID: id, Title: r.str("title"), HTML: rendered, Body: plain(rendered)}); err != nil {
 			return err
 		}
 		m.exec("UPDATE pages SET body=? WHERE id=?", plain(rendered), id)
@@ -440,7 +440,8 @@ func (m *docmostImporter) activity(t map[string][]docmostRow) error {
 		revision := r["version"]
 		var number int
 		_ = json.Unmarshal(revision, &number)
-		id := m.exec("INSERT INTO history(page_id,author_id,title,html,body,state,revision,created) VALUES(?,?,?,'','','',?,?)", page, user, r.str("title"), number, r.date("created_at"))
+		id := m.exec(`INSERT INTO history(id,page_id,author_id,title,html,body,state,revision,created)
+ SELECT latest+1,?,?,?,'','','',?,? FROM history_number WHERE singleton=1`, page, user, r.str("title"), number, r.date("created_at"))
 		m.exec("INSERT INTO history_documents VALUES(?,?) ON CONFLICT(history_id) DO UPDATE SET version=excluded.version", id, version)
 		if err = indexDocumentAttachments(m.tx, page, version, attachmentIDs(rendered)); err != nil {
 			return err

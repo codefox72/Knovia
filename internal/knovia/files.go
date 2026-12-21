@@ -17,6 +17,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -41,43 +42,60 @@ END;
 `
 
 func (s *Server) upload(w http.ResponseWriter, r *http.Request, u User) error {
-	page := pageID(r)
-	return s.receiveAttachment(w, r, u, page, func(q reader) error {
-		p, err := s.live(q, u, page, false)
-		if err == nil && !p.Abilities.Has("upload") {
-			return sql.ErrNoRows
-		}
-		if err != nil {
-			return err
-		}
-		return requireDirectPageEdit(q, page)
-	}, func(tx *sql.Tx, file attachment) error {
-		_, err := tx.Exec("INSERT INTO files VALUES(?,?,?,?)", file.id, page, file.name, file.mime)
-		return err
-	})
+	return s.receiveAttachment(w, r, u, pageID(r), 0, nil)
 }
 
 func (s *Server) uploadReviewDraftFile(w http.ResponseWriter, r *http.Request, u User) error {
-	page, draft := pageID(r), parseID(r.URL.Query().Get("draftId"))
-	return s.receiveAttachment(w, r, u, page, func(q reader) error {
-		if p, err := s.live(q, u, page, false); err != nil || !spaceHasManager(q, p.Space) || (p.Writable && !p.Abilities.Has("upload")) {
-			return sql.ErrNoRows
+	draft := parseID(r.URL.Query().Get("draftId"))
+	if draft <= 0 {
+		return sql.ErrNoRows
+	}
+	return s.receiveAttachment(w, r, u, pageID(r), draft, nil)
+}
+
+// The same target and permission checks run before accepting any bytes and
+// again under the writer that takes ownership of the staged file.
+func (s *Server) uploadTarget(q reader, u User, page, draft int64, api *apiRequest) (int64, error) {
+	p, err := s.live(q, u, page, false)
+	if err != nil {
+		return 0, err
+	}
+	if api != nil && !slices.Contains(api.Spaces, p.Space) {
+		return 0, sql.ErrNoRows
+	}
+	if draft == 0 {
+		if !p.Abilities.Has("upload") {
+			return 0, sql.ErrNoRows
 		}
-		return reviewDraftUploadAccess(q, u, page, draft)
-	}, func(tx *sql.Tx, file attachment) error {
-		_, err := tx.Exec("INSERT INTO review_draft_files(id,draft_id,name,mime) VALUES(?,?,?,?)", file.id, draft, file.name, file.mime)
-		return err
-	})
+		return p.Space, requireDirectPageEdit(q, page)
+	}
+	if p.ArchivedAt != 0 || !spaceHasManager(q, p.Space) || p.Writable && !p.Abilities.Has("upload") {
+		return 0, sql.ErrNoRows
+	}
+	if api != nil {
+		current, err := activePageReviewDraft(q, page)
+		if err != nil {
+			return 0, err
+		}
+		if current.ID != draft || current.BaseRevision != p.Revision {
+			return 0, sql.ErrNoRows
+		}
+	}
+	return p.Space, reviewDraftUploadAccess(q, u, page, draft)
 }
 
 func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, error) {
+	return s.resolveAttachment(q, id, u, true)
+}
+
+func (s *Server) resolveAttachment(q reader, id string, u User, includeDraft bool) (attachment, error) {
 	if u.ID == 0 {
 		return attachment{}, sql.ErrNoRows
 	}
 	file := attachment{id: id}
 	var page int64
 	err := q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
-	if errors.Is(err, sql.ErrNoRows) {
+	if includeDraft && errors.Is(err, sql.ErrNoRows) {
 		var draft int64
 		err = q.QueryRow("SELECT draft_id,name,mime FROM review_draft_files WHERE id=?", id).Scan(&draft, &file.name, &file.mime)
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -94,6 +112,8 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 			}
 			return file, err
 		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		var space int64
 		err = q.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
 		if err == nil && !allowed(q, u, 0, space, "download") {
@@ -112,11 +132,13 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 }
 
 func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error {
-	metadata, err := s.attachmentAccess(s.db, r.PathValue("id"), u)
+	metadata, err := s.attachmentRequestAccess(r, u, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	return s.serveAttachment(w, r, metadata)
+	return s.serveAttachment(w, r, metadata, func(req *http.Request) error {
+		return s.recheckAttachments(req, u, metadata)
+	})
 }
 
 // Preview eligibility comes from the bytes, including for imports with legacy MIME metadata.
@@ -252,13 +274,14 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 		return problem{400, "每次最多读取 100 个附件"}
 	}
 	result := []fileMetadata{}
+	var staged []attachment
 	seen := map[string]bool{}
 	for _, id := range ids {
 		if seen[id] || !documentVersion.MatchString(id) {
 			continue
 		}
 		seen[id] = true
-		metadata, err := s.attachmentAccess(s.db, id, u)
+		metadata, err := s.attachmentRequestAccess(r, u, id)
 		if errors.Is(err, sql.ErrNoRows) {
 			continue
 		}
@@ -280,17 +303,24 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 		}
 		file.Close()
 		result = append(result, item)
+		staged = append(staged, metadata)
+	}
+	if err := s.recheckAttachments(r, u, staged...); err != nil {
+		return err
 	}
 	write(w, http.StatusOK, result)
 	return nil
 }
 
-func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment) error {
+func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment, recheck func(*http.Request) error) error {
 	file, info, item, err := s.openAttachment(metadata)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
+	if err := recheck(r); err != nil {
+		return err
+	}
 	mode := "attachment"
 	inline := item.Preview == "image"
 	switch item.Preview {
@@ -356,8 +386,11 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 		if err := s.loadPage(&p); err != nil {
 			return err
 		}
+		var manifest exportManifest
 		if !(markdown && options.Get("source") == "1") {
-			p.HTML, err = newPageTitleLookup(q, u, site).project(p.HTML)
+			lookup := newPageTitleLookup(q, u, site)
+			lookup.manifest = &manifest
+			p.HTML, err = lookup.project(p.HTML)
 			if err != nil {
 				return err
 			}
@@ -374,6 +407,9 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 				return err
 			}
 			ext, kind = ".md", "text/markdown; charset=utf-8"
+		}
+		if err := s.auditContentExport(r, u, p.Space, p.ID, []Page{p}, manifest); err != nil {
+			return err
 		}
 		releaseDocuments()
 		if err := ctx.Err(); err != nil {
@@ -396,7 +432,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 	}
-	return s.exportArchive(ctx, w, releaseDocuments, p.Title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
+	return s.exportArchive(r, w, releaseDocuments, p.Space, p.ID, p.Title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
@@ -421,7 +457,7 @@ func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err != nil {
 		return err
 	}
-	return s.exportArchive(ctx, w, releaseDocuments, name, exportablePages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
+	return s.exportArchive(r, w, releaseDocuments, id, 0, name, exportablePages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
 }
 
 func exportHTML(title, document string) string {
@@ -545,13 +581,22 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 	return converter.RenderSuccess
 }
 
-func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
-	return serveExportZip(ctx, w, releaseDocuments, name, func(archive *zip.Writer) error {
-		return s.writeReadingArchive(ctx, archive, "", pages, markdown, includeAttachments, u, site)
+func (s *Server) exportArchive(r *http.Request, w http.ResponseWriter, releaseDocuments func(), space, root int64, name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+	ctx := r.Context()
+	var manifest exportManifest
+	finish := func() error {
+		if err := s.auditContentExport(r, u, space, root, pages, manifest); err != nil {
+			return err
+		}
+		releaseDocuments()
+		return nil
+	}
+	return serveExportZip(ctx, w, finish, name, func(archive *zip.Writer) error {
+		return s.writeReadingArchive(ctx, archive, readingSource{manifest: &manifest}, pages, markdown, includeAttachments, u, site)
 	})
 }
 
-func serveExportZip(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, writeArchive func(*zip.Writer) error) error {
+func serveExportZip(ctx context.Context, w http.ResponseWriter, finish func() error, name string, writeArchive func(*zip.Writer) error) error {
 	file, err := os.CreateTemp("", "knovia-export-*.zip")
 	if err != nil {
 		return err
@@ -568,19 +613,37 @@ func serveExportZip(ctx context.Context, w http.ResponseWriter, releaseDocuments
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	releaseDocuments()
+	if err = finish(); err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 	_, err = io.Copy(w, cancelableReader{ctx, file})
 	return err
 }
 
-func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, root string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+type archiveEntries interface {
+	Create(string) (io.Writer, error)
+}
+
+// The zero value uses the request's loaded pages and download rights.
+type readingSource struct {
+	manifest   *exportManifest
+	root       string
+	html       func(Page) (string, error)
+	attachment func(reader, string) (attachment, error)
+}
+
+func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries, source readingSource, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	q := exportQueries{ctx, s.db}
+	root := source.root
 	byID := make(map[int64]Page, len(pages))
 	files, err := s.collectExportAttachments(q, u, pages, includeAttachments)
 	if err != nil {
 		return err
+	}
+	if files != nil {
+		files.lookup = source.attachment
 	}
 	for _, page := range pages {
 		byID[page.ID] = page
@@ -618,6 +681,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 		}
 	}
 	lookup := newPageTitleLookup(q, u, site)
+	lookup.manifest = source.manifest
 	for _, item := range pages {
 		lookup.titles[item.ID] = item.Title
 	}
@@ -631,6 +695,12 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 			return err
 		}
 		prefix := strings.Repeat("../", strings.Count(filename, "/"))
+		if source.html != nil {
+			item.HTML, err = source.html(item)
+			if err != nil {
+				return err
+			}
+		}
 		documentHTML, err := lookup.project(item.HTML)
 		if err != nil {
 			return err
@@ -642,10 +712,10 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 					return prefix + location(target) + preserveFragment(parsed), nil
 				}
 			}
-			if err != nil || parsed.Host != "" || parsed.Scheme != "" || !strings.HasPrefix(parsed.Path, "/") {
+			if err != nil || site.exportFileID(parsed) == "" {
 				return ref, nil
 			}
-			return files.reference(parsed, ref, prefix)
+			return files.reference(item.ID, parsed, ref, prefix)
 		})
 		if err != nil {
 			return err
@@ -662,62 +732,87 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive *zip.Writer, r
 			return err
 		}
 	}
+	if files != nil && source.manifest != nil {
+		source.manifest.files = files.files
+	}
 	return files.write(ctx, archive, root)
 }
 
+type exportFile struct {
+	attachment
+	source int64 // zero for a manager's inventory or a private backup
+}
+
 type exportAttachments struct {
-	server *Server
-	q      reader
-	user   User
-	names  map[string]string
-	files  []attachment
+	lookup  func(reader, string) (attachment, error)
+	server  *Server
+	q       reader
+	user    User
+	names   map[string]string
+	sources map[int64]bool
+	files   []exportFile
 }
 
 func (s *Server) collectExportAttachments(q reader, u User, pages []Page, include bool) (*exportAttachments, error) {
 	if !include {
 		return nil, nil
 	}
-	set := &exportAttachments{server: s, q: q, user: u, names: map[string]string{}}
+	set := &exportAttachments{server: s, q: q, user: u, names: map[string]string{}, sources: map[int64]bool{}}
 	for _, page := range pages {
-		if u.ID != 0 && !allowed(q, u, page.ID, page.Space, "download") {
-			continue
+		if u.ID != 0 {
+			ops, manager, err := memberAbilities(q, u, page.ID, page.Space)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			set.sources[page.ID] = ops.Has("download")
+			// Members add files only when rewriting an actual link from
+			// the exported formal document. Ownership alone reveals uploads.
+			if !manager || !set.sources[page.ID] {
+				continue
+			}
 		}
 		files, err := attachments(q, page.ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, file := range files {
-			set.add(file)
+			set.add(file, 0)
 		}
 	}
 	return set, nil
 }
 
-func (set *exportAttachments) add(file attachment) string {
+func (set *exportAttachments) add(file attachment, source int64) string {
 	if name, ok := set.names[file.id]; ok {
 		return name
 	}
 	name := "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
 	set.names[file.id] = name
-	set.files = append(set.files, file)
+	set.files = append(set.files, exportFile{file, source})
 	return name
 }
 
-func (set *exportAttachments) reference(parsed *url.URL, original, prefix string) (string, error) {
+func (set *exportAttachments) reference(source int64, parsed *url.URL, original, prefix string) (string, error) {
 	id := attachmentReference(parsed)
-	if set == nil || id == "" {
+	if set == nil || id == "" || set.user.ID != 0 && !set.sources[source] {
 		return original, nil
 	}
 	name, ok := set.names[id]
 	if !ok {
-		file, err := set.server.attachmentAccess(set.q, id, set.user)
+		var file attachment
+		var err error
+		if set.lookup != nil {
+			file, err = set.lookup(set.q, id)
+		} else {
+			file, err = set.server.resolveAttachment(set.q, id, set.user, false)
+		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
 			set.names[id] = ""
 		case err != nil:
 			return "", err
 		default:
-			name = set.add(file)
+			name = set.add(file, source)
 		}
 	}
 	if name == "" {
@@ -726,7 +821,7 @@ func (set *exportAttachments) reference(parsed *url.URL, original, prefix string
 	return prefix + name + preserveFragment(parsed), nil
 }
 
-func (set *exportAttachments) write(ctx context.Context, archive *zip.Writer, root string) error {
+func (set *exportAttachments) write(ctx context.Context, archive archiveEntries, root string) error {
 	if set == nil {
 		return nil
 	}
@@ -758,7 +853,19 @@ func (r cancelableReader) Read(p []byte) (int, error) {
 	return r.reader.Read(p)
 }
 
-func addArchiveFile(ctx context.Context, archive *zip.Writer, name, source string) error {
+// A large backup copies tens of thousands of small files twice. Keep
+// the scratch space independent of both the entry count and file size.
+var archiveCopyBuffers = sync.Pool{New: func() any { return new([32 * 1024]byte) }}
+
+func copyArchiveData(ctx context.Context, dst io.Writer, src io.Reader) (int64, error) {
+	buf := archiveCopyBuffers.Get().(*[32 * 1024]byte)
+	defer archiveCopyBuffers.Put(buf)
+	// Hide ReaderFrom and WriterTo so even file-to-file copies check
+	// cancellation between chunks and use the supplied buffer.
+	return io.CopyBuffer(struct{ io.Writer }{dst}, cancelableReader{ctx, src}, buf[:])
+}
+
+func addArchiveFile(ctx context.Context, archive archiveEntries, name, source string) error {
 	in, err := os.Open(source)
 	if err != nil {
 		return err
@@ -768,7 +875,7 @@ func addArchiveFile(ctx context.Context, archive *zip.Writer, name, source strin
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(entry, cancelableReader{ctx, in})
+	_, err = copyArchiveData(ctx, entry, in)
 	return err
 }
 
@@ -824,6 +931,11 @@ func importDoc(filename string, b []byte) (importEntry, bool, error) {
 }
 
 func (s *Server) importPages(w http.ResponseWriter, r *http.Request, u User) error {
+	// This endpoint imports at the space root. Never silently redirect an
+	// explicit parent destination (including a read-only archive) to the root.
+	if parent := r.URL.Query().Get("parent"); parent != "" && parent != "0" {
+		return sql.ErrNoRows
+	}
 	space := parseID(r.URL.Query().Get("space"))
 	if !can(s.db, u, space, true) {
 		return sql.ErrNoRows

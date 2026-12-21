@@ -1,5 +1,6 @@
 import { t, locale } from './i18n.js'
 import './history.css'
+import { copyVersionLink, editHistoryLabel, labelSummary } from './history-labels.js'
 import { showAttachments } from './attachments.js'
 import { canonicalLanguage, codeLanguages } from './code-highlight.js'
 import { button, dialog, element as e, personName, personNames } from './dom.js'
@@ -313,20 +314,42 @@ function attributionRows({ names, recordedAuthors, complete }, label) {
   return rows
 }
 
-export async function showVersionHistory({ page, current, versions, currentEditors, currentEditorsComplete, renderContent, onRestore, initialFrom, initialTo, version }) {
+export async function showVersionHistory({ page, current, currentSnapshot, versions, olderLabels, currentEditors, currentEditorsComplete, renderContent, onRestore, onLabel, onOpenVersion, initialFrom, initialTo, version }) {
   const snapshots = (versions ?? []).map(item => ({
     id: item.ID, revision: item.Revision, created: item.Created, author: { name: item.Author, suspended: item.authorSuspended },
     title: item.Title ?? '', html: item.HTML ?? '', body: item.Body ?? '',
     editors: item.Editors, editorsComplete: item.EditorsComplete,
+    label: item.label, latest: item.latest, referenced: item.referenced,
   }))
   const latest = {
     title: current.title ?? '', html: current.html ?? '', body: current.body ?? '',
     editors: currentEditors, editorsComplete: currentEditorsComplete,
   }
+  let modal
+  const error = e('p', { class: 'history-error', role: 'alert', hidden: true })
+  let request = 0
+  async function openVersion(id) {
+    const sequence = ++request
+    const active = () => sequence === request && modal.open && modal.isConnected
+    if (!active()) return
+    try {
+      if (await onOpenVersion(id, active)) modal.close()
+    } catch (failure) {
+      if (!active()) return
+      error.textContent = failure.message
+      error.hidden = false
+    }
+  }
+  const saveCurrent = onLabel && !version && !initialTo && !currentSnapshot
+    ? button(t('保存当前正式版并命名'), () => {
+      request++
+      editHistoryLabel({ current, onLabel, onSaved: ({ id }) => openVersion(id) })
+    }, { class: 'history-save-current' }) : null
   if (!snapshots.length) {
     const attribution = editingAttribution([latest])
-    return dialog(t('版本历史'), e('div', {}, e('p', {}, t('暂无历史版本可对照。')),
+    modal = dialog(t('版本历史'), e('div', {}, e('p', {}, t('暂无历史版本可对照。')), saveCurrent, error,
       attribution.names.length ? e('div', { class: 'history-attribution' }, attributionRows(attribution, t('当前参与编辑者'))) : null))
+    return modal
   }
 
   const firstTarget = snapshots.findIndex(version => version.id === initialTo)
@@ -351,12 +374,29 @@ export async function showVersionHistory({ page, current, versions, currentEdito
   const changeNav = e('div', { class: 'history-change-nav', role: 'group', 'aria-label': t('定位差异'), hidden: true },
     position, previousChange, nextChange)
   const view = e('div', { class: 'history-view', tabindex: 0, role: 'region', 'aria-label': t('版本内容') })
-  const error = e('p', { class: 'history-error', role: 'alert', hidden: true })
+  const summary = e('div', { class: 'history-summary', 'aria-live': 'polite' })
+  const status = e('small', { 'aria-live': 'polite' })
+  const copy = page.id && !page.deleted ? button(t('复制版本链接'), () => copyVersionLink(page, snapshots[selected], status),
+    { title: t('站内版本链接仍需历史查看权限。') }) : null
+  const edit = onLabel ? button('', () => {
+    request++
+    const snapshot = snapshots[selected]
+    editHistoryLabel({ snapshot, current, onLabel, onSaved: ({ label }) => {
+      snapshot.label = label
+      rows[selected].replaceChildren(...rowContent(snapshot))
+      renderLabel(snapshot)
+    } })
+  }) : null
+  function renderLabel(snapshot) {
+    summary.replaceChildren(...labelSummary(snapshot))
+    if (edit) edit.textContent = snapshot.label?.name || snapshot.label?.retained ? t('编辑版本信息') : t('命名')
+    status.textContent = ''
+  }
   const restore = page.writable && !page.deleted && onRestore ? button(t('恢复这个版本'), async () => {
     restore.disabled = true
     error.hidden = true
     try {
-      await onRestore(snapshots[selected].id)
+      if (await onRestore(snapshots[selected].id) === false) return
       modal.close()
     } catch (failure) {
       error.textContent = failure.message || t('恢复版本失败')
@@ -366,24 +406,33 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     }
   }, { class: 'primary' }) : null
 
-  const rows = snapshots.map((version, index) => button([
+  const rowContent = version => [
     e('strong', {}, t`版本 ${version.revision}`),
+    version.label?.name ? e('span', { class: 'history-label', title: version.label.name }, version.label.name) : null,
     e('time', { datetime: new Date(version.created * 1000).toISOString() }, date.format(version.created * 1000)),
     e('span', {}, personName(version.author)),
-  ], () => {
+  ].filter(Boolean)
+  const rows = snapshots.map((version, index) => button(rowContent(version), () => {
+    request++
     selected = index
     updateTargets(compare.value)
     render()
   }))
   versionList.append(...rows.map(row => e('li', {}, row)))
 
-  const modal = dialog(t('版本历史'), e('div', { class: 'history-layout' },
-    e('aside', { class: 'history-index', 'aria-label': t('历史版本列表') }, e('h3', {}, t('历史版本')), versionList),
+  for (const item of olderLabels || []) {
+    versionList.append(e('li', {}, button([
+      e('strong', {}, t`版本 ${item.Revision}`),
+      e('span', { class: 'history-label', title: item.Name }, item.Name || t('长期保留')),
+    ], () => openVersion(item.ID))))
+  }
+  modal = dialog(t('版本历史'), e('div', { class: 'history-layout' },
+    e('aside', { class: 'history-index', 'aria-label': t('历史版本列表') }, e('h3', {}, t('历史版本')), saveCurrent, versionList),
     e('section', { class: 'history-detail', 'aria-label': t('所选版本') },
-      e('div', { class: 'history-toolbar' }, heading,
+      e('div', { class: 'history-toolbar' }, heading, summary,
         e('div', { class: 'history-controls' }, e('label', {}, e('span', {}, t('比较版本')), compare), modes, attachments, changeNav), attribution),
       view,
-      restore ? e('footer', { class: 'history-footer' }, error, restore) : null)))
+      copy || edit || restore ? e('footer', { class: 'history-footer' }, error, status, copy, edit, restore) : null)))
   modal.classList.add('history-dialog')
   compare.addEventListener('change', render)
   narrowLayout.addEventListener('change', resetFormatNavigation)
@@ -466,6 +515,7 @@ export async function showVersionHistory({ page, current, versions, currentEdito
     const chosen = snapshots[selected]
     heading.textContent = chosen.title
     heading.title = chosen.title
+    renderLabel(chosen)
     for (const [index, row] of rows.entries()) row.setAttribute('aria-pressed', String(index === selected))
     modes.hidden = compare.value === 'preview'
     attachments.hidden = mode === 'format' && !modes.hidden

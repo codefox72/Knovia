@@ -1,3 +1,6 @@
+CREATE TABLE IF NOT EXISTS backup_identity(singleton INTEGER PRIMARY KEY CHECK(singleton=1), site TEXT NOT NULL);
+INSERT INTO backup_identity SELECT 1,lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM backup_identity);
+CREATE TABLE IF NOT EXISTS restore_generation(singleton INTEGER PRIMARY KEY CHECK(singleton=1), generation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, email TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL, password BLOB NOT NULL, admin INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS groups(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
@@ -19,6 +22,7 @@ CREATE TRIGGER IF NOT EXISTS track_space_number AFTER INSERT ON spaces BEGIN
  UPDATE space_number SET latest=max(latest,new.id) WHERE singleton=1;
 END;
 CREATE TABLE IF NOT EXISTS pages(id INTEGER PRIMARY KEY, space_id INTEGER NOT NULL REFERENCES spaces(id), parent_id INTEGER REFERENCES pages(id), title TEXT NOT NULL, sort INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, public INTEGER NOT NULL DEFAULT 0, descendants INTEGER NOT NULL DEFAULT 0, indexable INTEGER NOT NULL DEFAULT 0, tags TEXT NOT NULL DEFAULT '', html TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', state TEXT NOT NULL DEFAULT '', revision INTEGER NOT NULL DEFAULT 0, epoch INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL DEFAULT (unixepoch()));
+CREATE INDEX IF NOT EXISTS live_pages_by_space ON pages(space_id,id) WHERE deleted=0;
 CREATE INDEX IF NOT EXISTS pages_space_parent ON pages(space_id,parent_id,sort);
 CREATE TABLE IF NOT EXISTS history(id INTEGER PRIMARY KEY,page_id INTEGER NOT NULL REFERENCES pages(id) ON DELETE CASCADE, author_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, html TEXT NOT NULL, body TEXT NOT NULL, state TEXT NOT NULL, revision INTEGER NOT NULL, created INTEGER NOT NULL DEFAULT (unixepoch()));
 CREATE INDEX IF NOT EXISTS history_page ON history(page_id,id DESC);
@@ -224,3 +228,106 @@ INSERT OR IGNORE INTO space_retention VALUES(1,0);
 CREATE TABLE IF NOT EXISTS space_trash_info(space_id INTEGER PRIMARY KEY REFERENCES space_trash(space_id) ON DELETE CASCADE,
  actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
 CREATE TABLE IF NOT EXISTS trash_batches(page_id INTEGER PRIMARY KEY REFERENCES pages ON DELETE CASCADE,root INTEGER NOT NULL,actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
+
+-- The host supplies one destination. Only its fingerprint and policy
+-- revisions survive a restart. Budgets span destination and policy changes.
+CREATE TABLE IF NOT EXISTS answer_model_state(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint TEXT NOT NULL,
+ revision TEXT NOT NULL, tested INTEGER NOT NULL DEFAULT 0, supports_tokens INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS external_answer_policy(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint TEXT NOT NULL,
+ revision TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS external_answer_spaces(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ revision TEXT NOT NULL, authorizer INTEGER REFERENCES users ON DELETE SET NULL
+);
+-- One active model (local or external), one explicit grant per space.
+CREATE VIEW IF NOT EXISTS enabled_answer_spaces AS
+ SELECT a.space_id,a.revision FROM external_answer_spaces a
+ JOIN active_managers m ON m.space_id=a.space_id AND m.user_id=a.authorizer
+ JOIN answer_model_state s ON s.singleton=1 AND s.tested=1
+ WHERE NOT EXISTS(SELECT 1 FROM external_answer_policy WHERE allowed=0);
+CREATE TRIGGER IF NOT EXISTS external_answer_trash AFTER INSERT ON space_trash BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=new.space_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_manager AFTER DELETE ON space_administrators BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=old.space_id AND authorizer=old.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_leave AFTER DELETE ON space_memberships BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=old.space_id AND authorizer=old.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_suspend AFTER INSERT ON suspended_users BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE authorizer=new.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_ban AFTER INSERT ON space_bans BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=new.space_id AND authorizer=new.user_id;
+END;
+CREATE TABLE IF NOT EXISTS answer_default_limits(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), calls INTEGER NOT NULL DEFAULT 0,
+ tokens INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL
+);
+INSERT OR IGNORE INTO answer_default_limits(singleton,revision) VALUES(1,lower(hex(randomblob(16))));
+CREATE TABLE IF NOT EXISTS answer_space_limits(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ calls INTEGER NOT NULL, tokens INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS answer_space_usage(
+ day TEXT NOT NULL, space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ calls INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0,
+ reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,space_id)
+);
+CREATE VIEW IF NOT EXISTS answer_space_meters AS
+ SELECT s.id AS space_id,s.name,l.space_id IS NULL AS inherited,coalesce(l.calls,d.calls) AS calls,
+ coalesce(l.tokens,d.tokens) AS tokens,coalesce(u.calls,0) AS used_calls,coalesce(u.tokens,0) AS used_tokens,
+ coalesce(u.reported,0) AS reported,coalesce(m.supports_tokens,0) AS supports_tokens
+ FROM active_spaces s CROSS JOIN answer_default_limits d
+ LEFT JOIN answer_model_state m ON m.singleton=1
+ LEFT JOIN answer_space_limits l ON l.space_id=s.id
+ LEFT JOIN answer_space_usage u ON u.space_id=s.id AND u.day=date('now');
+-- A member's own limits and counters survive leaving and rejoining the space.
+CREATE TABLE IF NOT EXISTS answer_member_defaults(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ calls INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS answer_member_limits(
+ space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+ calls INTEGER NOT NULL, tokens INTEGER NOT NULL, disabled INTEGER NOT NULL, PRIMARY KEY(space_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS answer_member_usage(
+ day TEXT NOT NULL, space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, calls INTEGER NOT NULL DEFAULT 0,
+ tokens INTEGER NOT NULL DEFAULT 0, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,space_id,user_id)
+);
+CREATE VIEW IF NOT EXISTS answer_member_meters AS
+ SELECT m.space_id,m.user_id,l.user_id IS NULL AS inherited,coalesce(l.disabled,0) AS disabled,
+ coalesce(l.calls,d.calls,0) AS calls,coalesce(l.tokens,d.tokens,0) AS tokens,
+ coalesce(u.calls,0) AS used_calls,coalesce(u.tokens,0) AS used_tokens,coalesce(u.reported,0) AS reported
+ FROM space_memberships m
+ LEFT JOIN answer_member_defaults d ON d.space_id=m.space_id
+ LEFT JOIN answer_member_limits l ON l.space_id=m.space_id AND l.user_id=m.user_id
+ LEFT JOIN answer_member_usage u ON u.space_id=m.space_id AND u.user_id=m.user_id AND u.day=date('now');
+CREATE TABLE IF NOT EXISTS answer_token_usage(
+ day TEXT NOT NULL,external INTEGER NOT NULL,calls INTEGER NOT NULL,
+ reported INTEGER NOT NULL,detailed INTEGER NOT NULL,input INTEGER NOT NULL,
+ output INTEGER NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(day,external)
+);
+CREATE TABLE IF NOT EXISTS external_answer_usage(
+ day TEXT PRIMARY KEY, calls INTEGER NOT NULL
+);
+
+-- Personal questions have independent consent and sequence numbers per user.
+CREATE TABLE IF NOT EXISTS answer_preferences(
+ user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+ enabled INTEGER NOT NULL DEFAULT 0,
+ generation INTEGER NOT NULL DEFAULT 1,
+ latest INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS answer_history(
+ user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+ id INTEGER NOT NULL,
+ created INTEGER NOT NULL DEFAULT (unixepoch()),
+ snapshot BLOB NOT NULL CHECK(length(snapshot)<=16384),
+ PRIMARY KEY(user_id,id)
+);

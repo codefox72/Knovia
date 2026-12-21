@@ -29,6 +29,7 @@ func memberStorage(q reader, space, user, system int64) (out memberUsage, err er
 }
 
 type localEntry struct {
+	AI *memberAnswerMeter `json:"ai,omitempty"`
 	memberUsage
 	ID        int64  `json:"id"`
 	Name      string `json:"name"`
@@ -36,17 +37,18 @@ type localEntry struct {
 	Suspended bool   `json:"suspended,omitempty"`
 }
 type localReport struct {
-	Used     int64            `json:"used"`
-	Limit    int64            `json:"limit"`
-	Warning  int              `json:"warning"`
-	Default  int64            `json:"default"`
-	Custom   bool             `json:"custom"`
-	System   int64            `json:"system"`
-	Revision int64            `json:"revision"`
-	Details  map[string]int64 `json:"details,omitempty"`
-	Members  []localEntry     `json:"members,omitempty"`
-	Shared   int64            `json:"shared"`
-	More     bool             `json:"more"`
+	AI       *memberAnswerSettings `json:"ai,omitempty"`
+	Used     int64                 `json:"used"`
+	Limit    int64                 `json:"limit"`
+	Warning  int                   `json:"warning"`
+	Default  int64                 `json:"default"`
+	Custom   bool                  `json:"custom"`
+	System   int64                 `json:"system"`
+	Revision int64                 `json:"revision"`
+	Details  map[string]int64      `json:"details,omitempty"`
+	Members  []localEntry          `json:"members,omitempty"`
+	Shared   int64                 `json:"shared"`
+	More     bool                  `json:"more"`
 }
 
 func storageRevision(q reader, space int64) (revision int64, err error) {
@@ -120,14 +122,39 @@ func (s *Server) spaceStorage(w http.ResponseWriter, r *http.Request, u User) er
 			return err
 		}
 		const size = 20
+		columns, join, order := "", "", "coalesce(o.used,0)"
+		if query.Get("view") == "members" {
+			w.Header().Set("Cache-Control", "no-store")
+			result.AI, err = memberAnswerSettingsFor(tx, space)
+			if err != nil {
+				return err
+			}
+			if result.AI != nil {
+				columns = "," + memberMeterFields
+				join = " LEFT JOIN answer_member_meters a ON a.space_id=?1 AND a.user_id=u.id "
+				switch query.Get("sort") {
+				case "calls":
+					order = "a.used_calls"
+				case "tokens":
+					if result.AI.Space.SupportsTokens {
+						order = "a.used_tokens"
+					}
+				}
+			}
+		}
+		if query.Get("dir") == "asc" {
+			order += " ASC"
+		} else {
+			order += " DESC"
+		}
 		rows, err := tx.Query(spaceUsageByMember+`SELECT u.id,u.name,m.user_id IS NULL,coalesce(o.used,0),coalesce(o.reserved,0),
     coalesce(l.bytes,?2),CASE WHEN l.bytes IS NOT NULL THEN 'member' WHEN ?3 THEN 'space' ELSE 'system' END,
-    u.id IN (SELECT user_id FROM suspended_users)
+    u.id IN (SELECT user_id FROM suspended_users)`+columns+`
     FROM people p JOIN users u ON u.id=p.user_id LEFT JOIN usage o ON o.user_id=u.id
     LEFT JOIN space_memberships m ON m.space_id=?1 AND m.user_id=u.id
-    LEFT JOIN storage_member_limits l ON l.space_id=?1 AND l.user_id=u.id
+    LEFT JOIN storage_member_limits l ON l.space_id=?1 AND l.user_id=u.id `+join+`
     WHERE (CASE WHEN ?4 THEN o.used>0 ELSE m.user_id IS NOT NULL END)
-    AND instr(lower(u.name),lower(?5))>0 ORDER BY 4 DESC,u.id LIMIT ?6 OFFSET ?7`, space, result.Default, result.Custom, query.Get("view") == "usage", strings.TrimSpace(query.Get("q")), size+1, offset)
+    AND instr(lower(u.name),lower(?5))>0 ORDER BY `+order+`,u.id LIMIT ?6 OFFSET ?7`, space, result.Default, result.Custom, query.Get("view") == "usage", strings.TrimSpace(query.Get("q")), size+1, offset)
 		if err != nil {
 			return err
 		}
@@ -138,7 +165,12 @@ func (s *Server) spaceStorage(w http.ResponseWriter, r *http.Request, u User) er
 				break
 			}
 			var m localEntry
-			if err = rows.Scan(&m.ID, &m.Name, &m.Left, &m.Used, &m.Reserved, &m.Limit, &m.Source, &m.Suspended); err != nil {
+			fields := []any{&m.ID, &m.Name, &m.Left, &m.Used, &m.Reserved, &m.Limit, &m.Source, &m.Suspended}
+			if result.AI != nil {
+				m.AI = new(memberAnswerMeter)
+				fields = append(fields, m.AI.fields()...)
+			}
+			if err = rows.Scan(fields...); err != nil {
 				return err
 			}
 			result.Members = append(result.Members, m)
@@ -177,10 +209,13 @@ func recordQuota(tx *sql.Tx, actor, space int64, scope string, user int64, old, 
 		return err
 	}
 	_, err = tx.Exec("INSERT INTO storage_events(actor,space_id,scope,subject,previous,current) VALUES(?,?,?,?,?,?)", actor, space, scope, user, string(before), string(after))
-	return err
+	if err != nil {
+		return err
+	}
+	return auditQuota(tx, actor, space, scope, user, old, current)
 }
 
-func (s *Server) updateMemberStorage(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) updateMemberStorage(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	space := pageID(r)
 	var change struct {
 		User     *int64 `json:"user"`
@@ -204,6 +239,9 @@ func (s *Server) updateMemberStorage(w http.ResponseWriter, r *http.Request, u U
 	}
 	if err = requireSpaceManagement(tx, u, space); err != nil {
 		return err
+	}
+	if !change.Preview {
+		defer s.auditRejectedChange(r, tx, &failure, u.ID, space, space, "space", "quota.update", "limit")
 	}
 	if change.User == nil || *change.User < 0 || change.Limit == nil || *change.Limit < -1 || *change.Limit > maxQuota || change.System == nil || change.Revision == nil {
 		return problem{400, "存储设置无效"}

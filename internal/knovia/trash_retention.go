@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"context"
+	"crypto/rand"
 	"log"
 	"time"
 )
@@ -11,12 +12,21 @@ func (s *Server) runTrashCleanup(ctx context.Context) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
 	nextGC, nextCheck := time.Now().Add(30*time.Minute), time.Now().Add(24*time.Hour)
+	var nextAudit time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
 			s.auth.clean(now)
+			s.apiLimits.clean(now)
+			if !now.Before(nextAudit) {
+				if err := pruneAuditEvents(s.db); err != nil {
+					log.Printf("prune audit events: %v", err)
+				} else {
+					nextAudit = now.Add(24 * time.Hour)
+				}
+			}
 			s.sweepTrash()
 			if !now.Before(nextGC) && s.maintainStorage(now, !now.Before(nextCheck)) {
 				nextGC = now.Add(30 * time.Minute)
@@ -70,7 +80,11 @@ func (s *Server) expireTrash() error {
 	if len(spaces) == 0 && !pagesDue {
 		return nil
 	}
+	request := rand.Text()
 	for _, space := range spaces {
+		if err = recordSpaceChange(tx, 0, space, "space.purge", "expired", request); err != nil {
+			return err
+		}
 		if err = deleteSpaceData(tx, space); err != nil {
 			return err
 		}

@@ -1,0 +1,103 @@
+:root {
+  --paper: #fcfdfc;
+  --panel: #f0f5f3;
+  --layer: #fff;
+  --ink: #172b27;
+  --muted: #526763;
+  --rule: #dce8e3;
+  --tone: #176a59;
+  --accent: #d9eee6;
+  --button: #146453;
+  --wash: #e7f0ec;
+  --shadow: 0 20px 68px #193e3225;
+  --hero-end: #e1eee7;
+  --hero-line: #24796223;
+}
+
+:root[data-theme="dark"] {
+  --paper: #141d1c;
+  --panel: #192523;
+  --layer: #202d2b;
+  --ink: #e7f3ef;
+  --muted: #abbfb9;
+  --rule: #354943;
+  --tone: #9be4ce;
+  --accent: #244b41;
+  --button: #9be4ce;
+  --button-text: #142a23;
+  --wash: #2a3b37;
+  --hero-end: #1f4238;
+  --hero-line: #9be4ce28;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="system"] {
+    --paper: #141d1c;
+    --panel: #192523;
+    --layer: #202d2b;
+    --ink: #e7f3ef;
+    --muted: #abbfb9;
+    --rule: #354943;
+    --tone: #9be4ce;
+    --accent: #244b41;
+    --button: #9be4ce;
+    --button-text: #142a23;
+    --wash: #2a3b37;
+    --hero-end: #1f4238;
+    --hero-line: #9be4ce28;
+  }
+}
+
+.brand-mark { border-radius: 11px; box-shadow: 0 3px 8px #123d2b26; }
+.auth-intro {
+  background: radial-gradient(ellipse at 83% 8%, #32695e, transparent 58%), #17332d;
+  min-height: 280px;
+}
+.auth-headline { font-size: clamp(40px, 6vw, 86px); }
+.auth-panel > div { width: min(100%, 390px); }
+
+.auth-links { display: flex; flex-wrap: wrap; gap: 15px; }
+
+.sidebar-resizer {
+  position: absolute;
+  inset: 0 -6px 0 auto;
+  width: 11px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+.sidebar-resizer:is(:hover, :focus-visible, :active)::after {
+  content: '';
+  position: absolute;
+  inset: 0 4px 0 auto;
+  width: 3px;
+  background: var(--tone);
+}
+
+@media (max-width: 500px) {
+  .sidebar-resizer { display: none; }
+}
+
+.public-share-unavailable { max-width: calc(30rem + 44px); margin: 0 auto; padding: clamp(26px, 9vh, 90px) 22px; }
+.public-share-unavailable h1 { font-size: 26px; margin: 32px 0 10px; }
+.public-share-unavailable p { color: var(--muted); }
+.auth-form-error { margin: 0; color: light-dark(#a83031, #efaca7); font-size: 14px; overflow-wrap: anywhere; }
+.auth-panel input[aria-invalid=true] { border-color: light-dark(#a83031, #efaca7); }
+
+@media (max-width: 760px) {
+  .auth-layout { display: block; min-height: 100dvh; }
+  .auth-intro, .auth-panel {
+    width: min(100%, 430px);
+    margin: 0 auto;
+    padding: 26px 22px 0;
+  }
+  .auth-intro { min-height: 0; color: var(--ink); background: none; }
+  .auth-heading { display: none; }
+  .auth-panel { display: block; padding-block: 30px 24px; }
+  .auth-panel h1 { font-size: 25px; margin-bottom: 21px; }
+  .auth-panel .form :is(input, button[type=submit]) { min-height: 44px; }
+}
+
+.auth-providers { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--rule); }
+.auth-providers button { border-color: var(--rule); min-height: 44px; overflow-wrap: anywhere; }
+.auth-panel h1 + [role=alert] { margin-bottom: 14px; }

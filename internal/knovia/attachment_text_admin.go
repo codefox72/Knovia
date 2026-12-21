@@ -1,0 +1,181 @@
+package knovia
+
+import (
+	"database/sql"
+	"net/http"
+	"strconv"
+)
+
+type textJobRow struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	Status   string `json:"status"`
+	Reason   string `json:"reason"`
+	Attempts int    `json:"attempts"`
+}
+type textIndexStatus struct {
+	UserID   int64        `json:"userId"`
+	Enabled  bool         `json:"enabled"`
+	MaxMiB   int          `json:"maxMiB"`
+	Revision int64        `json:"revision"`
+	Bytes    int64        `json:"bytes"`
+	Pending  int          `json:"pending"`
+	Success  int          `json:"success"`
+	Failed   int          `json:"failed"`
+	Skipped  int          `json:"skipped"`
+	Jobs     []textJobRow `json:"jobs"`
+	More     bool         `json:"more"`
+}
+
+func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	offset, err := strconv.Atoi(r.URL.Query().Get("offset"))
+	if r.URL.Query().Has("offset") && (err != nil || offset < 0) {
+		return problem{400, "请求格式无效"}
+	}
+	if r.Method == http.MethodPost {
+		if err = s.changeAttachmentIndex(w, r, u); err != nil {
+			return err
+		}
+	}
+	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+		return err
+	}
+	out := textIndexStatus{UserID: u.ID, Jobs: []textJobRow{}}
+	if err = tx.QueryRow("SELECT enabled,max_mib,revision FROM attachment_text_settings").Scan(&out.Enabled, &out.MaxMiB, &out.Revision); err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT file_id,f.name,j.status,j.reason,j.attempts,j.bytes FROM attachment_text_jobs j JOIN files f ON j.file_id=f.id
+  WHERE parser=? ORDER BY j.id DESC`, textParserVersion)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row textJobRow
+		var bytes int64
+		if err = rows.Scan(&row.ID, &row.Name, &row.Status, &row.Reason, &row.Attempts, &bytes); err != nil {
+			return err
+		}
+		visible, err := s.canReadAttachmentText(tx, u, row.ID)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			continue
+		}
+		out.Bytes += bytes
+		switch row.Status {
+		case "pending":
+			out.Pending++
+		case "success":
+			out.Success++
+		case "skipped":
+			out.Skipped++
+		case "failed":
+			out.Failed++
+		}
+		if offset > 0 {
+			offset--
+			continue
+		}
+		if len(out.Jobs) < 30 {
+			out.Jobs = append(out.Jobs, row)
+		} else {
+			out.More = true
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	write(w, 200, out)
+	return nil
+}
+
+func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u User) error {
+	var in struct {
+		UserID   int64  `json:"userId"`
+		Revision *int64 `json:"revision"`
+		MaxMiB   *int   `json:"maxMiB"`
+		Action   string `json:"action"`
+		ID       string `json:"id"`
+	}
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	if in.Action != "retry" && in.ID != "" || in.MaxMiB != nil && (in.Action != "rebuild" || *in.MaxMiB < 1 || *in.MaxMiB > 20) {
+		return problem{400, "请求格式无效"}
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+		return err
+	}
+	var revision int64
+	var enabled bool
+	var maxMiB int
+	if err = tx.QueryRow("SELECT enabled,max_mib,revision FROM attachment_text_settings").Scan(&enabled, &maxMiB, &revision); err != nil {
+		return err
+	}
+	if in.UserID != u.ID || in.Revision == nil || *in.Revision != revision {
+		return staleTask
+	}
+	switch in.Action {
+	case "enable", "disable":
+		enabled = in.Action == "enable"
+		if !enabled {
+			if _, err = tx.Exec("UPDATE attachment_text_jobs SET lease=0 WHERE lease<>0"); err != nil {
+				return err
+			}
+		}
+	case "clear", "rebuild":
+		enabled = in.Action == "rebuild"
+		if in.MaxMiB != nil {
+			maxMiB = *in.MaxMiB
+		}
+		if _, err = tx.Exec("DELETE FROM attachment_text_links; DELETE FROM attachment_text_jobs; DELETE FROM attachment_text_fts"); err != nil {
+			return err
+		}
+	case "retry":
+		visible, err := s.canReadAttachmentText(tx, u, in.ID)
+		if err != nil {
+			return err
+		}
+		if !visible {
+			return sql.ErrNoRows
+		}
+		if !enabled {
+			return staleTask
+		}
+		result, err := tx.Exec(`UPDATE attachment_text_jobs SET status='pending',reason='',lease=0
+    WHERE file_id=? AND status IN ('failed','skipped')`, in.ID)
+		if err != nil {
+			return err
+		}
+		if n, _ := result.RowsAffected(); n != 1 {
+			return staleTask
+		}
+	default:
+		return problem{400, "无效的操作"}
+	}
+	if _, err = tx.Exec("UPDATE attachment_text_settings SET revision=revision+1,enabled=?,max_mib=?", enabled, maxMiB); err != nil {
+		return err
+	}
+	if err = recordAuditAction(tx, u.ID, 0, "attachment.index."+in.Action, "index"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}

@@ -52,7 +52,9 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return err
 	}
+	var manifest exportManifest
 	lookup := newPageTitleLookup(tx, u, site)
+	lookup.manifest = &manifest
 	pages, err := s.combinedExportPages(tx, root, lookup)
 	if err != nil {
 		return err
@@ -70,7 +72,15 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 	}
 	name := safeFilename(root.Title)
 	if files != nil && len(files.files) > 0 {
-		return serveExportZip(ctx, w, unlock, name, func(archive *zip.Writer) error {
+		manifest.files = files.files
+		finish := func() error {
+			if err := s.auditContentExport(r, u, root.Space, root.ID, pages, manifest); err != nil {
+				return err
+			}
+			unlock()
+			return nil
+		}
+		return serveExportZip(ctx, w, finish, name, func(archive *zip.Writer) error {
 			entry, err := archive.Create(name + ".md")
 			if err != nil {
 				return err
@@ -80,6 +90,9 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 			}
 			return files.write(ctx, archive, "")
 		})
+	}
+	if err := s.auditContentExport(r, u, root.Space, root.ID, pages, manifest); err != nil {
+		return err
 	}
 	unlock()
 	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
@@ -91,7 +104,7 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 // Visit siblings in sidebar order, retaining the nearest readable parent while
 // traversing hidden branches. Load formal document bodies only for visible pages.
 func (s *Server) combinedExportPages(q reader, root Page, lookup *pageTitleLookup) ([]Page, error) {
-	rows, err := q.Query(subtree+`SELECT p.id,coalesce(p.parent_id,0),p.title,p.html,coalesce(d.version,'')
+	rows, err := q.Query(subtree+`SELECT p.id,coalesce(p.parent_id,0),p.title,p.html,p.epoch,p.revision,coalesce(d.version,'')
 		FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
 		WHERE p.id IN (SELECT id FROM tree) AND p.deleted=0 AND p.space_id=? ORDER BY p.sort,p.id`, root.ID, root.Space)
 	if err != nil {
@@ -101,9 +114,10 @@ func (s *Server) combinedExportPages(q reader, root Page, lookup *pageTitleLooku
 	children := map[int64][]Page{}
 	for rows.Next() {
 		var p Page
-		if err := rows.Scan(&p.ID, &p.Parent, &p.Title, &p.HTML, &p.document); err != nil {
+		if err := rows.Scan(&p.ID, &p.Parent, &p.Title, &p.HTML, &p.Epoch, &p.Revision, &p.document); err != nil {
 			return nil, err
 		}
+		p.Space = root.Space
 		if p.ID != root.ID {
 			children[p.Parent] = append(children[p.Parent], p)
 		}
@@ -174,7 +188,7 @@ func combinedMarkdown(ctx context.Context, pages []Page, lookup *pageTitleLookup
 			return "", err
 		}
 		source, err = rewriteReferences(source, func(ref string) (string, error) {
-			return c.reference(ref, chapters, lookup.site, files)
+			return c.reference(page.ID, ref, chapters, lookup.site, files)
 		})
 		if err != nil {
 			return "", err
@@ -288,7 +302,7 @@ func setChapterHeading(n *html.Node, level int, parent *markdownChapter) {
 	n.AppendChild(bold)
 }
 
-func (c *markdownChapter) reference(ref string, chapters map[int64]*markdownChapter, site pageLinkSite, files *exportAttachments) (string, error) {
+func (c *markdownChapter) reference(source int64, ref string, chapters map[int64]*markdownChapter, site pageLinkSite, files *exportAttachments) (string, error) {
 	parsed, err := url.Parse(ref)
 	if err != nil {
 		return ref, nil
@@ -315,7 +329,7 @@ func (c *markdownChapter) reference(ref string, chapters map[int64]*markdownChap
 	if fileID == "" {
 		return ref, nil
 	}
-	local, err := files.reference(parsed, ref, "")
+	local, err := files.reference(source, parsed, ref, "")
 	if err != nil || local != ref {
 		return local, err
 	}

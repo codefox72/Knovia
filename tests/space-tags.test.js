@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { testWorkspace } from './test-workspace.js'
+
+test('space tags preview duplicates, reject stale changes and merge on mobile', async t => {
+  const { request, create, context } = await testWorkspace(t)
+  const one = await create('/api/pages', { space: 1, title: '内部操作手册' })
+  const two = await create('/api/pages', { space: 1, title: '第二个手册' })
+  async function setTags(id, tags) {
+    assert.ok((await request.patch('/api/pages/' + id, { data: { tags } })).ok())
+  }
+  await setTags(one.id, '运维,值班')
+  await setTags(two.id, '运维')
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(4000)
+  await tab.goto('/?space=1')
+  await tab.getByRole('button', { name: '管理标签', exact: true }).first().click()
+  const modal = tab.getByRole('dialog', { name: '管理标签' })
+  await modal.getByText('运维', { exact: true }).click()
+  await tab.setViewportSize({ width: 320, height: 568 })
+  await modal.getByLabel('目标标签').fill('值班')
+  const action = name => modal.getByRole('button', { name, exact: true })
+  await action('预览变更').click()
+  await modal.getByText('内部操作手册').waitFor()
+  await modal.getByText('2 个页面，1 处重复').waitFor()
+  await modal.getByText('合并后共 2 个页面').waitFor()
+  assert.ok(await modal.evaluate(d => d.scrollWidth <= d.clientWidth + 1))
+  await setTags(two.id, '运维,开发')
+  await action('确认合并').click()
+  await modal.getByRole('alert').filter({ hasText: '重新预览' }).waitFor()
+  await action('预览变更').click()
+  await action('确认合并').click()
+  await modal.getByText('值班', { exact: true }).waitFor()
+  assert.equal((await (await request.get('/api/pages/' + one.id)).json()).tags, '值班')
+  assert.equal((await (await request.get('/api/pages/' + two.id)).json()).tags, '值班, 开发')
+  await modal.getByText('开发', { exact: true }).click()
+  await action('移除标签关联').click()
+  await action('确认移除').click()
+  await modal.getByText('开发', { exact: true }).waitFor({ state: 'detached' })
+  await modal.getByText('值班', { exact: true }).waitFor()
+  assert.equal((await (await request.get('/api/pages/' + two.id)).json()).tags, '值班')
+})

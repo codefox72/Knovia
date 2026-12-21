@@ -109,6 +109,7 @@ func (s *Server) reconcileStorage(startup bool) error {
  ON CONFLICT(kind,oid) DO UPDATE SET bytes=excluded.bytes WHERE bytes<>excluded.bytes;
  INSERT INTO storage_objects SELECT 'draft',CAST(d.id AS TEXT),d.page_id,p.space_id,0,
  length(CAST(d.title AS BLOB))+length(CAST(d.html AS BLOB))+length(CAST(d.body AS BLOB))+length(CAST(d.yjs AS BLOB))
+ +coalesce((SELECT length(CAST(plans AS BLOB)) FROM draft_tasks WHERE draft_id=d.id),0)
  FROM page_review_drafts d JOIN pages p ON p.id=d.page_id WHERE true
  ON CONFLICT(kind,oid) DO UPDATE SET bytes=excluded.bytes,space_id=excluded.space_id WHERE bytes<>excluded.bytes OR space_id<>excluded.space_id;
  INSERT INTO storage_objects SELECT 'round',CAST(r.id AS TEXT),d.page_id,p.space_id,0,
@@ -133,12 +134,14 @@ func (s *Server) expireHistory(now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if _, err = tx.Exec(`DELETE FROM fixed_share_pages WHERE share_id IN (
+ SELECT id FROM external_shares WHERE expires_at>0 AND expires_at<=?)`, now.Unix()); err != nil {
+		return err
+	}
 	if c.HistoryDays > 0 {
 		if _, err = tx.Exec(`DELETE FROM history WHERE id IN (
  SELECT h.id FROM history h WHERE h.created<? AND h.id NOT IN (SELECT max(id) FROM history GROUP BY page_id)
- AND NOT EXISTS(SELECT 1 FROM page_review_drafts d WHERE d.page_id=h.page_id AND d.base_revision=h.revision)
- AND NOT EXISTS(SELECT 1 FROM page_watch_digests WHERE from_history_id=h.id OR to_history_id=h.id)
- AND NOT EXISTS(SELECT 1 FROM page_watches WHERE page_id=h.page_id AND last_history_id=h.id)
+ AND NOT `+manualHistoryHold+` AND NOT `+otherHistoryReferences+`
  LIMIT 1000)`, now.AddDate(0, 0, -c.HistoryDays).Unix()); err != nil {
 			return err
 		}
@@ -152,6 +155,10 @@ func (s *Server) expireHistory(now time.Time) error {
 // Only collect interrupted uploads with our own staging marker. Metadata-less
 // files from other sources may be needed for recovery and are never guessed at.
 func (s *Server) cleanUploadStages(cutoff time.Time) error {
+	if !s.reclamation.begin() {
+		return nil
+	}
+	defer s.reclamation.end()
 	entries, err := os.ReadDir(s.uploads)
 	if err != nil {
 		return err
@@ -205,6 +212,11 @@ func (s *Server) maintainStorage(now time.Time, daily bool) bool {
 	s.documentWrites.Unlock()
 	if err == nil {
 		err = s.cleanUploadStages(cutoff)
+	}
+	// Failed bulk installs deferred by a backup leave recovery markers.
+	// storageWork excludes in-progress batches during this pass.
+	if err == nil {
+		err = s.recoverBulkUploads()
 	}
 	if err == nil && daily {
 		err = s.reconcileStorage(false)

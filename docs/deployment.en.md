@@ -72,8 +72,85 @@ Pass a [JSON configuration file](../deploy/knovia.json) with `-config`. Explicit
 | `base_path` | `-base-path` | Site subpath such as `/knovia`. Leave blank for the site root. |
 | `trusted_proxies` | `-trusted-proxies` | Comma-separated CIDRs for immediate proxies that overwrite `X-Real-IP`. Empty by default. |
 | `secure_cookie` | `-secure-cookie` | Enable for HTTPS access, including TLS termination at a proxy. |
+| `backup_directories` | JSON only | Authorized aliases and absolute paths for online backups. Empty by default. |
+| `local_answers` | UI or JSON | [Local knowledge base answers](#local-knowledge-base-answers), off by default |
+| `external_answers` | UI or JSON | [External model answers](#external-model-answers), off by default |
 
 Configure SMTP and registration in the workspace. See [Registration and notifications](notifications.en.md).
+
+### Local knowledge base answers
+
+[Ask the knowledge base](workspace.en.md#find-answers-in-published-sources) is off by default. Enabling it lets all signed-in members ask questions. Knovia retrieves published content using the current permissions of the member asking. Members can request a synthesis with inline citations or just excerpts. Knovia checks source IDs and permissions. Readers should check that the sources support each claim. An empty candidate list skips inference. Keyword search works independently.
+
+Run a trusted model service on the same host. Check its outbound network access, request logging, storage location and deletion policy. A local address can still forward or store inputs. Do not point it at a gateway to an external service. Knovia does not include a model.
+
+As a workspace administrator, open **Settings → System → AI settings**. Choose **Local model**, enter the endpoint (for example `http://127.0.0.1:11434/v1`) and your current Knovia password. Type the model ID or choose **Load models**. Discovery sends a GET request to the corresponding `/models` endpoint, preserving the path prefix. Testing and saving each send one fixed sample without workspace content to verify connectivity, citations and token reporting. A failed save keeps the previous settings. For startup configuration, test the active model in the UI before enabling a space.
+
+UI settings override startup defaults. Connections are stored in protected files under `connections/` in the data directory. Only references enter the database. Reconfigure these connections after an online backup restore. Choosing **Off** and saving clears the UI connection and its key. Choose **Use server configuration** to return to the model loaded at startup if one was supplied.
+
+For file configuration, add the top-level `local_answers` property to your existing configuration, preserving `data` and other fields. Replace the port, path and model name, then restart Knovia.
+
+```json
+{
+  "local_answers": {
+    "endpoint": "http://127.0.0.1:11434/v1/chat/completions",
+    "model": "my-local-model",
+    "timeout_seconds": 8
+  }
+}
+```
+
+- The address must use HTTP, a loopback IP and an explicit port. For IPv6 use `[::1]`. Hostnames, credentials, query strings and fragments are unsupported. The client bypasses system proxies, declines redirects and sends no login credentials.
+- Serve a non-streaming Chat Completions endpoint. It receives the question (up to 512 characters), up to three previous questions for follow-ups and up to 12 freshly retrieved excerpts. Each has a temporary number, a title or file name, up to 480 characters of text, review status and an expiry flag. Files also require download access and [an eligible attachment index entry](workspace.en.md#searching-inside-attachments).
+- Return exactly one choice. Its `choices[0].message.content` string must contain JSON. For synthesis, return a response such as `{"status":"answer","points":[{"text":"Check backups first.","ids":[1]}]}`. Return up to eight points of 800 characters each with citations for every point. Use `conflict` and cite both sides for disagreements or `{"status":"unknown","points":[]}` for insufficient evidence. For excerpts, use `{"status":"answer","ids":[1]}` to select one passage, `{"status":"conflict","ids":[1,2]}` for conflicting accounts and `{"status":"unknown","ids":[]}` for insufficient evidence. Use at most six distinct numbers from this request. The model has no tools to write, share or execute actions. The whole response is limited to 16 KiB.
+- Knovia processes one question at a time per instance. Each account can submit a burst of 12 questions, replenished by one every five seconds. Inference times out after eight seconds by default. Set a whole number from 1 to 30 seconds. If a response times out, is malformed or fails, only still-authorized related sources are shown. Knovia does not retry automatically or switch providers.
+- History is off by default. When a member enables [personal history](workspace.en.md#manage-personal-answer-history), the database keeps up to 50 entries for that member, including questions, previous questions included in follow-ups, scope, passage numbers and information for verifying sources. Generated text stays out of history. Workspace backups include the preference and saved entries. Clearing current history leaves earlier backups intact. Disabling answers hides the history controls. Existing preferences apply again if answers are re-enabled.
+- The `local_answers` log entries report call count, elapsed time and status. Check proxy, host and inference logs separately. Questions and answers do not trigger inbox, email or group notifications.
+
+Test with two accounts with different permissions. Include documents with the same title, expired content, attachments, insufficient evidence and conflicting accounts. Revoke read or download access or edit the source during inference and check that the response is discarded. Open each citation and verify that it supports the answer. To disable answers, select **Off** in AI settings and save.
+
+### External model answers
+
+With both model settings absent, Knovia offers ordinary search. A server can configure one external provider. Configure either `external_answers` or `local_answers`. External calls require workspace approval, space approval and confirmation from the person asking each question. An unavailable local service never triggers a switch to an external one.
+
+In **Settings → System → AI settings**, choose **External model**. Enter the URL and model ID, or load the model list. The optional service name is a display label for members. Leaving it blank shows the destination host. Enter the API key without a Bearer prefix. The settings form accepts `https://inference.example.org`, `https://inference.example.org/v1` and `https://inference.example.org/v1/chat/completions` for the same endpoint. For a different path, enter the full URL ending in `/chat/completions`. Changing the URL never transfers the saved key. For private HTTPS endpoints use the file configuration below with an explicit IP pin.
+
+For a LAN service without HTTPS, enter `http://192.168.1.20:11434/v1` or `http://model.lan:8000/v1` in the settings form. Leave the API key blank for a service without authentication. To remove an existing key, select the option to save without a key. Use HTTP only on a trusted network. Questions, excerpts and keys travel unencrypted. Workspace, space and individual approvals still apply.
+
+HTTP accepts both hostnames and IP addresses. The form warns about cleartext transmission without restricting HTTP to private networks. The server resolves the hostname on each connection. Check the destination before entering a key.
+
+Use non-streaming Chat Completions with the [same answer protocol](#local-knowledge-base-answers). Check storage, forwarding, retention and deletion with the provider using separate test material first. Replace the example values with approved ones. Keep existing settings and add the top-level `external_answers` property.
+
+```json
+{
+  "external_answers": {
+    "key": "team-reader",
+    "name": "Team Reader",
+    "host": "inference.example.org",
+    "url_env": "KNOVIA_ANSWER_URL",
+    "secret_env": "KNOVIA_ANSWER_KEY",
+    "model": "reader",
+    "timeout_seconds": 8,
+    "daily_calls": 100
+  }
+}
+```
+
+1. Set two separate environment variables for the service process. In this example `KNOVIA_ANSWER_URL` holds `https://inference.example.org/v1/chat/completions`. Put only the credential in `KNOVIA_ANSWER_KEY`. Knovia supplies the Bearer prefix. The URL must match `host`, including any port. End the path with `/chat/completions` and use letters, digits, hyphens or underscores in each segment. The client uses a direct connection and ignores redirects. Private destinations require an explicit address in `private_ip`.
+2. The optional `daily_calls` sets a workspace total of up to 1,000,000 external calls per UTC day. Omit it or use 0 for unlimited calls. Failures and timeouts count. Restarting does not reset usage. `timeout_seconds` accepts 1 to 30 seconds, defaulting to 8.
+3. After restarting, test the active model in **AI settings**. A workspace administrator allows external sharing first. Each space manager then [authorizes the selected space](workspace.en.md#allow-questions-to-an-external-model). The audit trail covers approvals, revocations and destination changes. The `external_answers` log reports attempts, duration and outcome. Questions and answers do not trigger inbox, email or group notifications.
+4. Test with two accounts with different permissions. Include duplicate page titles, multiple spaces, missing evidence, conflicting statements and expired material. Open each citation and check that it supports the answer. Revoke read, export and attachment download rights separately and verify that excluded content stays out of requests. Test a revocation during inference, a timeout and a depleted allowance. Stale answers should disappear and ordinary search should remain available. Stop sharing if any unauthorized data appears.
+5. Provider configuration, URL or credential changes and recovery from a backup require new approvals. **Stop workspace sharing** also revokes approvals in all spaces. Disable the service in AI settings. Data already sent is subject to the provider’s retention policy.
+
+If model discovery works but the connection test returns HTTP 503, check the chat request in the gateway logs at the same time. A listed model may have no available route. For a missing channel in New API or One API, check the token’s effective group, the enabled channel groups and the exact model ID. If the gateway gives no specific reason, check upstream availability. Knovia omits raw error bodies from diagnostics.
+
+### Daily AI limits
+
+Under **AI settings → Daily AI limits per space**, set the workspace default or choose an individual space. Leave a field blank or enter 0 for unlimited use of that resource. **Restore workspace defaults** removes an override. The first limit reached stops further requests. All spaces also share the external call limit. Usage resets at 00:00 UTC. Changing limits, restarting and switching models do not clear the day's space usage.
+
+Space managers can set daily member limits under **Space settings → Members and usage**. Members start with no individual limit. A blank field or 0 leaves that resource unlimited. Each space counts a member's usage separately. Member limits do not reserve any of the shared space quota. Reaching a member, space or workspace limit stops subsequent calls within its scope. Editing a limit or leaving and rejoining a space does not reset usage. Space totals from before the upgrade are preserved but cannot be attributed to individual members.
+
+Token limits are available only if the sample returns `usage.total_tokens` or both `usage.prompt_tokens` and `usage.completion_tokens`. Otherwise call limits still apply and saved token limits are paused. Missing reports are marked as incomplete. Reports arrive with the response, so the last request can exceed the token limit. For local searches across spaces, each contributing space counts one call and receives an equal share of the reported tokens. Remainders are assigned in ascending space ID order. Each space charges the person asking the question the same calls and tokens it records for that space. Model discovery, sample requests and searches without matches do not consume the Knovia quota.
 
 ## Reverse proxy
 
@@ -109,6 +186,8 @@ location /knovia/ {
 
 The trailing slash in `proxy_pass` strips the prefix. Knovia also accepts requests with the prefix intact. Keep the public URL, proxy path and `base_path` consistent. Use the default `secure_cookie: false` for local HTTP testing only.
 
+Test a long page after any change to this proxy. If the workspace and browser support [compressed saves](architecture.en.md#how-an-edit-is-saved), a page PUT may include `Content-Encoding: gzip`. Preserve the complete body, its encoding and the `X-Knovia-Workspace` and `X-Knovia-Page-Ack` request headers. Check for successful saves and reopen the page to verify the latest text. When investigating a failed save, keep the editor tab open and export any unsaved draft first.
+
 ## Public access and authentication
 
 Create the first administrator on the server using a loopback address or localhost. An SSH tunnel to the loopback port also works. Enable public access only after setup. The executable checks the peer address, effective client address and Host during setup. Keep the setup path blocked at the proxy. Existing workspaces reject initialization before hashing a password.
@@ -117,7 +196,237 @@ Trust only the last proxy, restrict access to the upstream port and have that pr
 
 Login and setup each allow a burst of five per IP and refill at 20 requests per minute. Signup and password reset emails each refill at 10 per hour. Signup verification, reset confirmation, invitation acceptance and password changes each refill at 10 per minute. These endpoints have an 8 KiB body limit. Failed logins for a normalized email share a cooldown across IPs. At 5, 7, 10 and 15 failures the delays are 30 seconds, 2 minutes, 5 minutes and 15 minutes. Success or 15 minutes of inactivity clears the count. The bounded counters are local to one process and reset on restart. Respect `Retry-After` on HTTP 429 and on HTTP 503 when all bcrypt slots are busy. The slot count is half of GOMAXPROCS rounded down, with a minimum of one.
 
-Public share pages, JSON and files use the two read-only SQLite connections. They share capacity with member reads. Limit anonymous requests, concurrent downloads and bandwidth at the edge. Exclude share tokens, query strings and cookies from logs.
+Public share pages, JSON and files share three read-only SQLite connections with member reads. Document searches use at most two at a time to leave capacity for short requests such as session checks. Limit anonymous requests, concurrent downloads and bandwidth at the edge. Exclude share tokens, query strings and cookies from logs.
+
+### Password-protected external links
+
+Serve the site over HTTPS. When a proxy terminates TLS, enable `secure_cookie` and restrict the upstream port to that proxy. Knovia relies on this setting instead of forwarded headers when deciding whether to accept a password. The rate limiter checks both the client address and the link. Pass the correct client address so visitors do not share a proxy's quota.
+
+Visitor verification sets two cookies separate from the member session. Their paths cover only the link's page and its resource API respectively. Both use `Secure`, `HttpOnly` and `SameSite=Strict`. Preserve the public path prefix, disable caching for guest pages and files, and keep link tokens, cookies and request bodies out of proxy logs. Visitors must verify again after a restart or restore.
+
+## Third-party sign-in
+
+Sign in locally as a workspace administrator. Go to **Settings → System → Identity and sign-in → Add provider**. Choose GitHub OAuth 2.0 or OpenID Connect. Enter an instance key, site URL including the deployment path, client ID and client secret. For OIDC, also enter the issuer, authorization, token and JWKS URLs. Confirm with your current password. Copy the callback URL to the provider, then test and enable sign-in. Keep a local administrator account available.
+
+Use the configured HTTPS origin when testing and enable `secure_cookie` behind TLS termination. An HTTP demo can save a configuration but cannot complete third-party sign-in. Disable the provider before editing or deleting. Links to local accounts survive removal. Use a new key when changing identity sources. See [credential storage and recovery](#webhook).
+
+### Optional server configuration
+
+Merge these options into the JSON file read by `-config`. Keep either provider or both. Register the exact HTTPS callback with each provider and supply its client secret through the Knovia process environment. Set `secret_env` to the variable name. Keep server-managed secrets out of examples and command arguments.
+
+```json
+{
+  "base_path": "/wiki",
+  "secure_cookie": true,
+  "identity_site": "https://kb.example.org/wiki",
+  "identity_providers": [
+    {
+      "key": "github-com",
+      "name": "GitHub",
+      "type": "github",
+      "client_id": "replace-with-github-client-id",
+      "secret_env": "KNOVIA_GITHUB_SECRET"
+    },
+    {
+      "key": "company",
+      "name": "Company SSO",
+      "type": "oidc",
+      "client_id": "knovia",
+      "secret_env": "KNOVIA_COMPANY_SECRET",
+      "issuer": "https://login.example.org",
+      "authorization_url": "https://login.example.org/authorize",
+      "token_url": "https://login.example.org/token",
+      "jwks_url": "https://login.example.org/keys"
+    }
+  ]
+}
+```
+
+| Instance | Example callback | Supported configuration |
+| --- | --- | --- |
+| GitHub OAuth 2.0 | `https://kb.example.org/wiki/auth/callback/github-com` | Use a [GitHub OAuth App](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps). The built-in GitHub.com adapter uses the numeric ID from the authenticated user endpoint. |
+| OpenID Connect | `https://kb.example.org/wiki/auth/callback/company` | Enter the issuer, authorization, token and key set URLs from your provider's metadata. Use `openid`, RS256 and `client_secret_basic`. Configure a single audience matching this client ID. The issuer and subject identify the account. See [OIDC validation](https://openid.net/specs/openid-connect-core-1_0.html#IDTokenValidation). |
+
+- Set `identity_site` to the public HTTPS site with a path matching `base_path`. Forward the original Host and exclude callback parameters from access logs. For a root deployment, omit `base_path` and remove `/wiki` from the example URLs.
+- In mail settings, enter only the origin, such as `https://kb.example.org`. Knovia appends `/wiki` when creating email links. Include the full public path in `identity_site`.
+- Both integrations use authorization codes and PKCE S256. Complete authorization within five minutes. Server requests stay on configured endpoints and reject redirects. OIDC also checks the ID token signature, audience, expiry and nonce. Register a new key to change issuers. An existing key cannot switch identity sources.
+- Keep a working local administrator account. Go to **Settings → System → Identity and sign-in**. A test authorization creates no account or binding. Repeat the test and re-enable the provider after changing its configuration or secret. If a retest of an inactive provider fails due to a service fault, a new successful test is required before activation. Canceling authorization leaves the previous result unchanged.
+
+### Link and disable
+
+1. Activated members sign in locally, open **Settings → Account → Sign-in methods**, confirm their password and choose an enabled provider. Check both identities on return and explicitly confirm the link.
+2. On subsequent visits, select the linked provider on the sign-in page. Renaming an account leaves its stable ID unchanged. Matching email addresses never merge or create accounts. New members follow the existing invitation or registration flow.
+3. Members can reauthenticate to unlink. Administrators can check affected member and session counts before disabling a provider. Disabling revokes its sessions and preserves local accounts and document permissions. External sessions last up to eight hours. Restoring to a new directory disables providers until retested and re-enabled. Changes at the external provider may take time to reach Knovia. Disable departing members locally as well.
+
+If you cancel authorization, the provider is unavailable or the identity has no local link, Knovia preserves the validated internal destination. Sign in locally to continue. Page permissions still apply. See [account notices and verified mailboxes](notifications.en.md) for delivery rules.
+
+## Webhook
+
+Open **Settings → System → Webhook → Add webhook** as a workspace administrator. Choose a platform, name and credentials. A workspace can have up to 32 group connections and 32 direct message connections, including server presets, disabled and untested entries. Sharing a connection among spaces or members counts once. Leave the key blank to generate it. Generic webhooks require a signing secret of at least 32 bytes. Feishu signing is optional. Mattermost and Rocket.Chat support group delivery and direct messages. The two connections can use the same incoming webhook or different ones. Under **URL source**, select a connection of the other type to copy its URL, or enter a URL manually. Test and approve each connection separately. Changes and deletions in Knovia affect only one connection. Revoking a shared token at the provider affects both.
+
+Save with your current password. Saving sends nothing. Expand **Test and authorize** to send a sample event or verify a direct message code. After testing, approve the scope and enable the connection. [Space managers](#space-webhooks) subscribe to events. Members opt in under **Account → Direct message notifications**. Changing a credential or URL clears the old approval, bindings, subscriptions and queued messages. A name-only change preserves them. Deleting a connection removes its delivery configuration.
+
+Both identity and webhook editors store credentials in the server data directory under `connections/` (directory mode 0700, file mode 0600). The files contain the original credentials. Protect the entire directory. Credentials cannot be read back through the UI. The database stores opaque references and fingerprints. Knovia backup archives omit the credential files, and restoration clears the references. Reconfigure, test and authorize destinations before resuming delivery. For an existing identity binding, a server operator can restore the original provider with its original key and issuer.
+
+Public HTTPS destinations can be configured in the UI. For internal networks use the server configuration with a pinned `private_ip` for webhooks. Server-managed entries are labeled and remain editable in the server configuration only. Restart after changing that file. Existing `group_webhooks` and `mattermost_webhooks` lists remain supported. Use a unique key per connection. Register a URL only once per purpose.
+
+### Slack and Rocket.Chat
+
+| Platform | Group notifications | Direct messages |
+| --- | --- | --- |
+| Slack | Install an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) for the target channel and enter the `https://hooks.slack.com/services/…` URL. | Supply a bot token starting with `xoxb-` with the `chat:write` scope for [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/). Verify using your member ID, for example `U0123456789`. |
+| Rocket.Chat | Configure the default channel in the [incoming integration](https://docs.rocket.chat/docs/integrations). Enter `https://chat.example.org/hooks/integrationId/token`. | Enable **Allow to overwrite destination channel in the body parameters** and use `@username`. Otherwise the default channel may receive verification codes and private notifications. Test in a controlled channel first and confirm the code arrives only in your DM. |
+
+Under **Test and authorize**, verify your account, choose members, spaces and notification types, preview and enable. Each member verifies one direct message connection at a time under **Account → Direct message notifications**.
+
+Server presets accept `slack` or `rocketchat` as the platform. For Slack direct messages set `purpose` to `direct` and point `secret_env` at the bot token. Omit `host`, `url_env` and `private_ip` because the endpoint is fixed. For Slack group delivery and both Rocket.Chat modes use `host` and `url_env`. Pin `private_ip` for internal Rocket.Chat servers.
+
+## Mattermost direct messages
+
+1. Create an incoming webhook using a dedicated service account. [Mattermost documents](https://docs.mattermost.com/developer/webhooks-incoming) how a `channel` of `@username` delivers a direct message between the webhook creator and the recipient. Restrict access to the service account. Use a separate account for verification. If the site enforces a fixed channel, leave the policy in place and keep this connection disabled.
+2. In Webhook settings, choose Mattermost and **Direct messages**. For an internal server, see the `direct` entry in the [server example](#register-destinations-on-the-host).
+3. Expand **Test and authorize**. Test each connection with your own username and confirm the code arrived in the expected direct message. Select members, groups, spaces and notification types. Personal quota alerts require separate permission because they have no space. Enable the connection and select **Preview access**. Review the number of eligible members and deliveries to be cancelled before confirming.
+4. Have two test members [verify their accounts and opt in](notifications.en.md#direct-messages). Reply to just one member in an allowed space. Check both inboxes and recipients. Test an unselected event, an excluded space, pause and revocation. Verify actual delivery on your Mattermost instance before general use.
+
+Changing a credential or destination invalidates the previous approval. Queued messages stay off the new target. Review and reauthorize connections and member bindings after restoring a backup. Direct messages contain a generic alert. If the mail settings contain a site origin, Knovia adds `base_path` and a link to the authenticated inbox. Without an origin, delivery still works with text alone.
+
+## Space webhooks
+
+A space can send events to Feishu groups, Mattermost, Slack and Rocket.Chat channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). When sharing a Mattermost webhook, confirm the default channel for group notifications and allow recipient overrides for direct messages.
+
+### Select a delivery channel
+
+[Mattermost](https://docs.mattermost.com/developers/integrate/webhooks/incoming) and [Rocket.Chat](https://docs.rocket.chat/docs/integrations) use the first nonempty setting in this order.
+
+1. A space manager sets **Space channel** on the subscription in **Settings → Space → Space group delivery**.
+2. A workspace administrator sets **Default channel** when adding or editing a connection under **Settings → System → Webhook → Group delivery**. For server-managed connections use **Test and authorize**.
+3. Leave both blank to omit `channel` and use the destination selected when creating the webhook.
+
+Enter one channel name with or without `#`. In Mattermost use the name in the URL, such as `town-square`. Confirm the webhook permits channel overrides. Rocket.Chat requires the destination override option. Verify a test message in the intended channel because the receiver may ignore the override. Testing an edited space channel leaves the draft unsaved. Changing the workspace default cancels pending and failed jobs that inherit it. Explicit space channels keep their queues. [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) use the channel selected at installation.
+
+### Register destinations on the host
+
+Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys. To share a Mattermost or Rocket.Chat token between the two purposes, use the same full URL and network settings. Both entries can use the same `url_env`. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
+
+```json
+{
+  "webhooks": [
+    {
+      "key": "engineering",
+      "name": "Engineering",
+      "purpose": "group",
+      "platform": "feishu",
+      "host": "open.feishu.cn",
+      "url_env": "KNOVIA_FEISHU_DEV_URL",
+      "secret_env": "KNOVIA_FEISHU_DEV_KEY"
+    },
+    {
+      "key": "delivery",
+      "name": "Delivery",
+      "purpose": "group",
+      "platform": "feishu",
+      "host": "open.feishu.cn",
+      "url_env": "KNOVIA_FEISHU_DELIVERY_URL"
+    },
+    {
+      "key": "operations",
+      "name": "Operations",
+      "purpose": "group",
+      "platform": "mattermost",
+      "host": "chat.example.org",
+      "url_env": "KNOVIA_MM_OPERATIONS_URL"
+    },
+    {
+      "key": "issues",
+      "name": "Internal issues",
+      "purpose": "group",
+      "platform": "generic",
+      "host": "events.example.org",
+      "url_env": "KNOVIA_ISSUES_URL",
+      "secret_env": "KNOVIA_ISSUES_KEY"
+    },
+    {
+      "key": "staff-inbox",
+      "name": "Staff inbox",
+      "purpose": "direct",
+      "platform": "mattermost",
+      "host": "chat.example.org",
+      "url_env": "KNOVIA_MM_INBOX",
+      "private_ip": "10.40.0.12"
+    }
+  ]
+}
+```
+
+| Platform | Receiver | Successful response |
+| --- | --- | --- |
+| Feishu | [Custom bot](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=en-US) at `/open-apis/bot/v2/hook/…`. Set `secret_env` to the name of the variable holding the bot key if signing is enabled. | HTTP 2xx and a numeric `code: 0` in JSON. Code `11232` indicates throttling. |
+| Slack | Incoming webhook for the selected channel | HTTP 200 with `ok` |
+| Rocket.Chat | Default channel of an [incoming webhook](https://docs.rocket.chat/apidocs/execute-incoming-webhook) | HTTP 2xx with JSON `success` set to `true` |
+| Mattermost | [Incoming webhook](https://docs.mattermost.com/developer/webhooks-incoming) at `/hooks/…`. Routing follows the space, connection and webhook defaults in that order. | HTTP 200 with `ok` in the response body. |
+| Generic HTTPS | For example, `https://events.example.org/events`. Use a separate random secret of at least 32 bytes per destination. | Return HTTP 2xx after verifying the signature and storing the event. |
+
+Set `host` to match the hostname and port in the URL. For an internal receiver, set `private_ip` to pin the connection to its approved address. TLS still checks the hostname. Knovia does not follow redirects. Keep response bodies within 4 KiB.
+
+### Route one space to four destinations
+
+1. As a workspace administrator, open **Settings → System → Webhook → Group delivery → Test and authorize**. Send a synthetic test to each destination. After confirming receipt, choose spaces and events, enable the destination and save. [Approval example in Chinese](images/webhook-connections.png)
+2. As a space manager, open **Settings → Space → Space group delivery**. Choose the space and an approved destination. Enter a name and select a current space manager to authorize delivery. Choose up to 100 branch roots. **An empty selection subscribes the entire space.** Overlapping branches yield one delivery per subscription. When there are more than 100 options, search by name or `#ID`. Results come in pages of 50. Selections persist across searches.
+3. Choose events, language, template and retry policy. Review the outgoing fields before enabling delivery. When copying a subscription, check the new destination and authorizing manager. Copies start disabled. [Mobile example in Chinese](images/webhook-subscription.png)
+
+| Connection | Scope | Events |
+| --- | --- | --- |
+| Engineering | All pages | Publications and review outcomes |
+| Delivery | Delivery manual and descendants | Publications and named versions |
+| Operations | Installation guide in the manual and its descendants | Publications and comment activity |
+| Internal issues | Delivery manual and descendants | All four types |
+
+For example, publishing **Delivery manual → Installation guide → Checklist** delivers one event to each destination. Naming that version also notifies Delivery and Internal issues. Publishing outside the manual notifies Engineering alone. Only the event type, time, ID and an optional sign-in link leave the site. Titles, page content, comment text, author names, files and public share links stay private.
+
+### Pausing and troubleshooting
+
+- The standard template can include a sign-in link built from the site URL in email settings and `base_path`. The compact template omits it. Generic receivers always get stable event codes.
+- Select zero to three retries at intervals of 1, 5 and 30 minutes. Rate limits apply per destination. Each publication gets its own event ID. All destinations and retries use that ID. Autosaves of directly edited pages can trigger publication events. Subscribe only to review outcomes and named versions to reduce traffic.
+- The delivery log shows and exports the latest 50 attempts with event ID, type, time, outcome, duration and attempt count. Workspace tests and each space have separate histories capped at 100 records each. Check the receiver's log before manually retrying exhausted deliveries.
+- Explicit rejection of a live delivery with a channel override pauses just that subscription. A rejected delivery using the webhook’s own channel pauses subscriptions on the connection. Retest and resume separately in each space. New approvals also require a successful retest. Affected space managers receive an [inbox alert](notifications.en.md) for a failed subscription. Rejection of a workspace test on a live destination suspends approval and alerts the workspace administrators who can restore it.
+- Losing the authorizing manager, pausing or deleting a subscription cancels its queue. Changing the receiver URL or signing key or restoring a backup requires a fresh test and authorization. Earlier events cannot transfer to a new destination.
+
+### Verify generic deliveries
+
+The JSON body contains `id`, `kind`, `time` and `link`. Possible values of `kind` are `test`, `published`, `review`, `version` and `comment`. A test event only verifies the connection. The body time is the event time in Unix seconds. The timestamp header identifies the delivery attempt.
+
+Join `X-Knovia-Timestamp`, a period, `X-Knovia-Event-ID`, another period and the raw body bytes in this order. Compute HMAC-SHA256 using the literal secret. `X-Knovia-Signature` contains `sha256=` followed by lowercase hexadecimal digits. The Node.js example takes lowercase header names and an unparsed Buffer. It allows five minutes of clock skew.
+
+```js
+import { createHmac, timingSafeEqual } from 'node:crypto'
+
+export function verifyGroupEvent(headers, raw, secret) {
+  const timestamp = headers['x-knovia-timestamp']
+  const id = headers['x-knovia-event-id']
+  const signature = headers['x-knovia-signature']
+  if (typeof secret !== 'string' || Buffer.byteLength(secret) < 32 ||
+      !Buffer.isBuffer(raw) || raw.length > 20000 ||
+      typeof id !== 'string' || !id || id.length > 256 ||
+      typeof timestamp !== 'string' || !/^[0-9]{1,12}$/.test(timestamp) ||
+      Math.abs(Date.now() / 1000 - Number(timestamp)) > 300 ||
+      typeof signature !== 'string' || !/^sha256=[a-f0-9]{64}$/.test(signature)) {
+    return null
+  }
+  const mac = createHmac('sha256', secret)
+    .update(timestamp + '.' + id + '.')
+    .update(raw)
+    .digest()
+  if (!timingSafeEqual(mac, Buffer.from(signature.slice(7), 'hex'))) return null
+  try {
+    const event = JSON.parse(raw.toString('utf8'))
+    return event?.id === id ? event : null
+  } catch {
+    return null
+  }
+}
+```
+
+Reject failed verification. For valid messages, deduplicate by connection and event ID. Store that key and the handling result in a single transaction. Return success on duplicates to avoid creating multiple issues after timeouts. Revoking a connection prevents future deliveries. It cannot recall messages already received.
 
 ## Storage and retention
 
@@ -134,12 +443,50 @@ Review and confirm quota changes before saving. Reload stale previews. Changing 
 
 ## Backup and restore
 
+### Online backups
+
+Online backups start disabled. Create a private destination for the service account. On Linux you can run `sudo install -d -o knovia -g knovia -m 0700 /srv/knovia-backups`. Merge this field into your existing JSON configuration, keeping the original data path and other settings, then restart the service.
+
+```json
+{
+  "backup_directories": {
+    "vault": "/srv/knovia-backups"
+  }
+}
+```
+
+Use 1 to 48 letters, digits, underscores or hyphens per alias and absolute paths with symlinks resolved. The destination and data directory must be separate, with neither inside the other. Allow temporary and destination space for the database, uploads, documents, offline reading copy and verification. Limit host access to trusted operators. Keep another verified copy on a separate host.
+
+1. As a workspace administrator, open **Settings → Automatic backups**, select the alias and save. **Back up now** also works with scheduling disabled. The UI displays status and aliases. Host operators handle archive transfers.
+2. Enable scheduled backups and choose a daily or weekly time in Beijing time (UTC+8). Save and check the next run. The defaults are 02:00 daily and seven copies. Keep between 1 and 365. Missed runs during downtime are combined into one catch-up run.
+3. Manual and scheduled runs share retention rules. The running service snapshots the database, defers file reclamation while staging independent copies, then verifies the ZIP before publishing. Only then will it rotate older copies registered by this deployment in that destination. A file metadata mismatch stops cleanup. Workspace administrators receive in-app warnings on initial and repeated failures and can retry manually.
+
+Online backups check for foreground activity between batches. A busy service may briefly delay the next batch and take longer to complete the backup. Schedule runs for quieter periods and reserve space for staged copies. Each run has a two-hour deadline. If timeouts persist, check system load and free disk space, then retry off peak or arrange a stopped-service backup.
+
+Schedules depend on the local activation file `.backup-host` in the data directory, the alias and the path. The archive excludes this file. After restoring into a new directory or changing the destination configuration, select a destination again, check retention and save the schedule. Keep activation files local to their original deployments. If online backups fail, keep the last good copy and arrange a stopped-service backup.
+
+### Stopped-service backup and independent verification
+
 Stop the instance using the data directory first. Choose a new path for the `-backup` file. This example uses a local directory.
 
 ```sh
 ./knovia -data ./data -backup ./knovia-backup.zip
-unzip -t ./knovia-backup.zip
+./knovia -verify-backup ./knovia-backup.zip
+./knovia -verify-backup ./knovia-backup.zip -json
+./knovia -verify-backup ./knovia-backup.zip -drill -json
 ```
+
+New backups are checked before publication. Standalone verification reads the ZIP and checks the database read-only in a private temporary directory. It never opens the workspace, starts a service or sends mail. Allow temporary space for one database. The report counts uncompressed bytes. Limits are 1 TiB, one million entries and 128 MiB per manifest or document state JSON file.
+
+| Exit | Report | Action |
+| --- | --- | --- |
+| 0 | `verified` | The manifest, file hashes, SQLite integrity and foreign keys, page tree, current and historical versions, and registered uploads passed. Review `missingLinks` for references to unregistered local uploads in documents and reviews |
+| 1 | `failed` | Inspect the stage and error. Keep the last verified backup |
+| 2 | `partial` | A compatible older archive has no manifest. File hashes could not be checked. Check its origin and test an isolated restore |
+
+Use backups from trusted sources only. Embedded SHA-256 hashes detect damage but cannot authenticate the source. Rehearse login, permissions, history and attachments in isolation before restoring.
+
+After verification, `-drill` extracts recovery files to a private temporary directory, rebuilds indexes, reconciles storage and uses a temporary member to exercise login, edits, comments, historical attachments and access revocation. It opens no listener and starts no delivery or scheduled workers. Look for `passed` in `drill.status`. Older archives without a manifest skip the drill. A version recorded in the manifest must match the running build. Rehearse monthly and before major upgrades, and keep the report. Allow temporary space for extracted data and trial writes. Normal exits and handled interrupts clean up the copy. Inspect temporary storage after a forced shutdown.
 
 For the systemd configuration above, run the backup as the service account. Move the finished archive to separate storage and restrict access. It contains accounts, private documents and mail configuration.
 
@@ -152,18 +499,77 @@ sudo systemctl start knovia.service
 
 The archive’s `data/` directory contains the database snapshot, document versions and attachments. Open `reading/目录.md` for the offline reading copy. Keep the relative paths to `reading/pages/` and `reading/files/` intact during extraction.
 
-Restore into a new directory and verify sign-in, permissions, documents and attachments on a separate port. Use an isolated environment for drills because a restored workspace can contain queued email.
+### Restoring to a fresh directory
+
+Preserve the original data, isolate the old instance and block public access and outbound delivery. Use a trusted ZIP with a complete manifest. Match the recorded build version when present. Use a new directory outside existing workspaces under an existing parent.
 
 ```sh
-unzip knovia-backup.zip -d restored
-./knovia -listen 127.0.0.1:18080 -data ./restored/data
+./knovia -restore-backup ./knovia-backup.zip -into ./restored -json
 ```
+
+After success, use `./restored/data`. The command verifies the archive, rebuilds indexes, checks storage and isolates access in private staging without starting a service. The `restore` report counts invalidated sessions, paused shares and held messages. The original ZIP stays unchanged. **Manual extraction bypasses these safeguards.**
+
+- Restoring invalidates sessions, invitations, registration codes, password resets and email change links. It pauses public sharing and rotates share tokens. Old URLs remain invalid even after sharing resumes. It also disables backup schedules and registration and clears SMTP login settings.
+- Accounts and permissions still reflect the time of backup. In isolation run `./knovia -listen 127.0.0.1:18080 -data ./restored/data`. Reconcile subsequent suspensions, password changes, permission changes and withdrawals of author consent. Check sign-in, documents, history, attachments, site URL and public access before switching traffic.
+- Restored notification emails stay on hold even after SMTP is configured. Stop the restored instance and **choose one** decision. To cancel held messages, run `./knovia -restored-mail discard -data ./restored/data`. To continue delivery after reviewing recipients and configuring SMTP, stop the instance and run `./knovia -restored-mail resume -data ./restored/data`. Neither command sends mail. The next normal startup applies current permissions and preferences to resumed deliveries.
+
+### Browsers and offline drafts after a restore
+
+Sign in to the original workspace and export local drafts you need before restoring. Each `-restore-backup` operation assigns a fresh workspace generation. Old tabs cannot continue saving, uploading or reconnecting to live editing. Reload and sign in again. Automatic draft recovery now uses only drafts from the restored generation and the current account. Earlier drafts remain in the original browser storage and are excluded from recovery and export in the new workspace. Export requires a live session check.
+
+Preserve the `X-Knovia-Workspace` request header and the WebSocket `Sec-WebSocket-Protocol` header at your reverse proxy. Test editing, uploads, collaboration and review drafts with the new web client after each restore.
+
+## Checking audit events
+
+Choose a scope according to the action you want to investigate. The UI shows the earliest retained event. Each feature starts recording when audit support is introduced. Upgrades leave earlier activity unrecorded.
+
+| Question | Where to look | Examples |
+| --- | --- | --- |
+| Who suspended an account or changed system settings? | Workspace administrators open **Settings → Audit log** | Failed sign-ins, registration decisions, account roles and status, mail settings, backups, restores and retention changes |
+| Who changed access or exported a page? | Space managers open **Settings → Space audit** and select a space | Membership, manager changes, quotas, permission changes, moves, shares, exports, trash, recovery and permanent deletion |
+| Was an external answer call reserved? | **Space audit** for the selected space | Actor ID, time and reservation result. Check the [external model logs](#external-model-answers) for duration and outcome |
+
+To investigate an unintended grant, select the space and date range, then filter by page ID under the additional filters. Expand an event on [desktop](images/space-audit.png) or [mobile](images/space-audit-mobile.png) to see the actor, action and changed fields. For example, `defaultRole:inherit->view` means the default changed from inherited access to read access. If more than 16 direct rules change at once, the event lists the first 16 and the total count. Check parent pages or space settings for changes to inherited permissions. Retained events remain searchable by ID even after permanent deletion. Workspace administrator rights alone give no access to page events.
+
+Events contain limited identifiers, statuses and field summaries. Routine reads and autosaves do not generate individual audit events. Repeated rejections in the same scope for the same actor and action are recorded at most once per minute, so the log cannot provide an exact attempt count. An export event records authorization for release. It cannot confirm that the recipient saved the file. Test email results are logged after sending. If logging fails, check with the recipient before retrying.
+
+To check when a chapter was shared, filter by page ID and look for changes to shared pages. For example, `share:7,root:42,decision:withdrawn` means the author withdrew consent for this chapter on link 7, rooted at page 42. Retained events remain searchable after the link is revoked. For a page access approval, **View related events** shows both the decision and the permission change.
+
+For group webhooks and direct messages, use the request ID to match one attempt with its outcome. Use the batch ID to find other attempts on that connection. This opaque ID omits the webhook address and recipient account. Replacing the destination or its credentials can change this ID. Check the relevant workspace or space for group webhooks. Direct message results are visible only in the workspace audit log. Success indicates acceptance by the receiving service. It does not prove that a recipient read the message. When only an attempt is recorded or the outcome is unknown, check with the receiving service before retrying to avoid duplicates.
+
+The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. For a space sharing rule change, this includes the shortening and revocation of individual links under that rule. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
+
+The default retention period is 180 days. Workspace administrators can preview and confirm a period from 1 to 3,650 days. Confirming permanently removes expired records across the workspace and all spaces. **Existing backup archives keep their copies of audit events.** Manage archive retention separately.
+
+Submitting a [template copy](workspace.en.md#submitting-a-template-for-workspace-review) records an event in the source space. Approval and rejection are workspace events. Filter by **Template copy** in the corresponding audit log. Event details exclude the content, variable values and attachments. Workspace backups include the submitted copies. Editing or disabling the source does not withdraw them.
 
 ## Upgrades
 
-Stop the service and keep the previous executable, configuration and a full copy of the data directory. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. To roll back, restore both the previous executable and the pre-upgrade data.
+Task assignment support raises the minimum workspace reader version to 3. Existing checkboxes stay unassigned and generate no upgrade notices. A first assignment can occur in a draft, and history can retain tasks even after all current assignments are cleared. Older builds may report `unsupported Knovia workspace schema` or `Knovia data requires a task-aware version`. Keep the complete pre-upgrade copy. Start the new build twice in isolation and check tasks, review drafts, notifications and history restoration before switching the live service.
+
+Some older versions stop at startup with `Knovia data requires an archive-aware version` if the workspace contains archived pages, excluded share chapters, pending restore destinations or saved paragraph identifiers. The workspace may need those identifiers for existing links even after the last page is restored. Use a version compatible with the data format or follow the full rollback procedure below. Earlier releases may lack this safeguard.
+
+**Never run an older binary on an upgraded data directory.** Older versions may ignore link deadlines, guest verification, fixed versions or the workspace identity set during recovery. For example, an older binary may treat a fixed delivery as a live link and expose later changes to the text and attachments. Older binaries cannot detect every incompatibility automatically.
+
+Stop the service and save the previous executable, configuration and a full copy of the data directory together. Start the new version against the original data directory. Knovia upgrades the database automatically. Verify administrator and member sign-in, restricted pages, external shares and attachments. For fixed deliveries, compare the titles, chapter order and file contents with the original delivery.
+
+To roll back, stop writes, preserve the current state and restore the executable, configuration and full data directory from the same pre-upgrade backup. Later edits may be missing. Permissions and links revoked since the backup may become active again. In isolation, reconcile changes, repeat revocations and check the scope of every external link before reopening access.
+
+Before restoring a workspace that used external sign-in, confirm a local administrator can log in. Disable identity providers and end their active sessions before switching versions. Keep ingress and outbound mail closed on the recovered copy while you review account suspensions, unlinked identities, provider approvals and sessions against the changes since the snapshot. Reapply revocations before admitting users. If the target version supports external sign-in, test each provider again before enabling it.
 
 Older installations may use `wiki.db`. Knovia recognizes the existing database and its journal files in place. New instances and backups use `knovia.db`. If the old version did not record who created share links, review those links after upgrading and recreate them as needed.
+
+## Attachment text search
+
+Manage indexing for the workspace under **Settings → System → Attachment full-text search**. It is enabled by default. A published page must link to each file. Existing files are processed in the background without another upload. See the [settings example](images/file-settings.png) in Chinese.
+
+- Check pending, successful, skipped and failed files. Names, counts and extracted data size reflect what the current administrator can access. Database structures, search tables and logs take additional space. Retry individual failures as needed.
+- Disabling keeps the index and limits attachment search to names and aliases. Clearing disables indexing and removes the current index entries. Originals and existing backups are unaffected. The database file may retain its size.
+- Rebuilding clears and enables indexing. Choose a per-file limit from 1 to 20 MiB, with a default of 20 MiB. Upload and preview limits stay independent. Text results may be incomplete during a rebuild.
+
+The service account needs permission to start a child process using the same executable. It processes one file at a time over standard input without a remote document service. Limits per file are 30 seconds, 100 MiB unpacked, one million characters and 50,000 locations. Complex documents can also exceed format or memory limits. The worker samples Go runtime memory, so usage can briefly exceed its threshold. Allow capacity for both the service and its worker.
+
+The index contains readable text. Protect the data directory and backups as you would the original documents. After a restore, Knovia rechecks published references in the background. If a document version is unreadable, repair the data first and then rebuild the index.
 
 ## Attachment previews
 

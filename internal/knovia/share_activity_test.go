@@ -74,12 +74,20 @@ func TestShareActivityLegacyRootAndSeparateSelection(t *testing.T) {
 	chapter := shareTestPage(f, writer.client, space.ID, root.ID, "章节")
 	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true}, nil)
 	record := testShare(f, f.admin, root, true, false)
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.create", "success")
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.scope", "success")
 	selectShareChapters(f, f.admin, record.ID, chapter.ID)
 	selectShareChapters(f, f.admin, record.ID, chapter.ID)
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.chapters", "success")
 	got := shareActivity(f, writer.client, "pageShared")
 	if len(got) != 2 || got[0].Page != chapter.ID || got[1].Page != root.ID || got[1].Request != record.ID {
 		t.Fatalf("expected one notification for each publication: %+v", got)
 	}
+	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": false}, nil)
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.revoke", "success")
+	assertSharePageAudit(f, space.ID, 1, record.ID, root.ID, root.ID, 0, "share.create", "published")
+	assertSharePageAudit(f, space.ID, 1, record.ID, root.ID, root.ID, 0, "share.revoke", "revoked")
+	assertSharePageAudit(f, space.ID, 1, record.ID, root.ID, chapter.ID, 0, "share.chapters", "published")
 }
 
 func TestShareActivityAutoNewAndCopiedTree(t *testing.T) {
@@ -96,6 +104,8 @@ func TestShareActivityAutoNewAndCopiedTree(t *testing.T) {
 	f.page(space.ID, source.ID, "副页")
 	var copied Page
 	f.request(writer.client, "POST", source.api()+"/copy", 201, bulkDestination{space.ID, fresh.ID}, &copied)
+	assertSharePageAudit(f, space.ID, writer.id, result.Share.ID, root.ID, fresh.ID, 0, "share.chapters", "automatic")
+	assertSharePageAudit(f, space.ID, writer.id, result.Share.ID, root.ID, copied.ID, 0, "share.chapters", "automatic")
 	got := shareActivity(f, writer.client, "pageShared")
 	if len(got) != 2 || got[0].Page != copied.ID || !strings.Contains(got[0].Detail, "2 页") || got[1].Page != fresh.ID || got[1].Request != result.Share.ID {
 		t.Fatalf("expected new page and copy batch under published parent: %+v", got)
@@ -131,11 +141,16 @@ func TestShareActivityConsentResultsAndRevocation(t *testing.T) {
 		t.Fatalf("author approved own page: %+v", got)
 	}
 	decide(shareDecision{first.ID, "withdrawn"})
+	operationEvent(f, space.ID, writer.id, record.ID, "share", "share.decision", "success")
+	operationEvent(f, space.ID, writer.id, record.ID, "share", "share.withdraw", "success")
 	got = shareActivity(f, owner.client, "shareRevoked")
 	if len(got) != 1 || got[0].Request != record.ID || !strings.Contains(got[0].Detail, "撤回 1 页") {
 		t.Fatalf("expected an effective withdrawal: %+v", got)
 	}
 	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/%d/shares/%d", space.ID, record.ID), 200, nil, nil)
+	assertSharePageAudit(f, space.ID, writer.id, record.ID, root.ID, first.ID, 0, "share.decision", "approved")
+	assertSharePageAudit(f, space.ID, writer.id, record.ID, root.ID, second.ID, 0, "share.decision", "declined")
+	assertSharePageAudit(f, space.ID, writer.id, record.ID, root.ID, first.ID, 0, "share.withdraw", "withdrawn")
 	got = shareActivity(f, owner.client, "shareRevoked")
 	if len(got) < 1 || got[0].Actor != "管理员" || got[0].Request != record.ID || !strings.Contains(got[0].Detail, "撤销") {
 		t.Fatalf("missing administrator revocation: %+v", got)
@@ -246,4 +261,74 @@ func TestShareEmailsUseAuthenticatedNotificationLinks(t *testing.T) {
 	checkAccountNotice(t, box, "owner@permissions.example.test", "?notice=shareRevoked-", link.Token)
 	public := testShare(f, f.admin, chapter, false, false)
 	checkAccountNotice(t, box, "writer@permissions.example.test", "?notice=pageShared-", public.Token)
+}
+
+// A link can be gone by the time an investigation starts. Use the audit
+// endpoint alone to connect each page decision to its summary and actor.
+func assertSharePageAudit(f *fixture, space, actor, link, root, page, history int64, action, decision string) {
+	f.t.Helper()
+	var details auditPage
+	path := fmt.Sprintf("/api/spaces/%d/audit?", space)
+	f.request(f.admin, "GET", path+fmt.Sprintf("objectType=page&objectId=%d&actorId=%d&action=share.page", page, actor), 200, nil, &details)
+	want := fmt.Sprintf("share:%d,root:%d,decision:%s", link, root, decision)
+	if history != 0 {
+		want += fmt.Sprintf(",history:%d", history)
+	}
+	var count int
+	for _, event := range details.Items {
+		if event.Fields != want {
+			continue
+		}
+		var summary auditPage
+		f.request(f.admin, "GET", path+fmt.Sprintf("requestId=%s&objectType=share&objectId=%d&actorId=%d&action=%s", event.RequestID, link, actor, action), 200, nil, &summary)
+		if len(summary.Items) == 1 && strings.Contains(summary.Items[0].Fields, fmt.Sprintf("root:%d", root)) {
+			count++
+		}
+	}
+	if count != 1 {
+		f.t.Errorf("got %d linked records for %s page %d %s", count, action, page, want)
+	}
+}
+
+func TestSharePageAuditAfterRevoke(t *testing.T) {
+	f := setupFixture(t)
+	f.page(1, 0, "Unrelated")
+	root := f.page(1, 0, "PRIVATE_ROOT")
+	child := f.page(1, root.ID, "PRIVATE_CHILD")
+	var output struct{ Share shareRecord }
+	f.request(f.admin, "PUT", root.api()+"/share", 200, map[string]any{"descendants": true, "action": "add", "pages": []int64{child.ID, child.ID}}, &output)
+	f.request(f.admin, "DELETE", fmt.Sprintf("/api/spaces/1/shares/%d", output.Share.ID), 200, nil, nil)
+	f.assertOperationRows("external_shares", 0)
+	link := output.Share.ID
+	assertSharePageAudit(f, 1, 1, link, root.ID, root.ID, 0, "share.create", "published")
+	assertSharePageAudit(f, 1, 1, link, root.ID, child.ID, 0, "share.chapters", "published")
+	assertSharePageAudit(f, 1, 1, link, root.ID, root.ID, 0, "share.revoke", "revoked")
+	assertSharePageAudit(f, 1, 1, link, root.ID, child.ID, 0, "share.revoke", "revoked")
+	checkAuditRedaction(f, "PRIVATE_", output.Share.Token)
+}
+
+func TestSharePageAuditDetailsFailClosed(t *testing.T) {
+	f := setupFixture(t)
+	root := f.page(1, 0, "Manual")
+	if _, err := f.app.db.Exec("CREATE TRIGGER reject_details BEFORE INSERT ON audit_events WHEN NEW.action='share.page' BEGIN SELECT RAISE(ABORT,'offline'); END"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "PUT", root.api()+"/share", 500, map[string]any{"descendants": true}, nil)
+	f.assertOperationRows("external_shares", 0)
+	f.assertOperationRows("audit_events WHERE action='share.create'", 0)
+}
+
+func TestSharePageAuditImplicitScope(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "edit")
+	root := shareTestPage(f, f.member, 1, 0, "private")
+	link := testShare(f, f.member, root, true, false)
+	p := shareTestPage(f, f.member, 1, root.ID, "new")
+	f.request(browser(t), "GET", publicChapterPath(link.Token, p.ID), 200, nil, nil)
+	testShare(f, f.member, root, false, false)
+	testShare(f, f.member, root, true, false)
+	assertSharePageAudit(f, 1, id, link.ID, root.ID, p.ID, 0, "share.chapters", "automatic")
+	assertSharePageAudit(f, 1, id, link.ID, root.ID, p.ID, 0, "share.scope", "removed")
+	assertSharePageAudit(f, 1, id, link.ID, root.ID, p.ID, 0, "share.scope", "published")
 }

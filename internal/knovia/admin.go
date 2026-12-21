@@ -3,6 +3,7 @@ package knovia
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 )
@@ -156,6 +157,11 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		}
 		err = s.changeMemberStatus(r, u.ID, in.User, *in.Suspended)
 	case "retention":
+		err = s.changeWorkspaceSetting(r, u.ID, "settings.spaceRetention", "immediate", "UPDATE space_retention SET immediate=?1 WHERE immediate<>?1", in.Immediate)
+	case "group":
+		if strings.TrimSpace(in.Name) == "" {
+			return problem{400, "请输入用户组名称"}
+		}
 		tx, e := s.db.BeginTx(r.Context(), nil)
 		if e != nil {
 			return e
@@ -164,15 +170,14 @@ func (s *Server) adminChange(w http.ResponseWriter, r *http.Request, u User) err
 		if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
 			return err
 		}
-		if _, err = tx.Exec("UPDATE space_retention SET immediate=?", in.Immediate); err != nil {
+		var id int64
+		if err = tx.QueryRow("INSERT INTO groups(name) VALUES(?) RETURNING id", strings.TrimSpace(in.Name)).Scan(&id); err != nil {
+			return err
+		}
+		if err = recordOperation(tx, u.ID, 0, id, "group", "group.create", "name"); err != nil {
 			return err
 		}
 		err = tx.Commit()
-	case "group":
-		if strings.TrimSpace(in.Name) == "" {
-			return problem{400, "请输入用户组名称"}
-		}
-		_, err = s.db.Exec("INSERT INTO groups(name) VALUES(?)", strings.TrimSpace(in.Name))
 	case "member":
 		err = s.changeGroupMembership(r, u.ID, in.Group, in.User, in.Remove)
 	case "space", "spaceAdmin", "spaceMember":
@@ -204,6 +209,10 @@ func (s *Server) changeGroupMembership(r *http.Request, actor, group, member int
 			return problem{403, "请其他工作区管理员调整你在授权组中的成员身份"}
 		}
 	}
+	before, err := (shareAccessChange{user: member, group: group}).capture(tx)
+	if err != nil {
+		return err
+	}
 	statement := "INSERT OR IGNORE INTO group_users VALUES(?,?)"
 	if remove {
 		statement = "DELETE FROM group_users WHERE group_id=? AND user_id=?"
@@ -229,10 +238,17 @@ func (s *Server) changeGroupMembership(r *http.Request, actor, group, member int
  JOIN space_memberships m ON m.space_id=s.id AND m.user_id=?3`, group, actor, member); err != nil {
 		return err
 	}
-	if err = revokeInvalidShares(tx, 0); err != nil {
+	if err = revokeChangedShares(tx, 0, before); err != nil {
 		return err
 	}
-	if err = refreshBlockedReviews(tx, 0); err != nil {
+	if err = refreshAffectedAccess(tx, 0, verificationScope{owner: member}); err != nil {
+		return err
+	}
+	action := "group.add"
+	if remove {
+		action = "group.remove"
+	}
+	if err = recordOperation(tx, actor, 0, group, "group", action, fmt.Sprintf("user#%d", member)); err != nil {
 		return err
 	}
 	return tx.Commit()

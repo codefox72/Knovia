@@ -95,6 +95,9 @@ func TestPageReviewDraftUsesPageEditPermissionAndPublishesInPlace(t *testing.T) 
 	act(f.admin, 200, "submit", reviewer.id, "最终送审", "")
 	f.request(reviewer.client, "GET", review+"/draft", 200, nil, &draft)
 	act(reviewer.client, 200, "publish", 0, "同意", "")
+	operationEvent(f, space.ID, reviewer.id, p.ID, "page", "review.publish", "success")
+	operationEvent(f, space.ID, reviewer.id, p.ID, "page", "review.return", "success")
+	f.assertOperationRows("audit_events WHERE action='review.comment' OR fields LIKE '%草稿%' OR fields LIKE '%再次送审%'", 0)
 	var published Page
 	f.request(outsider.client, "GET", p.api(), 200, nil, &published)
 	if published.ID != p.ID || published.ShareID != "" || published.Title != draft.Title || published.HTML != draft.HTML || published.Revision != p.Revision+1 {
@@ -371,6 +374,7 @@ func TestPageReviewManagerTransfersAnInaccessibleDraft(t *testing.T) {
 	invalid.Revision--
 	f.request(f.admin, "POST", review+"/actions", 409, invalid, nil)
 	f.request(f.admin, "POST", review+"/actions", 200, transfer, nil)
+	operationEvent(f, space.ID, 1, p.ID, "page", "review.transfer", "success")
 	f.request(f.admin, "POST", review+"/actions", 409, transfer, nil)
 	f.request(reviewer.client, "GET", review+"/draft", 200, nil, nil)
 	f.request(reviewer.client, "POST", review+"/actions", 409, pageReviewAction{
@@ -588,6 +592,8 @@ func TestReviewSettingsConcurrentEdits(t *testing.T) {
 	closeAt(2, 409)
 	closeAt(3, 200)
 	get(f.admin, 4, 1, false)
+	operationEvent(f, space.ID, second.id, page.ID, "page", "review.settings", "success")
+	operationEvent(f, space.ID, 1, page.ID, "page", "review.disable", "success")
 	f.request(f.admin, "PUT", review, 200, map[string]any{"enabled": true, "reviewer": 1, "expectedSettingsRevision": 4}, nil)
 	get(f.admin, 5, 2, true)
 	closeAt(3, 409)

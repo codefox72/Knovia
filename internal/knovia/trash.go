@@ -1,6 +1,8 @@
 package knovia
 
 import (
+	"crypto/hmac"
+	"crypto/rand"
 	"database/sql"
 	"net/http"
 )
@@ -9,10 +11,11 @@ const restoreBranch = `WITH RECURSIVE tree(id) AS (SELECT page_id FROM trash_bat
 
 func trashMetadata(q reader, p *Page) error {
 	return q.QueryRow(`SELECT coalesce(d.name,''),coalesce(t.created,0),coalesce(t.root,p.id),coalesce(c.name,''),
- EXISTS(SELECT 1 FROM suspended_users WHERE user_id=t.actor),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=pc.creator_id)
+ EXISTS(SELECT 1 FROM suspended_users WHERE user_id=t.actor),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=pc.creator_id),
+ EXISTS(SELECT 1 FROM archive_restore_locations WHERE page_id=p.id)
  FROM pages p LEFT JOIN trash_batches t ON t.page_id=p.id LEFT JOIN users d ON d.id=t.actor
  LEFT JOIN page_creation pc ON pc.page_id=p.id LEFT JOIN users c ON c.id=pc.creator_id
- WHERE p.id=? AND p.deleted=1`, p.ID).Scan(&p.DeletedBy, &p.DeletedAt, &p.TrashRoot, &p.Creator, &p.DeletedBySuspended, &p.CreatorSuspended)
+ WHERE p.id=? AND p.deleted=1`, p.ID).Scan(&p.DeletedBy, &p.DeletedAt, &p.TrashRoot, &p.Creator, &p.DeletedBySuspended, &p.CreatorSuspended, &p.RequiresRestoreDestination)
 }
 
 func recordTrashPaths(tx *sql.Tx, page int64, deleted bool) error {
@@ -94,6 +97,7 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 	}
 
 	id := pageID(r)
+	space, root := id, int64(0)
 	prefix := ""
 	filter := "space_id=? AND deleted=1"
 	if all {
@@ -111,8 +115,21 @@ func (s *Server) purgeTrash(w http.ResponseWriter, r *http.Request, u User, all 
 		if !page.Deleted {
 			return problem{409, "请先移入回收站"}
 		}
+		space, root = page.Space, id
 		prefix = subtree
 		filter = "id IN (SELECT id FROM tree) AND deleted=1"
+	}
+	impact, expected, err := archivePurgeScope(tx, space, root, u.ID, true)
+	if err != nil {
+		return err
+	}
+	if preview := r.URL.Query().Get("preview"); (impact.Archived != 0 || preview != "") && !hmac.Equal([]byte(preview), []byte(expected)) {
+		return problem{409, "页面或子页面已变化，请重新确认删除范围"}
+	}
+	if impact.Archived != 0 {
+		if err = auditArchivePurge(tx, u.ID, space, root); err != nil {
+			return err
+		}
 	}
 	if err = purgePages(tx, prefix, filter, id, &u); err != nil {
 		return err
@@ -147,11 +164,19 @@ func purgePages(tx *sql.Tx, prefix, filter string, id int64, actor *User) error 
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	actorID := int64(0)
+	if actor != nil {
+		actorID = actor.ID
+	}
+	request := rand.Text()
 	for _, page := range pages {
 		if actor != nil {
 			if !canManagePagePermissions(tx, *actor, page[1]) {
 				return sql.ErrNoRows
 			}
+		}
+		if err = recordOperationSource(tx, actorID, page[1], page[0], "page", "page.purge", "deleted", request); err != nil {
+			return err
 		}
 		limited, err := pageRestricted(tx, page[0])
 		if err != nil {

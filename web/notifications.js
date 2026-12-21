@@ -1,7 +1,10 @@
 import { t, locale } from './i18n.js'
-import { $, api, button, dialog, element as e, form, input, userName } from './dom.js'
+import { $, api, appPath, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
+import { apiFailureDetail } from './api-activity.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
+import { expiryTime } from './share-expiry.js'
+import { verificationNotice } from './page-verification.js'
 import './notifications.css'
 
 let unread = false
@@ -34,9 +37,7 @@ export async function refreshNotifications() {
 }
 
 export function watchNotifications() {
-  window.addEventListener('focus', refreshNotifications)
-  document.addEventListener('visibilitychange', refreshNotifications)
-  window.setInterval(refreshNotifications, 15000)
+  watchStatus(refreshNotifications)
 }
 
 const closedReviewLabels = {
@@ -52,11 +53,22 @@ function spaceUpdateDetail(detail) {
   return t(detail)
 }
 
-function notificationLabel(alert) {
+export function notificationLabel(alert) {
   const { Title: title, Detail: detail } = alert
   const actor = userName(alert.Actor, alert.actorSuspended)
   switch (alert.Kind) {
+    case 'apiCreated': return t`已创建 API 凭证 #${alert.Request}，${expiryTime(alert.To)} 到期`
+    case 'apiRotated': return t`已轮换 API 凭证 #${alert.Request}，${expiryTime(alert.To)} 到期`
+    case 'apiRevoked': return t`已撤销 API 凭证 #${alert.Request}，原到期时间为 ${expiryTime(alert.To)}`
+    case 'apiFailure': return t`API 凭证 #${alert.Request} 调用失败（${apiFailureDetail(detail)}），${expiryTime(alert.To)} 到期`
+    case 'identityLinked': return t`已绑定 ${title} 账号`
+    case 'identityUnlinked': return t`已解除 ${title} 绑定`
+    case 'providerDisabled': return t`${title} 登录已停用`
+    case 'groupHookFailure': return t`${title} 群推送失败，请检查投递记录。`
+    case 'mattermostFailure': return t`${title} 私信连接已停用，请重新测试。`
+    case 'providerFailure': return t`${title} 身份验证连续失败，请检查提供方连接`
     case 'signupApproval': return t`${title}（${detail}）申请加入工作区`
+    case 'backupFailure': return detail === 'repeated' ? t('备份连续出现异常，请检查最近一次执行结果') : t('备份出现异常，请检查执行结果')
     case 'personalQuota': return [t('跨空间个人总额'), t(detail)].join(' · ')
     case 'spaceQuota': return [title, t('空间总配额'), t(detail)].join(' · ')
     case 'memberQuota': return [title, t('本空间成员配额'), t(detail)].join(' · ')
@@ -70,13 +82,32 @@ function notificationLabel(alert) {
     case 'commentReopened': return t`${actor} 重新打开了你在「${title}」中的评论`
     case 'reviewComment': return t`${actor} 在「${title}」的草稿中添加了审阅意见`
     case 'draftMember': return t`${actor} 将你添加为「${title}」的草稿成员`
+    case 'pageAccessRequest': return [title, detail === 'edit' ? t('申请编辑') : t('申请阅读')].join(' · ')
+    case 'pageAccessResult': return [title, {
+      approved: t('已同意'), declined: t('已拒绝'), expired: t('已到期'),
+    }[detail]].join(' · ')
+    case 'pageTask': return [title, {
+      assigned: t('有任务指派给你'), reassigned: t('有任务改派给你'), soon: t('任务明天到期'),
+      overdue: t('任务已逾期'), feedback: t('任务已收到完成反馈'),
+    }[detail]].join(' · ')
+    case 'pageFeedback': return [title, {
+      pending: t('有新的内容反馈'), fixed: t('你反馈的问题已修复'), declined: t('你的内容反馈未被采纳'),
+    }[detail]].join(' · ')
+    case 'pageVerification': return detail === 'batch'
+      ? t`你已接手 ${alert.Updates} 页` : [title, verificationNotice(detail)].join(' · ')
     case 'reviewBlocked': return alert.Request ? t`「${title}」的审阅人资格已变化，需要重新送审` : t`「${title}」的负责人已无法参与，需要转交草稿`
+    case 'shareExpiry': return t`「${title}」的站外分享将在 ${expiryTime(alert.To)} 到期`
     case 'pageShared': return t`${actor} 对外分享了你创建的「${title}」${detail ? t('等页面，') + detail : ''}`
     case 'shareResult': return t`${actor} 处理了「${title}」的分享邀请 · ${detail}`
     case 'shareRevoked': return t`「${title}」的站外分享已变更 · ${actor} · ${detail}`
     case 'spaceDeletion': return t`${actor} 申请删除空间「${alert.Title}」`
     case 'shareInvite': return t`站外分享邀请 · ${actor} 邀请你将页面加入「${alert.Title}」`
-    case 'pageWatch': return t`「${alert.Title}」的更新摘要（${alert.Day}）`
+    case 'pageWatch': {
+      if (detail === 'import') return t`「${title}」导入了 ${alert.Request} 个页面（${alert.Day}）`
+      if (detail === 'added') return t`新增「${title}」（${alert.Day}）`
+      const digest = t`「${alert.Title}」的更新摘要（${alert.Day}）`
+      return alert.Updates > 1 ? digest + ' · ' + t`${alert.Updates} 次更新` : digest
+    }
     case 'reviewInvite': return t`${actor} 请你处理「${alert.Title}」的草稿`
     case 'reviewRequest': return closedReviewLabels[detail]
       ? t`「${title}」本轮审阅已结束 · ${closedReviewLabels[detail]}` : t`${actor} 请你审阅「${title}」`
@@ -88,24 +119,53 @@ function notificationLabel(alert) {
   }
 }
 
+const identityNotices = new Set(['identityLinked', 'identityUnlinked', 'providerDisabled', 'providerFailure'])
+const requiresRefresh = alert => alert.Kind === 'pageAccessRequest' || alert.Kind === 'pageAccessResult' ||
+  alert.Kind === 'pageTask' || alert.Kind === 'pageFeedback' || alert.Kind === 'groupHookFailure' || alert.Kind === 'pageVerification' || alert.Kind === 'shareExpiry' || identityNotices.has(alert.Kind)
+
+function identityDetail(item) {
+  const when = new Date(item.Created * 1000)
+  const detail = e('div', {}, e('time', { datetime: when.toISOString() },
+    when.toLocaleString(locale, { dateStyle: 'medium', timeStyle: 'long' })))
+  if (item.Kind === 'providerDisabled') {
+    detail.append(e('p', {}, t('请使用本地邮箱和密码登录。'), ' ', e('a', { href: appPath('/?forgot=1') }, t('忘记密码'))))
+  } else if (item.Kind !== 'providerFailure') {
+    detail.append(e('p', {}, t('如非本人操作，请立即修改密码并联系工作区管理员。')))
+  }
+  return detail
+}
+
 const notificationActions = {
-  personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
+  apiCreated: t('API 凭证'), apiRotated: t('API 凭证'), apiRevoked: t('API 凭证'), apiFailure: t('API 凭证'),
+  identityLinked: t('登录方式'), identityUnlinked: t('登录方式'), providerDisabled: t('登录方式'), providerFailure: t('身份与登录'),
+  groupHookFailure: t('空间群推送'), mattermostFailure: 'Webhook', backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
-  reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
-  shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
+  pageAccessRequest: t('访问申请'), pageAccessResult: t('访问申请'),
+  pageTask: t('定位任务'), pageFeedback: t('内容反馈'), pageVerification: t('内容复核'), reviewComment: t('查看审阅意见'), reviewBlocked: t('打开草稿'),
+  shareExpiry: t('查看分享'), shareResult: t('查看分享'), shareRevoked: t('打开页面'), pageShared: t('查看分享来源'),
   spaceDeletion: t('查看删除申请'), pageWatch: t('查看版本对比'), reviewInvite: t('打开草稿'),
   reviewRequest: t('打开审阅'), reviewResult: t('查看审阅结果'), mention: t('打开页面'),
 }
 
-export function showNotifications(openAlert, { filter = 'all', space, initialAlert } = {}) {
+function notificationAction(alert) {
+  if (!requiresRefresh(alert) && !alert.Page && !alert.Space &&
+      !['apiCreated', 'apiRotated', 'apiRevoked', 'apiFailure', 'signupApproval', 'personalQuota', 'mattermostFailure', 'backupFailure'].includes(alert.Kind)) return
+  if (alert.Kind === 'pageWatch' && !(alert.From && alert.To)) return alert.Detail === 'import' ? t('打开空间') : t('打开页面')
+  if (alert.Kind === 'reviewResult' && !alert.Draft) return t('打开正式页')
+  if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) return t('查看审阅记录')
+  return notificationActions[alert.Kind]
+}
+
+export function showNotifications(openAlert, { filter = 'all', space, initialAlert, dashboard = false } = {}) {
   const filters = e('nav', { class: 'inbox-filters', 'aria-label': t('筛选通知') })
   const body = e('div', { class: 'inbox-body' })
-  const footer = e('div', { class: 'inbox-footer' })
+  const footer = e('footer', { class: 'inbox-footer' })
   const modal = dialog(t('通知'), [filters, body, footer])
   modal.classList.add('inbox-dialog')
   const title = modal.querySelector('header h2')
   let request = 0
+  let stopLiveRefresh
   for (const [key, label] of [['all', t('全部')], ['invitations', t('分享邀请')]]) {
     filters.append(button(label, () => showList(key), { 'data-filter': key }))
   }
@@ -130,7 +190,67 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     return submit()
   }
 
+  function watchLiveNotice(refresh) {
+    window.addEventListener('focus', refresh)
+    document.addEventListener('visibilitychange', refresh)
+    const timer = setInterval(() => { if (!document.hidden) refresh() }, 30000)
+    stopLiveRefresh = () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+      stopLiveRefresh = null
+    }
+  }
+  modal.addEventListener('close', () => stopLiveRefresh?.(), { once: true })
+
+  function showLiveNotice(alert, current) {
+    const heading = body.querySelector('h3')
+    const details = e('div')
+    heading.after(details)
+    const links = e('div', { class: 'menu notification-list' })
+    body.append(links)
+    let version = 0
+    async function refresh(initial) {
+      if (!modal.open || current !== request) return
+      const generation = ++version
+      const active = () => modal.open && current === request && version === generation
+      heading.textContent = t('正在加载…')
+      details.replaceChildren()
+      links.replaceChildren()
+      footer.replaceChildren()
+      if (document.hidden) return
+      try {
+        const item = initial || await api('/api/notifications/' + alert.Kind + '/' + alert.ID)
+        if (!active()) return
+        heading.replaceChildren(...[notificationLabel(item)].flat(Infinity))
+        if (identityNotices.has(item.Kind)) details.append(identityDetail(item))
+        function open(page, feedback = false) {
+          if (!active()) return
+          modal.close()
+          return openAlert({ ...item, Page: page, feedback })
+        }
+        if (item.Kind === 'groupHookFailure' && !item.Space) {
+          footer.append(button(t('群推送授权'), () => open(0), { class: 'primary' }))
+        } else if (item.Kind === 'pageVerification' && item.Detail === 'batch') {
+          for (const page of item.Handover) {
+            links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
+            if (page.feedback) links.append(button(t`未解决的反馈 ${page.feedback} 条`, () => open(page.id, true)))
+          }
+        } else {
+          const action = notificationAction(item)
+          if (action) footer.append(button(action, () => open(item.Page), { class: 'primary' }))
+        }
+      } catch (error) {
+        if (active()) heading.textContent = error.status === 404 ? t('这条通知已失效或你已无权查看。') : error.message
+      }
+    }
+    watchLiveNotice(() => refresh())
+    // The dashboard already fetched this exact notification on activation.
+    void refresh(dashboard && alert === initialAlert ? alert : null)
+  }
+
   function detail(key, alert, invitation) {
+    stopLiveRefresh?.()
     const current = ++request
     const isShare = invitation || alert.Kind === 'shareInvite'
     title.textContent = isShare ? t('站外分享邀请') : t('通知详情')
@@ -139,21 +259,23 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     const back = button([icon('back'), t('返回列表')], () => showList(filter, key), { class: 'has-icon inbox-back' })
     const status = e('div', { class: 'inbox-read-status' })
     if (isShare) {
-      body.replaceChildren(back, status, shareInvitationDetails(invitation?.shareId || alert.Request))
+      const expected = dashboard ? invitation?.invitationId || alert.ID : undefined
+      const details = shareInvitationDetails(invitation?.shareId || alert.Request, expected)
+      body.replaceChildren(back, status, details)
+      if (expected) watchLiveNotice(details.refresh)
     } else {
-      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, notificationLabel(alert)),
+      const live = dashboard || requiresRefresh(alert)
+      body.replaceChildren(back, status, e('article', { class: 'inbox-detail' }, e('h3', {}, live ? '' : notificationLabel(alert)),
         alert.Kind === 'spaceTrashed' ? e('p', {}, t('空间在回收站保留 30 天。如需恢复，请联系工作区管理员。')) : null,
-        alert.Created ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
-      let action = notificationActions[alert.Kind]
-      if (alert.Kind === 'reviewResult' && !alert.Draft) action = t('打开正式页')
-      if (alert.Kind === 'reviewRequest' && closedReviewLabels[alert.Detail]) action = t('查看审阅记录')
-      if (action && (alert.Page || alert.Space || alert.Kind === 'signupApproval' || alert.Kind === 'personalQuota')) footer.append(button(action, async () => {
+        alert.Created && !identityNotices.has(alert.Kind) ? e('p', {}, new Date(alert.Created * 1000).toLocaleString(locale)) : null))
+      if (live) showLiveNotice(alert, current)
+      const action = !live && notificationAction(alert)
+      if (action) footer.append(button(action, async () => {
         modal.close()
         await openAlert(alert)
       }, { class: 'primary' }))
     }
-    body.scrollTop = 0
-    back.focus({ preventScroll: true })
+    back.focus()
     if (alert && !alert.Seen) {
       void markRead(current, status, () => api(`/api/notifications/${alert.Kind}/${alert.ID}/read`, { method: 'POST' }),
         () => { alert.Seen = true }, t('重试标为已读'))
@@ -179,6 +301,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   }
 
   async function showList(key, restore) {
+    stopLiveRefresh?.()
     filter = key
     const current = ++request
     title.textContent = t('通知')
@@ -189,10 +312,18 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
     footer.replaceChildren()
     try {
       const invitationsOnly = key === 'invitations'
+      if (!invitationsOnly) {
+        // Invalidate pending list responses on a visibility change too.
+        watchLiveNotice(() => {
+          if (modal.open && current === request) void showList(key, document.activeElement?.dataset.key)
+        })
+        if (document.hidden) return
+      }
       const invitationPath = '/api/share-invitations' + (invitationsOnly && space ? `?space=${space.id}` : '')
       const [notifications, received] = await Promise.allSettled([api('/api/notifications'), api(invitationPath)])
       if (!modal.open || current !== request) return
       const alerts = notifications.status === 'fulfilled' ? notifications.value : []
+      if (!alerts.some(requiresRefresh)) stopLiveRefresh?.()
       const invitations = received.status === 'fulfilled' ? received.value.invitations || [] : []
       const inviteAlerts = new Map()
       for (const alert of alerts) {
@@ -231,10 +362,15 @@ const emailGroups = [
   [t('审阅'), [
     ['emailReviewRequests', t('需要我审阅或接手草稿'), t('也会提醒你处理因成员权限变化而中断的审阅。')],
     ['emailReviewResults', t('我的草稿被退回或已发布')],
+    ['emailPageVerification', t('文档负责人和复核提醒')],
+    ['emailPageAccessRequests', t('页面访问申请待审批')],
+    ['emailPageTask', t('任务指派、提醒和完成反馈')],
+    ['emailPageFeedback', t('内容反馈和处理结果')],
   ]],
   [t('分享'), [
     ['emailShareInvites', t('收到站外分享邀请')],
     ['emailPageShared', t('我创建的页面被他人对外分享')],
+    ['emailShareExpiry', t('我的站外分享即将到期')],
     ['emailShareRevoked', t('我的分享链接或授权被撤销')],
   ]],
   [t('关注'), [['emailPageWatch', t('我关注的页面有更新'), t('每日汇总为一封邮件，无更新时不发送。')]]],

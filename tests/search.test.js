@@ -10,6 +10,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 import { createServer } from 'vite'
 import { chooseOption } from './select-controls.js'
+import { testWorkspace } from './test-workspace.js'
+import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
 
 test('document search shows paths and matches and opens the keyboard-selected result', async t => {
   const cacheDir = await mkdtemp(join(tmpdir(), 'knovia-search-vite-'))
@@ -90,7 +93,7 @@ test('document search shows paths and matches and opens the keyboard-selected re
   await search.getByRole('textbox', { name: '标签', exact: true }).fill('发布')
   const secondResult = results.getByRole('button', { name: second.title, exact: true })
   await secondResult.waitFor()
-  assert.deepEqual(requests.at(-1), { q: '[指南]', space: '0', tag: '发布' })
+  assert.deepEqual(requests.at(-1), { paged: '1', q: '[指南]', space: '0', tag: '发布' })
   assert.match(await secondResult.innerText(), /项目归档/)
   const bounds = await search.boundingBox()
   assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= 390)
@@ -114,7 +117,7 @@ test('document search shows paths and matches and opens the keyboard-selected re
   await search.waitFor({ state: 'hidden' })
 })
 
-test('page details save page and attachment aliases that can be searched and downloaded', { timeout: 60000 }, async t => {
+test('aliases lead to a prefixed attachment preview, download and containing page', { timeout: 60000 }, async t => {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-search-aliases-'))
   const binary = join(dir, 'knovia')
   let child
@@ -143,8 +146,11 @@ test('page details save page and attachment aliases that can be searched and dow
     await delay(100)
   }
   server = await createServer({
-    plugins: [chineseInterface], configFile: false, cacheDir: join(dir, 'vite'), logLevel: 'error',
-    server: { host: '127.0.0.1', port: 0, proxy: { '/api': { target: backend, ws: true }, '/files': backend } },
+    plugins: [chineseInterface, { name: 'search-prefix', transformIndexHtml: html => html.replace('<base href="/">', '<base href="/kb/">') }],
+    configFile: false, cacheDir: join(dir, 'vite'), logLevel: 'error',
+    server: { host: '127.0.0.1', port: 0, proxy: {
+      '/api': backend, '/kb/': { target: backend, ws: true, rewrite: path => path.slice(3) },
+    } },
   })
   await server.listen()
   browser = process.env.KNOVIA_BROWSER === 'webkit'
@@ -182,6 +188,8 @@ test('page details save page and attachment aliases that can be searched and dow
   await aliases.getByText('已保存', { exact: true }).waitFor()
   await aliases.getByRole('button', { name: '关闭', exact: true }).click()
   await details.getByRole('button', { name: '关闭', exact: true }).click()
+  await tab.locator(`.tree-link[data-page="${parent.id}"]`).click()
+  await tab.waitForURL(url => url.searchParams.get('page') === String(parent.id))
   await tab.keyboard.press('Control+k')
   const search = tab.getByRole('dialog', { name: '搜索文档' })
   const term = search.getByRole('searchbox', { name: '搜索词' })
@@ -195,9 +203,130 @@ test('page details save page and attachment aliases that can be searched and dow
   assert.match(await attachmentHit.innerText(), /运营 › 值班手册/)
   assert.match(await attachmentHit.innerText(), /附件别名 · 夜班 计划/)
   assert.deepEqual(await attachmentHit.locator('mark').allTextContents(), ['轮班', '夜班 计划'])
-  const downloaded = tab.waitForEvent('download')
-  await term.press('ArrowDown')
+  const preview = search.getByRole('region', { name: '附件预览' })
+  await term.press('Enter')
+  await tab.waitForURL(url => url.pathname === '/kb/' && url.searchParams.get('page') === String(current.id))
+  await tab.getByRole('button', { name: '返回搜索结果' }).click()
+  await attachmentHit.waitFor()
+  assert.ok(await term.evaluate(node => node === document.activeElement))
+  // Access can disappear between the metadata check and the body read.
+  await tab.route('**/files/' + file.id + '?preview=1', route => route.fulfill({ status: 404 }), { times: 1 })
+  await tab.route('**/api/search?*', route => route.fulfill({ json: [] }), { times: 1 })
+  await attachmentHit.press('ArrowRight')
+  await search.getByText('没有找到匹配的文档').waitFor({ timeout: 3000 })
+  assert.equal(await attachmentHit.count(), 0)
+  assert.equal(await preview.count(), 0)
+  assert.equal(await term.inputValue(), '轮班 "夜班 计划"')
+  await term.press('Enter')
+  await attachmentHit.waitFor()
+  await attachmentHit.press('ArrowRight')
+  assert.equal(await preview.locator('pre').textContent(), 'calendar')
+  await preview.getByRole('button', { name: '收起预览' }).click()
+  assert.ok(await attachmentHit.evaluate(node => node === document.activeElement))
+  await tab.keyboard.press('ArrowUp')
+  assert.ok(await term.evaluate(node => node === document.activeElement))
+  await tab.keyboard.press('ArrowDown')
+  // WebKit on macOS uses Option+Tab to include buttons in the focus order.
+  await tab.keyboard.press(process.platform === 'darwin' && process.env.KNOVIA_BROWSER === 'webkit' ? 'Alt+Tab' : 'Tab')
+  assert.ok(await search.getByRole('button', { name: '附件预览', exact: true }).evaluate(node => node === document.activeElement))
   await tab.keyboard.press('Enter')
+  assert.equal(await preview.locator('pre').textContent(), 'calendar')
+  const save = preview.getByRole('link', { name: /下载/ })
+  assert.equal(await save.getAttribute('href'), `/kb/files/${file.id}?download=1`)
+  const downloaded = tab.waitForEvent('download')
+  await save.click()
   assert.equal((await downloaded).suggestedFilename(), file.name)
+  await preview.getByRole('button', { name: '打开所属页面' }).click()
+  await search.waitFor({ state: 'hidden' })
+  await tab.waitForURL(url => url.pathname === '/kb/' && url.searchParams.get('page') === String(current.id))
+})
+
+test('attachment results load on demand and restore the search after preview and revocation', { timeout: 60000 }, async t => {
+  const { browser, request, baseURL, create } = await testWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  const account = { name: '读者', email: 'reader@example.test', password: 'reader password' }
+  const { users } = await inviter.add(account)
+  const page = await browser.newPage({ baseURL, viewport: { width: 320, height: 650 } })
+  page.setDefaultTimeout(5000)
+  assert.equal((await page.request.post('/api/login', { data: account })).status(), 200)
+  await inviteSpace(request, page.request, 1, users.find(user => user.email === account.email).id)
+  const owner = await create('/api/pages', { space: 1, title: '交付清单' })
+  const path = '/api/pages/' + owner.id
+  assert.equal((await request.patch(path, { data: { tags: '交付' } })).status(), 200)
+  const references = []
+  for (let i = 1; i <= 22; i++) {
+    const result = await request.post(path + '/files', { multipart: { file: {
+      name: `备份${i}.7z`, mimeType: 'application/x-7z-compressed', buffer: Buffer.from([0, i]),
+    } } })
+    assert.equal(result.status(), 201)
+    references.push(`<a href="${(await result.json()).url}">文件</a>`)
+  }
+  const current = await (await request.get(path)).json()
+  assert.ok((await request.put(path, { data: { ...current, html: '<p>' + references.join(' ') + '</p>' } })).ok())
+  await page.goto('/?space=1')
+  await page.getByRole('button', { name: '导航', exact: true }).waitFor()
+  const loads = []
+  page.on('request', request => {
+    if (request.url().includes('/files/')) loads.push(new URL(request.url()).pathname)
+  })
+  await page.keyboard.press('Control+k')
+  const search = page.getByRole('dialog', { name: '搜索文档' })
+  const term = search.getByRole('searchbox', { name: '搜索词' })
+  const tag = search.getByRole('textbox', { name: '标签', exact: true })
+  await tag.fill('交付')
+  await term.fill('备份')
+  const last = search.getByRole('button', { name: /备份\d+\.7z/ }).nth(21)
+  await last.waitFor()
+  assert.deepEqual(loads, [])
+  await term.press('ArrowUp')
+  const viewport = search.locator('.document-search-viewport')
+  const scroll = () => viewport.evaluate(node => node.scrollTop)
+  const before = await scroll()
+  assert.ok(before > 0)
+  await page.keyboard.press('ArrowRight')
+  const preview = search.getByRole('region', { name: '附件预览' })
+  await preview.getByText(/无法预览/).waitFor()
+  assert.match(await preview.innerText(), /7Z · 2 B/)
+  const link = preview.getByRole('link', { name: /下载/ })
+  const href = await link.getAttribute('href')
+  assert.match(href, /^\/files\/[0-9a-f]{64}\?download=1$/)
+  assert.deepEqual(loads, ['/api/files/metadata'])
+  assert.ok(await viewport.evaluate(node => node.scrollWidth <= node.clientWidth))
+  await link.focus()
+  await page.keyboard.press('Escape')
+  await preview.waitFor({ state: 'hidden' })
+  assert.equal(await scroll(), before)
+  assert.ok(await last.evaluate(node => node === document.activeElement))
+  assert.equal(await term.inputValue(), '备份')
+  assert.equal(await tag.inputValue(), '交付')
+
+  const tall = await page.addStyleTag({ content: '.inline-attachment-preview { min-height: 420px }' })
+  const matches = search.getByRole('button', { name: /备份\d+\.7z/ })
+  await matches.nth(6).focus()
+  await page.keyboard.press('ArrowRight')
+  await preview.getByText(/无法预览/).waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowRight')
+  await matches.nth(7).filter({ visible: true }).waitFor()
+  await preview.getByText(/无法预览/).waitFor()
+  await page.keyboard.press('Escape')
+  assert.ok(await matches.nth(7).evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const box = el.closest('.document-search-viewport').getBoundingClientRect()
+    return document.activeElement === el && rect.top >= box.top - 1 && rect.bottom <= box.bottom + 1
+  }))
+  await tall.evaluate(el => el.remove())
+  loads.length = 0
+  await last.focus()
+  assert.equal((await request.put(path + '/permissions', { data: { restricted: true, defaultRole: 'none' } })).status(), 200)
+  assert.equal((await page.request.get(href)).status(), 404)
+  await page.keyboard.press('ArrowRight')
+  await search.getByText('没有找到匹配的文档').waitFor()
+  assert.equal(await search.getByRole('button', { name: /备份\d+\.7z/ }).count(), 0)
+  assert.equal(await term.inputValue(), '备份')
+  assert.equal(await tag.inputValue(), '交付')
+  assert.equal(await link.count(), 0)
+  assert.deepEqual(loads, ['/api/files/metadata'])
+  await page.keyboard.press('Escape')
   await search.waitFor({ state: 'hidden' })
 })

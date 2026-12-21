@@ -127,6 +127,32 @@ func canResolveReviewBlock(q reader, user User, page Page, author, round int64) 
 
 // Permission and membership writers call this in their existing transaction.
 // A zero space denotes a workspace-wide change such as account suspension.
+func refreshAccessDependents(tx *sql.Tx, space int64) error {
+	return refreshAffectedAccess(tx, space, verificationScope{})
+}
+
+func refreshAffectedAccess(tx *sql.Tx, space int64, plans verificationScope) error {
+	if err := pruneTaskMail(tx, space); err != nil {
+		return err
+	}
+	if err := pruneWatchDeliveries(tx, watchPruneTarget{space: space}); err != nil {
+		return err
+	}
+	if err := pruneMattermostAccess(tx, space); err != nil {
+		return err
+	}
+	if err := refreshPageAccess(tx, space, plans); err != nil {
+		return err
+	}
+	if err := refreshFeedbackAccess(tx, space, plans); err != nil {
+		return err
+	}
+	if err := refreshVerificationAccess(tx, space, plans); err != nil {
+		return err
+	}
+	return refreshBlockedReviews(tx, space)
+}
+
 func refreshBlockedReviews(tx *sql.Tx, space int64) error {
 	rows, err := tx.Query(`SELECT d.id,d.page_id,d.author_id,d.state FROM page_review_drafts d JOIN pages p ON p.id=d.page_id
 		JOIN active_spaces s ON s.id=p.space_id WHERE d.state<>'published' AND d.abandoned_at IS NULL

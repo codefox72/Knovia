@@ -3,6 +3,7 @@ import { bytes, spaceMemberSettings } from './storage.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import { t, locale } from './i18n.js'
+import { sharePolicyForm } from './share-policy.js'
 import './space-access.css'
 
 export const visibilityOptions = [['private', t('私有 · 仅限邀请')], ['approval', t('可发现 · 需审批')], ['open', t('开放 · 自行加入')]]
@@ -53,7 +54,7 @@ export function leaveSpace(space, visit) {
     }, { class: 'danger' })))
 }
 
-export function localSettings(data, change, memberFilter) {
+export function localSettings(data, change, memberFilter, userId, application) {
   const space = data.spaces[0]
   const memberIDs = new Set(data.spaceMembers.map(m => m.user_id))
   const users = new Map(data.users.map(u => [u.id, u]))
@@ -65,7 +66,9 @@ export function localSettings(data, change, memberFilter) {
     !banned.has(u.id)).map(u => [u.id, u.name])
   const invite = choices.length ? form(({ user }) => change({ action: 'invite', user: Number(user) }),
     [field(t('工作区成员'), select('user', choices))], t('发送邀请')) : null
-  const incoming = data.requests.filter(r => r.kind !== 'manager').map(r => {
+  const incoming = data.requests.filter(r => application
+    ? space.id === application.spaceId && r.kind === 'apply' && r.id === application.id
+    : r.kind !== 'manager').map(r => {
     const act = (action, note) => change({ action, request: r.id, note })
     return r.kind === 'apply' ? row(memberName(r.user_id, r.name), r.note || t('申请加入'), button(t('通过'), () => act('approve')),
       button(t('拒绝'), () => {
@@ -74,8 +77,10 @@ export function localSettings(data, change, memberFilter) {
         }, [field(t('说明'), input('note', { maxlength: 300 }))], t('确认拒绝')))
       })) : row(memberName(r.user_id, r.name), t('邀请待接受'), button(t('撤销邀请'), () => act('cancel')))
   })
-  function memberActions(u) {
-    if (u.suspended || managers.includes(u.id)) return null
+  if (application) return [panel(t('申请与邀请'), incoming.length ? incoming : e('p', { role: 'status' }, t('事项已处理或权限已变化。')))]
+  function memberActions(u, settings) {
+    const protectedMember = u.suspended || managers.includes(u.id)
+    if (protectedMember && !settings.length) return null
     const pending = waiting.get(u.id)
     const act = action => change({ action, user: u.id })
     const remove = action => {
@@ -84,11 +89,11 @@ export function localSettings(data, change, memberFilter) {
         button(title, async () => { if (await act(action)) modal.close() }, { class: 'danger' })))
     }
     const label = t`管理 ${u.name}`
-    const manage = button([t('管理'), icon('chevron')], () => popoverMenu(manage, label, [
+    const manage = button([t('管理'), icon('chevron')], () => popoverMenu(manage, label, [settings, protectedMember ? null : [
       pending?.kind === 'manager' ? button(t('撤销邀请'), () => change({ action: 'cancel', request: pending.id })) : null,
       managers.length < 2 && !pending ? button(t('邀请共同管理'), () => act('manager')) : null,
       button(t('移除成员'), () => remove('remove')), button(t('移除并禁止再次加入'), () => remove('ban')),
-    ], 'end'), { class: 'has-icon', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+    ]], 'end'), { class: 'has-icon', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
     return manage
   }
   const members = spaceMemberSettings(space, {
@@ -124,6 +129,7 @@ export function localSettings(data, change, memberFilter) {
       data.bans.map(b => row(memberName(b.user_id), t('禁止加入'), button(t('解除禁止'), () => change({ action: 'unban', user: b.user_id }))))) : null,
     panel(t('开放与分享'), form(v => change({ action: 'profile', visibility: v.visibility, introduction: v.introduction, sharing: !!v.sharing }),
       [...spaceFields(space), hint(t('关闭分享会撤销现有链接。离开需审批模式将终止待处理的加入申请。'))], t('保存设置'))),
+    space.sharePolicy ? panel(t('站外分享规则'), sharePolicyForm(space, userId)) : null,
     panel(t('自定义权限集合'), hint(t('保存后，可在页面默认权限或单个页面的权限设置中选用。')), sets,
       button([icon('plus'), t('新建权限集合')], () => editPermissionSet(change), { class: 'has-icon' })),
     e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')), stack(events)),
@@ -176,7 +182,16 @@ function editPermissionSet(change, item = {}) {
   const identity = e('div', { class: 'set-identity' },
     field(t('名称'), input('name', { required: true, maxlength: 64, autofocus: true, value: item.name || '', placeholder: t('例如，内容校对') })),
     field(t('说明'), input('description', { maxlength: 300, value: item.description || '', placeholder: t('选填，简述适用场景') })))
-  const body = e('div', { class: 'set-body' }, identity,
+  const categories = e('div', { class: 'set-categories' }, permissionGroups.map(([glyph, label], index) =>
+    button([icon(glyph), label], () => selectCategory(index), { class: 'has-icon' })))
+  function selectCategory(index) {
+    groups.forEach((group, i) => {
+      group.toggleAttribute('data-selected', i === index)
+      categories.children[i].setAttribute('aria-pressed', String(i === index))
+    })
+  }
+  selectCategory(0)
+  const body = e('div', { class: 'set-body' }, identity, categories,
     e('div', { class: 'set-groups', onchange: adjust }, groups))
   const fields = form(async ({ name, description }) => {
     if (await change({ action: 'set', set: item.id, name, description, abilities: selected() }, editor)) editor.close()

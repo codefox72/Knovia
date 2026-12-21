@@ -1,9 +1,12 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -13,43 +16,52 @@ import (
 )
 
 type Page struct {
-	Abilities          abilities `json:"abilities,omitempty"`
-	CanDelete          bool      `json:"canDelete,omitempty"`
-	CanPurgeDirectly   bool      `json:"canPurgeDirectly,omitempty"`
-	ID                 int64     `json:"id"`
-	Space              int64     `json:"space"`
-	Parent             int64     `json:"parent"`
-	Title              string    `json:"title"`
-	Sort               int64     `json:"sort"`
-	Deleted            bool      `json:"deleted"`
-	Public             bool      `json:"public,omitempty"`
-	Descendants        bool      `json:"descendants,omitempty"`
-	Indexable          bool      `json:"indexable,omitempty"`
-	Tags               string    `json:"tags"`
-	HTML               string    `json:"html,omitempty"`
-	Body               string    `json:"body,omitempty"`
-	State              string    `json:"state,omitempty"`
-	Revision           int64     `json:"revision"`
-	Epoch              int64     `json:"epoch"`
-	Updated            int64     `json:"updated"`
-	Created            int64     `json:"created,omitempty"`
-	Creator            string    `json:"creator,omitempty"`
-	CreatorSuspended   bool      `json:"creatorSuspended,omitempty"`
-	DeletedBySuspended bool      `json:"deletedBySuspended,omitempty"`
-	CreatorHasAvatar   bool      `json:"creatorHasAvatar,omitempty"`
-	ShareID            string    `json:"shareId,omitempty"`
-	DeletedBy          string    `json:"deletedBy,omitempty"`
-	DeletedAt          int64     `json:"deletedAt,omitempty"`
-	TrashRoot          int64     `json:"trashRoot,omitempty"`
-	TrashExpiresAt     int64     `json:"trashExpiresAt,omitempty"`
-	OriginalPath       string    `json:"originalPath,omitempty"`
-	Writable           bool      `json:"writable"`
-	ManagePermissions  bool      `json:"managePermissions,omitempty"`
-	Restricted         bool      `json:"restricted,omitempty"`
-	CanManageReview    bool      `json:"canManageReview,omitempty"`
-	HasReviewRecords   bool      `json:"hasReviewRecords,omitempty"`
-	ReviewEnabled      bool      `json:"reviewEnabled,omitempty"`
-	document           string
+	tasks                      taskPlans
+	ArchivedAt                 int64     `json:"archivedAt,omitempty"`
+	Abilities                  abilities `json:"abilities,omitempty"`
+	CanMove                    bool      `json:"canMove,omitempty"`
+	CanDelete                  bool      `json:"canDelete,omitempty"`
+	CanPurgeDirectly           bool      `json:"canPurgeDirectly,omitempty"`
+	ID                         int64     `json:"id"`
+	Space                      int64     `json:"space"`
+	Parent                     int64     `json:"parent"`
+	Title                      string    `json:"title"`
+	Sort                       int64     `json:"sort"`
+	Deleted                    bool      `json:"deleted"`
+	Public                     bool      `json:"public,omitempty"`
+	Descendants                bool      `json:"descendants,omitempty"`
+	Indexable                  bool      `json:"indexable,omitempty"`
+	Tags                       string    `json:"tags"`
+	HTML                       string    `json:"html,omitempty"`
+	BlockSeed                  string    `json:"blockSeed,omitempty"`
+	HTMLBase                   int64     `json:"htmlBase,omitempty"`
+	Body                       string    `json:"body,omitempty"`
+	State                      string    `json:"state,omitempty"`
+	Revision                   int64     `json:"revision"`
+	Epoch                      int64     `json:"epoch"`
+	Updated                    int64     `json:"updated"`
+	Created                    int64     `json:"created,omitempty"`
+	Creator                    string    `json:"creator,omitempty"`
+	CreatorSuspended           bool      `json:"creatorSuspended,omitempty"`
+	DeletedBySuspended         bool      `json:"deletedBySuspended,omitempty"`
+	CreatorHasAvatar           bool      `json:"creatorHasAvatar,omitempty"`
+	ShareID                    string    `json:"shareId,omitempty"`
+	DeletedBy                  string    `json:"deletedBy,omitempty"`
+	DeletedAt                  int64     `json:"deletedAt,omitempty"`
+	RequiresRestoreDestination bool      `json:"requiresRestoreDestination,omitempty"`
+	TrashRoot                  int64     `json:"trashRoot,omitempty"`
+	TrashExpiresAt             int64     `json:"trashExpiresAt,omitempty"`
+	OriginalPath               string    `json:"originalPath,omitempty"`
+	Writable                   bool      `json:"writable"`
+	ManagePermissions          bool      `json:"managePermissions,omitempty"`
+	Restricted                 bool      `json:"restricted,omitempty"`
+	CanManageReview            bool      `json:"canManageReview,omitempty"`
+	HasReviewRecords           bool      `json:"hasReviewRecords,omitempty"`
+	ReviewEnabled              bool      `json:"reviewEnabled,omitempty"`
+	document                   string
+	blockEpoch                 sql.NullInt64
+
+	Verification *pageVerification `json:"verification,omitempty"`
 }
 
 const trashFields = `CASE WHEN deleted THEN coalesce((SELECT path FROM trash_paths WHERE page_id=pages.id),'') ELSE '' END,
@@ -58,8 +70,9 @@ const creationFields = `coalesce((SELECT created FROM page_creation WHERE page_i
 	coalesce((SELECT u.name FROM page_creation c JOIN users u ON u.id=c.creator_id WHERE c.page_id=pages.id),''),
 	EXISTS(SELECT 1 FROM page_creation c JOIN account_details a ON a.user_id=c.creator_id WHERE c.page_id=pages.id AND a.avatar IS NOT NULL),
 	EXISTS(SELECT 1 FROM page_creation c JOIN suspended_users s ON s.user_id=c.creator_id WHERE c.page_id=pages.id)`
-const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashFields + "," + creationFields
-const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0,0"
+const archivedField = ",coalesce((SELECT archived_at FROM page_archives WHERE page_id=pages.id),0)"
+const pageFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,html,body,state,revision,epoch,updated,coalesce((SELECT version FROM page_documents WHERE page_id=pages.id),'')," + trashFields + "," + creationFields + archivedField + ",(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=pages.id AND a.epoch=pages.epoch)"
+const listFields = "id,space_id,coalesce(parent_id,0),title,sort,deleted,tags,'','','',revision,epoch,updated,''," + trashFields + ",0,'',0,0" + archivedField + ",NULL"
 
 type scanner interface{ Scan(...any) error }
 type reader interface {
@@ -69,7 +82,7 @@ type reader interface {
 
 func scanPage(row scanner) (Page, error) {
 	var p Page
-	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar, &p.CreatorSuspended)
+	err := row.Scan(&p.ID, &p.Space, &p.Parent, &p.Title, &p.Sort, &p.Deleted, &p.Tags, &p.HTML, &p.Body, &p.State, &p.Revision, &p.Epoch, &p.Updated, &p.document, &p.OriginalPath, &p.TrashExpiresAt, &p.Created, &p.Creator, &p.CreatorHasAvatar, &p.CreatorSuspended, &p.ArchivedAt, &p.blockEpoch)
 	return p, err
 }
 
@@ -81,7 +94,8 @@ func (s *Server) loadPage(p *Page) error {
 	if err != nil {
 		return err
 	}
-	p.HTML, p.Body, p.State = content.HTML, content.Body, content.State
+	p.tasks = content.Tasks
+	p.HTML, p.Body, p.State, p.HTMLBase = content.HTML, content.Body, content.State, content.HTMLBase
 	return nil
 }
 
@@ -102,7 +116,10 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 	}
 	projectPageParent(q, u, &p)
 	// Keep the original page-settings response useful to authenticated clients.
-	if !p.Deleted {
+	if !p.Deleted && p.ArchivedAt == 0 {
+		if err := loadPageVerification(q, &p, u.ID); err != nil {
+			return err
+		}
 		item, err := scanShare(q.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", p.ID, u.ID))
 		if err != nil && err != sql.ErrNoRows {
 			return err
@@ -111,6 +128,7 @@ func (s *Server) writePage(w http.ResponseWriter, r *http.Request, status int, q
 			p.Public, p.ShareID, p.Descendants, p.Indexable = true, item.Token, item.Descendants, item.Indexable
 		}
 	}
+	p.BlockSeed = legacyBlockSeed(p)
 	write(w, status, p)
 	return nil
 }
@@ -135,7 +153,10 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	if err != nil {
 		return p, err
 	}
-	ops, manager, err := memberAbilities(q, u, id, p.Space)
+	ops, manager, err := underlyingAbilities(q, u, id, p.Space)
+	if !p.Deleted && p.ArchivedAt != 0 {
+		ops = limitFrozenAbilities(ops, true)
+	}
 	if err != nil {
 		return p, err
 	}
@@ -151,6 +172,9 @@ func (s *Server) access(q reader, u User, id int64, edit bool) (Page, error) {
 	p.Abilities = ops
 	p.Writable = ops.Has("edit")
 	p.ManagePermissions = manager
+	if !p.Deleted && manager && p.ArchivedAt != 0 {
+		p.CanDelete = true
+	}
 	if !p.Deleted && ops.Has("create") {
 		var own bool
 		if err = q.QueryRow("SELECT EXISTS(SELECT 1 FROM page_creation WHERE page_id=? AND creator_id=?)", id, u.ID).Scan(&own); err != nil {
@@ -274,6 +298,30 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err := read(w, r, &sp); err != nil {
 		return err
 	}
+	if err := validateNewSpace(&sp); err != nil {
+		return err
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
+	if err = insertSpace(tx, u, &sp); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	sp.Writable = true
+	sp.Manageable = true
+	write(w, 201, sp)
+	return nil
+}
+
+func validateNewSpace(sp *Space) error {
 	if sp.Visibility == "" {
 		sp.Visibility = "private"
 	}
@@ -287,40 +335,38 @@ func (s *Server) createSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if sp.Name == "" {
 		return problem{400, "请输入空间名称"}
 	}
-	tx, err := s.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
-		return err
-	}
+	return nil
+}
+
+func checkNewSpace(tx *sql.Tx, u User) error {
 	var allowed bool
-	if err = tx.QueryRow("SELECT allowed FROM space_creation_access WHERE user_id=?", u.ID).Scan(&allowed); err != nil {
+	if err := tx.QueryRow("SELECT allowed FROM space_creation_access WHERE user_id=?", u.ID).Scan(&allowed); err != nil {
 		return err
 	}
 	if !allowed {
 		return problem{403, "你没有创建空间的权限，请联系工作区管理员。"}
 	}
-	if err = tx.QueryRow(`INSERT INTO spaces(id,name,default_role)
+	return nil
+}
+
+func insertSpace(tx *sql.Tx, u User, sp *Space) error {
+	if err := checkNewSpace(tx, u); err != nil {
+		return err
+	}
+	if err := tx.QueryRow(`INSERT INTO spaces(id,name,default_role)
 		SELECT latest+1,?,? FROM space_number WHERE singleton=1 RETURNING id`, sp.Name, sp.DefaultRole).Scan(&sp.ID); err != nil {
 		return err
 	}
-	if err = updateSpaceProfile(tx, sp.ID, spaceSettingsChange{Visibility: sp.Visibility, Introduction: sp.Introduction, Sharing: sp.Sharing}); err != nil {
+	if err := updateSpaceProfile(tx, sp.ID, spaceSettingsChange{Visibility: sp.Visibility, Introduction: sp.Introduction, Sharing: sp.Sharing}); err != nil {
 		return err
 	}
 	sp.Abilities = editAbilities
-	if err = assignSpaceAdministrator(tx, u.ID, sp.ID, u.ID); err != nil {
+	if err := assignSpaceAdministrator(tx, u.ID, sp.ID, u.ID); err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
-		return err
-	}
-	sp.Writable = true
-	sp.Manageable = true
-	write(w, 201, sp)
 	return nil
 }
+
 func (s *Server) list(q reader, query string, args ...any) ([]Page, error) {
 	rows, err := q.Query(query, args...)
 	if err != nil {
@@ -378,8 +424,18 @@ func (s *Server) pages(w http.ResponseWriter, r *http.Request, u User) error {
 		if err != nil {
 			return err
 		}
+		if r.URL.Query().Get("batch") == "1" {
+			if err = projectBatchMoves(tx, u.ID, space, pages); err != nil {
+				return err
+			}
+		}
 	}
-	write(w, 200, pages)
+	// Revalidate only the fully authorized projection, including abilities.
+	// The caller serializes it after releasing this read transaction.
+	if !trash {
+		pages = archiveTree(pages)
+	}
+	write(w, 200, revalidatableJSON{pages})
 	return nil
 }
 func nextPageID(tx *sql.Tx) (int64, error) {
@@ -408,39 +464,12 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	if in.Parent == 0 && !can(tx, u, in.Space, true) {
-		return sql.ErrNoRows
-	}
-	if in.Parent != 0 {
-		parent, err := s.live(tx, u, in.Parent, false)
-		if err != nil {
-			return err
-		}
-		if !parent.Abilities.Has("create") {
-			return sql.ErrNoRows
-		}
-		if parent.Space != in.Space {
-			return problem{400, "上级页面必须位于同一空间"}
-		}
-	}
-	if strings.TrimSpace(in.Title) == "" {
-		in.Title = u.lang.text("未命名页面")
-	}
-	in.ID, err = nextPageID(tx)
-	if err != nil {
+	if err = s.authorizePageCreation(tx, u, in.Space, in.Parent); err != nil {
 		return err
 	}
-	in.Creator, in.Created = u.Name, time.Now().Unix()
-	if _, err = tx.Exec(`INSERT INTO pages(id,space_id,parent_id,title,sort,updated) VALUES(?,?,nullif(?,0),?,?,?)`, in.ID, in.Space, in.Parent, in.Title, in.Created, in.Created); err != nil {
-		return err
-	}
-	if err = recordPageCreation(tx, in.ID, u.ID, in.Created); err != nil {
-		return err
-	}
-	if err = s.storePage(tx, in.ID, in.Title, "", "", ""); err != nil {
-		return err
-	}
-	if err = shareNewChapters(tx, in.Space, in.Parent, []int64{in.ID}); err != nil {
+	// The browser creates an empty page. Editing remains a separate request.
+	in = Page{Space: in.Space, Parent: in.Parent, Title: in.Title}
+	if err = s.insertNewPage(tx, u, &in); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -453,6 +482,59 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request, u User) erro
 	write(w, 201, created)
 	return nil
 }
+
+var invalidPageParent = problem{400, "上级页面必须位于同一空间"}
+
+func (s *Server) authorizePageCreation(tx *sql.Tx, u User, space, parentID int64) error {
+	if parentID == 0 && !can(tx, u, space, true) {
+		return sql.ErrNoRows
+	}
+	if parentID != 0 {
+		parent, err := s.live(tx, u, parentID, false)
+		if err != nil {
+			return err
+		}
+		if !parent.Abilities.Has("create") {
+			return sql.ErrNoRows
+		}
+		if parent.Space != space {
+			return invalidPageParent
+		}
+	}
+	return nil
+}
+
+func (s *Server) insertNewPage(tx *sql.Tx, u User, in *Page) error {
+	if strings.TrimSpace(in.Title) == "" {
+		in.Title = u.lang.text("未命名页面")
+	}
+	var err error
+	in.ID, err = nextPageID(tx)
+	if err != nil {
+		return err
+	}
+	in.Creator, in.Created = u.Name, time.Now().Unix()
+	if _, err = tx.Exec(`INSERT INTO pages(id,space_id,parent_id,title,body,sort,updated) VALUES(?,?,nullif(?,0),?,?,?,?)`, in.ID, in.Space, in.Parent, in.Title, in.Body, in.Created, in.Created); err != nil {
+		return err
+	}
+	if err = recordPageCreation(tx, in.ID, u.ID, in.Created); err != nil {
+		return err
+	}
+	if err = s.storePage(tx, *in); err != nil {
+		return err
+	}
+	if err = s.queueGroupEvent(tx, in.ID, "published"); err != nil {
+		return err
+	}
+	if err = recordNewPageWatches(tx, *in, in.Created, 0); err != nil {
+		return err
+	}
+	if err = shareNewChapters(tx, in.Space, in.Parent, u.ID, []int64{in.ID}); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Server) getPage(w http.ResponseWriter, r *http.Request, u User) error {
 	s.documentWrites.RLock()
 	defer s.documentWrites.RUnlock()
@@ -484,17 +566,18 @@ func projectPageParent(q reader, u User, p *Page) {
 const subtree = `WITH RECURSIVE tree(id) AS (SELECT id FROM pages WHERE id=? UNION ALL SELECT p.id FROM pages p JOIN tree t ON p.parent_id=t.id) `
 
 type pageChange struct {
-	Title         *string
-	Tags          *string
-	Space         *int64
-	Parent        *int64
-	Sort          *int64
-	Before, After int64
-	Public        *bool
-	Descendants   *bool
-	Indexable     *bool
-	Deleted       *bool
-	Preview       string
+	UserID, Expires int64
+	Title           *string
+	Tags            *string
+	Space           *int64
+	Parent          *int64
+	Sort            *int64
+	Before, After   int64
+	Public          *bool
+	Descendants     *bool
+	Indexable       *bool
+	Deleted         *bool
+	Preview         string
 }
 
 func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
@@ -510,11 +593,6 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	if change.Preview != "" {
-		if err := validateMovePreviewChange(change); err != nil {
-			return err
-		}
-	}
 	sharing := change.Public != nil || change.Descendants != nil || change.Indexable != nil
 	metadata := change
 	metadata.Public, metadata.Descendants, metadata.Indexable = nil, nil, nil
@@ -522,6 +600,22 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	p, err := s.access(tx, u, pageID(r), false)
 	if err != nil {
 		return err
+	}
+	if p.RequiresRestoreDestination {
+		if change.UserID != 0 && change.UserID != u.ID || s.restoreGeneration != "" && r.Header.Get("X-Knovia-Workspace") == "" {
+			return sql.ErrNoRows
+		}
+		if change.Deleted == nil || *change.Deleted || change.Parent == nil || change.Preview == "" || change.UserID != u.ID || change.Expires <= time.Now().Unix() ||
+			change != (pageChange{Deleted: change.Deleted, Parent: change.Parent, Preview: change.Preview, UserID: change.UserID, Expires: change.Expires}) {
+			return restoreDestinationConflict
+		}
+	} else if change.Preview != "" {
+		if err := validateMovePreviewChange(change); err != nil {
+			return err
+		}
+	}
+	if !p.Deleted && p.ArchivedAt != 0 && (!p.ManagePermissions || change.Deleted == nil || !*change.Deleted || change != (pageChange{Deleted: change.Deleted})) {
+		return sql.ErrNoRows
 	}
 	if !p.ManagePermissions && !spaceHasManager(tx, p.Space) {
 		return sql.ErrNoRows
@@ -556,8 +650,14 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return problem{400, "请分别保存移动、回收站和分享设置"}
 		}
 		if change.Public != nil && !*change.Public {
-			if _, err := tx.Exec("DELETE FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID); err != nil {
+			item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", p.ID, u.ID))
+			if err != nil && err != sql.ErrNoRows {
 				return err
+			}
+			if err == nil {
+				if err = item.revoke(tx, u.ID, rand.Text()); err != nil {
+					return err
+				}
 			}
 		} else if err := saveOwnShare(tx, p, u, change.Descendants, nil, change.Public != nil); err != nil {
 			return err
@@ -569,12 +669,37 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return s.getPage(w, r, u)
 		}
 	}
-	if change.Preview != "" {
+	if p.RequiresRestoreDestination {
+		plan, err := previewRestoreAt(tx, u, p, parent, change.Expires)
+		if err != nil {
+			return err
+		}
+		if err = plan.confirm(tx, u, p, change.Preview); err != nil {
+			return err
+		}
+	} else if change.Preview != "" {
 		impact, err := movePermissionImpact(tx, u, p, space, parent)
 		if err != nil {
 			return err
 		}
 		if err := confirmPermissionImpact(change.Preview, impact); err != nil {
+			return err
+		}
+	}
+	var before visitorScopes
+	if parent != p.Parent && change.Deleted == nil {
+		if err = recordOperation(tx, u.ID, space, p.ID, "page", "page.reparent", fmt.Sprintf("parent:%d->%d", p.Parent, parent)); err != nil {
+			return err
+		}
+		if p.Parent != 0 {
+			if err := retireChapterVisitors(tx, p.ID); err != nil {
+				return err
+			}
+		}
+		// Links rooted inside the branch survive a move, but a new parent
+		// can change inherited permissions for their creators and authors.
+		before, err = (shareAccessChange{space: space, moved: p.ID}).capture(tx)
+		if err != nil {
 			return err
 		}
 	}
@@ -594,6 +719,13 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = logSpaceAction(tx, space, u.ID, p.ID, event, ""); err != nil {
 			return err
 		}
+		action, fields := "page.restore", "deleted:true->false"
+		if *change.Deleted {
+			action, fields = "page.trash", "deleted:false->true"
+		}
+		if err = recordOperation(tx, u.ID, space, p.ID, "page", action, fields); err != nil {
+			return err
+		}
 		if err = recordTrashPaths(tx, p.ID, *change.Deleted); err != nil {
 			return err
 		}
@@ -610,6 +742,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		if !*change.Deleted {
+			if err = restoreSpaceTags(tx, space, p.ID); err != nil {
+				return err
+			}
 			if _, err = tx.Exec("DELETE FROM trash_batches WHERE page_id IN (SELECT id FROM pages WHERE deleted=0)"); err != nil {
 				return err
 			}
@@ -623,10 +758,10 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if parent != p.Parent || space != p.Space || change.Deleted != nil && !*change.Deleted {
-		if err = revokeInvalidShares(tx, space); err != nil {
+		if err = revokeChangedShares(tx, space, before); err != nil {
 			return err
 		}
-		if err = refreshBlockedReviews(tx, space); err != nil {
+		if err = refreshAffectedAccess(tx, space, verificationScope{root: p.ID}); err != nil {
 			return err
 		}
 	}
@@ -635,7 +770,12 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		if err = s.loadPage(&p); err != nil {
 			return err
 		}
-		if err = s.storePage(tx, p.ID, *change.Title, p.HTML, p.Body, p.State); err != nil {
+		next := p
+		next.Title = *change.Title
+		if err = publishVerification(tx, next, nil); err != nil {
+			return err
+		}
+		if err = s.storePage(tx, next); err != nil {
 			return err
 		}
 		if _, err = tx.Exec("UPDATE pages SET revision=revision+1 WHERE id=?", p.ID); err != nil {
@@ -665,6 +805,12 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 }
 
 func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChange) (int64, int64, error) {
+	return s.checkMoveDestination(tx, u, p, change, false)
+}
+
+// A bulk selection must be authorized in full, even for a root already
+// at the destination. Ordinary metadata changes retain their own checks.
+func (s *Server) checkMoveDestination(tx *sql.Tx, u User, p Page, change pageChange, requireMove bool) (int64, int64, error) {
 	space, parent := p.Space, p.Parent
 	if change.Space != nil && *change.Space != space {
 		space = *change.Space
@@ -673,7 +819,7 @@ func (s *Server) pageMoveDestination(tx *sql.Tx, u User, p Page, change pageChan
 	if change.Parent != nil {
 		parent = *change.Parent
 	}
-	moving := space != p.Space || parent != p.Parent
+	moving := requireMove || space != p.Space || parent != p.Parent
 	reordering := change.Sort != nil || change.Before != 0 || change.After != 0
 	if moving && space != p.Space {
 		return 0, 0, problem{409, "不支持跨空间移动"}
@@ -765,6 +911,10 @@ func orderSiblings(tx *sql.Tx, moving, space, parent, before, after int64) error
 }
 
 type saveInput struct {
+	rawHTML                  string
+	TaskFormat               int
+	TaskChanges              []taskChange
+	ConfirmTaskLoss          []string
 	Revision, Epoch          int64
 	HTML, Body, State, Title string
 	Delta                    string
@@ -774,11 +924,33 @@ type saveInput struct {
 
 func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	var in saveInput
-	if err := read(w, r, &in); err != nil {
+	if err := s.readPageSave(w, r, u, &in); err != nil {
 		return err
 	}
 	if _, err := base64.StdEncoding.DecodeString(in.State); err != nil {
 		return problem{400, "协作状态格式无效"}
+	}
+	return s.savePageVersion(w, r, u, pageID(r), in, nil)
+}
+
+// Resolve the authenticated editor at both preflight and commit. Session
+// headers are never a fallback when a bearer has been revoked or narrowed.
+func (s *Server) savePageVersion(w http.ResponseWriter, r *http.Request, u User, id int64, in saveInput, api *apiRequest) error {
+	target := func(tx *sql.Tx) (Page, error) {
+		if api != nil {
+			if err := api.active(tx); err != nil {
+				return Page{}, err
+			}
+			p, err := s.apiWritePage(tx, api, id, true)
+			if err == nil {
+				err = apiCheckTag(r, p)
+			}
+			return p, err
+		}
+		if err := verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+			return Page{}, err
+		}
+		return s.live(tx, u, id, true)
 	}
 	s.documentWrites.RLock()
 	defer s.documentWrites.RUnlock()
@@ -789,26 +961,33 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer snapshot.Rollback()
-	if err = verifyAccountSession(snapshot, r, u.ID, u.Admin); err != nil {
-		return err
-	}
-	p, err := s.live(snapshot, u, pageID(r), true)
+	p, err := target(snapshot)
 	if err != nil {
 		return err
 	}
 	if err = requireDirectPageEdit(snapshot, p.ID); err != nil {
 		return err
 	}
-	if p.Revision != in.Revision || p.Epoch != in.Epoch {
+	if api != nil {
+		in.Revision, in.Epoch = p.Revision, p.Epoch
+		if in.Title == "" {
+			in.Title = p.Title
+		}
+	} else if p.Revision != in.Revision || p.Epoch != in.Epoch {
 		return s.writePage(w, r, 409, snapshot, u, p)
 	}
 	projectPageParent(snapshot, u, &p)
+	if err = loadPageVerification(snapshot, &p, u.ID); err != nil {
+		return err
+	}
 	if err = snapshot.Rollback(); err != nil {
 		return err
 	}
 	if strings.TrimSpace(in.Title) == "" {
 		in.Title = u.lang.text("未命名页面")
 	}
+	submitted := in
+	in.rawHTML = in.HTML
 	in.HTML, err = s.cleanPageHTML(in.HTML)
 	if err != nil {
 		return err
@@ -816,12 +995,48 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
-	contentChanged := p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
+	if api != nil && !apiPlainPage(p) {
+		return apiUnsupported
+	}
+	previousTasks := p.tasks
+	plans, after, err := in.prepareTasks(previousTasks)
+	if err != nil {
+		return err
+	}
+	var before taskFacts
+	if len(previousTasks) > 0 {
+		before, err = taskBlocks(p.HTML)
+		if err != nil {
+			return err
+		}
+	}
+	contentChanged := !maps.Equal(plans, previousTasks) || p.Title != in.Title || p.HTML != in.HTML || (in.HTML == "" && p.Body != in.Body)
 	if !in.Source && !contentChanged && p.Body == in.Body && p.State == in.State {
-		write(w, 200, p)
+		if api != nil {
+			api.pageResult(p)
+			api.recheck = func(tx *sql.Tx) error {
+				if _, err := target(tx); err != nil {
+					return err
+				}
+				return requireDirectPageEdit(tx, id)
+			}
+			return nil
+		}
+		p.BlockSeed = legacyBlockSeed(p)
+		writeSavedPage(w, r, p, submitted)
 		return nil
 	}
-	version, err := s.storeDocument(p.ID, in.Title, in.HTML, in.Body, in.State)
+	// Clearing Yjs starts a new epoch. For consecutive HTML-only saves,
+	// older clients expect the epoch to stay unchanged. Persist the revision
+	// of that HTML base in each subsequent version, even after Yjs returns.
+	clearYjs := in.State == "" && p.State != ""
+	next := Page{tasks: plans, ID: p.ID, Title: in.Title, HTML: in.HTML, Body: in.Body, State: in.State, HTMLBase: p.HTMLBase}
+	if in.Source || clearYjs {
+		next.HTMLBase = 0
+	} else if in.State == "" && (p.HTML != in.HTML || p.Body != in.Body) {
+		next.HTMLBase = p.Revision + 1
+	}
+	version, err := s.storeDocumentVersion(next)
 	if err != nil {
 		return err
 	}
@@ -835,15 +1050,18 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	}()
 	refs := attachmentIDs(in.HTML)
+	// Hash large editor states before taking the writer. A confirmation
+	// created concurrently is detected by the transaction and hashed there.
+	var prepared []byte
+	if p.Verification != nil && p.Verification.ConfirmedAt != 0 {
+		prepared = verificationIdentity(next)
+	}
 	tx, finish, err := s.timedWrite(r)
 	if err != nil {
 		return err
 	}
 	defer finish()
-	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
-		return err
-	}
-	p, err = s.live(tx, u, p.ID, true)
+	p, err = target(tx)
 	if err != nil {
 		return err
 	}
@@ -856,16 +1074,24 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 	if in.Title != p.Title && !p.Abilities.Has("properties") {
 		return sql.ErrNoRows
 	}
+	if err = publishTasks(tx, p, u.ID, previousTasks, plans, before, after); err != nil {
+		return err
+	}
 	if in.Source {
 		if err = preserveSourceAnchors(tx, p, in.PreservedAnchors); err != nil {
 			return err
 		}
+	}
+	if in.Source || clearYjs {
 		if err = s.pinHistorySnapshot(tx, p, u.ID); err != nil {
 			return err
 		}
 		p.Epoch++
+		p.blockEpoch = sql.NullInt64{}
 	}
-	if err = tx.QueryRow(`UPDATE pages SET body=?,title=?,revision=revision+1,epoch=?,updated=unixepoch() WHERE id=? RETURNING updated`, in.Body, in.Title, p.Epoch, p.ID).Scan(&p.Updated); err != nil {
+	var verifying bool
+	if err = tx.QueryRow(`UPDATE pages SET body=?,title=?,revision=revision+1,epoch=?,updated=unixepoch() WHERE id=?
+ RETURNING updated, EXISTS(SELECT 1 FROM page_owners WHERE page_id=? AND enabled=1)`, in.Body, in.Title, p.Epoch, p.ID, p.ID).Scan(&p.Updated, &verifying); err != nil {
 		return err
 	}
 	if err = recordPageUpdate(tx, p.ID, u.ID); err != nil {
@@ -886,9 +1112,23 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 	}
-	p.State, p.HTML, p.Body, p.Title = in.State, in.HTML, in.Body, in.Title
+	p.State, p.HTML, p.Body, p.Title, p.HTMLBase = in.State, in.HTML, in.Body, in.Title, next.HTMLBase
+	p.BlockSeed = legacyBlockSeed(p)
 	p.Revision++
+	if verifying {
+		if err = publishVerification(tx, p, prepared); err != nil {
+			return err
+		}
+		if err = loadPageVerification(tx, &p, u.ID); err != nil {
+			return err
+		}
+	}
 	projectPageParent(tx, u, &p)
+	if api != nil {
+		if err = api.auditWrite(tx, http.StatusOK); err != nil {
+			return err
+		}
+	}
 	unpublished = false
 	if err = tx.Commit(); err != nil {
 		return err
@@ -901,7 +1141,13 @@ func (s *Server) save(w http.ResponseWriter, r *http.Request, u User) error {
 		s.wakeHistory()
 	}
 	s.collab.publish(p.ID, savedRevisionNotice(p, in))
-	write(w, 200, p)
+	if api != nil {
+		p.document = version
+		api.pageResult(p)
+		api.committed = http.StatusOK
+		return nil
+	}
+	writeSavedPage(w, r, p, submitted)
 	return nil
 }
 
@@ -944,7 +1190,7 @@ func preserveSourceAnchors(tx *sql.Tx, page Page, preserved map[int64]string) er
 	return err
 }
 func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
-	var in struct{ ID int64 }
+	var in taskRestore
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
@@ -974,6 +1220,23 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
+	if in.PreviewTasks {
+		if !p.Abilities.Has("history") {
+			return sql.ErrNoRows
+		}
+		return s.previewTaskRestore(tx, w, p, in, content)
+	}
+	if err = s.loadPage(&p); err != nil {
+		return err
+	}
+	if in.TaskFormat != 0 || len(p.tasks)+len(content.Tasks) > 0 {
+		if in.TaskFormat != 1 || in.Revision == nil || *in.Revision != p.Revision || in.Epoch == nil || *in.Epoch != p.Epoch {
+			return staleTask
+		}
+		if err = s.replacePageTasks(tx, p, Page{HTML: content.HTML, tasks: content.Tasks}, u.ID); err != nil {
+			return err
+		}
+	}
 	same, err := s.sameSnapshot(p, snapshotDocument{title: title, version: version})
 	if err != nil {
 		return err
@@ -991,6 +1254,12 @@ func (s *Server) restore(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	if err = updateLinks(tx, p.ID, content.HTML); err != nil {
+		return err
+	}
+	next := p
+	next.tasks = content.Tasks
+	next.Title, next.HTML, next.Body, next.State = title, content.HTML, content.Body, content.State
+	if err = publishVerification(tx, next, nil); err != nil {
 		return err
 	}
 	if !same {
@@ -1087,6 +1356,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		if resolved != c.Resolved {
+			if err = s.queueGroupEvent(tx, p.ID, "comment"); err != nil {
+				return err
+			}
 			if _, err = tx.Exec("UPDATE comments SET resolved=? WHERE id=?", c.Resolved, c.ID); err != nil {
 				return err
 			}
@@ -1114,6 +1386,9 @@ func (s *Server) comment(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		res, err := tx.Exec("INSERT INTO comments(page_id,user_id,reply_to,quote,body) VALUES(?,?,nullif(?,0),?,?)", p.ID, u.ID, c.ReplyTo, c.Quote, c.Body)
 		if err != nil {
+			return err
+		}
+		if err = s.queueGroupEvent(tx, p.ID, "comment"); err != nil {
 			return err
 		}
 		if c.ReplyTo == 0 && c.Anchor != "" {

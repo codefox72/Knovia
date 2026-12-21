@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -95,6 +96,12 @@ func (s *Server) inviteMember(r *http.Request, actor int64, email, role string, 
 			return problem{400, "请选择有效的用户组"}
 		}
 	}
+	if role == "" {
+		role = "member"
+	}
+	if err = recordOperation(tx, actor, 0, id, "invitation", "invitation.issue", fmt.Sprintf("role:%s,groups:%d", role, len(selected))); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -119,7 +126,14 @@ func (s *Server) revokeInvitation(r *http.Request, actor, id int64) error {
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM member_invitations WHERE id=?", id); err != nil {
+	result, err := tx.Exec("DELETE FROM member_invitations WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if err = recordOperation(tx, actor, 0, id, "invitation", "invitation.revoke", "invitation"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -162,11 +176,18 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, _ User
 	if !stillValid {
 		return invalidAccountLink
 	}
-	if err = createInvitedAccount(tx, invitation, in.Name, hash); err != nil {
+	user, err := createInvitedAccount(tx, invitation, in.Name, hash)
+	if err != nil {
 		var conflict problem
 		if errors.As(err, &conflict) && conflict.code == 409 {
 			return invalidAccountLink
 		}
+		return err
+	}
+	if err = recordOperation(tx, user, 0, invitation, "invitation", "invitation.accept", fmt.Sprintf("user#%d", user)); err != nil {
+		return err
+	}
+	if err = recordVerifiedMailbox(tx, user); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -176,25 +197,32 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, _ User
 	return nil
 }
 
-func createInvitedAccount(tx *sql.Tx, invitation int64, name string, hash []byte) error {
+func createInvitedAccount(tx *sql.Tx, invitation int64, name string, hash []byte) (int64, error) {
 	var user int64
 	err := tx.QueryRow(`INSERT INTO users(email,name,password,admin)
 		SELECT email,?,?,admin FROM member_invitations WHERE id=? AND expires>unixepoch()
 		ON CONFLICT(email) DO NOTHING RETURNING id`, strings.TrimSpace(name), hash, invitation).Scan(&user)
 	if errors.Is(err, sql.ErrNoRows) {
-		return problem{409, "邀请已失效或账号已创建"}
+		return 0, problem{409, "邀请已失效或账号已创建"}
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if _, err = tx.Exec("INSERT INTO group_users SELECT group_id,? FROM invitation_groups WHERE invitation_id=?", user, invitation); err != nil {
-		return err
+		return 0, err
 	}
 	_, err = tx.Exec("DELETE FROM member_invitations WHERE id=?", invitation)
+	return user, err
+}
+
+// Call only in the transaction consuming proof sent to the local address.
+func recordVerifiedMailbox(tx *sql.Tx, user int64) error {
+	_, err := tx.Exec(`INSERT INTO verified_mailboxes(user_id,email)
+		SELECT id,email FROM users WHERE id=? ON CONFLICT(user_id) DO NOTHING`, user)
 	return err
 }
 
-func (s *Server) sendPasswordReset(r *http.Request, email string) error {
+func (s *Server) sendPasswordReset(r *http.Request, email string, admin int64) error {
 	ctx := r.Context()
 	config, err := s.accountSMTP(ctx)
 	if err != nil {
@@ -218,6 +246,11 @@ func (s *Server) sendPasswordReset(r *http.Request, email string) error {
 	if err != nil {
 		return err
 	}
+	if admin != 0 {
+		if err = verifyAccountSession(tx, r, admin, true); err != nil {
+			return err
+		}
+	}
 	var limited bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_links WHERE user_id=? AND purpose='reset' AND expires>unixepoch()+3540)
 		OR (SELECT count(*) FROM account_links WHERE purpose='reset' AND expires>unixepoch()+3540)>=30`, user).Scan(&limited); err != nil || limited {
@@ -228,6 +261,11 @@ func (s *Server) sendPasswordReset(r *http.Request, email string) error {
 		ON CONFLICT(user_id,purpose) DO UPDATE SET email=excluded.email,token=excluded.token,expires=excluded.expires`,
 		user, email, digest(value)); err != nil {
 		return err
+	}
+	if admin != 0 {
+		if err = recordOperation(tx, admin, 0, user, "user", "account.resetLink", "credentials"); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -253,7 +291,7 @@ func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request, _ 
 	if !validMailbox(email) {
 		return problem{400, "请输入有效的邮箱地址"}
 	}
-	if err := s.sendPasswordReset(r, email); err != nil {
+	if err := s.sendPasswordReset(r, email, 0); err != nil {
 		var p problem
 		if !errors.As(err, &p) {
 			return err
@@ -276,7 +314,7 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 	const lookup = `SELECT l.user_id FROM account_links l JOIN users u ON u.id=l.user_id
 		WHERE l.token=? AND l.purpose='reset' AND l.expires>unixepoch()
 		AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=l.user_id)
-		AND l.email=u.email`
+		AND l.email COLLATE BINARY=u.email`
 	var user int64
 	if err = s.db.QueryRowContext(ctx, lookup, key).Scan(&user); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -303,10 +341,16 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 	if err = tx.QueryRow("UPDATE users SET password=? WHERE id=? RETURNING email", hash, user).Scan(&email); err != nil {
 		return err
 	}
+	if err = recordVerifiedMailbox(tx, user); err != nil {
+		return err
+	}
 	if _, err = tx.Exec("DELETE FROM account_links WHERE user_id=?", user); err != nil {
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", user); err != nil {
+		return err
+	}
+	if err = recordOperation(tx, user, 0, user, "user", "account.reset", "credentials"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

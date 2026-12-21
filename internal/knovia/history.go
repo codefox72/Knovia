@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"log"
+	"maps"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -40,7 +42,7 @@ func (s *Server) updateHistorySettings(w http.ResponseWriter, r *http.Request, u
 	if settings.IntervalMinutes < 1 || settings.IntervalMinutes > 1440 {
 		return problem{400, "快照间隔须为 1 至 1440 分钟"}
 	}
-	if _, err := s.db.ExecContext(r.Context(), "UPDATE history_settings SET interval_minutes=? WHERE singleton=1", settings.IntervalMinutes); err != nil {
+	if err := s.changeWorkspaceSetting(r, u.ID, "settings.history", "intervalMinutes", "UPDATE history_settings SET interval_minutes=?1 WHERE singleton=1 AND interval_minutes<>?1", settings.IntervalMinutes); err != nil {
 		return err
 	}
 	s.wakeHistory()
@@ -74,7 +76,7 @@ func (s *Server) sameSnapshot(p Page, snapshot snapshotDocument) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	return p.HTML == content.HTML && (p.HTML != "" || p.Body == content.Body), nil
+	return maps.Equal(p.tasks, content.Tasks) && p.HTML == content.HTML && (p.HTML != "" || p.Body == content.Body), nil
 }
 
 // Keep the edits and the document pointer in the same transaction so a restart
@@ -110,8 +112,20 @@ func (s *Server) recordHistoryEdit(tx *sql.Tx, previous Page, author int64) erro
 	if _, err := tx.Exec("INSERT OR IGNORE INTO history_pending_editors VALUES(?,?)", previous.ID, author); err != nil {
 		return err
 	}
+	// Bulk imports resolve their complete hierarchy at the end of publication.
+	if previous.Space != 0 {
+		if err := s.queueGroupEvent(tx, previous.ID, "published"); err != nil {
+			return err
+		}
+		if err := stagePageWatchEdit(tx, previous, pending); err != nil {
+			return err
+		}
+	}
 	if firstVersion {
-		return captureHistory(tx, previous.ID, author)
+		if err := captureHistory(tx, previous.ID, author); err != nil {
+			return err
+		}
+		return recordPageWatchSnapshot(tx, previous.ID)
 	}
 	return nil
 }
@@ -136,19 +150,28 @@ func (s *Server) pinHistorySnapshot(tx *sql.Tx, page Page, authorID int64) error
 	if changed {
 		return recordPageWatchSnapshot(tx, page.ID)
 	}
-	return nil
+	_, err = tx.Exec("DELETE FROM page_watch_pending WHERE page_id=?", page.ID)
+	return err
 }
+
+// Imported history can reuse the local revision counter. Require the exact
+// official document and title for both the UI and the snapshot write.
+const officialHistoryID = `SELECT h.id FROM history h
+ JOIN history_documents d ON d.history_id=h.id
+ JOIN page_documents p ON p.page_id=h.page_id AND p.version=d.version
+ WHERE h.page_id=pages.id AND h.revision=pages.revision AND h.title=pages.title
+ ORDER BY h.id DESC LIMIT 1`
 
 // Pinning a baseline can be triggered by a reader. Prefer the saved official
 // attribution and keep the caller as a fallback for older pages without it.
 func captureHistory(tx *sql.Tx, page, fallbackAuthor int64) error {
-	res, err := tx.Exec(`INSERT INTO history(page_id,author_id,title,html,body,state,revision)
-		SELECT id,coalesce(
+	res, err := tx.Exec(`INSERT INTO history(id,page_id,author_id,title,html,body,state,revision)
+		SELECT (SELECT latest+1 FROM history_number WHERE singleton=1),id,coalesce(
 			(SELECT author_id FROM history_pending WHERE page_id=pages.id),
 			(SELECT user_id FROM page_updates WHERE page_id=pages.id),
 			(SELECT creator_id FROM page_creation WHERE page_id=pages.id),?
 		),title,'','','',revision
-		FROM pages WHERE id=? AND NOT EXISTS(SELECT 1 FROM history WHERE page_id=pages.id AND revision=pages.revision)`, fallbackAuthor, page)
+		FROM pages WHERE id=? AND NOT EXISTS(`+officialHistoryID+`)`, fallbackAuthor, page)
 	if err != nil {
 		return err
 	}
@@ -272,7 +295,9 @@ func (s *Server) flushPageHistory(ctx context.Context, now, id int64) error {
 		return err
 	}
 	if same {
-		_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", id)
+		if _, err = tx.Exec("DELETE FROM page_watch_pending WHERE page_id=?", id); err == nil {
+			_, err = tx.Exec("DELETE FROM history_pending WHERE page_id=?", id)
+		}
 	} else {
 		err = captureHistory(tx, id, author)
 		if err == nil {
@@ -292,7 +317,10 @@ type historyEditor struct {
 }
 
 type Version struct {
-	AuthorSuspended           bool `json:"authorSuspended,omitempty"`
+	Label                     historyLabel `json:"label"`
+	Referenced                bool         `json:"referenced,omitempty"`
+	Latest                    bool         `json:"latest,omitempty"`
+	AuthorSuspended           bool         `json:"authorSuspended,omitempty"`
 	ID, Revision, Created     int64
 	Author, Title, HTML, Body string
 	Editors                   []historyEditor
@@ -305,6 +333,9 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err := verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
 	p, err := s.access(tx, u, pageID(r), false)
 	if err != nil {
 		return err
@@ -325,11 +356,18 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	// An attachment can point to a snapshot older than the latest 100.
 	// Select it within the authorized page, independently of watch comparisons.
-	version := parseID(r.URL.Query().Get("version"))
-	if version != 0 && from == 0 {
+	var version int64
+	if values, ok := r.URL.Query()["version"]; ok {
+		if len(values) != 1 || from != 0 || to != 0 {
+			return sql.ErrNoRows
+		}
+		version, err = strconv.ParseInt(values[0], 10, 64)
+		if err != nil || version < 1 {
+			return sql.ErrNoRows
+		}
 		from, to = version, version
 	}
-	versions, err := s.historyVersions(tx, p.ID, from, to)
+	versions, err := s.historyVersions(tx, p.ID, from, to, p.ManagePermissions)
 	if err != nil {
 		return err
 	}
@@ -354,6 +392,17 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		write(w, 200, versions)
 		return nil
 	}
+	var currentSnapshot int64
+	if err := tx.QueryRow("SELECT coalesce(("+officialHistoryID+"),0) FROM pages WHERE id=?", p.ID).Scan(&currentSnapshot); err != nil {
+		return err
+	}
+	var older []olderHistoryLabel
+	if from == 0 && len(versions) == 100 {
+		older, err = olderHistoryLabels(tx, p.ID, versions[len(versions)-1].ID)
+		if err != nil {
+			return err
+		}
+	}
 	var editors []historyEditor
 	var complete bool
 	var data string
@@ -375,6 +424,11 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 	} else if err = json.Unmarshal([]byte(data), &editors); err != nil {
 		return err
 	}
+	// A permalink loads only its selected snapshot. Pending editors alone
+	// cannot account for intervening archived versions in a comparison.
+	if version != 0 && !versions[0].Latest {
+		complete = false
+	}
 	if err = s.loadPage(&p); err != nil {
 		return err
 	}
@@ -387,22 +441,26 @@ func (s *Server) history(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 	write(w, 200, map[string]any{
-		"versions": versions, "current": p, "currentEditors": editors, "currentEditorsComplete": complete,
+		"userId": u.ID, "versions": versions, "olderLabels": older, "current": p, "currentSnapshot": currentSnapshot,
+		"currentEditors": editors, "currentEditorsComplete": complete,
 	})
 	return nil
 }
 
-func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, error) {
+func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64, manager bool) ([]Version, error) {
 	window := "ORDER BY h.id DESC LIMIT 100"
-	args := []any{page}
+	args := []any{manager, page}
 	if from > 0 {
 		window = "AND h.id BETWEEN ? AND ? ORDER BY h.id DESC"
 		args = append(args, from, to)
 	}
 	rows, err := tx.Query(`SELECT h.id,h.revision,h.created,u.name,u.id IN (SELECT user_id FROM suspended_users),h.title,d.version,coalesce(a.complete,0),
+		coalesce(l.name,''),coalesce(l.description,''),coalesce(l.revision,0),`+manualHistoryHold+`,
+		CASE WHEN ? THEN `+otherHistoryReferences+` ELSE 0 END,h.id=(SELECT max(id) FROM history WHERE page_id=h.page_id),
 		(SELECT json_group_array(json_object('id',m.id,'name',m.name,'suspended',json(iif(m.id IN (SELECT user_id FROM suspended_users),'true','false'))) ORDER BY m.id)
 		 FROM history_editors e JOIN users m ON m.id=e.user_id WHERE e.history_id=h.id)
 		FROM history h JOIN users u ON u.id=h.author_id JOIN history_documents d ON d.history_id=h.id
+		LEFT JOIN history_labels l ON l.history_id=h.id
 		LEFT JOIN history_attribution a ON a.history_id=h.id WHERE h.page_id=? `+window, args...)
 	if err != nil {
 		return nil, err
@@ -412,7 +470,8 @@ func (s *Server) historyVersions(tx *sql.Tx, page, from, to int64) ([]Version, e
 	for rows.Next() {
 		var v Version
 		var version, editors string
-		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.AuthorSuspended, &v.Title, &version, &v.EditorsComplete, &editors); err != nil {
+		if err = rows.Scan(&v.ID, &v.Revision, &v.Created, &v.Author, &v.AuthorSuspended, &v.Title, &version, &v.EditorsComplete,
+			&v.Label.Name, &v.Label.Description, &v.Label.Revision, &v.Label.Retained, &v.Referenced, &v.Latest, &editors); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(editors), &v.Editors); err != nil {

@@ -38,7 +38,7 @@ func requireSpaceManagement(q reader, user User, space int64) error {
 	return nil
 }
 
-func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	space := pageID(r)
 	update := r.Method == http.MethodPost
 	var change spaceSettingsChange
@@ -61,6 +61,10 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 	if update {
 		if change.Space != 0 && change.Space != space {
 			return sql.ErrNoRows
+		}
+		switch change.Action {
+		case "space", "profile", "set", "deleteSet", "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
+			defer s.auditRejectedChange(r, tx, &failure, u.ID, space, space, "space", "space.settings", change.Action)
 		}
 		if err = applySpaceSettingsWithPreview(tx, u, space, change); err != nil {
 			return err
@@ -85,6 +89,13 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 	data, err := readSettings(tx, queries)
 	if err != nil {
 		return err
+	}
+	policy, err := readSharePolicy(tx, space)
+	if err != nil {
+		return err
+	}
+	for _, row := range data["spaces"] {
+		row["sharePolicy"] = policy
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -112,6 +123,12 @@ func assignSpaceAdministrator(tx *sql.Tx, actor, space, user int64) error {
 }
 
 func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change spaceSettingsChange) error {
+	// Participation resolves the affected member from the request before
+	// deleting it and refreshes dependents only on a real access change.
+	switch change.Action {
+	case "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
+		return participation(tx, actor.ID, space, change)
+	}
 	if settingsNeedsPreview(change) {
 		impact, err := settingsImpact(tx, actor, space, change)
 		if err != nil {
@@ -130,28 +147,41 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 			return err
 		}
 	}
+	var before visitorScopes
+	if change.Action == "space" && !change.NameOnly || change.Action == "set" && change.Set != 0 || change.Action == "deleteSet" {
+		var err error
+		before, err = (shareAccessChange{space: space}).capture(tx)
+		if err != nil {
+			return err
+		}
+	}
+	settings, err := readSpaceAuditSettings(tx, space, change)
+	if err != nil {
+		return err
+	}
 	if err := applySpaceSettings(tx, actor.ID, space, change); err != nil {
 		return err
 	}
 	switch change.Action {
 	case "space", "profile", "set", "deleteSet":
+		if err = settings.record(tx, actor.ID, space, change); err != nil {
+			return err
+		}
 		if err := logSpaceAction(tx, space, actor.ID, change.User, change.Action, change.Name); err != nil {
 			return err
 		}
 	}
-	if err := revokeInvalidShares(tx, space); err != nil {
+	if err := revokeChangedShares(tx, space, before); err != nil {
 		return err
 	}
-	if change.NameOnly && change.Action == "space" {
+	if change.NameOnly && change.Action == "space" || change.Action == "profile" || change.Action == "set" && change.Set == 0 {
 		return nil
 	}
-	return refreshBlockedReviews(tx, space)
+	return refreshAccessDependents(tx, space)
 }
 
 func applySpaceSettings(tx *sql.Tx, actor, space int64, change spaceSettingsChange) error {
 	switch change.Action {
-	case "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
-		return participation(tx, actor, space, change)
 	case "profile":
 		return updateSpaceProfile(tx, space, change)
 	case "set":

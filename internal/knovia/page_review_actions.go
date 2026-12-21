@@ -98,6 +98,28 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	if err != nil {
 		return err
 	}
+	switch in.Action {
+	case "publish", "return":
+		action := "review.return"
+		if published {
+			action = "review.publish"
+		} else if in.Action == "publish" {
+			action = "review.approve"
+		}
+		if err = recordOperation(tx, user.ID, page.Space, page.ID, "page", action, "decision"); err != nil {
+			return err
+		}
+	}
+	if published || in.Action == "return" {
+		if err = s.queueGroupEvent(tx, page.ID, "review"); err != nil {
+			return err
+		}
+	}
+	if published {
+		if err = s.queueGroupEvent(tx, page.ID, "published"); err != nil {
+			return err
+		}
+	}
 	finished := published || in.Action == "discard"
 	if finished {
 		// Closing here releases this page's draft-member grants in the same transaction.
@@ -328,6 +350,9 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 	if err = clearPageReviewRequest(tx, draft.ID); err != nil {
 		return err
 	}
+	if err = recordOperation(tx, manager.ID, page.Space, page.ID, "page", "review.transfer", fmt.Sprintf("owner:%d->%d", draft.AuthorID, recipient.ID)); err != nil {
+		return err
+	}
 	draft.AuthorID = recipient.ID
 	draft.Revision++
 	if err = clearReviewBlock(tx, page.ID); err != nil {
@@ -363,17 +388,28 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 		return page, nil, err
 	}
 	// The editor seeds the new epoch from the exact HTML shown in review.
-	// Client-provided Yjs and text can differ from that representation.
+	// Retain line breaks and whitespace only when the submitted plain text
+	// reproduces that HTML exactly. Discard unreviewed text and Yjs state.
 	page.Title, page.HTML, page.Body, page.State = data.Title, data.HTML, data.Body, ""
-	if page.HTML != "" {
+	if page.HTML != "" && page.HTML != apiParagraphs(page.Body) {
 		page.Body = plain(page.HTML)
 	}
 	// Publication clears the draft payload below. Release its space in this
 	// transaction before checking the replacement document.
+	page.tasks, err = readDraftTasks(tx, draft.ID)
+	if err != nil {
+		return page, nil, err
+	}
+	if err = s.replacePageTasks(tx, page, page, u.ID); err != nil {
+		return page, nil, err
+	}
+	if err = storeDraftTasks(tx, draft.ID, nil); err != nil {
+		return page, nil, err
+	}
 	if err = s.storeInline(tx, "draft", draft.ID, page.ID, page.Space, 0, int64(len(page.Title))); err != nil {
 		return page, nil, err
 	}
-	if err = s.storePage(tx, page.ID, page.Title, page.HTML, page.Body, page.State); err != nil {
+	if err = s.storePage(tx, page); err != nil {
 		return page, nil, err
 	}
 	err = tx.QueryRow(`UPDATE pages SET title=?,body=?,revision=revision+1,epoch=epoch+1,updated=unixepoch()
@@ -390,6 +426,12 @@ func (s *Server) publishPageReview(tx *sql.Tx, page Page, u User, draft reviewDr
 	}
 	recipients, err := saveMentions(tx, page, u.ID, page.HTML)
 	if err != nil {
+		return page, nil, err
+	}
+	if err = stagePageWatchEdit(tx, page, false); err != nil {
+		return page, nil, err
+	}
+	if err = publishVerification(tx, page, nil); err != nil {
 		return page, nil, err
 	}
 	if err = captureReviewPublication(tx, page.ID, draft.ID, u.ID); err != nil {

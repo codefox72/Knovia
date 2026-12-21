@@ -2,7 +2,7 @@
 
 [简体中文](notifications.md) · [English documentation](../README.en.md#documentation)
 
-Knovia has **25 in-app notification types**. Under **Settings → Account → Email notifications**, members have **9 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
+Knovia has **42 in-app notification types**. Under **Settings → Account → Email notifications**, members have **14 options**. Workspace administrators have **2 additional options** for requests awaiting approval. Upgrades preserve existing mention and space deletion approval preferences. Other new email options start turned off. In-app notifications remain available when email is off.
 
 ## Registration
 
@@ -18,6 +18,38 @@ With approval enabled, users see **Awaiting administrator approval** after submi
 
 Administrators can review names, addresses and submission times in **Notifications** or **Settings → Workspace → Members → Pending registration requests**. Approval creates a regular member who can sign in with the original password. Declining deletes the request. Both decisions clear the task for all administrators and trigger an attempt to email the result. If someone tries to process a request twice, Knovia reports that it was already handled or expired.
 
+<a id="mattermost-direct-messages"></a>
+
+## Direct messages
+
+Choose one authorized Mattermost, Slack or Rocket.Chat connection. Use your Slack member ID or your Mattermost or Rocket.Chat username. See [platform configuration](deployment.en.md#webhook).
+
+For example, an administrator allows the Engineering group to use the HQ connection for mentions and comment replies in the Product Manual space. Lin verifies `@lin.lan` and selects mentions only. A mention in Product Manual now reaches both Lin’s inbox and Mattermost. A comment reply or a mention in another space follows the usual inbox rules without a direct message.
+
+1. Open **Settings → Account → Direct message notifications**. If no connection is available, ask a workspace administrator to [configure and authorize one](deployment.en.md#webhook).
+2. Choose a connection and enter your username or Slack member ID. Request a test direct message and return its six-digit code in the same login session within five minutes. Select **Verify account**. Tests are limited to one per minute per user and per destination. Never share the code.
+3. Enable forwarding to the selected platform, choose your notification types and save. **Select all allowed types** includes only the current choices. A new type is never enabled automatically.
+4. To pause forwarding, clear the checkbox and save. Resuming forwards only new events. Unbind to remove the recipient. Confirming a change of account or connection stops delivery and cancels queued messages to the previous target. Verify the new target before enabling it. Verification lasts 90 days. Usernames may be reassigned, so unbind before changing an account or leaving an organization.
+
+| Category | Eligible notifications |
+| --- | --- |
+| Collaboration | Mentions, replies, resolved comments and reopened comments |
+| Review | Requests, transfers, blocks, results, comments and draft membership |
+| Sharing and watches | Invitations, published shares, decisions, revocations and digest updates |
+| Quotas and spaces | Personal, member and space quotas, joining a space and space updates |
+
+Administrators allow a subset of these 20 types. Members choose within that subset. The email column below covers email only. Direct messages are independent of email preferences. They use the recipient’s language, with a generic notice and an optional authenticated inbox link. They contain no document titles, body text, comment content, attachments, passwords or public links. Delivery keeps the inbox item unread.
+
+A member may have both individual and group access. Losing the last grant stops forwarding. Knovia never selects another connection automatically. A reinstated grant requires the member to opt in again. Losing read access cancels pending notifications about that page, even if access is later restored. Only invitations to join, opening a space and closing a request when the space becomes private qualify as space updates. Administrator-only notices stay private after a role change.
+
+Temporary failures use retry intervals of 1, 5 and 30 minutes. HTTP 429 pauses all deliveries and tests on that connection, including after a restart. Other connections continue to work. Knovia honors `Retry-After` up to 24 hours. A retry can deliver a duplicate if a request times out or Knovia cannot save the result. When a member tests a personal binding, an explicit recipient or connection rejection pauses only the existing binding under test. A recipient rejection during live delivery pauses only the affected binding. If the receiver rejects an enabled connection during live delivery or a workspace administrator’s connection test, Knovia disables that connection and alerts workspace administrators in their inboxes.
+
+## Dashboard and unread notifications
+
+[My dashboard](workspace.en.md#plan-your-day-on-the-dashboard) counts work based on its current status. After you mark all messages as read, a draft still needs your review. Completing the review removes it from **To do**. Opening the dashboard sends no additional notifications, emails or direct messages.
+
+Workspace administrators handle [template copies](workspace.en.md#submitting-a-template-for-workspace-review) in **Manage space templates → Review template copies**. Submitters can check the outcome in **My submissions** in the original library. Submission and review update the status in place without sending in-app alerts, emails or direct messages.
+
 ## In-app events and email options
 
 In **Notifications** on the sidebar, mark one event or all events as read. **Share invitations** collects incoming invitations and shares read status with **All**. One email option may cover several events.
@@ -26,35 +58,58 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | --- | --- | --- | --- |
 | Collaboration | Mention `mention` | Newly mentioned readers when the published page is saved or a draft is published. Existing mentions do not repeat. | Mentions in documents |
 | Collaboration | Comment reply `commentReply` | The thread starter when someone replies. Opens the discussion. | Replies to my comments |
-| Collaboration | Resolved comment `commentResolved` | The thread starter when someone else resolves the discussion. | In-app only |
-| Collaboration | Reopened comment `commentReopened` | The thread starter when someone else reopens the discussion. | In-app only |
+| Collaboration | Resolved comment `commentResolved` | The thread starter when someone else resolves the discussion. | No email |
+| Collaboration | Reopened comment `commentReopened` | The thread starter when someone else reopens the discussion. | No email |
 | Review | Assignment `reviewRequest` | Reviewers assigned to the round at submission. Changing the list alone sends nothing. After the round, the event shows the outcome and links to review history. | Requests to review or take over a draft |
 | Review | Transfer `reviewInvite` | The new owner when an administrator transfers a draft whose owner can no longer participate. | Requests to review or take over a draft |
 | Review | Blocked review `reviewBlocked` | Eligible owners and managers when review cannot continue. If the owner becomes ineligible, people with transfer rights receive the task. It clears when resolved. | Requests to review or take over a draft |
 | Review | Outcome `reviewResult` | The draft owner when the draft is returned or published. Partial approvals and voluntary withdrawals send no result. | My draft is returned or published |
-| Review | Feedback `reviewComment` | The owner when someone adds separate feedback. Opens the relevant comment. | In-app only |
-| Review | Draft membership `draftMember` | Newly added draft members. | In-app only |
-| Sharing | External invitation `shareInvite` | Authors invited to add subpages. Grouped by link and author. Adding more pages triggers a new alert. | External share invitations |
+| Review | Feedback `reviewComment` | The owner when someone adds separate feedback. Opens the relevant comment. | No email |
+| Review | Draft membership `draftMember` | Newly added draft members. | No email |
+| Sharing | External invitation `shareInvite` | Authors invited to approve a share. Grouped by link and author. Adding pages triggers a new alert. For a fixed delivery, authors approve the specified versions. Replacing a version before publication invites the affected authors again. | External share invitations |
 | Sharing | Page made public `pageShared` | The creator, if still able to read the page, when someone else first makes it public. Includes selected subpages and automatically added pages, grouped by author. | Someone shares a page I created externally |
-| Sharing | Decision `shareResult` | The sharer receives a summary of approvals, declines and withdrawals that leave the public scope unchanged. | In-app only |
-| Sharing | Revocation `shareRevoked` | The link creator when an administrator revokes their link or an author withdraws permission and removes an active page from the share. | A share link or permission is revoked |
-| Watching | Page update `pageWatch` | Published snapshots grouped by watcher, page and Beijing calendar day. Compare versions the next day. | Updates to pages I watch |
-| Storage | Personal quota across spaces `personalQuota` | The user when their combined usage across all spaces reaches a warning threshold. | In-app only |
-| Storage | Member quota in a space `memberQuota` | The member when their usage in one space reaches a warning threshold. | In-app only |
-| Storage | Space quota `spaceQuota` | The current space managers when total usage in their space reaches a warning threshold. | In-app only |
-| Space | Space activity `spaceUpdate` | Members or managers involved in applications, invitations, denials, changes to authorized groups or space deletion. When a space manager changes their own member quota, the other current manager is notified. | In-app only |
+| Sharing | Decision `shareResult` | The sharer receives a summary of approvals, declines and withdrawals that leave the public scope unchanged. | No email |
+| Sharing | Expiring link `shareExpiry` | The creator receives a reminder one day before expiry when more than 24 hours remained at creation or rescheduling. A fixed delivery starts the clock at preparation. Reminders can arrive while approval is pending and survive publication. If a different manager reduces the time left to 24 hours or less, the creator gets an immediate reminder. Email links to the private notification and omits the page title, password and guest link. Changing the deadline clears the old reminder. Delivery stops on revocation, expiry or loss of access. | My external links are about to expire |
+| Sharing | Revocation `shareRevoked` | The creator receives a notice when another manager revokes the link individually or in bulk under a password rule, or when an author withdraws approval and removes an active page from the share. | A share link or permission is revoked |
+| Watching | Page update `pageWatch` | Page, branch and space watches share a daily digest in Beijing time. Bulk imports are grouped. Muted and inaccessible pages are excluded. Comparisons require history access. | Updates to pages I watch |
+| Verification | Content verification `pageVerification` | Owners receive assignment, content change, upcoming deadline and expiry alerts. Space managers receive a handover alert if the owner loses eligibility. A batch transfer sends one summary to the new owner. Email shows the count only. In-app details list only pages the recipient still owns and can read and edit. | Document ownership and verification reminders |
+| Feedback | Page feedback `pageFeedback` | New issues go to the eligible document owner, or to space managers when no owner qualifies. A fix or decline reaches the submitter only while they can still read the page. Helpful votes create no work. A bulk transfer summarizes the handover without sending previous reports individually. | Page feedback and outcomes |
+| Tasks | Page task `pageTask` | The current assignee receives the published assignment or reassignment and any enabled reminders one day before and one day after the due date. Completion reports go to the assigning editor or an eligible space manager. Email links to the signed-in workspace and omits task details. Direct message forwarding is unavailable for this event. | Task assignments, reminders and completion reports |
+| Permissions | Page access request `pageAccessRequest` | The space administrators who can act receive one task per pending request. A decision clears the task for all administrators. | Page access request awaiting review |
+| Permissions | Page access decision `pageAccessResult` | Applicants who can currently read the page receive approval, decline or expiry notices. Hidden pages stay undisclosed. | No email |
+| Operations | Backup issue `backupFailure` | Current workspace administrators see first and repeat warnings for backup, verification or cleanup failures and paused destinations. Open the alert to check automatic backups. | No email |
+| Storage | Personal quota across spaces `personalQuota` | The user when their combined usage across all spaces reaches a warning threshold. | No email |
+| Storage | Member quota in a space `memberQuota` | The member when their usage in one space reaches a warning threshold. | No email |
+| Storage | Space quota `spaceQuota` | The current space managers when total usage in their space reaches a warning threshold. | No email |
+| Space | Space activity `spaceUpdate` | Members or managers involved in applications, invitations, denials, changes to authorized groups or space deletion. When a space manager changes their own member quota, the other current manager is notified. | No email |
 | Space | Immediate deletion `spacePurged` | The requester receives confirmation when immediate permanent deletion applies. | Decisions on my space deletion requests |
-| Space | New membership `spaceMember` | Newly added space members. Repeated additions do not trigger duplicate alerts. | In-app only |
+| Space | New membership `spaceMember` | Newly added space members. Repeated additions do not trigger duplicate alerts. | No email |
 | Space | Request canceled `spaceDeletionCancelled` | The requester when an administrator cancels a deletion request. | Decisions on my space deletion requests |
 | Space | Space trashed `spaceTrashed` | The requester receives the decision, 30-day retention period and restoration instructions. | Decisions on my space deletion requests |
 | Administration | Space deletion `spaceDeletion` | Active workspace administrators other than the requester. The task clears after a decision. | Space deletion requests awaiting approval |
+| Account | Identity linked `identityLinked` | The member after explicitly confirming a link. Open Sign-in methods to review it. | Security email |
+| Account | Identity unlinked `identityUnlinked` | The member after unlinking. The notice includes the provider name and the time. | Security email |
+| Account | API credential created `apiCreated` | The owner gets the credential number and expiry. Open **API credentials** to review it. | No email |
+| Account | API credential rotated `apiRotated` | The owner receives a notice. The previous value stops working immediately. | No email |
+| Account | API credential revoked `apiRevoked` | The owner revokes the credential or a workspace administrator disables the integration and revokes active credentials. | No email |
+| Account | API request failed `apiFailure` | The owner sees the operation and status of a denied or rate-limited request for a recognized credential. Repeated failures for that credential are grouped over five minutes. | No email |
+| Account | Provider disabled `providerDisabled` | Active members linked to that provider. Use local sign-in or password recovery. | Security email |
+| Administration | Provider failure `providerFailure` | Active workspace administrators after two consecutive failures within ten minutes. Alerts for one provider are combined and clear on recovery or deactivation. | No email |
+| Administration | Direct message connection disabled `mattermostFailure` | Active workspace administrators when the receiver rejects the connection. The alert clears after successful verification. | No email |
+| Administration | Space group delivery failure `groupHookFailure` | Rejection or exhausted retries alert space managers. If a rejected workspace retest suspends an active approval, workspace administrators receive the alert. Repeated failures share one alert per recipient and scope. Success clears the alert when no exhausted items remain. See [delivery logs](deployment.en.md#pausing-and-troubleshooting). | No email |
 | Administration | Registration `signupApproval` | Active workspace administrators after form submission and email verification. The task clears after a decision. | Registration requests awaiting approval |
+
+Knovia sends a sign-in security email only if SMTP is configured and it has proof that the member controls the local mailbox. Members establish that proof by redeeming a mailed invitation, completing email signup with any required approval, or using an emailed link to reset their password. First administrator setup, manual invitation approval and an external identity alone do not confirm the address. Upgrades leave unknown addresses unverified. Completing a password reset through the mailbox enables future security emails. Earlier events remain available in the inbox and are never mailed retroactively.
+
+Security emails for sign-in changes are independent of collaboration preferences. A successful test or ordinary sign-in sends no notice. Members can still check their inbox when SMTP is unavailable. Failed security deliveries retry with increasing delays up to one hour between attempts. Suspending an account cancels pending deliveries. Review restored mail before resuming it. See [Third-party sign-in](deployment.en.md#third-party-sign-in).
 
 Knovia checks quotas when a write increases actual usage. Temporary upload reservations are excluded. It sends the alert for the highest threshold reached, starting at the configured warning level (80% by default), then 90% and 100%. Each recipient receives at most one alert per quota and level in any 24-hour period.
 
 When **This review only** ends in publication, a temporary draft owner who can still read the published page can see the result even after the temporary list is cleared. The notification links only to the published page. It grants no access to the draft or feedback. Historical publications do not generate retroactive notifications.
 
 ## Delivery and privacy
+
+- [Archiving a page](workspace.en.md#archiving-and-restoring-pages) pauses watch digests, verification reminders and new feedback on that page. Pending reports leave the queue until the page is restored. Knovia then checks current ownership and access before displaying open items again. Canceled digests are not replayed. Recipients may still have messages that were already delivered.
 
 - Knovia combines replies posted close together in one discussion. Watched pages produce one daily email per person at midnight Beijing time the next day, only when updates exist. Ordinary edits, autosaves and individual approvals do not each send email.
 - Collaboration emails direct recipients to sign in. They exclude draft contents, comment text, applicant email addresses, public links and passwords. Before displaying notifications or sending pending tasks, Knovia rechecks access and task status. Completed or expired tasks no longer generate email.

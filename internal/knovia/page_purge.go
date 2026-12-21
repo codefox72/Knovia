@@ -10,10 +10,12 @@ import (
 )
 
 type pagePurgePreview struct {
-	Title   string `json:"title"`
-	Pages   int    `json:"pages"`
-	Others  int    `json:"others"`
-	Preview string `json:"preview"`
+	archiveDependencies
+	FixedShares int    `json:"fixedShares,omitempty"`
+	Title       string `json:"title"`
+	Pages       int    `json:"pages"`
+	Others      int    `json:"others"`
+	Preview     string `json:"preview"`
 }
 
 // Only the current space manager who created the root can skip trash.
@@ -55,6 +57,29 @@ func (s *Server) pagePurgeScope(tx *sql.Tx, u User, id int64) (pagePurgePreview,
 		if row[2] != u.ID {
 			scope.Others++
 		}
+	}
+	if err := rows.Err(); err != nil {
+		return scope, err
+	}
+	// Bind confirmation to the exact dependencies, including pending manifests.
+	var dependencies string
+	if err := tx.QueryRow(subtree+`SELECT count(DISTINCT f.share_id),
+ json_group_array(json_array(f.share_id,f.history_id,m.prepared) ORDER BY f.share_id,f.history_id)
+ FROM fixed_share_pages f JOIN fixed_shares m ON m.share_id=f.share_id
+ JOIN external_shares x ON x.id=f.share_id JOIN tree t ON t.id=f.page_id
+ WHERE x.expires_at=0 OR x.expires_at>unixepoch()`, id).Scan(&scope.FixedShares, &dependencies); err != nil {
+		return scope, err
+	}
+	if err := encoder.Encode(dependencies); err != nil {
+		return scope, err
+	}
+	impact, archiveState, err := archivePurgeScope(tx, p.Space, id, u.ID, false)
+	if err != nil {
+		return scope, err
+	}
+	scope.archiveDependencies = impact
+	if err = encoder.Encode(archiveState); err != nil {
+		return scope, err
 	}
 	scope.Preview = hex.EncodeToString(mac.Sum(nil))
 	return scope, rows.Err()
@@ -111,6 +136,15 @@ func (s *Server) purgeLivePage(w http.ResponseWriter, r *http.Request, u User) e
 	if _, err = tx.Exec("INSERT INTO space_events(space_id,actor,subject,action) SELECT space_id,?,id,'purgePage' FROM pages WHERE id=?", u.ID, id); err != nil {
 		return err
 	}
+	if scope.Archived > 0 {
+		var space int64
+		if err = tx.QueryRow("SELECT space_id FROM pages WHERE id=?", id).Scan(&space); err != nil {
+			return err
+		}
+		if err = auditArchivePurge(tx, u.ID, space, id); err != nil {
+			return err
+		}
+	}
 	if err = purgePages(tx, subtree, "deleted=0 AND id IN (SELECT id FROM tree)", id, &u); err != nil {
 		return err
 	}
@@ -145,6 +179,13 @@ func detachTrashedBranches(tx *sql.Tx, root int64) error {
 	}
 	for _, branch := range branches {
 		child, parent := branch[0], branch[1]
+		// A child can be restored separately from its trash batch. Mark
+		// every such entry point when this detached tree contains an archive.
+		if _, err := tx.Exec(subtree+`INSERT OR IGNORE INTO archive_restore_locations(page_id)
+ SELECT page_id FROM trash_batches WHERE page_id IN (SELECT id FROM tree)
+ AND EXISTS(SELECT 1 FROM page_archives WHERE page_id IN (SELECT id FROM tree))`, child); err != nil {
+			return err
+		}
 		if pageHasRestrictions(tx, parent) {
 			if _, err := tx.Exec("INSERT OR IGNORE INTO page_restrictions VALUES(?)", child); err != nil {
 				return err

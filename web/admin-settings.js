@@ -7,6 +7,7 @@ import { settingsLink, settingsPanel } from './settings.js'
 import { saveWithPermissionPreview } from './permission-ui.js'
 import { loadStorage } from './storage.js'
 import { localSettings, roleOptions, summary } from './space-access.js'
+import { spaceAISettings } from './answer-limits.js'
 import './admin-settings.css'
 
 const personColumns = [[t('姓名')], [t('邮箱'), 'email']]
@@ -122,7 +123,7 @@ function directory({ label, search, columns, entries, row, empty, noMatches, fil
   return { node, focusRow, update(items) { records = items; render() } }
 }
 
-export async function showAdminSettings(host, { section, spaceID, managedSpaces, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
+export async function showAdminSettings(host, { section, spaceID, managedSpaces, application, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
   const scoped = managedSpaces != null
   let selectedSpace = scoped && !managedSpaces.some(space => space.id === spaceID) ? managedSpaces[0].id : spaceID
   const spaceEndpoint = id => `/api/spaces/${id}/settings`
@@ -134,7 +135,15 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   const systemViews = {
     system: [t('系统设置'), loadSystemSettings],
     storage: [t('存储管理'), node => loadStorage(node, directory)],
+    'attachment-index': [t('附件全文检索'), async node => {
+      const { loadAttachmentIndex } = await import('./attachment-index.js')
+      await loadAttachmentIndex(node, currentUserID)
+    }],
     snapshots: [t('快照设置'), loadHistorySettings],
+    backups: [t('自动备份'), async node => {
+      const { loadBackupSettings } = await import('./backup-settings.js')
+      await loadBackupSettings(node, currentUserID)
+    }],
     mail: [t('邮件设置'), node => loadSMTP(node, adminEmail)],
   }
   const system = systemViews[section]
@@ -304,7 +313,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
           e('div', { class: 'actions' }, settingsLink(`approve-${item.id}`, t('审批通过'), () => approveInvitation(item)),
             settingsLink(`revoke-${item.id}`, t('撤销邀请'), () => revokeInvitation(item)))))) : e('p', { class: 'workspace-settings-muted' }, t('暂无待接受邀请')))
     }
-    content.replaceChildren(heading(t('成员'), settingsLink('invite', [icon('plus'), t('邀请成员')], inviteMember, { class: 'primary' })), signups, list.node, pending)
+    content.replaceChildren(heading(t('成员'), settingsLink('invite', [icon('plus'), t('邀请成员')], inviteMember, { class: 'primary has-icon' })), signups, list.node, pending)
     refresh = () => {
       list.update(data.users)
       renderSignups()
@@ -417,9 +426,9 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       return data.groups.map(entry => ({ ...entry, count: counts.get(entry.id) || 0 }))
     }
     const list = directory({
-      label: t('工作区用户组'), search: t('搜索用户组'), columns: [[t('组名')], [t('成员数'), 'short'], [t('操作'), 'action']],
+      label: t('工作区用户组'), search: t('搜索用户组'), columns: [[t('组名')], [t('成员数'), 'members'], [t('操作'), 'action']],
       entries: withCounts(), filterState: groupFilter, empty: t('暂无用户组'), noMatches: t('没有匹配的用户组'),
-      row: entry => e('tr', {}, nameCell(entry), e('td', {}, t`${entry.count} 位成员`), e('td', {},
+      row: entry => e('tr', {}, nameCell(entry), e('td', { class: 'workspace-settings-members' }, t`${entry.count} 位成员`), e('td', {},
         settingsLink(`group-${entry.id}`, t('管理成员'), () => renderGroup(entry), {
           'aria-label': t`管理 ${entry.name} 成员`, class: 'workspace-settings-row-button',
         }))),
@@ -428,7 +437,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       const editor = subpage(t('创建用户组'), form(async values => {
         if (await change({ action: 'group', ...values }, editor)) editor.close()
       }, [field(t('组名'), input('name', { required: true, autofocus: true }))], t('创建组')))
-    }, { class: 'primary' })), list.node)
+    }, { class: 'primary has-icon' })), list.node)
     refresh = () => list.update(withCounts())
   }
 
@@ -477,6 +486,14 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     }
     if (scoped) {
       const space = data.spaces[0]
+      if (application) {
+        header.append(e('div', { class: 'space-context' }, e('span', {}, t('当前空间')), e('strong', {}, space.name)))
+        sections.append(...localSettings(data, change, memberFilter, currentUserID, application))
+        const target = sections.querySelector('.access-row, [role=status]')
+        target.tabIndex = -1
+        target.focus()
+        return
+      }
       const picker = select('space', managedSpaces.map(s => [s.id, s.id === space.id ? space.name : s.name]), { 'aria-label': t('要修改的空间') })
       picker.value = space.id
       picker.addEventListener('change', async () => {
@@ -495,7 +512,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
           picker.value = space.id
         } finally { picker.inert = sections.inert = false }
       })
-      header.append(e('div', { class: 'space-context' }, t('当前空间'), managedSpaces.length > 1 ? picker : e('strong', {}, space.name)))
+      header.append(e('div', { class: 'space-context' }, e('span', {}, t('当前空间')), managedSpaces.length > 1 ? picker : e('strong', {}, space.name)))
       const permission = select('defaultRole', roleOptions(data.sets))
       permission.value = space.defaultRole
       const settings = form(values => change({ action: 'space', space: space.id, ...values }),
@@ -503,7 +520,8 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       settings.classList.add('space-form')
       sections.append(spaceSection(t('基本设置'), settings,
         e('p', { class: 'access-hint' }, t('此权限决定成员能否创建顶层页面。子页面继承父页权限，个人和用户组请在页面上授权。'))),
-        ...localSettings(data, change, memberFilter))
+        spaceSection(t('AI 问答'), spaceAISettings(space.id, () => sections.querySelector('.member-quotas')?.dispatchEvent(new Event('refresh-usage')))),
+        ...localSettings(data, change, memberFilter, currentUserID))
       if (retentionPolicy) {
         const request = requests.find(entry => entry.space_id === space.id)
         const key = request ? `deletion-${request.id}` : `delete-space-${space.id}`

@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
+import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
+import { testWorkspace } from './test-workspace.js'
+
+test('attachment text shows a located excerpt, rechecks previews and manages the separate index', { timeout: 90000 }, async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const owner = await create('/api/pages', { space: 1, title: '交付手册' })
+  const path = '/api/pages/' + owner.id
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  const links = []
+  async function upload(name, buffer) {
+    const res = await request.post(path + '/files', { multipart: { file: { name, mimeType: 'application/octet-stream', buffer } } })
+    assert.equal(res.status(), 201)
+    links.push(`<a href="${(await res.json()).url}">read</a>`)
+  }
+  await upload('manual.txt', Buffer.from('这是一份需要逐条对照执行的仓库交接和验收流程记录说明书\n\n核对库存 <img src=x>'))
+  await upload('old.txt', Buffer.from([0xff, 0x82]))
+  const chromium = process.env.KNOVIA_BROWSER !== 'webkit'
+  if (chromium) {
+    await tab.setContent('<div style="break-after:page">One</div><div>故障转移 Fallback42</div>')
+    await upload('guide.pdf', await tab.pdf())
+  }
+  async function save(html) {
+    const page = await (await request.get(path)).json()
+    const res = await request.put(path, { data: { ...page, html } })
+    assert.equal(res.status(), 200)
+  }
+  await save('<p>库存记录</p>'.repeat(40) + '<p>' + links.join(' ') + '</p>')
+  const endpoint = '/api/admin/attachment-index'
+  for (let i = 0; i < 100; i++) {
+    const { success, skipped } = await (await request.get(endpoint)).json()
+    if (success + skipped === links.length) break
+    await delay(100)
+  }
+  await tab.setViewportSize({ width: 320, height: 720 })
+  await tab.goto('/?space=1')
+  await tab.getByRole('button', { name: '导航', exact: true }).waitFor()
+  await tab.keyboard.press('Control+k')
+  const search = tab.getByRole('dialog', { name: '搜索文档' })
+  const term = search.getByRole('searchbox', { name: '搜索词' })
+  const result = name => search.getByRole('button', { name, exact: true })
+  const expand = hit => hit.locator('..').getByRole('button', { name: '附件预览', exact: true })
+  const preview = search.getByRole('region', { name: '附件预览' })
+  await term.fill('库存')
+  const manual = result('manual.txt')
+  assert.match(await manual.innerText(), /第 3 行/)
+  assert.equal(await manual.locator('mark').innerText(), '库存')
+  assert.equal(await manual.locator('img').count(), 0)
+  assert.ok(await manual.locator('mark').evaluate(mark =>
+    mark.getBoundingClientRect().bottom <= mark.parentElement.getBoundingClientRect().bottom + 1), 'hidden match on a narrow screen')
+  await manual.click()
+  const back = tab.getByRole('button', { name: '返回搜索结果' })
+  async function checkLocation() {
+    await back.waitFor({ timeout: 2500 })
+    assert.equal(new URL(tab.url()).searchParams.get('page'), String(owner.id))
+    assert.match(await tab.getByRole('region', { name: '搜索定位' }).innerText(), /第 1 处 \/ 共 1 处/)
+    assert.ok(await tab.locator('.attachment-reference').first().evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const current = CSS.highlights?.get('search-current')?.values().next().value
+      return rect.top > 0 && rect.bottom <= innerHeight && (!CSS.highlights || current?.toString() === 'read')
+    }))
+    await back.click()
+    await manual.waitFor()
+    assert.equal(await term.inputValue(), '库存')
+  }
+  await checkLocation()
+  await expand(manual).click()
+  await preview.getByText('库存', { exact: true }).click()
+  await checkLocation()
+  await expand(manual).click()
+  await preview.getByText('库存', { exact: true }).waitFor()
+  assert.match(await preview.innerText(), /第 3 行/)
+  await preview.getByRole('button', { name: '收起预览' }).click()
+  if (chromium) {
+    await term.fill('Fallback42')
+    const pdf = result('guide.pdf')
+    assert.match(await pdf.innerText(), /第 2 页/)
+    await expand(pdf).click()
+    await preview.getByText('Fallback42', { exact: true }).waitFor()
+    assert.match(await preview.innerText(), /第 2 页/)
+    if (await tab.evaluate(() => navigator.pdfViewerEnabled !== false)) {
+      assert.match(await preview.locator('iframe').getAttribute('src'), /#page=2$/)
+    }
+    await term.fill('库存')
+    await manual.waitFor()
+  }
+  await expand(manual).click()
+  await preview.getByText('库存', { exact: true }).waitFor()
+  await preview.getByRole('button', { name: '放大预览' }).click()
+  const enlarged = tab.getByRole('dialog', { name: '附件预览' })
+  await enlarged.getByText('库存', { exact: true }).waitFor()
+  await save('<p>' + links.slice(1).join(' ') + '</p>')
+  const loads = []
+  tab.on('request', event => { if (event.url().includes('/files/')) loads.push(event.url()) })
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await manual.waitFor({ state: 'detached' })
+  await enlarged.waitFor({ state: 'detached' })
+  assert.equal(await term.inputValue(), '库存')
+  assert.deepEqual(loads, [])
+  assert.doesNotMatch(await search.innerText(), /核对库存/)
+  await tab.goto('/?settings=attachment-index')
+  const panel = tab.getByRole('region', { name: '附件全文检索', exact: true })
+  const action = name => panel.getByRole('button', { name, exact: true })
+  await panel.getByText('old.txt', { exact: true }).waitFor()
+  assert.match(await panel.innerText(), /无法识别编码/)
+  await action('重试').click()
+  await action('停用全文检索').click()
+  await action('启用全文检索').waitFor()
+  const limit = panel.getByLabel('单个附件上限（MiB）')
+  await limit.fill('4')
+  await action('应用并重建').click()
+  const confirm = tab.getByRole('dialog', { name: '重建附件索引' })
+  await confirm.getByRole('button', { name: '确认重建' }).click()
+  await action('停用全文检索').waitFor()
+  assert.equal((await (await request.get(endpoint)).json()).maxMiB, 4)
+  await action('清空索引').click()
+  await tab.getByRole('dialog', { name: '清空附件索引' }).getByRole('button', { name: '确认清空' }).click()
+  await action('启用全文检索').waitFor()
+  assert.equal((await (await request.get(endpoint)).json()).bytes, 0)
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+})
+
+test('attachment index revalidates visible jobs without replacing the administrator’s edit', { timeout: 60000 }, async t => {
+  const { browser, request, create, baseURL } = await testWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  const account = { name: '临时管理员', email: 'index@example.test', password: 'index test password' }
+  const { users } = await inviter.add(account)
+  const user = users.find(entry => entry.email === account.email).id
+  const role = async role => assert.ok((await request.post('/api/admin', { data: { action: 'role', user, role } })).ok())
+  await role('admin')
+  const context = await browser.newContext({ baseURL })
+  assert.ok((await context.request.post('/api/login', { data: account })).ok())
+  await inviteSpace(request, context.request, 1, user)
+  const owner = await create('/api/pages', { space: 1, title: '测试来源' })
+  const path = '/api/pages/' + owner.id
+  const grant = async defaultRole => assert.ok((await request.put(path + '/permissions', { data: { defaultRole } })).ok())
+  const file = await request.post(path + '/files', { multipart: { file: {
+    name: 'restricted.txt', mimeType: 'text/plain', buffer: Buffer.from('Private material'),
+  } } })
+  const original = await (await request.get(path)).json()
+  const html = `<a href="${(await file.json()).url}">read</a>`
+  assert.ok((await request.put(path, { data: { ...original, html } })).ok())
+  const endpoint = '/api/admin/attachment-index'
+  for (let i = 0; i < 100; i++) {
+    if ((await (await context.request.get(endpoint)).json()).success === 1) break
+    await delay(100)
+  }
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  await tab.goto('/?settings=attachment-index')
+  const panel = tab.getByRole('region', { name: '附件全文检索', exact: true })
+  const filename = panel.getByText('restricted.txt', { exact: true })
+  await filename.waitFor()
+  const limit = panel.getByLabel('单个附件上限（MiB）')
+  await limit.fill('8')
+  async function holdResponse(button) {
+    const fetched = Promise.withResolvers()
+    const release = Promise.withResolvers()
+    const finished = Promise.withResolvers()
+    t.after(release.resolve)
+    await tab.route('**/api/admin/attachment-index?*', async route => {
+      const response = await route.fetch()
+      fetched.resolve()
+      await release.promise
+      await route.fulfill({ response }).finally(finished.resolve)
+    }, { times: 1 })
+    await panel.getByRole('button', { name: button, exact: true }).click()
+    await fetched.promise
+    return async () => {
+      release.resolve()
+      await finished.promise
+      await tab.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)))
+    }
+  }
+
+  const finishRead = await holdResponse('刷新')
+  await limit.focus()
+  await grant('none')
+  assert.equal((await (await context.request.get(endpoint)).json()).success, 0)
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  assert.doesNotMatch(await panel.innerText(), /restricted\.txt|成功 1/)
+  await panel.getByText(/成功 0/).waitFor()
+  await finishRead()
+  assert.equal(await filename.count(), 0)
+  assert.equal(await limit.inputValue(), '8')
+  assert.ok(await limit.evaluate(node => document.activeElement === node))
+  await grant('view')
+  await tab.evaluate(() => document.dispatchEvent(new Event('visibilitychange')))
+  await filename.waitFor()
+
+  // The mutation has committed but its response still includes the old
+  // filename. A focus check must win without replaying the mutation.
+  const finishWrite = await holdResponse('停用全文检索')
+  await grant('none')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await panel.getByText(/成功 0/).waitFor()
+  const refreshed = tab.waitForResponse(response => response.url().includes(endpoint) && response.request().method() === 'GET')
+  await finishWrite()
+  await refreshed
+  await panel.getByText(/成功 0/).waitFor()
+  assert.equal(await filename.count(), 0)
+  assert.equal(await limit.inputValue(), '8')
+  await grant('view')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await filename.waitFor()
+
+  // Refreshing the jobs or toggling the index cannot silently rebase the
+  // edited limit. The original revision must conflict on confirmation.
+  const confirm = tab.getByRole('dialog', { name: '重建附件索引' })
+  await panel.getByRole('button', { name: '应用并重建' }).click()
+  const conflict = tab.waitForResponse(response => response.url().includes(endpoint) && response.request().method() === 'POST')
+  await confirm.getByRole('button', { name: '确认重建' }).click()
+  assert.equal((await conflict).status(), 409)
+  await panel.getByRole('alert').waitFor()
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await filename.waitFor()
+  await panel.getByRole('button', { name: '应用并重建' }).click()
+  await confirm.waitFor()
+  await role('member')
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await confirm.waitFor({ state: 'detached' })
+  assert.equal(await filename.count(), 0)
+  assert.equal(await limit.count(), 0)
+  await panel.getByRole('alert').waitFor()
+})

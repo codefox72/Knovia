@@ -46,6 +46,8 @@ func TestPageReviewAllRoundsKeepDecisionsAndPersonalComparison(t *testing.T) {
 	first := state.Draft.Round.ID
 	policy(chris.id, alice.id, bob.id)
 	action(alice.client, "publish", "第一轮同意", first, 200)
+	operationEvent(f, space.ID, alice.id, page.ID, "page", "review.approve", "success")
+	f.assertOperationRows("audit_events WHERE action='review.publish'", 0)
 	if !state.Enabled || state.Duration != "once" || state.Draft == nil || state.Draft.CanReview || len(state.Draft.Round.Reviewers) != 2 || state.Draft.Round.Mode != "all" || state.Draft.Round.State != "pending" {
 		t.Fatalf("partial approval changed frozen routing or ended the draft: %+v", state)
 	}

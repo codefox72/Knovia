@@ -3,6 +3,7 @@ package knovia
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 )
 
@@ -32,7 +33,7 @@ func upgradeSignupApproval(db *sql.DB) error {
 	return tx.Commit()
 }
 
-func (s *Server) reviewSignup(r *http.Request, actor, requestID int64, approve bool) error {
+func (s *Server) reviewSignup(r *http.Request, actor, requestID int64, approve bool) (failure error) {
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
@@ -50,24 +51,38 @@ func (s *Server) reviewSignup(r *http.Request, actor, requestID int64, approve b
 	if err != nil {
 		return err
 	}
+	action, fields := "signup.decline", "request"
+	if approve {
+		action = "signup.approve"
+	}
+	defer s.auditRejectedChange(r, tx, &failure, actor, 0, requestID, "signup", action, "request")
 	if approve {
 		if err = checkSignupDomain(tx, email); errors.Is(err, errSignupDomain) {
 			return problem{409, "该邮箱域名已不在允许注册的范围内。请先调整注册设置，或拒绝此申请。"}
 		} else if err != nil {
 			return err
 		}
+		var user int64
 		err = tx.QueryRow(`INSERT INTO users(email,name,password)
 			SELECT email,name,password FROM pending_signups p WHERE p.id=?
 			AND NOT EXISTS(SELECT 1 FROM member_invitations i WHERE i.email=p.email AND i.expires>unixepoch())
-			ON CONFLICT(email) DO NOTHING RETURNING email`, requestID).Scan(&email)
+			ON CONFLICT(email) DO NOTHING RETURNING id`, requestID).Scan(&user)
 		if errors.Is(err, sql.ErrNoRows) {
 			return stale
 		}
 		if err != nil {
 			return err
 		}
+		fields = fmt.Sprintf("user#%d", user)
+		// Only a redeemed local verification code or link creates a pending signup.
+		if err = recordVerifiedMailbox(tx, user); err != nil {
+			return err
+		}
 	}
 	if _, err = tx.Exec("DELETE FROM pending_signups WHERE id=?", requestID); err != nil {
+		return err
+	}
+	if err = recordOperation(tx, actor, 0, requestID, "signup", action, fields); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

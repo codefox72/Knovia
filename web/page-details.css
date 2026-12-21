@@ -146,3 +146,20 @@
 @media print {
   .page-byline, .page-tag-picker { display: none; }
 }
+
+.page-byline:has(.verification-label:not([hidden])) { flex-wrap: wrap; }
+.verification-label {
+  font-size: 12px;
+  border-radius: 5px;
+  padding: 4px 7px;
+  color: var(--tone);
+  background: var(--accent);
+  overflow-wrap: anywhere;
+}
+[data-verification=expired], [data-verification=handover] { color: var(--danger, #aa3d3a); background: #fceee9; }
+.page-verification dd, .verification-actions button { overflow-wrap: anywhere; }
+.verification-actions { display: grid; gap: var(--control-gap); margin-top: 10px; font-size: 13px; }
+.verification-actions button { padding: 7px; white-space: normal; }
+.verification-actions small, .verification-dialog small { color: var(--muted); }
+.verification-dialog .field[hidden] { display: none; }
+.verification-dialog .field, .verification-dialog input { min-width: 0; max-width: 100%; }

@@ -1,0 +1,72 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { memberInviter } from './smtp-inbox.js'
+import { inviteSpace } from './space-access.js'
+import { chooseOption } from './select-controls.js'
+import { testWorkspace } from './test-workspace.js'
+
+const click = (root, name) => root.getByRole('button', { name, exact: true }).click()
+const modal = (tab, name) => tab.getByRole('dialog', { name, exact: true })
+
+test('settings manage templates in the chosen space and workspace without creating a space', async t => {
+  const { context, create, request } = await testWorkspace(t)
+  const other = await create('/api/spaces', { name: '项目资料' })
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(4000)
+  await tab.goto('/?space=' + other.id + '&settings=profile')
+  await click(tab.locator('.settings-nav'), '模板管理')
+  const scope = tab.getByRole('combobox', { name: '选择空间' })
+  assert.equal(await scope.textContent(), '项目资料')
+  await click(tab, '管理页面模板')
+  const pages = modal(tab, '管理页面模板')
+  await click(pages, '新建页面模板')
+  await pages.getByLabel('模板名称').fill('验收模板')
+  await pages.getByLabel('页面标题').fill('验收说明')
+  await pages.getByLabel('模板正文').fill('验收清单')
+  await click(pages, '保存模板草稿')
+  await click(pages, '发布页面模板')
+  await pages.getByText('已发布', { exact: true }).waitFor()
+  await click(pages, '关闭')
+  await click(tab, '管理目录模板')
+  const trees = modal(tab, '管理目录模板')
+  await click(trees, '新建目录模板')
+  assert.match(await trees.getByLabel('绑定页面模板').first().textContent(), /验收模板/)
+  await click(trees, '关闭')
+  await chooseOption(scope, 1)
+  await click(tab, '管理页面模板')
+  await pages.getByRole('button', { name: '新建页面模板' }).waitFor()
+  assert.doesNotMatch(await pages.innerText(), /验收模板/)
+  await click(pages, '关闭')
+  await tab.setViewportSize({ width: 320, height: 600 })
+  assert.ok(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth))
+  await click(tab, '管理空间模板')
+  const workspace = modal(tab, '管理空间模板')
+  await workspace.getByRole('button', { name: '审核模板副本' }).waitFor()
+  await click(workspace, '新建空间模板')
+  await workspace.getByLabel('模板名称').first().waitFor()
+  await click(workspace, '关闭')
+  assert.equal((await (await request.get('/api/spaces')).json()).length, 2)
+})
+
+test('template settings show only the libraries the member can manage', async t => {
+  const { browser, baseURL, request } = await testWorkspace(t)
+  const account = { name: '空间负责人', email: 'manager@example.test', password: 'manager password' }
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add(account)
+  const client = await browser.newContext({ baseURL })
+  assert.ok((await client.request.post('/api/login', { data: account })).ok())
+  const user = users.find(u => u.email === account.email).id
+  await inviteSpace(request, client.request, 1, user)
+  const tab = await client.newPage()
+  tab.setDefaultTimeout(4500)
+  await tab.goto('/?settings=templates')
+  await tab.locator('.settings-nav').waitFor()
+  assert.equal(await tab.locator('[data-section=templates]').count(), 0)
+  await inviteSpace(request, client.request, 1, user, 'manager')
+  await tab.goto('/?settings=templates')
+  await click(tab, '管理目录模板')
+  const dialog = modal(tab, '管理目录模板')
+  await dialog.getByRole('button', { name: '新建目录模板' }).waitFor()
+  await click(dialog, '关闭')
+  assert.equal(await tab.getByRole('button', { name: '管理空间模板' }).count(), 0)
+})

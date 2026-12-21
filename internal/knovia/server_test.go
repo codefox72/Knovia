@@ -65,7 +65,7 @@ func (f *fixture) start() {
 	f.generation++
 }
 
-func (f *fixture) request(client *http.Client, method, path string, status int, body any, out any) []byte {
+func (f *fixture) request(client *http.Client, method, path string, status int, body any, out any, headers ...http.Header) []byte {
 	f.t.Helper()
 	var reader io.Reader
 	var kind string
@@ -89,6 +89,11 @@ func (f *fixture) request(client *http.Client, method, path string, status int, 
 	// Each simulated browser has a stable address, including across requests.
 	ip, _ := f.clientIPs.LoadOrStore(client, fmt.Sprintf("[2001:db8::%x]:8080", f.nextIP.Add(1)))
 	req.RemoteAddr = ip.(string)
+	for _, header := range headers {
+		for key, values := range header {
+			req.Header[key] = values
+		}
+	}
 	if kind != "" {
 		req.Header.Set("Content-Type", kind)
 	}

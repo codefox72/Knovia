@@ -37,7 +37,7 @@ func (s *Server) archiveDirectory(w http.ResponseWriter, r *http.Request, u User
 	if !documentVersion.MatchString(id) {
 		return sql.ErrNoRows
 	}
-	attachment, err := s.attachmentAccess(s.readers, id, u)
+	attachment, err := s.attachmentRequestAccess(r, u, id)
 	if err != nil {
 		return err
 	}
@@ -60,6 +60,9 @@ func (s *Server) archiveDirectory(w http.ResponseWriter, r *http.Request, u User
 		entries, err = readArchiveDirectory(r.Context(), file, meta.MIME, info.Size())
 	}
 	if err != nil {
+		return err
+	}
+	if err := s.recheckAttachments(r, u, attachment); err != nil {
 		return err
 	}
 	write(w, http.StatusOK, entries)

@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 )
@@ -66,7 +67,14 @@ func (s *Server) pageDetails(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, false); err != nil {
+		return err
+	}
 	p, err := s.live(tx, u, pageID(r), false)
+	if err != nil {
+		return err
+	}
+	verification, err := readVerification(tx, p, u.ID, time.Now().Unix())
 	if err != nil {
 		return err
 	}
@@ -94,7 +102,7 @@ func (s *Server) pageDetails(w http.ResponseWriter, r *http.Request, u User) err
 		return err
 	}
 	write(w, 200, map[string]any{
-		"creator": creator, "lastUpdatedBy": editor, "created": p.Created, "updated": p.Updated,
+		"userId": u.ID, "verification": verification, "creator": creator, "lastUpdatedBy": editor, "created": p.Created, "updated": p.Updated,
 		"tags": pageTags(p.Tags), "writable": p.Abilities.Has("properties"), "incoming": incoming, "outgoing": outgoing,
 	})
 	return nil
@@ -187,7 +195,7 @@ func (s *Server) pageTagSuggestions(w http.ResponseWriter, r *http.Request, u Us
 		return err
 	}
 	query := normalizePageTag(r.URL.Query().Get("q"))
-	rows, err := tx.Query("SELECT id,space_id,tags FROM pages WHERE deleted=0 AND id<>? AND tags<>'' ORDER BY id", p.ID)
+	rows, err := tx.Query("SELECT id,space_id,tags FROM pages WHERE deleted=0 AND id<>? AND id NOT IN (SELECT page_id FROM page_archives) AND tags<>'' ORDER BY id", p.ID)
 	if err != nil {
 		return err
 	}
@@ -238,6 +246,27 @@ func (s *Server) pageTagSuggestions(w http.ResponseWriter, r *http.Request, u Us
 	return nil
 }
 
+func checkedPageTag(raw string, remove bool) (string, error) {
+	name := normalizePageTag(raw)
+	if name == "" || !remove && (utf8.RuneCountInString(name) > 100 ||
+		strings.ContainsAny(name, ",，") || strings.ContainsFunc(raw, unicode.IsControl)) {
+		return "", problem{400, "请输入 1–100 个字符的标签名称，且不能包含逗号或控制字符"}
+	}
+	return name, nil
+}
+
+func updatePageTags(raw, name string, remove bool) ([]string, bool) {
+	tags := pageTags(raw)
+	exists := hasPageTag(tags, name)
+	if remove && exists {
+		tags = slices.DeleteFunc(tags, func(tag string) bool { return normalizePageTag(tag) == name })
+	}
+	if !remove && !exists {
+		tags = append(tags, name)
+	}
+	return tags, remove == exists
+}
+
 func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
 		Name   string
@@ -246,10 +275,9 @@ func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) e
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
-	name := normalizePageTag(in.Name)
-	if name == "" || !in.Remove && (utf8.RuneCountInString(name) > 100 ||
-		strings.ContainsAny(name, ",，") || strings.ContainsFunc(in.Name, unicode.IsControl)) {
-		return problem{400, "请输入 1–100 个字符的标签名称，且不能包含逗号或控制字符"}
+	name, err := checkedPageTag(in.Name, in.Remove)
+	if err != nil {
+		return err
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -263,15 +291,8 @@ func (s *Server) changePageTag(w http.ResponseWriter, r *http.Request, u User) e
 	if err != nil {
 		return err
 	}
-	tags := pageTags(p.Tags)
-	exists := hasPageTag(tags, name)
-	if in.Remove && exists {
-		tags = slices.DeleteFunc(tags, func(tag string) bool { return normalizePageTag(tag) == name })
-	}
-	if !in.Remove && !exists {
-		tags = append(tags, name)
-	}
-	if in.Remove == exists {
+	tags, changed := updatePageTags(p.Tags, name, in.Remove)
+	if changed {
 		if _, err = tx.Exec("UPDATE pages SET tags=? WHERE id=?", strings.Join(tags, ", "), p.ID); err != nil {
 			return err
 		}

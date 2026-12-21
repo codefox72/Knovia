@@ -22,7 +22,8 @@ const omittedShareContent = "此内容未包含在分享中"
 
 type publicDocument struct {
 	publicChapter
-	HTML string `json:"html"`
+	HTML      string `json:"html"`
+	BlockSeed string `json:"blockSeed"`
 }
 
 type shareRenderer struct {
@@ -30,16 +31,20 @@ type shareRenderer struct {
 	server *Server
 	q      reader
 	shareScope
-	wantedFile  string // File requests can stop when this visible reference has been found.
-	targetNodes map[*html.Node]bool
-	site        pageLinkSite
-	files       map[string]attachment
-	blocks      map[int64]map[string]string
+	wantedFile    string // File requests can stop when this visible reference has been found.
+	targetNodes   map[*html.Node]bool
+	site          pageLinkSite
+	files         map[string]attachment
+	blocks        map[int64]map[string]string
+	documents     map[int64]publishedVersion
+	downloads     map[int64]bool
+	fileOwners    map[string]int64
+	preparedFiles map[string]fixedFile // Validated manifest files for the creator preview only.
 }
 
 func (s *Server) publishedPage(q reader, id int64) (Page, error) {
 	var p Page
-	err := q.QueryRow(`SELECT p.id,p.html,p.body,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.id=? AND p.deleted=0`, id).Scan(&p.ID, &p.HTML, &p.Body, &p.document)
+	err := q.QueryRow(`SELECT p.id,p.html,p.body,p.epoch,(SELECT block_epoch FROM page_archive_epochs a WHERE a.page_id=p.id AND a.epoch=p.epoch),p.revision,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id WHERE p.id=? AND p.deleted=0`, id).Scan(&p.ID, &p.HTML, &p.Body, &p.Epoch, &p.blockEpoch, &p.Revision, &p.document)
 	if err == nil {
 		err = s.loadPage(&p)
 	}
@@ -47,11 +52,11 @@ func (s *Server) publishedPage(q reader, id int64) (Page, error) {
 }
 
 func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publicDocument, error) {
-	scope, err := readShareScope(q, r.PathValue("token"), r.PathValue("chapter"))
+	scope, err := readShareScope(q, r.PathValue("token"), r.PathValue("chapter"), shareVisitor{s, r})
 	if err != nil {
 		return nil, publicDocument{}, err
 	}
-	doc, err := s.publishedPage(q, scope.current.ID)
+	doc, err := scope.projectedPage(s, q, scope.current.ID)
 	if err != nil {
 		return nil, publicDocument{}, err
 	}
@@ -62,6 +67,8 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 	render := &shareRenderer{
 		server: s, q: q, shareScope: scope, site: site, wantedFile: r.PathValue("file"),
 		files: map[string]attachment{}, blocks: map[int64]map[string]string{},
+		documents: map[int64]publishedVersion{doc.ID: versionOfPublishedPage(doc)},
+		downloads: map[int64]bool{}, fileOwners: map[string]int64{},
 	}
 	// Resolve language on this snapshot without acquiring a second reader.
 	var uid int64
@@ -73,15 +80,20 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 	if err = q.QueryRow("SELECT coalesce((SELECT language FROM account_languages WHERE user_id=?),language) FROM workspace_language WHERE singleton=1", uid).Scan(&render.lang); err != nil {
 		return nil, publicDocument{}, err
 	}
+	page, err := render.renderDocument(doc, false)
+	return render, page, err
+}
+
+func (render *shareRenderer) renderDocument(doc Page, preview bool) (publicDocument, error) {
 	body := doc.HTML
 	if body == "" && doc.Body != "" {
 		body = "<p>" + html.EscapeString(doc.Body) + "</p>"
 	}
 	// Earlier imports and snapshots use the same persisted HTML format.
 	root := &html.Node{Type: html.ElementNode, Data: "div", DataAtom: atom.Div}
-	nodes, err := html.ParseFragment(strings.NewReader(s.clean.Sanitize(body)), root)
+	nodes, err := html.ParseFragment(strings.NewReader(render.server.clean.Sanitize(body)), root)
 	if err != nil {
-		return nil, publicDocument{}, err
+		return publicDocument{}, err
 	}
 	var out strings.Builder
 	if render.wantedFile != "" {
@@ -93,7 +105,7 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 		}
 		projected, err := render.project(n)
 		if err != nil {
-			return nil, publicDocument{}, err
+			return publicDocument{}, err
 		}
 		if render.wantedFile != "" {
 			if render.files[render.wantedFile].id != "" {
@@ -101,11 +113,14 @@ func (s *Server) publicContent(q reader, r *http.Request) (*shareRenderer, publi
 			}
 			continue
 		}
+		if preview {
+			inertSharePreview(projected)
+		}
 		if err := html.Render(&out, projected); err != nil {
-			return nil, publicDocument{}, err
+			return publicDocument{}, err
 		}
 	}
-	return render, publicDocument{scope.current, out.String()}, nil
+	return publicDocument{render.current, out.String(), legacyBlockSeed(doc)}, nil
 }
 
 func (s *Server) readPublicContent(r *http.Request) (*shareRenderer, publicDocument, error) {
@@ -123,6 +138,9 @@ func (s *Server) publicPage(w http.ResponseWriter, r *http.Request, _ User) erro
 	w.Header().Set("X-Robots-Tag", "noindex")
 	render, page, err := s.readPublicContent(r)
 	if err != nil {
+		return publicError(err)
+	}
+	if err := render.recheckOutput(r); err != nil {
 		return publicError(err)
 	}
 	write(w, 200, map[string]any{"page": page, "rootId": render.PageID, "creatorName": render.CreatorName, "descendants": render.Descendants, "chapters": render.chapters})
@@ -147,7 +165,7 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) erro
 	query := r.URL.Query()
 	query.Del("preview")
 	r.URL.RawQuery = query.Encode()
-	return publicError(s.serveAttachment(w, r, file))
+	return publicError(s.serveAttachment(w, r, file, render.recheckOutput))
 }
 
 func shareAttr(n *html.Node, key string) string {
@@ -165,15 +183,40 @@ func shareElement(name string, attrs ...html.Attribute) *html.Node {
 func shareValue(key, value string) html.Attribute { return html.Attribute{Key: key, Val: value} }
 
 func (r *shareRenderer) fileURL(id string) (string, error) {
+	if r.preparedFiles != nil {
+		file, ok := r.preparedFiles[id]
+		if !ok {
+			return "", nil
+		}
+		r.fileOwners[id] = file.owner
+		return "#", nil
+	}
 	file, ok := r.files[id]
 	if !ok {
 		var owner int64
-		err := r.q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&owner, &file.name, &file.mime)
+		var row *sql.Row
+		if r.Fixed {
+			row = r.q.QueryRow(`SELECT f.page_id,f.name,f.mime FROM fixed_share_files m JOIN files f ON f.id=m.file_id
+ AND f.page_id=m.owner AND f.name=m.name AND f.mime=m.mime WHERE m.share_id=? AND m.page_id=? AND m.file_id=?`, r.ID, r.current.ID, id)
+		} else {
+			row = r.q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id)
+		}
+		err := row.Scan(&owner, &file.name, &file.mime)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return "", err
 		}
 		if _, inside := r.byID[owner]; err == nil && inside {
-			file.id = id
+			// Sharing does not imply the ability to download. Cache the
+			// decision only inside this snapshot, by owner page, not by link.
+			permitted, checked := r.downloads[owner]
+			if !checked {
+				permitted = allowed(r.q, User{ID: r.CreatorID}, owner, r.space, "download")
+				r.downloads[owner] = permitted
+			}
+			if permitted {
+				file.id = id
+				r.fileOwners[id] = owner
+			}
 		}
 		r.files[id] = file
 	}
@@ -189,10 +232,11 @@ func (r *shareRenderer) blockText(page int64, key string) (string, bool, error) 
 	}
 	blocks, ok := r.blocks[page]
 	if !ok {
-		doc, err := r.server.publishedPage(r.q, page)
+		doc, err := r.projectedPage(r.server, r.q, page)
 		if err != nil {
 			return "", false, err
 		}
+		r.documents[doc.ID] = versionOfPublishedPage(doc)
 		blocks = syncBlockTexts(doc.HTML)
 		r.blocks[page] = blocks
 	}
@@ -353,7 +397,11 @@ func (r *shareRenderer) projectURL(raw string, image bool) (value string, file b
 	}
 	if !image && (sitePath == "/" || sitePath == "") && u.Query().Has("page") {
 		if id := r.site.pageID("?" + u.RawQuery); r.byID[id].ID != 0 {
-			return r.chapterPath(r.server.basePath, id) + preserveFragment(u), false, nil
+			href := r.chapterPath(r.server.basePath, id)
+			if ids := u.Query()["block"]; len(ids) == 1 && blockID.MatchString(ids[0]) {
+				href += "?block=" + ids[0]
+			}
+			return href + preserveFragment(u), false, nil
 		}
 	}
 	if !image && sitePath == "" && u.RawQuery == "" && u.Fragment != "" && !strings.HasPrefix(u.Fragment, "/") {
@@ -415,7 +463,7 @@ func (r *shareRenderer) project(n *html.Node) (*html.Node, error) {
 	}
 	for _, a := range n.Attr {
 		switch a.Key {
-		case "id", "class", "alt", "title", "width", "height", "rowspan", "colspan", "start", "type", "checked", "disabled", "open", "color", "data-type", "data-checked", "data-language", "data-footnote":
+		case "data-knovia-block", "data-knovia-merged", "id", "class", "alt", "title", "width", "height", "rowspan", "colspan", "start", "type", "checked", "disabled", "open", "color", "data-type", "data-checked", "data-language", "data-footnote":
 			target = append(target, a)
 		}
 	}

@@ -1,0 +1,28 @@
+.audit-center { overflow-wrap: anywhere; }
+.audit-center [role=alert] { color: light-dark(#922f32, #efaca7); }
+.audit-center p:empty { display: none; }
+.audit-center .settings-card > p { font-size: 14px; }
+.audit-center .settings-card > p:last-child { margin: 12px 0 0; }
+.audit-center .form { width: 100%; display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.audit-center .form > button { min-height: 40px; }
+.audit-center .form > button:not(.primary) { border-color: var(--rule); }
+.audit-center .field { min-width: 0; }
+.audit-center .field input { min-height: 42px; min-width: 0; }
+.audit-center .form > [aria-controls=audit-extra] { border-color: transparent; color: var(--tone); padding-inline: 0; }
+.audit-filters:not([hidden]) { width: 100%; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 152px), 1fr)); gap: 12px; }
+@media (max-width: 450px) {
+  .audit-filters:not([hidden]) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .audit-filters .field:has([data-select=space], > input:not([type=number])) { grid-column: 1 / -1; }
+  .audit-center .form > [aria-controls=audit-extra] { width: 100%; text-align: start; }
+}
+.audit-rows:not(:empty) { margin: 0 0 16px; border-block-start: 1px solid var(--rule); }
+.audit-rows details { padding: 12px 0; border-block-end: 1px solid var(--rule); font-size: 14px; }
+.audit-rows summary { cursor: pointer; line-height: 1.8; }
+.audit-rows summary > * { display: inline-block; max-width: 100%; margin-inline-end: 1em; }
+.audit-rows time, .audit-rows dt { color: var(--muted); }
+.audit-rows [data-result] { background: var(--accent); color: var(--tone); padding-inline: 8px; border-radius: 6px; }
+.audit-rows [data-result=failed], .audit-rows [data-result=rejected] { background: light-dark(#fff0e5, #412c22); color: light-dark(#8b3b0c, #ffc496); }
+.audit-rows dl { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 7px 18px; }
+.audit-rows dd { margin: 0; font-family: monospace; }
+.audit-rows button { color: var(--tone); }
+.audit-center > button { margin-bottom: 18px; }

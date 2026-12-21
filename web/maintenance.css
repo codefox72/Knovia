@@ -1,0 +1,25 @@
+.maintenance { width: min(44rem, 94vw); overflow-wrap: anywhere; }
+.maintenance form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: end; gap: 10px; }
+.maintenance form > *, .maintenance input { min-width: 0; max-width: 100%; }
+.maintenance ul { padding: 0; margin: 0; list-style: none; }
+.maintenance li { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--control-gap); padding: 10px 0; border-top: 1px solid var(--rule); overflow-wrap: anywhere; }
+.maintenance li button { white-space: normal; text-align: start; border: none; padding: 4px 0; font-weight: 600; }
+.maintenance li small { grid-column: 1 / -1; color: var(--muted); }
+.maintenance li span { font-size: 0.85em; }
+@media (max-width: 580px) {
+  .maintenance form, .maintenance li { grid-template-columns: minmax(0, 1fr); }
+}
+.maintenance-page, .handover-tools { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.maintenance-page button { overflow-wrap: anywhere; min-width: 0; }
+.handover-tools { flex-wrap: wrap; margin-block: 10px; }
+.handover-tools[hidden] { display: none; }
+.handover-tools span { font-size: .88em; color: var(--muted); }
+.handover-check { display: grid; place-items: center; min-height: 36px; min-width: 32px; cursor: pointer; }
+.handover-check input { margin: 0; }
+.batch-tree-row { display: flex; gap: 10px; align-items: center; min-height: 32px; cursor: pointer; grid-column: 1 / -1; }
+.batch-tree-row input { flex-shrink: 0; }
+.batch-receipts p { font-size: .88em; color: var(--muted); margin: 0 0 8px; }
+.maintenance fieldset { min-width: 0; display: flex; gap: 12px; flex-wrap: wrap; }
+.maintenance fieldset label { display: flex; align-items: center; gap: var(--control-gap); }
+.maintenance .handover-tools button { white-space: normal; max-width: 100%; }
+.maintenance li ul { grid-column: 1 / -1; padding-inline-start: 12px; }

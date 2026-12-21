@@ -63,12 +63,6 @@ func (s *Server) participate(w http.ResponseWriter, r *http.Request, u User) err
 	if err = participation(tx, u.ID, space, c); err != nil {
 		return err
 	}
-	if err = refreshBlockedReviews(tx, space); err != nil {
-		return err
-	}
-	if err = revokeInvalidShares(tx, space); err != nil {
-		return err
-	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -109,6 +103,46 @@ func participation(tx *sql.Tx, actor, space int64, c spaceSettingsChange) error 
 	if len([]rune(note)) > 300 {
 		return problem{400, "说明不能超过 300 字"}
 	}
+	var before visitorScopes
+	switch c.Action {
+	case "leave", "remove", "ban", "resign":
+		before, err = (shareAccessChange{space: space, user: user}).capture(tx)
+		if err != nil {
+			return err
+		}
+	}
+	// The request kind is resolved before its row is consumed. In
+	// particular an accepted manager invitation does not add a member.
+	logChange := func() error {
+		if err := logSpaceAction(tx, space, actor, user, c.Action, ""); err != nil {
+			return err
+		}
+		if c.Action == "unban" && !banned {
+			return nil
+		}
+		action, fields := "space.member."+c.Action, "membership"
+		switch {
+		case c.Action == "manager":
+			action, fields = "space.manager.invite", "invitation"
+		case c.Action == "resign":
+			action, fields = "space.manager.resign", "role:manager->member"
+		case c.Action == "accept" && kind == "manager":
+			action, fields = "space.manager.accept", "role:member->manager"
+		case kind == "manager" && (c.Action == "decline" || c.Action == "cancel"):
+			action, fields = "space.manager."+c.Action, "invitation"
+		case c.Action == "join" || c.Action == "accept" || c.Action == "approve":
+			action, fields = "space.member.join", "membership:absent->member"
+		case c.Action == "remove" || c.Action == "leave":
+			fields = "membership:member->absent"
+		case c.Action == "ban":
+			fields = "membership:member->banned"
+		case c.Action == "unban":
+			fields = "membership:banned->absent"
+		default:
+			fields = "request"
+		}
+		return recordOperation(tx, actor, space, user, "user", action, fields)
+	}
 	join := false
 	switch c.Action {
 	case "join":
@@ -143,7 +177,7 @@ func participation(tx *sql.Tx, actor, space int64, c spaceSettingsChange) error 
 		if err != nil {
 			return err
 		}
-		return logSpaceAction(tx, space, actor, user, c.Action, "")
+		return logChange()
 	case "approve", "reject", "withdraw", "cancel", "accept", "decline":
 		if kind == "" || ((c.Action == "approve" || c.Action == "reject" || c.Action == "withdraw") != (kind == "apply")) {
 			return sql.ErrNoRows
@@ -202,10 +236,30 @@ func participation(tx *sql.Tx, actor, space int64, c spaceSettingsChange) error 
 	if _, err = tx.Exec("DELETE FROM space_requests WHERE space_id=? AND user_id=?", space, user); err != nil {
 		return err
 	}
-	return logSpaceAction(tx, space, actor, user, c.Action, "")
+	// Creating or closing a request alone cannot change any page rights.
+	// Keep the full refresh for manager changes, including handover recipients.
+	switch c.Action {
+	case "withdraw", "reject", "decline", "cancel":
+		return logChange()
+	}
+	plans := verificationScope{owner: user}
+	if c.Action == "resign" || c.Action == "accept" && kind == "manager" {
+		plans = verificationScope{}
+	}
+	if err = refreshAffectedAccess(tx, space, plans); err != nil {
+		return err
+	}
+	if err = revokeChangedShares(tx, space, before); err != nil {
+		return err
+	}
+	return logChange()
 }
 
 func revokeInvalidShares(tx *sql.Tx, space int64) error {
+	return revokeChangedShares(tx, space, visitorScopes{})
+}
+
+func revokeChangedShares(tx *sql.Tx, space int64, before visitorScopes) error {
 	rows, err := tx.Query(selectShare+" WHERE (?=0 OR x.space_id=?)", space, space)
 	if err != nil {
 		return err
@@ -224,9 +278,20 @@ func revokeInvalidShares(tx *sql.Tx, space int64) error {
 		return err
 	}
 	for _, item := range shares {
-		if !item.active(tx) {
+		// Expiry alone keeps the record available for explicit replacement.
+		ops := item.creatorAbilities(tx)
+		if !ops.Has("share") {
 			if _, err = tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 				return err
+			}
+		} else {
+			if err := before.retireNarrowed(tx, item, ops.Has("download")); err != nil {
+				return err
+			}
+			if item.Fixed && !shareDeadlinePassed(item.ExpiresAt) {
+				if err := item.trimFixed(tx); err != nil {
+					return err
+				}
 			}
 		}
 	}

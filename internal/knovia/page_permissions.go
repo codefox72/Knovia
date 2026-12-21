@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -47,6 +48,8 @@ type permissionGroupSource struct {
 	PrincipalName string `json:"principalName"`
 }
 
+const permissionRoleStrength = "CASE role WHEN 'edit' THEN 3 WHEN 'view' THEN 2 WHEN 'none' THEN 1 ELSE 0 END"
+
 // A user grant precedes groups and the default at the same location.
 var choosePagePermission = choosePagePermissionFor("?")
 
@@ -60,7 +63,7 @@ func choosePagePermissionFor(pageExpr string) string {
  UNION ALL SELECT sid,9223372036854775807,3,0,base FROM ctx
  ), ranked AS (
  SELECT *,
- CASE role WHEN 'edit' THEN 3 WHEN 'view' THEN 2 WHEN 'none' THEN 1 ELSE 0 END AS strength FROM entries
+ ` + permissionRoleStrength + ` AS strength FROM entries
  ), winner AS (
  SELECT * FROM ranked ORDER BY depth,kind,strength DESC,principal LIMIT 1
  ), chosen AS (
@@ -249,7 +252,7 @@ type pagePermissionDetails struct {
 	Groups           []permissionPrincipal `json:"groups"`
 }
 
-func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	var change pagePermissions
 	if r.Method == http.MethodPut {
 		if err := read(w, r, &change); err != nil {
@@ -275,21 +278,13 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		return sql.ErrNoRows
 	}
 	if r.Method == http.MethodPut {
+		defer s.auditRejectedChange(r, tx, &failure, u.ID, space, id, "page", "page.permissions", "permissions")
 		if change.Preview != "" {
 			if err := s.checkPagePermissionPreview(tx, u, id, space, change); err != nil {
 				return err
 			}
 		}
-		if err := applyPagePermissions(tx, id, space, change); err != nil {
-			return err
-		}
-		if err := logSpaceAction(tx, space, u.ID, id, "permissions", ""); err != nil {
-			return err
-		}
-		if err := revokeInvalidShares(tx, space); err != nil {
-			return err
-		}
-		if err := refreshBlockedReviews(tx, space); err != nil {
+		if err := commitPagePermissions(tx, u, id, space, change, rand.Text()); err != nil {
 			return err
 		}
 	}
@@ -302,6 +297,30 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 	}
 	write(w, 200, result)
 	return nil
+}
+
+func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermissions, request string) error {
+	before, err := (shareAccessChange{space: space, page: id}).capture(tx)
+	if err != nil {
+		return err
+	}
+	rules, err := directAuditRules(tx, id)
+	if err != nil {
+		return err
+	}
+	if err := applyPagePermissions(tx, id, space, change); err != nil {
+		return err
+	}
+	if err := logSpaceAction(tx, space, u.ID, id, "permissions", ""); err != nil {
+		return err
+	}
+	if err := revokeChangedShares(tx, space, before); err != nil {
+		return err
+	}
+	if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {
+		return err
+	}
+	return auditPermissionChanges(tx, u.ID, space, id, rules, request)
 }
 
 func validPageRole(role string) bool {

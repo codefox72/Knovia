@@ -1,5 +1,6 @@
 import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu, personName, personNames } from './dom.js'
+import { reviewTaskImpact } from './page-tasks.js'
 import { editorToolbar, mountEditor, titleField } from './editor.js'
 import { renderReviewDiff } from './history.js'
 import { icon } from './icons.js'
@@ -430,7 +431,7 @@ export async function showPageReview(page, user, {
   const narrow = matchMedia('(max-width: 760px)')
   let recordsOpen = Boolean(commentId || (state.draft?.canReview && !narrow.matches))
   let controller, version, pending, busy = false
-  let returnDialog, transferDialog
+  let returnDialog, transferDialog, revisionDialog
   const transferAction = button(t('转交草稿'), showTransfer, { class: 'review-secondary' })
   let lastRound = state.draft?.round
   let comparison = 'previous'
@@ -597,7 +598,9 @@ export async function showPageReview(page, user, {
       text: opinionForm.elements.text.value, section: opinionForm.elements.section.value,
       focus: opinionForm.contains(document.activeElement), round: Number(opinionForm.dataset.round),
     }
-    const selection = controller?.editor.state.selection
+    // A protected draft conflict can invalidate local positions without
+    // advancing the shared epoch. Start with the fresh document's selection.
+    const selection = controller?.editor.isEditable && controller.editor.state.selection
     const previousEpoch = version?.epoch
     controller?.close()
     controller = undefined
@@ -624,7 +627,7 @@ export async function showPageReview(page, user, {
     version = isEditing ? view : view.after
     const act = (action, details) => perform(action, draft, details)
     function submitForReview() {
-      return loadedReviewDialog(t('提交审阅'), async (confirmation, reload) => {
+      revisionDialog = loadedReviewDialog(t('提交审阅'), async (confirmation, reload) => {
         const latest = await api(path)
         if (latest.draft?.id !== draft.id || !latest.draft.canSubmit || latest.draft.round?.id !== draft.round?.id) throw new Error(t('草稿状态已变化，请关闭窗口后刷新草稿。'))
         const recipients = latest.eligibleReviewers ?? []
@@ -659,7 +662,7 @@ export async function showPageReview(page, user, {
     stateLabel.hidden = false
     saveStatus.hidden = !isEditing
     saveStatus.textContent = isEditing ? t('已保存') : ''
-    const discard = () => discardForm(draft, state.duration, details => act('discard', details))
+    const discard = () => { revisionDialog = discardForm(draft, state.duration, details => act('discard', details)) }
     controls.replaceChildren(...[
       transfer ? transferAction : null,
       draft.canWithdraw ? button(t('撤回送审'), () => act('withdraw')) : null,
@@ -706,6 +709,11 @@ export async function showPageReview(page, user, {
     attachments.classList.add('review-secondary')
     const more = iconButton('more', t('更多'), () => {
       const items = [button(t('附件'), () => attachments.click())]
+      if (isEditing && controller) items.push(button(t('页内查找'), async () => {
+        const current = controller
+        const { findInPage } = await import('./find-in-page.js')
+        if (controller === current && modal.open) findInPage(current)
+      }))
       if (narrow.matches) {
         items.push(button(t('刷新状态'), refresh))
         if (state.transfer?.draftId === draft.id) items.push(button(t('转交草稿'), showTransfer))
@@ -764,7 +772,13 @@ export async function showPageReview(page, user, {
       const editorHost = e('div', { class: 'review-editor-host', 'data-page': page.id })
       canvas.append(e('section', { class: 'review-editor', 'aria-label': t('草稿编辑器') }, heading, editorHost))
       controller = mountEditor({ host: editorHost, title, page: version, user,
-        draft: { id: draft.id, path: `${draftPath}?draftId=${draft.id}`, room: `${draftPath}/${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}` },
+        draft: {
+          id: draft.id, path: `${draftPath}?draftId=${draft.id}`, room: `${draftPath}/${draft.id}`, attachments: `${draftPath}/files?draftId=${draft.id}`,
+          onTaskConflict() {
+            revisionDialog?.close()
+            transferDialog?.close()
+          },
+        },
         status: text => { if (saveStatus.textContent !== text) saveStatus.textContent = text },
         onPresence: names => {
           presence.textContent = names.length ? t('在线：') + names.join(t('、')) : ''
@@ -811,6 +825,7 @@ export async function showPageReview(page, user, {
         e('section', {}, e('h3', {}, t('草稿预览')), renderContent(view.after.html)))
         : e('div', { class: 'review-diff', 'aria-label': t`${basis}与本稿的文字差异` },
           e('h3', {}, basis + t(' → 本稿')), renderReviewDiff(before, view.after))
+      if (view.taskImpact?.length) canvas.append(reviewTaskImpact(view.taskImpact))
       canvas.append(body)
     }
     if (previousCanvas?.dataset.view === tab) canvas.scrollTop = previousScroll

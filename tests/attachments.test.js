@@ -119,16 +119,37 @@ test('attachment drawers follow the displayed version and dropped files survive 
     return clone.textContent.replaceAll(/\s/g, '')
   }), '标题REMOTELEFTfirst.pngretry.txtlast.pdfRIGHT末段')
 
+  async function openPDF(trigger, container, enabled) {
+    // Chromium's headless shell and desktop Chrome differ. Override only the missing case.
+    await first.evaluate(value => {
+      if (navigator.pdfViewerEnabled !== value) Object.defineProperty(navigator, 'pdfViewerEnabled', { configurable: true, value })
+    }, enabled)
+    await trigger.click()
+    const frame = container.locator('iframe[title="last.pdf"]')
+    if (enabled) {
+      await frame.waitFor()
+      assert.equal(await frame.getAttribute('src'), `/files/${files[2].id}?preview=1`)
+    } else {
+      await container.getByRole('status').getByText('此浏览器无法预览该格式，可下载原文件查看。').waitFor()
+      assert.equal(await container.locator('iframe').count(), 0)
+    }
+    await first.evaluate(() => { delete navigator.pdfViewerEnabled })
+    return frame
+  }
   const preview = first.getByRole('dialog', { name: '附件预览' })
-  await editor.getByRole('link', { name: 'last.pdf', exact: true }).click()
-  const pdf = preview.locator('iframe[title="last.pdf"]')
-  await pdf.waitFor()
+  const pdfLink = editor.getByRole('link', { name: 'last.pdf', exact: true })
+  await openPDF(pdfLink, preview, false)
+  assert.equal(await preview.getByRole('link', { name: '下载原文件' }).getAttribute('href'), `/files/${files[2].id}?download=1`)
+  await preview.getByRole('button', { name: '关闭', exact: true }).click()
+  const pdf = await openPDF(pdfLink, preview, true)
   for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 740 }]) {
     await first.setViewportSize(viewport)
     const bounds = await preview.boundingBox()
     const media = await pdf.boundingBox()
     assert.ok(bounds.width >= viewport.width * 0.94 && bounds.height >= viewport.height * 0.94)
     assert.ok(media.width >= viewport.width * 0.86 && media.height >= viewport.height * 0.72)
+    assert.ok(media.x >= bounds.x && media.x + media.width <= bounds.x + bounds.width)
+    assert.ok(media.y >= bounds.y && media.y + media.height <= bounds.y + bounds.height)
   }
   await first.setViewportSize({ width: 1440, height: 900 })
   await preview.getByRole('button', { name: '关闭', exact: true }).click()
@@ -162,10 +183,13 @@ test('attachment drawers follow the displayed version and dropped files survive 
   await original.close()
   await panel.getByRole('button', { name: 'first.png' }).click()
   assert.equal(await picture.count(), 0)
-  await panel.getByRole('button', { name: 'last.pdf' }).click()
-  await panel.locator('.inline-attachment-preview iframe[title="last.pdf"]').waitFor()
-  assert.equal(await preview.count(), 0)
   const inline = panel.getByRole('region', { name: '附件预览' })
+  const pdfButton = panel.getByRole('button', { name: 'last.pdf' })
+  await openPDF(pdfButton, inline, false)
+  assert.equal(await panel.getByRole('link', { name: '下载 last.pdf' }).getAttribute('href'), `/files/${files[2].id}?download=1`)
+  await inline.getByRole('button', { name: '收起预览' }).click()
+  await openPDF(pdfButton, inline, true)
+  assert.equal(await preview.count(), 0)
   await panel.getByRole('button', { name: 'retry.txt' }).click()
   assert.equal(await inline.locator('pre').textContent(), '中文\n  <b>TXT</b>')
   assert.equal(await inline.locator('b').count(), 0)

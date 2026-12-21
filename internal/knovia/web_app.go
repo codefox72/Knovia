@@ -7,7 +7,7 @@ import (
 )
 
 func (s *Server) serveWebAppManifest(w http.ResponseWriter, r *http.Request) {
-	lang := s.requestLanguage(r)
+	lang, _ := s.entryPreferences(r)
 	root := s.basePath + "/"
 	manifest := map[string]any{
 		"id":               root,

@@ -1,15 +1,22 @@
+import { personalAI } from './answer-members.js'
+import { switchTrack } from './switch.js'
 import { t, locale, languages } from './i18n.js'
-import './style.css'
+import { accountNameField, brand, confirmPasswordMatch, newPasswordFields } from './auth.js'
 import { homePage } from './space-home.js'
+import { spaceShortcuts } from './space-shortcuts.js'
 import { showSpaceAttachments } from './space-attachments.js'
 import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
-import 'katex/dist/katex.min.css'
-import { $, api, refreshLanguage, appPath, basePath, button, closeFloatingPanel, decorateMenu, dialog, documentPath, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, draftStoragePath, sessionScope, workspaceScope, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
+import { directoryWindow } from './directory-window.js'
 import { enableSidebarResize } from './sidebar-resize.js'
+import { showMyTasks, restoreTasks } from './page-tasks.js'
+import { mountBlockLinks } from './block-links.js'
 import { documentHeadings } from './document-headings.js'
-import { editorToolbar, mountEditor, renderBlocks, titleField } from './editor.js'
+import { printDocument, renderBlocks } from './blocks.js'
+import { editorToolbar, mountEditor, titleField } from './editor.js'
+import { pageWatchAction } from './page-watch.js'
 import { showVersionHistory } from './history.js'
 import { attachmentDownloadURL, handleAttachmentClick, showAttachments } from './attachments.js'
 import { leaveSpace, spaceFields, presets, summary, can, operationNames } from './space-access.js'
@@ -17,39 +24,39 @@ import { showCommentsPanel } from './comments.js'
 import './comments.css'
 import { icon } from './icons.js'
 import { mountSource } from './source.js'
-import { showLicenses } from './licenses.js'
-import { showAdminSettings } from './admin-settings.js'
 import { requestSpaceDeletion, retentionNotice, spaceDeletionPolicy, trashDeadline } from './trash.js'
-import { compactSettings, leaveSettingsHistory, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
+import { compactSettings, leaveSettingsHistory, managedApplication, navigateSettings, prepareSettingsHistory, restoreSettingsPanels, settingsLink, settingsPanel, settingsShell } from './settings.js'
 import { showDocumentSearch } from './search.js'
+import { searchBeforeRestore, showSearchLocation } from './search-location.js'
 import { reviewOverview } from './review-overview.js'
+import { verificationBadge } from './page-verification.js'
+import './page-feedback.css'
+import './page-archive.css'
 import { pagePerson, pageWordCount, showPageDetails } from './page-details.js'
 import { saveWithPermissionPreview, showPagePermissions } from './permission-ui.js'
 import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-review.js'
 import { showReviewRecords } from './review-records.js'
-import { forgetSpace, isLocalDraftKey, migrateBrowserStorage, readLastPage, readLastSpace, recentSpaceIDs, saveLastPage, saveLastSpace } from './local-storage.js'
+import { readingPosition, resumeReadingPosition } from './reading-position.js'
+import { forgetSpace, isLocalDraftKey, readLastPage, readLastSpace, readingHistory, recentSpaceIDs, saveLastSpace } from './local-storage.js'
 import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
 import './document-actions.css'
-import { managePageShare, openPublicPage, spaceShares } from './external-shares.js'
+import { managePageShare, spaceShares } from './external-shares.js'
 import { pageShareBadge, refreshShareBadge, watchPageShareStatus } from './page-share-badge.js'
 import { configurePageLinkOrigin } from './page-link-routes.js'
 import { configureWebsitePreviews, renderWebsitePreviews } from './website-previews.js'
 
 const app = $('#app')
-migrateBrowserStorage(localStorage)
 const state = { user: null, version: '', canCreateSpace: true, spaces: [], space: 0, pages: [], favorites: [], page: null, controller: null, trash: false, route: 0, navigation: 0, readOnly: true, sidebarCollapsed: false, comments: [], source: null }
 const expandedPages = new Set()
 const pageTreeOffsets = new Map()
-const mailLinkKeys = ['register', 'invite', 'reset']
 let profile = { jobTitle: '', bio: '', hasAvatar: false }
 let avatarRevision = 0
 let preferences = { theme: localStorage.getItem('knovia-theme') || 'system', fullWidth: true, editMode: false, toolbar: false }
 let dismissedOutline = 0
-const brand = version => e('div', { class: 'brand' },
-  e('img', { class: 'brand-mark', src: appPath('/assets/knovia-192.png'), alt: '', width: 34, height: 34 }),
-  e('span', { class: 'brand-name' }, e('strong', {}, 'Knovia'),
-    version ? e('small', { class: 'brand-version' }, t`版本 ${version}`) : null))
+let displayedPosition = 0
+let restoringPosition = null
+let pendingVisit
 const time = unix => new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' }).format(new Date(unix * 1000))
 const put = (path, body, method = 'POST') => api(path, { method, body })
 const pageAPI = (page, operation = '') => `/api/pages/${page.id}${operation}`
@@ -71,26 +78,18 @@ function content(html) {
   return root
 }
 
-async function boot() {
-  if (documentPath(location.pathname).startsWith('/share/')) {
-    await openPublicPage(app, documentPath(location.pathname), brand)
-    return
-  }
-  const session = await api('/api/session')
-  const links = new URLSearchParams(location.hash.slice(1))
-  if (!session.user.id || (session.ready && mailLinkKeys.some(key => links.get(key)))) {
-    auth(session, links)
-    return
-  }
+export async function openWorkspace(session, savedPreferences, details) {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
+  state.answerMode = session.externalAnswers === true ? 'external' : session.localAnswers === true ? 'local' : null
+  state.recent = readingHistory(localStorage, basePath, state.user.id)
+  window.addEventListener('storage', event => {
+    if (state.recent.owns(event.key)) updateContinueReading()
+  })
+  window.addEventListener('pagehide', saveReadingPosition)
   state.version = session.version
   state.defaultLanguage = session.defaultLanguage
   state.canCreateSpace = session.canCreateSpace ?? true
-  const [savedPreferences, details] = await Promise.all([
-    api('/api/account/preferences').catch(() => null),
-    api('/api/account/details').catch(() => null),
-  ])
   if (details) profile = details
   if (savedPreferences) {
     preferences = savedPreferences
@@ -109,6 +108,14 @@ async function boot() {
   watchNotifications()
   watchPageShareStatus()
   window.addEventListener('popstate', () => run(async () => {
+    const position = history.state?.position ?? 0
+    const restored = restoringPosition === position
+    restoringPosition = null
+    const previous = $('.workspace')
+    if (restored) {
+      if (previous) previous.inert = false
+      return
+    }
     const navigation = ++state.navigation
     const url = new URL(location.href)
     const view = $('.settings-view')
@@ -120,14 +127,21 @@ async function boot() {
       prepareSettingsHistory(url.searchParams.get('settings'))
       return
     }
-    const canLeave = await leaveSource()
-    if (navigation !== state.navigation) return
-    if (!canLeave) {
-      history.pushState(null, '', workspaceURL(state.page?.id, state.space, state.trash))
-      return
+    // Back and Forward change the URL before the page has been authorized.
+    // Don't let a mode switch on the old page take over the new history entry.
+    closeFloatingPanel()
+    if (previous) previous.inert = true
+    let loaded = false
+    try {
+      loaded = await loadWorkspaceURL(url, true) !== false
+    } finally {
+      if (!loaded && navigation === state.navigation && previous?.isConnected && displayedPosition !== position) {
+        restoringPosition = displayedPosition
+        history.go(displayedPosition - position)
+      } else if (previous && navigation === state.navigation) {
+        previous.inert = false
+      }
     }
-    state.readOnly = !preferences.editMode
-    return loadWorkspaceURL(url, true)
   }))
   window.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.defaultPrevented && !$('dialog[open], .insert-menu, .action-popover')) {
@@ -135,139 +149,21 @@ async function boot() {
     }
     if (!state.space || $('.settings-layout') || !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'k' || $('dialog[open]:not(.side-panel), .insert-menu, .action-popover')) return
     event.preventDefault()
+    if ($('.workspace[inert]')) return
     run(() => showSearch(''))
   })
 }
 
-function auth({ ready, signupEnabled, signupApprovalRequired }, links) {
-  const token = links.get('register')
-  const invite = links.get('invite')
-  const reset = links.get('reset')
-  const forgot = ready && new URLSearchParams(location.search).get('forgot') === '1'
-  const loginLink = e('a', { href: appPath('/') }, t('返回登录'))
-  const signupURL = appPath('/?register=1')
-  const signup = signupEnabled && new URLSearchParams(location.search).get('register') === '1'
-  const email = field(t('邮箱'), input('email', { type: 'email', required: true, autocomplete: 'username' }))
-  const name = accountNameField()
-  const password = field(t('密码'), input('password', { type: 'password', required: true, autocomplete: ready ? 'current-password' : 'new-password' }))
-  const panel = e('div')
-  function show(title, body, link) {
-    document.title = `${title} · Knovia`
-    panel.replaceChildren(e('h1', {}, title), body, link ? e('p', { class: 'auth-link' }, link) : '')
-  }
-  function registrationForm(title, verification) {
-    const codeField = verification.email ? field(t('邮箱验证码'), input('code', {
-      required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6,
-    })) : null
-    show(title, authForm(async ({ code, name, password, confirmPassword }) => {
-      confirmPasswordMatch(password, confirmPassword)
-      const result = await put('/api/signup/verify', { ...verification, code, name, password })
-      if (result?.pendingApproval) complete(t('等待管理员审批'), t('邮箱已验证，注册申请已提交。审批结果将发送到你的邮箱，通过后即可登录。'))
-      else complete(t('注册完成'), t('邮箱已验证，可以登录 Knovia。'))
-    }, [verification.email ? e('p', {}, t('如果 '), e('strong', {}, verification.email), t(' 可以注册，你将收到验证邮件。验证码十分钟内有效。')) : null,
-      signupApprovalRequired ? e('p', {}, t('提交后需由工作区管理员审批，通过后即可登录。')) : null,
-      codeField, name, ...newPasswordFields()], t('创建账号')),
-    signupEnabled ? e('a', { href: signupURL }, t('重新申请验证邮件')) : loginLink)
-  }
-  function complete(title, message) {
-    history.replaceState(null, '', appPath('/'))
-    show(title, e('p', {}, message), loginLink)
-  }
-
-  if (ready && invite) {
-    show(t('接受邀请'), authForm(async ({ name, password, confirmPassword }) => {
-      confirmPasswordMatch(password, confirmPassword)
-      await put('/api/account/invitation', { token: invite, name, password })
-      complete(t('已加入工作区'), t('账号已创建，请使用受邀邮箱登录。'))
-    }, [name, ...newPasswordFields()], t('加入工作区')), loginLink)
-  } else if (ready && reset) {
-    show(t('设置新密码'), authForm(async ({ password, confirmPassword }) => {
-      confirmPasswordMatch(password, confirmPassword)
-      await put('/api/account/reset', { token: reset, password })
-      complete(t('密码已重置'), t('请使用新密码登录。'))
-    }, newPasswordFields(), t('保存新密码')), loginLink)
-  } else if (forgot) {
-    show(t('忘记密码'), authForm(async ({ email }) => {
-      await put('/api/account/reset/request', { email })
-      complete(t('请查收邮件'), t('如果该邮箱可以重置密码，你将收到一封含重置链接的邮件。'))
-    }, [email], t('发送重置邮件')), loginLink)
-  } else if (token && ready) {
-    registrationForm(t('完成注册'), { token })
-  } else if (signup) {
-    show(t('注册 Knovia'), authForm(async ({ email }) => {
-      await put('/api/signup', { email })
-      registrationForm(t('请查收邮件'), { email })
-    }, [email], t('发送验证邮件')), loginLink)
-  } else {
-    show(ready ? t('登录 Knovia') : t('创建工作区'), authForm(async values => {
-      await put(ready ? '/api/login' : '/api/setup', values)
-      location.reload()
-    }, ready ? [email, password] : [name, email, password, field(t('默认语言'), select('defaultLanguage', languages))], ready ? t('登录') : t('创建管理员账号')),
-    ready ? e('span', { class: 'auth-links' },
-      e('a', { href: appPath('/?forgot=1') }, t('忘记密码')),
-      signupEnabled ? e('a', { href: signupURL }, t('注册账号')) : null) : null)
-  }
-  app.replaceChildren(e('main', { class: 'auth-layout' },
-    e('section', { class: 'auth-intro' }, brand(),
-      e('div', { class: 'auth-heading' }, e('div', { class: 'auth-headline' }, t('把团队知识'), e('br'), t('写在一起。')),
-        e('p', {}, t('一个共享空间，用来写文档、找资料和记录讨论。')))),
-    e('section', { class: 'auth-panel' }, panel)))
-}
-
-function authForm(action, fields, submit) {
-  const error = e('p', { class: 'auth-form-error', id: 'auth-form-error', role: 'alert', hidden: true })
-  let invalidField
-  const editor = form(async values => {
-    clearError()
-    try {
-      await action(values)
-    } catch (failure) {
-      if (values.confirmPassword !== undefined && values.password !== values.confirmPassword) {
-        invalidField = editor.elements.confirmPassword
-      } else if (failure.message.startsWith(t('验证码'))) {
-        invalidField = editor.elements.code
-      }
-      if (invalidField) {
-        invalidField.closest('label').after(error)
-        invalidField.setAttribute('aria-invalid', 'true')
-        invalidField.setAttribute('aria-describedby', error.id)
-      } else editor.querySelector('[type=submit]').before(error)
-      error.textContent = failure.message
-      error.hidden = false
-      invalidField?.focus()
-    }
-  }, [...fields, error], submit)
-  function clearError() {
-    invalidField?.removeAttribute('aria-describedby')
-    invalidField?.removeAttribute('aria-invalid')
-    invalidField = null
-    error.hidden = true
-    error.textContent = ''
-  }
-  editor.addEventListener('input', event => {
-    if (!error.hidden && (!invalidField || event.target === invalidField)) clearError()
-  })
-  return editor
-}
-
-function accountNameField(value = '') {
-  return field(t('姓名'), input('name', { required: true, maxlength: 100, autocomplete: 'name', value }))
-}
-
-function newPasswordFields() {
-  const attrs = { type: 'password', required: true, autocomplete: 'new-password' }
-  return [field(t('新密码'), input('password', attrs)), field(t('确认密码'), input('confirmPassword', attrs)),
-    e('small', { class: 'password-hint' }, t('密码长度为 10–72 字节。'))]
-}
-
-function confirmPasswordMatch(password, confirmation) {
-  if (password !== confirmation) throw new Error(t('两次输入的密码不一致'))
-}
-
-async function leaveSource() {
+async function leaveSource(keepOpen = false) {
   const source = state.source
   if (!source) return true
   if (!(await source.prepareLeave())) return false
+  // Keep the source editor usable if opening the destination fails. Remaining
+  // changes here mean that the user explicitly confirmed discarding them.
+  if (keepOpen) {
+    if (state.source === source && source.hasChanges()) source.discard()
+    return true
+  }
   if (state.source === source) {
     source.destroy()
     state.source = null
@@ -275,25 +171,69 @@ async function leaveSource() {
   return !state.source
 }
 
-async function flushEditor() {
-  if (!(await leaveSource())) return false
-  const controller = state.controller
-  if (controller) {
-    await controller.waitForUploads()
-    await controller.sync()
-    controller.close()
-    if (state.controller === controller) state.controller = null
+async function flushEditor({ route = state.route, close = true, previous } = {}) {
+  while (route === state.route) {
+    if ($('.document[data-composing]')) throw new Error(t('草稿尚未保存，请等待同步后重试。'))
+    if (state.source && !state.source.panel.hidden && !(await leaveSource(true))) return false
+    if (route !== state.route) return false
+    const controller = state.controller
+    const saved = await controller?.prepareLeave(previous?.controller === controller ? previous?.saved : undefined)
+    if (route !== state.route) return false
+    // Restores and policy changes can replace the editor during a save.
+    if (state.controller !== controller || state.source?.hasChanges() || $('.document[data-composing]')) continue
+    if (close) {
+      if (controller) saveReadingPosition()
+      state.source?.destroy()
+      state.source = null
+      controller?.close()
+      state.controller = null
+    }
+    return { controller, saved }
   }
-  return true
+  return false
 }
 
 async function loadWorkspaceURL(url, fromHistory = false) {
   const page = Number(url.searchParams.get('page'))
   const space = Number(url.searchParams.get('space'))
-  state.trash = url.searchParams.get('trash') === '1'
-  const remembered = !page && !space && !state.trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
-  await loadWorkspace(page, space || remembered, fromHistory)
+  const trash = url.searchParams.get('trash') === '1'
+  const remembered = !page && !space && !trash ? readLastSpace(localStorage, basePath, state.user.id) : 0
+  const loading = loadWorkspace(page, space || remembered, { fromHistory, trash, readOnly: !preferences.editMode })
+  const route = state.route
+  if (!await loading || route !== state.route) return false
+  const restore = history.state?.dashboard
+  if (restore && restore.workspaceScope === workspaceScope && !url.searchParams.has('settings')) {
+    const entry = { ...history.state }
+    delete entry.dashboard
+    history.replaceState(entry, '')
+    return openDashboard(restore)
+  }
+  // A stale last-space preference can make loadWorkspace repair the URL.
+  // Consume the inbox flag on this navigation only, keeping the repair.
+  if (url.searchParams.get('notifications') === '1') {
+    const current = new URL(location.href)
+    if (current.searchParams.has('settings') || current.searchParams.get('notifications') !== '1') return
+    current.searchParams.delete('notifications')
+    history.replaceState(history.state, '', current)
+    return showNotifications(openNotification)
+  }
   if (location.href !== url.href || url.searchParams.has('settings')) return
+  if (state.page?.id === page && url.searchParams.has('version')) {
+    const version = url.searchParams.get('version')
+    const unavailable = t('该版本不存在或你没有历史查看权限。')
+    if (url.searchParams.getAll('version').length !== 1 || !/^[1-9]\d*$/.test(version) || !Number.isSafeInteger(Number(version))) return notice(unavailable)
+    try {
+      await showHistory(state.page, { version })
+    } catch (error) {
+      if (location.href === url.href) notice(error.status === 404 ? unavailable : error.message)
+    }
+    return
+  }
+  if (state.page?.id === page && url.searchParams.has('block')) {
+    const outline = $('.workspace-main .outline-panel')
+    if (outline && getComputedStyle(outline.closest('.side-panel')).position === 'fixed') closeDrawerPane(outline)
+    state.controller?.blockLinks.follow(url.searchParams)
+  }
   const comment = Number(url.searchParams.get('comment'))
   if (comment && state.page?.id === page) showComments(state.page, comment)
   const target = /^([a-zA-Z]+)-(\d+)$/.exec(url.searchParams.get('notice'))
@@ -314,11 +254,16 @@ async function loadWorkspaceURL(url, fromHistory = false) {
   }
 }
 
-async function loadSpaceContents(space, trash) {
-  return space ? Promise.all([
-    api(`/api/pages?space=${space}&trash=${trash ? 1 : 0}`),
+// Hold just the active tree in memory. Every reuse still requires a fresh
+// permission-checked response. A late response can't fill another scope's slot.
+let directory
+function spaceContents(space, trash) {
+  const scope = `${state.user.id}:${space}:${trash}`
+  if (directory?.scope !== scope) directory = { scope }
+  return space ? [
+    api(`/api/pages?space=${space}&trash=${trash ? 1 : 0}`, { snapshot: directory }),
     api(`/api/favorites?space=${space}`),
-  ]) : [[], []]
+  ] : [[], []]
 }
 
 function recentAvailableSpace(spaces) {
@@ -328,46 +273,52 @@ function recentAvailableSpace(spaces) {
   return spaces.reduce((latest, space) => !latest || space.lastVisit > latest.lastVisit ? space : latest, null)?.id || 0
 }
 
-async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
+async function loadWorkspace(id = 0, requestedSpace = 0, { fromHistory = false, trash = state.trash, readOnly = state.readOnly, url, spaceRequest } = {}) {
   const route = ++state.route
-  let trash = state.trash
-  if (!(await leaveSource()) || route !== state.route) return
-  await state.controller?.sync()
-  if (route !== state.route) return
+  if (state.answerMode) $('.local-answers[open]')?.close()
+  dismissMyPermissions()
+  const previous = await flushEditor({ route, close: false })
+  if (!previous || route !== state.route) return
   let spaces = await api('/api/spaces')
   if (route !== state.route) return
   // Settings copy the document's history state. Check its space before
   // reopening the document, including entries behind the settings screen.
-  const pageSpace = id && (history.state?.pageSpace || (state.page?.id === id ? state.space : 0))
+  const pageSpace = id && !url && (history.state?.pageSpace || (state.page?.id === id ? state.space : 0))
   const available = spaceID => spaces.some(item => item.id === spaceID)
-  let page = null, comments = [], space, contents
+  let page = null, space, contents
   const chooseSpace = () => page?.space || (available(requestedSpace) && requestedSpace) ||
     (available(state.space) && state.space) || recentAvailableSpace(spaces)
   try {
     if (id && (!pageSpace || available(pageSpace))) {
       page = await api(`/api/pages/${id}`)
-      if (!page.deleted) comments = await api(pageAPI(page, '/comments'))
+      if (route !== state.route) return
     }
     space = chooseSpace()
     if (!page && (id || (requestedSpace && space !== requestedSpace))) trash = false
     if (trash && !spaces.find(s => s.id === space)?.manageable) trash = false
-    contents = await loadSpaceContents(space, trash)
+    if (!page || page.deleted) contents = await Promise.all(spaceContents(space, trash))
   } catch (error) {
     if (route !== state.route) return
     // A space can disappear between requests. Keep errors for new document
     // links and for failures unrelated to an unavailable history target.
-    if (error.status !== 404 || (id && !fromHistory && !pageSpace)) throw error
+    if (error.status !== 404) throw error
+    if (id && !fromHistory && !pageSpace) {
+      if (!url && !page && Number.isSafeInteger(id) && id > 0) error.requestPage = id
+      throw error
+    }
     spaces = await api('/api/spaces')
     if (route !== state.route) return
     if (available(page?.space || space)) throw error
     page = null
-    comments = []
     space = chooseSpace()
     trash = false
-    contents = await loadSpaceContents(space, trash)
+    contents = await Promise.all(spaceContents(space, trash))
   }
-  if (route !== state.route || !(await flushEditor()) || route !== state.route) return
-  const [pages, favorites] = contents
+  if (!(await flushEditor({ route, previous })) || route !== state.route) return
+  // Only reuse the visible sidebar in its own space and trash scope. Live
+  // documents refresh it independently after mounting the authorized page.
+  const sameScope = space === state.space && trash === state.trash
+  const [pages, favorites] = contents ?? (sameScope ? [state.pages, state.favorites] : [[], []])
   if (page?.id !== state.page?.id) dismissedOutline = 0
   const entering = space && space !== state.space
   if (entering && (state.space || performance.getEntriesByType('navigation')[0]?.type !== 'reload')) {
@@ -382,13 +333,23 @@ async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
   for (const previous of new Set([state.space, requestedSpace, pageSpace])) {
     if (previous && !available(previous)) forgetSpace(localStorage, basePath, state.user.id, previous)
   }
-  Object.assign(state, { spaces, space, pages, favorites, page, comments, trash })
+  Object.assign(state, { spaces, space, pages, favorites, loadingFavorites: null, page, comments: [], trash, readOnly })
+  if (url) {
+    const entry = { position: (history.state?.position ?? 0) + 1 }
+    if (spaceRequest && url.searchParams.has('settings')) {
+      entry.settingsNavigation = { workspace: 1, home: null, details: [], application: spaceRequest }
+    } else if (spaceRequest) entry.spaceRequest = spaceRequest
+    history.pushState(entry, '', url)
+  }
+  displayedPosition = history.state?.position ?? 0
   const currentURL = new URL(location.href)
   if (page && history.state?.pageSpace !== page.space) {
     history.replaceState({ ...history.state, pageSpace: page.space }, '', currentURL)
   } else if (!page && (id || (requestedSpace && space !== requestedSpace) || (!trash && currentURL.searchParams.has('trash')))) {
     currentURL.searchParams.delete('page')
     currentURL.searchParams.delete('comment')
+    currentURL.searchParams.delete('block')
+    currentURL.searchParams.delete('version')
     currentURL.searchParams.delete('trash')
     if (space) currentURL.searchParams.set('space', space)
     else currentURL.searchParams.delete('space')
@@ -399,6 +360,7 @@ async function loadWorkspace(id = 0, requestedSpace = 0, fromHistory = false) {
   if (space) saveLastSpace(localStorage, basePath, state.user.id, space)
   for (const ancestor of ancestors(page, pages)) expandedPages.add(ancestor.id)
   renderWorkspace()
+  return true
 }
 
 function workspaceURL(id, space, trash) {
@@ -409,32 +371,45 @@ function workspaceURL(id, space, trash) {
   return appPath(params.size ? `/?${params}` : '/')
 }
 
-async function visit(id, space = 0, trash = false, home = '') {
+function showPendingVisit() {
+  if (pendingVisit?.navigation !== state.navigation) return
+  const link = $(`.tree-link[data-page="${pendingVisit.id}"]`)
+  if (!link) return
+  $('.tree-link.active')?.classList.remove('active')
+  link.classList.add('active')
+  if (pendingVisit.loading) link.after(pendingVisit.loading)
+}
+
+async function visit(id, space = 0, trash = false, home = '', spaceRequest) {
+  if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
-  if (!(await leaveSource()) || navigation !== state.navigation) return
-  await state.controller?.waitForUploads()
-  await state.controller?.sync()
-  if (navigation !== state.navigation) return
   closeFloatingPanel()
-  const previousTrash = state.trash
-  state.readOnly = !preferences.editMode
-  state.trash = trash
   const url = new URL(workspaceURL(id, space, trash), location.href)
   if (home) url.searchParams.set('home', home)
+  else if (spaceRequest) url.searchParams.set('settings', 'managed')
   const switching = space && space !== state.space ? $('.workspace') : null
   if (switching) switching.inert = true
-  const previous = location.href
-  history.pushState(null, '', url)
+  pendingVisit?.loading?.remove()
+  const visit = pendingVisit = { navigation, id }
+  showPendingVisit()
+  const timer = setTimeout(() => {
+    if (navigation !== state.navigation) return
+    visit.loading = e('span', { class: 'save-status', role: 'status' }, t('正在加载…'))
+    showPendingVisit()
+  }, 150)
   try {
-    await loadWorkspace(id, space)
+    return await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode, spaceRequest })
   } catch (error) {
-    if (navigation === state.navigation) {
-      state.trash = previousTrash
-      history.replaceState(null, '', previous)
-    }
-    throw error
+    if (navigation === state.navigation) throw error
   } finally {
-    if (switching) switching.inert = false
+    clearTimeout(timer)
+    visit.loading?.remove()
+    if (pendingVisit === visit) {
+      pendingVisit = null
+      $('.tree-link.active')?.classList.remove('active')
+      $('.tree-link[aria-current]')?.classList.add('active')
+    }
+    if (switching && navigation === state.navigation) switching.inert = false
   }
 }
 
@@ -446,6 +421,43 @@ function ancestors(page, pages = state.pages) {
     chain.unshift(parent)
   }
   return chain
+}
+
+function archiveAction(page) {
+  if (page.deleted || !state.spaces.some(space => space.id === page.space && space.manageable)) return null
+  return button(page.archivedAt ? t('恢复归档') : t('归档页面'), async () => {
+    const route = state.route
+    if (!await flushEditor({ route, close: false })) return
+    const { showArchive } = await import('./page-archive.js')
+    if (route !== state.route) return
+    return showArchive(page, state.user.id, () => {
+      if (route === state.route) return loadWorkspace(state.page?.id, page.space)
+    })
+  }, { 'aria-haspopup': 'dialog' })
+}
+
+function treeBatchAction(page) {
+  const space = state.spaces.find(space => space.id === page.space)
+  if (!space || !(space.manageable || can(page, 'read') && (can(page, 'properties') || can(page, 'move')))) return null
+  return button(t('批量操作'), async () => {
+    const route = state.route
+    if (!await flushEditor({ route, close: false })) return
+    const refresh = () => {
+      if (state.route === route) run(() => loadWorkspace(state.page?.id, space.id))
+    }
+    if (page.archivedAt) {
+      const { showMaintenance } = await import('./maintenance.js')
+      if (state.route === route) return showMaintenance(space, state.user.id, state.pages,
+        id => visit(id, space.id), () => feedbackWork(space), refresh, page.id)
+    } else {
+      const { showTreeBatch } = await import('./tree-batch.js')
+      if (state.route === route) return showTreeBatch(space, state.user.id, page.id, refresh)
+    }
+  }, { 'aria-haspopup': 'dialog' })
+}
+
+function treeTitle(page) {
+  return page.archivedAt && !page.deleted ? t('已归档的上级') : page.title
 }
 
 function pageTree() {
@@ -493,75 +505,104 @@ function pageTree() {
     return { placement, parent }
   }
 
+  const renamed = new Map()
+  const windowed = state.pages.length > 300
+  let viewport
   function branch(parent, level = 0) {
-    return (rows.get(parent) || []).flatMap(page => {
-      const current = page.id === state.page?.id
-      const link = button(page.title, () => visit(page.id, 0, state.trash), { class: current ? 'active tree-link' : 'tree-link', title: page.title })
-      if (current) link.setAttribute('aria-current', 'page')
-      const folder = rows.has(page.id)
-      const toggle = folder ? button(icon('chevron'), () => {
-        if (expandedPages.has(page.id)) expandedPages.delete(page.id)
-        else expandedPages.add(page.id)
-        const expanded = expandedPages.has(page.id)
-        toggle.setAttribute('aria-expanded', String(expanded))
-        if (expanded && !children.hasChildNodes()) children.append(...branch(page.id, level + 1))
-        children.hidden = !expanded
-      }, { class: 'tree-toggle', 'aria-label': t`${page.title}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
-        : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
-      const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${page.title}下新建子页面` }) : null
-      const actions = !state.trash ? iconButton('more', t`${page.title}的页面操作`, () => {
-        popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true))])
-      }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
-      const indent = Math.min(level, 10) * 14
-      const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
-      const children = folder ? e('div', { hidden: !expandedPages.has(page.id) },
-        expandedPages.has(page.id) ? branch(page.id, level + 1) : null) : null
-      row.addEventListener('dragstart', event => {
-        if (!row.draggable) {
-          event.preventDefault()
-          return
-        }
-        moving = page
-        event.dataTransfer.effectAllowed = 'move'
-        event.dataTransfer.setData(dragType, String(page.id))
-      })
-      row.addEventListener('dragend', resetDrag)
-      row.addEventListener('dragover', event => {
-        const target = dropTarget(event, row, page)
-        if (!target) {
-          clearIndicator()
-          return
-        }
-        event.preventDefault()
-        event.dataTransfer.dropEffect = 'move'
-        const lastChild = target.placement === 'after' && children && !children.hidden
-          ? [...children.querySelectorAll('.tree-row')].findLast(child => !child.closest('[hidden]')) : null
-        showIndicator(lastChild || row, target.placement, indent)
-      })
-      row.addEventListener('drop', event => {
-        const target = dropTarget(event, row, page)
-        const source = moving
-        resetDrag()
-        if (!target) return
-        event.preventDefault()
-        if (event.dataTransfer.getData(dragType) !== String(source.id)) return
-        const { placement, parent } = target
-        const values = placement === 'inside' ? { sort: Date.now() } : { [placement]: page.id }
-        run(async () => {
-          if (source.parent === parent) await patch(source, values)
-          else {
-            const destination = parent ? pagesByID.get(parent)?.title : state.spaces.find(space => space.id === state.space)?.name
-            if (!await moveWithPermissionPreview(source, { ...values, parent }, destination)) return
-          }
-          if (parent) expandedPages.add(parent)
-          await loadWorkspace(state.page?.id)
-        })
-      })
-      return children ? [row, children] : [row]
+    return (rows.get(parent) || []).flatMap(page => makeRow(page, level))
+  }
+  function makeRow(page, level) {
+    const current = page.id === state.page?.id
+    const label = page.archivedAt ? treeTitle(page) : renamed.get(page.id) ?? (current ? state.page.title : page.title)
+    const pending = pendingVisit && pendingVisit.navigation === state.navigation && pendingVisit.id === page.id
+    if (pending) $('.tree-link.active', tree)?.classList.remove('active')
+    const link = button(label, () => visit(page.id, 0, state.trash), {
+      class: (pending || current && !pendingVisit) ? 'active tree-link' : 'tree-link', title: label, 'data-page': page.id,
     })
+    if (current) link.setAttribute('aria-current', 'page')
+    const folder = rows.has(page.id)
+    const toggle = folder ? button(icon('chevron'), () => {
+      if (expandedPages.has(page.id)) expandedPages.delete(page.id)
+      else expandedPages.add(page.id)
+      const expanded = expandedPages.has(page.id)
+      toggle.setAttribute('aria-expanded', String(expanded))
+      if (windowed) return viewport.rebuild()
+      if (expanded && !children.hasChildNodes()) children.append(...branch(page.id, level + 1))
+      children.hidden = !expanded
+    }, { class: 'tree-toggle', 'aria-label': t`${label}的子页面`, 'aria-expanded': String(expandedPages.has(page.id)) })
+      : e('span', { class: 'tree-toggle', 'aria-hidden': 'true' }, icon('file'))
+    const add = !state.trash && can(page, 'create') ? button('+', () => createPage(page.id), { class: 'tree-add', 'aria-label': t`在${label}下新建子页面` }) : null
+    const actions = !state.trash ? iconButton('more', t`${label}的页面操作`, () => {
+      popoverMenu(actions, t('侧栏页面操作'), [button(t('导出页面'), () => exportMenu(page, true)), archiveAction(page), treeBatchAction(page)])
+    }, { class: 'tree-actions icon-button', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
+    const indent = Math.min(level, 10) * 14
+    const row = e('div', { class: 'tree-row', draggable: String(Boolean(!state.trash && (can(page, 'move') || can(page, 'sort')))), style: `padding-left:${indent}px` }, toggle, link, actions, add)
+    if (pending && pendingVisit.loading) link.after(pendingVisit.loading)
+    const children = folder && !windowed ? e('div', { hidden: !expandedPages.has(page.id) },
+      expandedPages.has(page.id) ? branch(page.id, level + 1) : null) : null
+    row.addEventListener('dragstart', event => {
+      if (!row.draggable) {
+        event.preventDefault()
+        return
+      }
+      moving = page
+      event.dataTransfer.effectAllowed = 'move'
+      event.dataTransfer.setData(dragType, String(page.id))
+    })
+    row.addEventListener('dragend', resetDrag)
+    row.addEventListener('dragover', event => {
+      const target = dropTarget(event, row, page)
+      if (!target) {
+        clearIndicator()
+        return
+      }
+      event.preventDefault()
+      event.dataTransfer.dropEffect = 'move'
+      const lastChild = target.placement !== 'after' ? null : windowed ? viewport.lastChild(page.id) : children && !children.hidden
+        ? [...children.querySelectorAll('.tree-row')].findLast(child => !child.closest('[hidden]')) : null
+      showIndicator(lastChild || row, target.placement, indent)
+    })
+    row.addEventListener('drop', event => {
+      const target = dropTarget(event, row, page)
+      const source = moving
+      resetDrag()
+      if (!target) return
+      event.preventDefault()
+      if (event.dataTransfer.getData(dragType) !== String(source.id)) return
+      const { placement, parent } = target
+      const values = placement === 'inside' ? { sort: Date.now() } : { [placement]: page.id }
+      run(async () => {
+        if (source.parent === parent) await patch(source, values)
+        else {
+          const destination = parent ? pagesByID.get(parent)?.title : state.spaces.find(space => space.id === state.space)?.name
+          if (!await moveWithPermissionPreview(source, { ...values, parent }, destination)) return
+        }
+        if (parent) expandedPages.add(parent)
+        await loadWorkspace(state.page?.id)
+      })
+    })
+    return children ? [row, children] : [row]
   }
   const tree = e('nav', { class: 'page-tree', tabindex: 0, 'data-scope': `${state.space}:${state.trash}`,
-    'aria-label': state.trash ? t('回收站') : t('页面树') }, branch(0))
+    'aria-label': state.trash ? t('回收站') : t('页面树') })
+  tree.updateTitle = (id, label) => {
+    if (!pagesByID.has(id) || pagesByID.get(id).archivedAt) return
+    if (pagesByID.get(id).title !== label) renamed.set(id, label)
+    else renamed.delete(id)
+    const link = $(`.tree-link[data-page="${id}"]`, tree)
+    if (!link || link.title === label) return
+    link.textContent = link.title = label
+    const row = link.parentElement
+    $('button.tree-toggle', row)?.setAttribute('aria-label', t`${label}的子页面`)
+    $('.tree-add', row)?.setAttribute('aria-label', t`在${label}下新建子页面`)
+    const actions = $('.tree-actions', row)
+    if (actions) {
+      actions.title = t`${label}的页面操作`
+      actions.setAttribute('aria-label', actions.title)
+    }
+  }
+  if (windowed) viewport = directoryWindow(tree, rows, expandedPages, state.page?.id, (page, level) => makeRow(page, level)[0])
+  else tree.append(...branch(0))
   tree.addEventListener('dragover', event => {
     if (!event.target.closest('.tree-row')) clearIndicator()
   })
@@ -569,6 +610,31 @@ function pageTree() {
     if (!tree.contains(event.relatedTarget)) clearIndicator()
   })
   return tree
+}
+
+function readingRange() {
+  return Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+}
+
+function updateContinueReading() {
+  const last = $('.home-continue [data-resume]')
+  if (last && !state.recent.entries().some(item => item.id === Number(last.dataset.resume))) last.remove()
+}
+
+function saveReadingPosition() {
+  if (!state.page || state.trash || state.page.deleted || state.page.archivedAt || !$('.document .tiptap') || state.source?.panel?.hidden === false) return
+  const range = readingRange()
+  if (!state.recent.enabled()) return
+  state.recent.position(state.page.id, range ? window.scrollY / range : 0, readingPosition(state.controller))
+}
+
+async function continueReading(id) {
+  const record = state.recent.entries().find(item => item.id === id)
+  if (!await visit(id) || !record || !(record.offset || record.block)) return
+  const current = state.controller
+  requestAnimationFrame(() => {
+    if (current && state.page?.id === id && state.controller === current) resumeReadingPosition(current, record)
+  })
 }
 
 function renderWorkspace() {
@@ -588,16 +654,29 @@ function renderWorkspace() {
     () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
   const settingsButton = button([icon('settings'), t('设置')], () => showSettings(compactSettings() ? 'home' : 'profile'),
     { class: 'sidebar-item has-icon' })
-  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, space ? search : null, settingsButton)
+  const dashboard = button([icon('list'), t('我的工作台')], () => openDashboard(),
+    { class: 'sidebar-item has-icon', 'data-dashboard': true, 'aria-haspopup': 'dialog' })
+  const answers = state.answerMode ? answerButton() : null
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, dashboard, space ? search : null, answers, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
-  const tree = space ? pageTree() : null
+  const reuse = state.page && !state.page.deleted && previousTree?.dataset.scope === `${state.space}:${state.trash}`
+  const tree = reuse ? previousTree : space ? pageTree() : null
+  if (reuse) {
+    $('.tree-link.active', tree)?.classList.remove('active')
+    $('.tree-link[aria-current]', tree)?.removeAttribute('aria-current')
+    tree.selectPage?.(state.page.id)
+    const current = $(`.tree-link[data-page="${state.page.id}"]`, tree)
+    current?.classList.add('active')
+    current?.setAttribute('aria-current', 'page')
+  }
   // A hidden sidebar has no scroll range. Restore once, on its first visible layout.
   let pendingTree = tree
   function restoreTreePosition() {
     if (!pendingTree?.clientHeight) return
     pendingTree.scrollTop = pageTreeOffsets.get(pendingTree.dataset.scope) ?? 0
     revealCurrent(pendingTree)
+    pendingTree.paintRows?.()
     pendingTree = null
   }
   const side = e('aside', { class: 'sidebar', id: 'workspace-sidebar' },
@@ -608,6 +687,8 @@ function renderWorkspace() {
       space?.writable && !state.trash ? iconButton('plus', t('新建页面'), () => createPage()) : null) : null,
     tree,
     e('footer', { class: 'sidebar-footer' },
+      button([icon('check'), t('我的任务')], () => showMyTasks(locateTask),
+        { class: 'sidebar-item has-icon', 'data-my-tasks': true, 'aria-haspopup': 'dialog' }),
       notificationButton(openNotification),
       button([avatar('sidebar-avatar'),
         e('span', { class: 'sidebar-account-name' }, state.user.name), icon('more')],
@@ -649,9 +730,25 @@ function renderWorkspace() {
   restoreTreePosition()
   void refreshNotifications()
   if (state.page) {
-    if (!state.page.deleted && !state.trash) saveLastPage(localStorage, basePath, state.user.id, state.space, state.page.id)
-    renderPage(body, state.page, space)
+    const updatePath = renderPage(body, state.page, space)
+    if (!state.page.deleted && !state.page.archivedAt && !state.trash) {
+      requestAnimationFrame(() => {
+        if (workspace.isConnected && !document.hidden) state.recent.visit(state.page)
+      })
+    }
     $('.breadcrumbs', body).prepend(navigationControls)
+    if (!state.page.deleted) refreshPageSidebar(workspace, pages => {
+      const selected = $('.tree-link[aria-current]', tree)
+      if (pages === state.pages && selected && !selected.closest('[hidden]')) return
+      if (tree.clientHeight && tree.childElementCount) pageTreeOffsets.set(tree.dataset.scope, tree.scrollTop)
+      state.pages = pages
+      for (const ancestor of ancestors(state.page)) expandedPages.add(ancestor.id)
+      pendingTree = pageTree()
+      tree.replaceWith(pendingTree)
+      showPendingVisit()
+      restoreTreePosition()
+      updatePath()
+    })
   } else renderOverview(body, space)
   if (returningFromSettings) {
     void refreshSession()
@@ -660,8 +757,67 @@ function renderWorkspace() {
   }
 }
 
+function trackFavorites(request) {
+  state.loadingFavorites = request
+  const finish = items => {
+    if (state.loadingFavorites !== request) return
+    state.loadingFavorites = null
+    state.favorites = items
+  }
+  // A failed request leaves the membership unknown. Retry on the next menu open.
+  request.then(finish, () => finish(null))
+  return request
+}
+
+function refreshPageSidebar(workspace, updateTree) {
+  const { page, controller, comments } = state
+  const [pages, saved] = spaceContents(state.space, state.trash)
+  const active = () => workspace.isConnected && controller === state.controller
+  const failed = error => { if (active()) notice(error.message) }
+  pages.then(items => {
+    if (active()) updateTree(items)
+  }).catch(error => {
+    if (active() && [401, 403, 404].includes(error.status)) updateTree([])
+    failed(error)
+  })
+  trackFavorites(saved).catch(failed)
+  api(pageAPI(page, '/comments')).then(items => {
+    // A drawer mutation or source replacement can finish before this read.
+    if (!active() || state.comments !== comments || state.page.epoch !== page.epoch) return
+    state.comments = items
+    controller.setComments(items)
+  }).catch(failed)
+}
+
 function trashReturnButton(space) {
   return button([icon('back'), t('返回')], () => visit(0, space.id), { class: 'has-icon trash-return' })
+}
+
+async function feedbackWork(space) {
+  const userId = state.user.id
+  const active = () => space.id === state.space && state.spaces.includes(space) && state.user.id === userId
+  const { showFeedbackWork } = await import('./page-feedback.js')
+  if (active()) return showFeedbackWork(space, userId, active, async item => {
+    await visit(item.page, space.id)
+    if (state.page?.id === item.page) return pageFeedback(item.page, { id: item.id })
+  })
+}
+
+async function pageFeedback(pageId, { block, id } = {}) {
+  const controller = state.controller
+  const userId = state.user.id
+  const active = () => controller === state.controller && state.page?.id === pageId && state.user.id === userId
+  if (!controller || !active() || state.page.deleted || state.page.archivedAt || !state.source?.panel.hidden) return
+  const { showPageFeedback } = await import('./page-feedback.js')
+  if (!active()) return
+  const source = controller.sourceState()
+  if (!source || source.pending || source.localDraft || source.revision !== state.page.revision || source.epoch !== state.page.epoch) {
+    return notice(t('草稿尚未保存，请等待同步后重试。'))
+  }
+  return showPageFeedback({ page: state.page, userId, block, id, active,
+    locate: block => controller.blockLinks.follow(new URLSearchParams({ block })),
+    history: version => showHistory(state.page, { version }),
+  })
 }
 
 function spaceCommands(space) {
@@ -673,6 +829,22 @@ function spaceCommands(space) {
     add(quick, 'home', t('返回页面'), () => visit(0, space.id))
   } else {
     if (space.manageable) add(quick, 'settings', t('空间设置'), () => showSettings('managed'))
+    if (space.manageable) add(quick, 'clock', t('空间审计'), () => showSettings('space-audit'))
+    if (space.manageable) add(quick, 'list', t('维护中心'), async () => {
+      const { showMaintenance } = await import('./maintenance.js')
+      if (space.id === state.space && state.spaces.includes(space)) {
+        await showMaintenance(space, state.user.id, state.pages, id => visit(id, space.id), () => feedbackWork(space), () => {
+          if (space.id === state.space && !state.page) run(() => loadWorkspace(0, space.id))
+        })
+      }
+    })
+    else add(quick, 'comment', t('内容反馈'), () => feedbackWork(space))
+    if (space.manageable) add(quick, 'settings', t('管理标签'), async () => {
+      const { manageTags } = await import('./space-tags.js')
+      await manageTags(space, state.user.id, () => {
+        if (space.id === state.space && !state.page) run(() => loadWorkspace(0, space.id))
+      })
+    })
     if (can(space, 'import')) add(quick, 'upload', t('导入文件'), () => importDialog(space.id))
     if (can(space, 'export')) add(quick, 'download', t('导出空间'), () => exportSpaceMenu(space))
     add(quick, 'clip', t('空间附件'), () => showSpaceAttachments(space, async target => {
@@ -717,7 +889,9 @@ function currentSpaceOverview(space, last) {
       space.introduction ? e('p', {}, space.introduction) : null,
       space.frozen ? e('p', { role: 'status' }, t('当前没有有效空间管理员，暂时只能阅读。')) : null,
       e('section', { class: 'home-continue', 'aria-label': t('继续阅读') },
-        last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => visit(last.id), { class: 'has-icon' }) : null,
+        last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => continueReading(last.id), { class: 'has-icon', 'data-resume': last.id }) : null,
+        button([icon('clock'), t('最近访问')], () => showSearch('', '', true), { class: 'has-icon' }),
+        space.writable ? button([icon('file'), t('从模板创建')], () => fromTemplate(), { class: 'has-icon' }) : null,
         space.writable ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'has-icon' }) : null)),
     space.manageable ? storageCard(space, manage, () => run(() => loadWorkspace(0, space.id))) : null,
     e('div', { class: 'quick-actions' }, spaceCommands(space).quick, more))
@@ -731,7 +905,7 @@ function exportSpaceMenu(space) {
 
 function renderOverview(host, space) {
   document.title = space?.name ? `${space.name} · Knovia` : 'Knovia'
-  const byRecent = [...state.pages].sort((a, b) => b.updated - a.updated || b.id - a.id)
+  const byRecent = state.pages.filter(page => state.trash || !page.archivedAt).sort((a, b) => b.updated - a.updated || b.id - a.id)
   const updated = page => e('time', { datetime: new Date(page.updated * 1000).toISOString() }, time(page.updated))
   const pageRows = (pages, open) => e('ul', {}, pages.map(page => e('li', {},
     button([icon('file'), e('span', {}, page.title)], () => open(page.id)), updated(page))))
@@ -744,7 +918,8 @@ function renderOverview(host, space) {
   }
   function dashboard() {
     const lastID = readLastPage(localStorage, basePath, state.user.id, space.id)
-    const last = state.pages.find(page => page.id === lastID)
+    const recorded = state.recent.entries().some(entry => entry.id === lastID)
+    const last = recorded && byRecent.find(page => page.id === lastID)
     const openDraft = async item => {
       await visit(item.pageId, space.id)
       if (state.page?.id === item.pageId) await showPageReview(state.page, state.user, { ...pageReviewOptions(state.page), draftId: item.draftId })
@@ -762,6 +937,7 @@ function renderOverview(host, space) {
     void refreshPending()
     const favorites = state.favorites
     return e('div', { class: 'overview-home' }, currentSpaceOverview(space, last),
+      spaceShortcuts(space, visit, state.user.id),
       e('div', { class: 'home-grid' },
         e('section', { class: 'overview-list', 'aria-label': t('最近更新') }, e('h2', {}, icon('clock'), t('最近更新')),
           byRecent.length ? pageRows(byRecent.slice(0, 5), visit) : e('p', {}, t('暂时没有可查看的页面')),
@@ -816,6 +992,10 @@ function shortDialog(title, body) {
   return modal
 }
 
+function archivedDependencies(scope) {
+  return scope.archived ? e('p', {}, t`已归档 ${scope.archived} 页 · 历史版本 ${scope.versions} · 保留版本 ${scope.retained} · 关联分享 ${scope.shares}`) : null
+}
+
 async function confirmPageRemoval(page, permanent = false) {
   const path = pageAPI(page, '/permanent')
   if (permanent) {
@@ -850,6 +1030,8 @@ async function confirmPageRemoval(page, permanent = false) {
   const details = permanent ? [
     e('p', {}, t`将永久删除「${scope.title}」及其子页面，共 ${scope.pages} 页。`),
     scope.others ? e('p', {}, t`其中 ${scope.others} 页由其他成员创建，无需他们确认。`) : null,
+    archivedDependencies(scope),
+    scope.fixedShares ? e('p', {}, t`将影响 ${scope.fixedShares} 份固定交付清单，相关章节和文件将停止共享。`) : null,
     e('p', {}, t('此操作会撤销相关分享，跳过回收站，且无法恢复。')),
   ] : [
     e('p', {}, t('确定将「'), e('strong', {}, page.title), t('」及其子页面移入回收站吗？')),
@@ -860,7 +1042,11 @@ async function confirmPageRemoval(page, permanent = false) {
       e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close(), { autofocus: true }), confirm)))
 }
 
-function confirmTrashDeletion(space, page) {
+async function confirmTrashDeletion(space, page) {
+  const route = state.route
+  const scope = await api(`/api/spaces/${space.id}/trash/preview?userId=${state.user.id}` + (page ? '&pageId=' + page.id : ''))
+  if (route !== state.route || state.space !== space.id) return
+  const error = e('p', { class: 'workspace-settings-error', role: 'alert' })
   const name = input('name', { required: true })
   const password = input('password', { type: 'password', required: true })
   const path = page ? pageAPI(page) : `/api/spaces/${space.id}/trash`
@@ -868,17 +1054,21 @@ function confirmTrashDeletion(space, page) {
     if (confirm.disabled) return
     confirm.disabled = true
     try {
-      await put(path, page ? undefined : { name: name.value, password: password.value }, 'DELETE')
+      await put(path + '?preview=' + scope.preview, page ? undefined : { name: name.value, password: password.value }, 'DELETE')
       modal.close()
       await visit(0, space.id, true)
       notice(page ? t('页面已永久删除') : t('回收站已清空'))
+    } catch (failure) {
+      error.textContent = failure.message
+      if (failure.status === 409) confirm.hidden = true
     } finally {
       confirm.disabled = false
     }
   }, { class: 'danger' })
   const modal = shortDialog(page ? t('永久删除页面') : t('清空回收站'), e('div', { class: 'destructive-dialog' },
     e('p', {}, page ? t`将永久删除「${page.title}」及其回收站内的子页面。` : t`将永久删除「${space.name}」回收站内的所有页面。`),
-    page ? null : [field(t('空间名称'), name), field(t('当前密码'), password)],
+    archivedDependencies(scope),
+    page ? null : [field(t('空间名称'), name), field(t('当前密码'), password)], error,
     e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), confirm)))
   return modal
 }
@@ -1012,7 +1202,13 @@ async function refreshSpaceAccess() {
     if (!lost && (view.matches('.settings-layout') || $('dialog[open], .directory-row form'))) return
     if (lost) {
       closeFloatingPanel()
-      for (const dialog of document.querySelectorAll('dialog[open]')) dialog.close()
+      for (const dialog of document.querySelectorAll('dialog[open]')) {
+        // Template fields are user input. Clear the privileged preview and
+        // require a new server check while preserving the entered values.
+        if (dialog.refreshDashboard) dialog.refreshDashboard()
+        else if (dialog.invalidateTemplate) dialog.invalidateTemplate()
+        else if (!dialog.hasAttribute('data-space-creation')) dialog.close()
+      }
       view.replaceChildren()
     }
     await loadWorkspace(0, state.space)
@@ -1027,8 +1223,9 @@ async function refreshSession() {
   try {
     const session = await api('/api/session')
     if (!view.isConnected) return
-    if (session.user?.id !== state.user.id) return location.reload()
+    if (sessionScope(session) !== workspaceScope) return location.reload()
     if (!session.language || session.language === locale) void refreshSpaceAccess()
+    setAnswerMode(session.externalAnswers ? 'external' : session.localAnswers ? 'local' : null)
     setSpaceCreation(session.canCreateSpace ?? true)
     if (session.defaultLanguage !== state.defaultLanguage) {
       state.defaultLanguage = session.defaultLanguage
@@ -1060,7 +1257,28 @@ function createSpace() {
     modal.close()
     await visit(0, space.id)
     notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
-  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', presets)), ...spaceFields()], t('创建空间')))
+  }, [field(t('空间名称'), input('name', { required: true })), field(t('页面默认权限'), select('defaultRole', presets)), ...spaceFields(),
+    button(t('选择空间模板'), async () => {
+      const form = modal.querySelector('form')
+      if (!form.reportValidity()) return
+      const values = Object.fromEntries(new FormData(form))
+      const { templates } = await import('./templates.js')
+      if (!modal.open || !state.canCreateSpace) return
+      templates({ ...values, sharing: !!values.sharing, userId: state.user.id }, async created => {
+        modal.close()
+        await visit(0, created.space)
+        notice(t('空间已创建，可在空间设置中邀请另一名管理员。'))
+      }, state.user.admin)
+    })], t('创建空间')))
+  modal.dataset.spaceCreation = ''
+}
+
+async function fromTemplate(parent = 0) {
+  const route = state.route
+  const { templates } = await import('./templates.js')
+  if (route === state.route) templates({ space: state.space, parent, userId: state.user.id }, created => visit(created.root),
+    state.spaces.some(space => space.id === state.space && space.manageable),
+    state.spaces.filter(space => space.manageable && !space.frozen))
 }
 
 async function createPage(parent = 0) {
@@ -1117,7 +1335,7 @@ function renderProfile(host) {
         await saveAvatar(data.get('photo'))
         pictureInput.value = ''
       }, [pictureInput], t('上传头像')), remove)),
-    storage,
+    storage, personalAI(),
     e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, t('账号操作')),
       e('div', { class: 'actions' }, password, button([icon('mail'), t('收到的分享邀请')],
         () => showNotifications(openNotification, { filter: 'invitations' }), { class: 'has-icon' }),
@@ -1190,11 +1408,12 @@ function changePassword(host) {
     ...newPasswordFields(), error], t('保存新密码'))))
 }
 
-function exportDrafts() {
+async function exportDrafts() {
+  if (sessionScope(await api('/api/session')) !== workspaceScope) return location.reload()
   const drafts = []
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i)
-    if (isLocalDraftKey(key, basePath, state.user.id)) {
+    if (isLocalDraftKey(key, draftStoragePath, state.user.id)) {
       try { drafts.push({ page: Number(key.split(':')[2]), ...JSON.parse(localStorage.getItem(key)) }) } catch { /* skip a malformed local entry */ }
     }
   }
@@ -1227,14 +1446,24 @@ function renderPage(host, page, space) {
   const presence = e('span', { class: 'presence' })
   const { title, field: heading } = titleField(page.title, t('页面标题'), !writable || !can(page, 'properties'))
   const canSwitchMode = current => current.writable && !current.reviewEnabled && !current.deleted
-  const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
+  const mode = !page.deleted ? button([switchTrack(), state.readOnly ? t('阅读模式') : t('编辑模式')], async () => {
     const navigation = ++state.navigation
-    if (!(await leaveSource()) || navigation !== state.navigation) return
     const scrollTop = window.scrollY
-    state.readOnly = !state.readOnly
-    await loadWorkspace(page.id)
-    if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
-  }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
+    // The old editor remains mounted during the access check. Opening
+    // its source panel now would discard the panel as soon as we switch.
+    const source = state.source
+    const controls = [mode, more, mobileMore, source?.toggle].filter(control => control && !control.disabled)
+    for (const control of controls) control.disabled = true
+    try {
+      await loadWorkspace(page.id, 0, { readOnly: !state.readOnly })
+      if (navigation === state.navigation && state.page?.id === page.id) window.scrollTo(0, scrollTop)
+    } finally {
+      for (const control of controls) {
+        if (control.isConnected && (control !== source?.toggle || source === state.source)) control.disabled = false
+      }
+    }
+  }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'),
+    title: state.readOnly ? t('切换到编辑模式') : t('切换到阅读模式'), 'aria-checked': String(!state.readOnly) }) : null
   const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null
   const permissions = button([icon('key'), t('权限')], () => showPagePermissions(state.page, () => visit(page.id, page.space)), {
     class: 'has-icon', 'aria-haspopup': 'dialog', hidden: !page.managePermissions,
@@ -1249,7 +1478,8 @@ function renderPage(host, page, space) {
   })
   const author = page.creator ? e('span', { class: 'page-byline-author' }, t('作者'),
     pagePerson({ name: page.creator, suspended: page.creatorSuspended, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
-  const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info) : null
+  const { node: verification, render: showVerification } = verificationBadge(page, state.user.id, toggleDetails, () => state.page?.revision)
+  const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info, verification) : null
   const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
   const attachments = button([icon('clip'), t('附件')], toggleAttachments, {
     class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
@@ -1275,27 +1505,51 @@ function renderPage(host, page, space) {
     detailsPanel = showPageDetails({
       host, page: state.page?.id === page.id ? state.page : page, trigger: info,
       editor: state.controller?.editor, openPage: visit, openTag: tag => showSearch('', tag), pageURL,
+      verification: {
+        userId: state.user.id, onStatus: showVerification,
+        compare: baseline => showHistory(state.page, { baseline }),
+        beforeConfirm: async current => {
+          if (state.page?.id !== page.id || !await flushEditor({ close: false })) return false
+          return state.page?.id === page.id && state.page.revision === current
+        },
+      },
     })
+  }
+  const separator = e('span', { 'aria-hidden': 'true' }, '/')
+  let path = []
+  function updatePath() {
+    for (const node of path) node.remove()
+    path = ancestors(page).flatMap(parent => [e('span', { 'aria-hidden': 'true' }, '/'),
+      button(treeTitle(parent), () => visit(parent.id, 0, state.trash), { title: treeTitle(parent) })])
+    separator.before(...path)
   }
   const header = e('header', { class: 'topbar' },
     e('nav', { class: 'breadcrumbs', 'aria-label': t('页面路径') },
     state.trash && space ? trashReturnButton(space) : button([icon('folder'), space?.name || t('空间')],
       () => visit(0, page.space), { class: 'has-icon' }),
-    ancestors(page).map(parent => [e('span', { 'aria-hidden': 'true' }, '/'), button(parent.title, () => visit(parent.id, 0, state.trash), { title: parent.title })]),
-    e('span', { 'aria-hidden': 'true' }, '/'), currentCrumb, mobileMore),
+    separator, currentCrumb, mobileMore),
     e('div', { class: 'page-actions' }, presence, status,
       mode, readingMode,
       !page.deleted ? button([icon('comment'), t('评论')], () => showComments(page), { class: 'has-icon' }) : null,
       outline,
       !page.deleted && can(page, 'share') && space.sharing ? button([icon('link'), t('分享')], () => managePageShare(state.page), { class: 'has-icon', title: t('站外分享'), 'aria-haspopup': 'dialog' }) : null,
       more))
-  state.reviewBanner = !page.deleted ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
-  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, state.reviewBanner?.element, heading, byline)
+  updatePath()
+  state.reviewBanner = !page.deleted && !page.archivedAt ? publishedReviewBanner(page, state.user, pageReviewOptions(page)) : null
+  const banner = !page.deleted && page.archivedAt ? e('div', { class: 'archive-banner' },
+    e('span', {}, t`已于 ${time(page.archivedAt)} 归档，仅可阅读。`), archiveAction(page)) : null
+  const doc = e('article', { class: widePage(page) ? 'document document-wide' : 'document', 'data-page': page.id }, banner, state.reviewBanner?.element, heading, byline)
+  // Title, ProseMirror and Markdown all use the same navigation guard.
+  doc.addEventListener('compositionstart', () => doc.toggleAttribute('data-composing', true))
+  doc.addEventListener('compositionend', () => doc.toggleAttribute('data-composing', false))
   const pageTools = e('div', { class: 'page-tools' }, header)
   host.append(e('div', { class: 'workspace-page' }, pageTools, doc))
   const scrollInsets = trackPageTools(host, pageTools)
   if (!page.deleted) {
+    const feedback = button([icon('comment'), t('内容反馈')], () => pageFeedback(page.id),
+      { class: 'feedback-trigger', 'aria-haspopup': 'dialog' })
     const editorHost = e('div', { class: 'editor-host' })
+    let staleReload
     const controller = mountEditor({
       host: editorHost, title, page, user: state.user, readOnly: state.readOnly, comments: state.comments, scrollInsets,
       onComment: id => showComments(page, id),
@@ -1306,11 +1560,16 @@ function renderPage(host, page, space) {
         status.textContent = text
         status.classList.toggle('save-status-attention', text !== t('只读') && text !== t('已保存'))
       },
+      onAccessLost: dismissMyPermissions,
       onPage: remote => {
         if (state.page?.id === remote.id) {
           const policyChanged = Boolean(state.page.reviewEnabled) !== Boolean(remote.reviewEnabled)
-          const changed = state.page.revision !== remote.revision || state.page.writable !== remote.writable || JSON.stringify(state.page.abilities) !== JSON.stringify(remote.abilities)
+          const accessChanged = pageAccessChanged(state.page, remote)
+          if (accessChanged || policyChanged) dismissMyPermissions()
+          const changed = state.page.revision !== remote.revision || accessChanged
           state.page = remote
+          if (changed && myPermissions?.refresh) run(myPermissions.refresh)
+          showVerification(remote.verification)
           mode.hidden = !canSwitchMode(remote)
           readingMode.hidden = !mode.hidden
           permissions.hidden = !remote.managePermissions
@@ -1326,33 +1585,36 @@ function renderPage(host, page, space) {
             renderWorkspace()
           })
           if (changed && detailsPanel?.panel.isConnected) void detailsPanel.refresh()
-        }
-        const link = $('.tree-row .active')
-        if (link && link.textContent !== remote.title) {
-          link.textContent = remote.title
-          link.title = remote.title
-          document.title = `${remote.title} · Knovia`
+          $('.page-tree')?.updateTitle?.(remote.id, remote.title)
+          if (host.isConnected) document.title = `${remote.title} · Knovia`
         }
       },
       onRestore: remote => {
         if (state.page?.id !== remote.id) return
+        if (state.page.epoch !== remote.epoch || pageAccessChanged(state.page, remote)) dismissMyPermissions()
         if (state.source?.hasChanges()) {
+          // The collaboration controller has closed. A failed navigation
+          // must not let the user type into a document that can no longer save.
+          controller.editor.setEditable(false)
+          controller.editor.view.dom.setAttribute('aria-readonly', 'true')
+          title.readOnly = true
+          status.textContent = t('只读')
+          staleReload = button(t('重新加载'), () => loadWorkspace(page.id), { hidden: true })
+          mode.before(staleReload)
           state.source.refresh()
-          notice(t('页面已恢复，源码草稿仍可复制。'))
+          notice(remote.archivedAt ? t('页面已归档，源码草稿仍可复制。') : t('页面已恢复，源码草稿仍可复制。'))
           return
         }
+        const restoreSearch = searchBeforeRestore(state.controller?.editor)
         state.source?.destroy()
         state.source = null
         state.controller?.close()
         state.controller = null
         state.page = remote
+        state.comments = []
         renderWorkspace()
-        run(async () => {
-          const comments = await api(pageAPI(remote, '/comments'))
-          if (state.page?.id !== remote.id || state.page.epoch !== remote.epoch) return
-          state.comments = comments
-          state.controller?.setComments(comments)
-        })
+        if (myPermissions?.refresh) run(myPermissions.refresh)
+        if (state.controller && state.page?.id === remote.id) restoreSearch?.(state.controller.editor, remote.revision)
       },
       onPresence: names => { presence.textContent = names.length ? t`在线：${names.join(t('、'))}` : '' },
     })
@@ -1363,10 +1625,13 @@ function renderPage(host, page, space) {
     const source = mountSource({
       path: pageAPI(page), controller, onReload: () => loadWorkspace(page.id),
       onToggle: (active, options) => {
+        feedback.hidden = active
         editorHost.hidden = active
         status.hidden = active
-        if (tools) tools.actions.hidden = active
-        if (tools?.bar) tools.bar.hidden = active
+        if (staleReload) staleReload.hidden = active
+        const hideEditing = active || !controller.sourceState()
+        if (tools) tools.actions.hidden = hideEditing
+        if (tools?.bar) tools.bar.hidden = hideEditing
         selection.hidden = true
         if (outline) outline.disabled = active
         title.disabled = active
@@ -1376,15 +1641,28 @@ function renderPage(host, page, space) {
     source.toggle.prepend(icon('code'))
     state.source = source
     more.before(e('div', { class: 'page-source-actions' }, attachments, source.toggle, permissions))
-    doc.append(...[tools?.actions, editorHost, selection, source.panel].filter(Boolean))
+    doc.append(...[tools?.actions, editorHost, selection, source.panel, page.archivedAt ? null : feedback].filter(Boolean))
+    controller.blockLinks = mountBlockLinks(controller.editor.view.dom, pageURL(page.id), controller.blocks, controller.highlightBlock,
+      page.archivedAt ? null : block => pageFeedback(page.id, { block }))
     if (preferences.outline && dismissedOutline !== page.id) showOutline(true)
   } else {
     doc.append(e('div', { class: 'trash-preview' }, trashDeadline(page.trashExpiresAt),
       page.managePermissions ? button(t('恢复页面'), async () => {
+        if (page.requiresRestoreDestination) {
+          const route = state.route
+          const [{ showArchiveDestination }, pages] = await Promise.all([
+            import('./page-archive.js'), api(`/api/pages?space=${page.space}`),
+          ])
+          if (route !== state.route) return
+          return showArchiveDestination(page, pages, state.user.id, () => {
+            if (route === state.route) return visit(page.id)
+          })
+        }
         await patch(page, { deleted: false })
         await visit(page.id)
       }, { class: 'primary' }) : null), content(page.html))
   }
+  return updatePath
 }
 
 function selectionToolbar(controller, page, fixedBar, scrollInsets) {
@@ -1424,11 +1702,127 @@ function widePage(page) {
   return preference === null ? preferences.fullWidth : preference === '1'
 }
 
+function favoriteAction(page) {
+  let favorite
+  const action = button(t('正在加载…'), async () => {
+    await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
+    if (state.space === page.space && state.page) await trackFavorites(api(`/api/favorites?space=${page.space}`))
+  }, { disabled: true })
+  function update(items) {
+    favorite = items.some(item => item.id === page.id)
+    action.disabled = false
+    action.textContent = favorite ? t('取消收藏') : t('收藏页面')
+    if (action.isConnected) decorateMenu([action])
+  }
+  if (state.loadingFavorites) state.loadingFavorites.then(update).catch(() => action.remove())
+  else if (state.favorites) update(state.favorites)
+  else trackFavorites(api(`/api/favorites?space=${page.space}`)).then(update).catch(error => {
+    if (action.isConnected) notice(error.message)
+    action.remove()
+  })
+  return action
+}
+
+// A collaboration update replaces the page object, even for a body-only edit.
+// Retire the inspection on access changes, navigation or a newer inspection.
+function pageAccessChanged(page, remote) {
+  return page.space !== remote.space || page.deleted !== remote.deleted || page.archivedAt !== remote.archivedAt ||
+    page.managePermissions !== remote.managePermissions || page.writable !== remote.writable ||
+    JSON.stringify(page.abilities) !== JSON.stringify(remote.abilities)
+}
+
+let myPermissions
+function dismissMyPermissions() {
+  myPermissions?.modal?.close()
+  myPermissions = null
+}
+
+async function showMyPermissions(page) {
+  const { route, user: { id: user } } = state
+  const scope = workspaceScope
+  const inspection = myPermissions = {}
+  // A same-space visit leaves the old document interactive until the new
+  // page is authorized. Its menu already sees the destination's route.
+  const active = () => myPermissions === inspection && state.route === route && workspaceScope === scope &&
+    pendingVisit?.navigation !== state.navigation &&
+    state.user.id === user && state.space === page.space && state.page?.id === page.id && state.page.space === page.space &&
+    !state.trash && !state.page.deleted && !state.page.managePermissions && can(state.page, 'read') &&
+    (!inspection.modal || inspection.modal.open)
+  const canRequest = result => result.canRequestEdit && !state.page.archivedAt && !can(state.page, 'edit')
+  let latestCheck = 0
+  async function inspect() {
+    const check = ++latestCheck
+    try {
+      const result = await put(pageAPI(page, '/permissions/inspect'), { user })
+      if (check !== latestCheck || !active()) return
+      if (can(result, 'read') && result.source.sourceType !== 'administrator') return result
+      dismissMyPermissions()
+      notice(t('访问权限已变更'))
+    } catch (error) {
+      if (check !== latestCheck || !active()) return
+      if ([401, 403, 404].includes(error.status)) dismissMyPermissions()
+      throw error
+    }
+  }
+  if (!active()) return
+  const revision = state.page.revision
+  let result = await inspect()
+  // The grant source can change without changing the abilities. Refresh once
+  // after an intervening revision, even if collaborators keep typing.
+  if (result && active() && state.page.revision !== revision) result = await inspect()
+  if (!result || !active()) return
+  const origin = { user: t('个人授权'), group: t('用户组授权'), page: t('页面默认权限'), space: t('空间默认权限') }
+  const edit = canRequest(result) ? button(t('申请编辑'), async () => {
+    if (!active()) return
+    edit.disabled = true
+    try {
+      // A membership change can precede the next collaboration notification.
+      const [{ requestAccess }, latest] = await Promise.all([import('./page-access.js'), inspect()])
+      if (!latest || !active()) return
+      dismissMyPermissions()
+      if (canRequest(latest)) requestAccess(page.id, 'edit')
+      else notice(t('访问权限已变更'))
+    } finally {
+      edit.disabled = false
+    }
+  }, { class: 'primary' }) : null
+  const requests = button(t('访问申请'), () => {
+    if (!active()) return
+    dismissMyPermissions()
+    return showAccessRequests({ page: page.id })
+  })
+  const source = e('strong', {}, origin[result.source.sourceType])
+  const operations = e('p', {}, operationNames(result.abilities))
+  inspection.modal = dialog(t('我的权限'), [source, operations, e('div', { class: 'actions end-actions' }, requests, edit)])
+  // Share one in-flight refresh. A burst of revisions during the check
+  // only needs one follow-up. Keep the focused action in place.
+  let refreshing = false
+  inspection.refresh = async () => {
+    if (refreshing || !active() || edit?.disabled) return
+    refreshing = true
+    try {
+      let revision
+      do {
+        revision = state.page.revision
+        const latest = await inspect()
+        if (!latest || !active() || edit?.disabled) return
+        if (canRequest(latest) !== Boolean(edit)) return dismissMyPermissions()
+        source.textContent = origin[latest.source.sourceType]
+        operations.textContent = operationNames(latest.abilities)
+      } while (state.page.revision !== revision)
+    } finally {
+      refreshing = false
+    }
+  }
+  inspection.modal.addEventListener('close', () => {
+    if (myPermissions === inspection) myPermissions = null
+  }, { once: true })
+}
+
 function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
-  const favorite = state.favorites.some(item => item.id === page.id)
   const wide = widePage(page)
   const live = !page.deleted
-  const reading = live ? [
+  const links = live ? [
     button(t('复制链接'), async () => {
       const link = new URL(pageURL(page.id), location.origin).href
       try {
@@ -1440,9 +1834,14 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
         field.select()
       }
     }),
-    button(favorite ? t('取消收藏') : t('收藏页面'), async () => {
-      await put(pageAPI(page, '/favorite'), undefined, favorite ? 'DELETE' : 'POST')
-      state.favorites = await api(`/api/favorites?space=${page.space}`)
+    state.controller?.blockLinks && state.source?.panel.hidden ? button(t('复制定位链接'), state.controller.blockLinks.copySelected) : null,
+  ] : []
+  const reading = live ? [
+    favoriteAction(page),
+    button(t('页内查找'), async () => {
+      const controller = state.controller
+      const { findInPage } = await import('./find-in-page.js')
+      if (state.controller === controller) findInPage(controller, state.source)
     }),
     button(wide ? t('恢复标准宽度') : t('全宽显示'), () => {
       localStorage.setItem(widthKey(page), wide ? '0' : '1')
@@ -1452,7 +1851,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const attachments = live ? button(t('附件'), toggleAttachments) : null
   const details = live ? button(t('页面详情'), toggleDetails) : null
   const history = can(page, 'history') ? button(t('版本历史'), () => showHistory(page)) : null
-  const watch = live ? pageWatchAction(page) : null
+  const watch = live && !page.archivedAt ? pageWatchAction(pageAPI(page, '/watch'), state.user.id) : null
   const review = [
     page.canManageReview ? button(page.reviewEnabled ? t('审阅设置') : t('启用审阅发布'),
       () => editReviewPolicy(page, () => visit(page.id, page.space))) : null,
@@ -1461,14 +1860,26 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const permissions = live && page.managePermissions
     ? button(t('页面权限'), () => showPagePermissions(page, () => visit(page.id, page.space))) : null
   if (live && !page.managePermissions) {
-    reading.push(button(t('我的权限'), async () => {
-      const { abilities, source } = await put(pageAPI(page, '/permissions/inspect'), { user: state.user.id })
-      const origin = { user: t('个人授权'), group: t('用户组授权'), page: t('页面默认权限'), space: t('空间默认权限') }
-      dialog(t('我的权限'), [e('strong', {}, origin[source.sourceType]), e('p', {}, operationNames(abilities))])
-    }))
+    reading.push(button(t('我的权限'), () => showMyPermissions(page)))
   }
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
+  const requests = live && page.managePermissions ? button(t('访问申请'), () => showAccessRequests({ page: page.id })) : null
+  const templates = live ? [
+    can(page, 'create') ? button(t('从模板创建'), () => fromTemplate(page.id)) : null,
+    page.managePermissions && can(page, 'copy') && !page.restricted ? button(t('另存为页面模板'), async () => {
+      const route = state.route
+      await state.controller?.sync()
+      const { managePageTemplates } = await import('./page-templates.js')
+      if (route === state.route) managePageTemplates({ space: page.space, userId: state.user.id }, page.id)
+    }) : null,
+    page.managePermissions && can(page, 'copy') && !page.restricted ? button(t('另存为目录模板'), async () => {
+      const route = state.route
+      await state.controller?.sync()
+      const { manageTreeTemplates } = await import('./tree-templates.js')
+      if (route === state.route) manageTreeTemplates({ space: page.space, userId: state.user.id, parent: 0 }, [], page.id)
+    }) : null,
+  ] : []
   const management = live ? [
     can(page, 'create') ? button(t('创建子页面'), () => createPage(page.id)) : null,
     can(page, 'move') && (!page.restricted || page.managePermissions) ? button(t('移动页面'), () => movePage(page)) : null,
@@ -1477,12 +1888,13 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       const copy = await put(pageAPI(page, '/copy'), { space: page.space, parent: page.parent })
       await visit(copy.id)
     }) : null,
+    archiveAction(page),
   ] : []
   const mobile = trigger.classList.contains('mobile-document-more')
   const exports = live && can(page, 'export') ? [
     button(mobile ? t('导出页面') : t('导出'), () => exportMenu(page)),
     button(t('复制为 Markdown'), () => copyPageMarkdown(page)),
-    button(t('打印为 PDF'), () => window.print()),
+    button(t('打印为 PDF'), printDocument),
   ] : []
   const deletion = !page.canDelete && !page.deleted ? null : page.deleted
     ? button(t('永久删除'), () => confirmTrashDeletion(state.spaces.find(space => space.id === page.space), page), { class: 'page-menu-destructive' })
@@ -1499,22 +1911,63 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
     const presence = $('.page-actions .presence')?.textContent
     if (presence) metadata.append(e('div', {}, e('dt', {}, t('协作')), e('dd', {}, presence)))
     return mobilePageMenu(trigger, [
-      [t('阅读与收藏'), [sourceMode, ...reading, watch]],
+      [t('阅读与收藏'), [sourceMode, ...links, ...reading, watch]],
       [t('目录、详情与附件'), [outline, details, attachments, metadata]],
       [t('版本与审阅'), [history, ...review]],
       [t('导出与打印'), exports],
-      [t('页面管理'), [insertLink, permissions, ...management, deletion, permanent]],
+      [t('页面管理'), [insertLink, permissions, requests, ...management, ...templates, deletion, permanent]],
     ])
   }
   const share = live && can(page, 'share') && state.spaces.find(s => s.id === page.space)?.sharing ? button(t('站外分享'), () => managePageShare(state.page)) : null
-  const menu = popoverMenu(trigger, t('页面操作'), [
-    menuGroup(t('查看与收藏'), [share, ...reading, attachments, history, watch, details]),
-    menuGroup(t('页面管理'), [insertLink, permissions, ...review, ...management]),
-    menuGroup(t('导出与打印'), exports),
-    menuGroup(t('删除'), [deletion, permanent]),
-    metadata,
-  ], 'end', 'grouped-menu page-menu')
-  menu?.setAttribute('aria-describedby', metadata.id)
+  desktopPageMenu(trigger, [
+    [menuGroup(t('查看与收藏'), [...reading, attachments, history, watch, details]),
+      menuGroup(t('复制与分享'), [...links, share])],
+    [menuGroup(t('页面管理'), [insertLink, ...management]), menuGroup(t('模板'), templates)],
+    [menuGroup(t('权限与审阅'), [permissions, requests, ...review]), menuGroup(t('导出与打印'), exports),
+      menuGroup(t('删除'), [deletion, permanent])],
+  ], metadata)
+}
+
+function desktopPageMenu(trigger, groups, metadata) {
+  const columns = groups.filter(column => column.some(Boolean))
+    .map(column => e('div', { class: 'page-menu-column' }, column))
+  const title = t('页面操作')
+  const menu = popoverMenu(trigger, title, [...columns, metadata], 'end', 'grouped-menu page-menu')
+  if (!menu) return
+  menu.setAttribute('aria-describedby', metadata.id)
+  if (menu.scrollHeight > menu.clientHeight + 1 || menu.scrollWidth > menu.clientWidth + 1) {
+    // Short windows use one group at a time. Keep the same actions and
+    // permission checks as the full menu, including late watch updates.
+    closeFloatingPanel()
+    const choices = groups.flat().filter(Boolean).map(group => {
+      const label = group.getAttribute('aria-label')
+      const choice = button([label, icon('chevronRight')], () => {
+        const back = button([icon('back'), t('返回')], () => root(choice))
+        popoverMenu(trigger, label, [back, group], 'end', 'grouped-menu page-menu-section')
+      }, { 'aria-haspopup': 'menu' })
+      return choice
+    })
+    function root(focus) {
+      const index = popoverMenu(trigger, title, [...choices, metadata], 'end', 'grouped-menu page-menu-index')
+      index.setAttribute('aria-describedby', metadata.id)
+      focus?.focus()
+    }
+    return root()
+  }
+  menu.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+    const index = columns.indexOf(event.target.closest('.page-menu-column'))
+    if (index < 0) return
+    const adjacent = columns[index + (event.key === 'ArrowRight' ? 1 : -1)]
+    if (!adjacent) return
+    const top = event.target.getBoundingClientRect().top
+    const distance = node => Math.abs(node.getBoundingClientRect().top - top)
+    const next = [...adjacent.querySelectorAll('button:enabled')].sort((a, b) => distance(a) - distance(b))[0]
+    if (next) {
+      event.preventDefault()
+      next.focus()
+    }
+  })
 }
 
 function mobilePageMenu(trigger, groups) {
@@ -1531,6 +1984,7 @@ function mobilePageMenu(trigger, groups) {
       selectedGroup = choice
       heading.textContent = name
       back.hidden = false
+      body.classList.toggle('tool-grid', items.filter(Boolean).length > 7)
       body.replaceChildren(...items.filter(Boolean))
       decorateMenu(body.querySelectorAll('button'))
       body.parentElement.scrollTop = 0
@@ -1541,6 +1995,7 @@ function mobilePageMenu(trigger, groups) {
   function showRoot(restoreFocus = false) {
     back.hidden = true
     heading.textContent = t('更多工具')
+    body.classList.remove('tool-grid')
     body.replaceChildren(...choices)
     body.parentElement.scrollTop = 0
     const target = restoreFocus ? selectedGroup : choices[0]
@@ -1567,19 +2022,67 @@ function pageReviewOptions(page) {
   }
 }
 
-function pageWatchAction(page) {
-  const path = pageAPI(page, '/watch')
-  const label = e('span', {}, t('关注页面'))
-  void api(path).then(({ watching }) => { label.textContent = watching ? t('取消关注') : t('关注页面') }).catch(() => {})
-  return button([icon('bell'), label], async () => {
-    const current = await api(path)
-    const { watching } = await put(path, { watching: !current.watching }, 'PUT')
-    notice(watching ? t('已关注页面') : t('已取消关注'))
-  })
+async function showAccessRequests(options) {
+  const route = state.route
+  const { accessRequests } = await import('./page-access.js')
+  if (route === state.route) return accessRequests(options)
+}
+
+async function openDashboard(restore) {
+  const route = state.route
+  const { showDashboard } = await import('./dashboard.js')
+  if (route !== state.route || $('.personal-dashboard[open]')) return
+  showDashboard({
+    user: state.user.id, recent: state.recent, updateContinueReading,
+    openAccess: showAccessRequests, openNotification,
+    async openReview(item, modal) {
+      const page = await api('/api/pages/' + item.pageId)
+      if (!modal.open || page.archivedAt || page.deleted) return
+      return showPageReview(page, state.user, {
+        ...pageReviewOptions(page), draftId: item.id,
+        roundId: ['pending', 'approved'].includes(item.status) ? item.roundId : undefined,
+        returnedRoundId: item.status === 'returned' ? item.roundId : undefined,
+        afterChange: () => {
+          if (state.page?.id === page.id) return loadWorkspace(page.id, page.space)
+        },
+      })
+    },
+    async open(item, scope) {
+      if (item.kind === 'recent') return continueReading(item.id)
+      if (item.kind === 'task') return locateTask(item.pageId, item.block)
+      if (['invite', 'manager', 'apply'].includes(item.kind)) {
+        const target = { workspaceScope, kind: item.kind, id: item.id, spaceId: item.spaceId }
+        if (item.kind === 'apply' && scope === 'pending') return visit(0, item.spaceId, false, '', target)
+        return visit(0, state.space, false, item.kind === 'apply' ? 'discover' : 'invites', target)
+      }
+      const kind = { feedback: 'pageFeedback', verification: 'pageVerification' }[item.kind] || item.kind
+      return openNotification({ Kind: kind, Page: item.pageId, Space: item.spaceId, Request: item.id })
+    },
+  }, restore)
+}
+
+async function locateTask(id, block) {
+  await visit(id)
+  if (state.page?.id === id && !state.page.archivedAt && state.source?.panel.hidden) {
+    state.controller?.blockLinks.follow(new URLSearchParams({ block }))
+  }
 }
 
 async function openNotification(alert) {
+  if (alert.Kind === 'pageTask') return locateTask(alert.Page, alert.Block)
+  if (alert.Kind === 'pageWatch' && alert.Detail === 'import') return visit(0, alert.Space)
   if (alert.Kind === 'spaceQuota') return visit(0, alert.Space)
+  if (['identityLinked', 'identityUnlinked', 'providerDisabled'].includes(alert.Kind)) return showSettings('identities')
+  if (alert.Kind === 'groupHookFailure') {
+    if (!alert.Space) return showSettings('group-hooks')
+    await visit(0, alert.Space)
+    if (state.space === alert.Space) return showSettings('space-hooks')
+    return
+  }
+  if (['apiCreated', 'apiRotated', 'apiRevoked', 'apiFailure'].includes(alert.Kind)) return showSettings('tokens')
+  if (alert.Kind === 'mattermostFailure') return showSettings('integrations')
+  if (alert.Kind === 'providerFailure') return showSettings('providers')
+  if (alert.Kind === 'backupFailure') return showSettings('backups')
   if (alert.Kind === 'personalQuota') return showSettings('profile')
   if (alert.Kind === 'memberQuota') {
     await visit(0, alert.Space)
@@ -1601,8 +2104,16 @@ async function openNotification(alert) {
   await visit(alert.Page)
   const page = state.page
   if (page?.id !== alert.Page) return
+  if (alert.Kind === 'pageAccessRequest' || alert.Kind === 'pageAccessResult') return showAccessRequests({ id: alert.Request })
+  if (alert.Kind === 'pageFeedback') return pageFeedback(page.id, { id: alert.Request })
+  if (alert.Kind === 'pageVerification') {
+    if (alert.feedback) return pageFeedback(page.id)
+    const trigger = $('.page-details-trigger')
+    if (trigger?.getAttribute('aria-expanded') === 'false') trigger.click()
+    return
+  }
   if (['commentReply', 'commentResolved', 'commentReopened'].includes(alert.Kind)) return showComments(page, alert.Request)
-  if (alert.Kind === 'shareResult') return managePageShare(page)
+  if (alert.Kind === 'shareResult' || alert.Kind === 'shareExpiry') return managePageShare(page)
   if (alert.Kind === 'pageShared') {
     await refreshShareBadge()
     const badge = $('.page-share-badge')
@@ -1626,7 +2137,7 @@ async function openNotification(alert) {
     })
     return showReviewRecords(page, content, { draftId: alert.Draft, roundId: alert.Round, commentId })
   }
-  if (alert.Kind === 'pageWatch') return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
+  if (alert.Kind === 'pageWatch' && alert.From && alert.To && (!page.abilities || can(page, 'history'))) return showHistory(page, { initialFrom: alert.From, initialTo: alert.To })
 }
 
 function pageMenuMetadata(page) {
@@ -1778,24 +2289,78 @@ function importDialog(spaceID) {
   }, [field(t('Markdown、HTML 或 ZIP'), input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], t('导入')))
 }
 
-function showSearch(query, initialTag = '') {
-  return showDocumentSearch({ query, initialTag, activeSpace: initialTag ? 0 : state.space, spaces: state.spaces, pages: state.pages, openPage: visit })
+function answerButton() {
+  return button([icon('comment'), t('知识库问答')], () => showAnswers({
+    query: '', space: state.answerMode === 'local' ? 0 : state.space || state.spaces[0]?.id || null, directory: 0,
+  }), { class: 'sidebar-item has-icon workspace-answers', 'aria-haspopup': 'dialog' })
 }
 
-async function showHistory(page, range = {}) {
+function setAnswerMode(mode) {
+  if (state.answerMode === mode) return
+  state.answerMode = mode
+  $('.local-answers[open]')?.close()
+  $('.workspace-answers')?.remove()
+  if (mode) $('.sidebar-primary')?.lastElementChild?.before(answerButton())
+}
+
+async function showAnswers(options, initialTag = '', showRecent = false) {
+  const route = state.route
+  const { showLocalAnswers } = await import('./local-answers.js')
+  if (!state.answerMode || route !== state.route || (options.modal && !options.modal.open) || $('.local-answers[open]')) return
+  options.modal?.close()
+  showLocalAnswers({
+    ...options, user: state.user.id, spaces: state.spaces, external: state.answerMode === 'external',
+    async open(source) {
+      if (!await visit(source.id) || state.page?.id !== source.id || !state.controller) return
+      if (state.page.revision !== source.revision || state.page.archivedAt || state.page.deleted) return notice(t('内容已更新'))
+      if (source.block) state.controller.blockLinks.follow(new URLSearchParams({ block: source.block }))
+    },
+    back: () => showSearch(options.query, initialTag, showRecent, options.restore),
+  })
+}
+
+function showSearch(query, initialTag = '', showRecent = false, restore) {
+  const activeSpace = restore?.space ?? (initialTag ? 0 : state.space)
+  const ask = state.answerMode && (options => showAnswers(options, initialTag, showRecent))
+  return showDocumentSearch({ query, initialTag, activeSpace, ask, spaces: state.spaces, pages: state.pages.filter(page => !page.archivedAt),
+    openPage: openSearchResult, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent, restore })
+}
+
+async function openSearchResult(id, target) {
+  if (!target) return visit(id)
+  const reopen = () => showSearch(target.query, target.initialTag, false, target)
+  try {
+    if (!await visit(id) || state.page?.id !== id || !state.controller) return
+  } catch (error) {
+    if (error.status === 403 || error.status === 404) return reopen()
+    throw error
+  }
+  showSearchLocation(state.controller.editor, target, state.page.revision, reopen)
+}
+
+async function showHistory(page, range = {}, active = () => true) {
+  const route = state.route
+  const userId = state.user.id
+  const currentRequest = () => active() && route === state.route && state.page?.id === page.id && userId === state.user.id
   await state.controller?.sync()
+  if (!currentRequest()) return
   const query = new URLSearchParams({ compare: '1' })
-  if (range.version) query.set('version', range.version)
+  if (range.version || range.baseline) query.set('version', range.version || range.baseline)
   if (range.initialFrom && range.initialTo) {
     query.set('from', range.initialFrom)
     query.set('to', range.initialTo)
   }
-  const { versions, current, currentEditors, currentEditorsComplete } = await api(pageAPI(page, '/history?' + query))
+  const result = await api(pageAPI(page, '/history?' + query))
+  if (!currentRequest() || (result.userId != null && result.userId !== userId)) return
+  const { current } = result
   return showVersionHistory({
-    page, current, versions, currentEditors, currentEditorsComplete, renderContent: content, ...range,
+    page, ...result, renderContent: content, ...range,
+    onOpenVersion: (version, active) => showHistory(page, { version }, active),
+    onLabel: !current.deleted && can(current, 'properties') && can(current, 'history')
+      ? change => put(pageAPI(page, '/history/label'), { ...change, userId }, 'PUT') : undefined,
     onRestore: page.reviewEnabled || page.deleted || !can(page, 'restore') ? undefined : async id => {
-      if (!(await flushEditor())) throw new Error(t('源码修改尚未保存。'))
-      await put(pageAPI(page, '/restore'), { id })
+      if (!(await flushEditor({ close: false }))) throw new Error(t('源码修改尚未保存。'))
+      if (!await restoreTasks(page, id)) return false
       await loadWorkspace(page.id)
     },
   })
@@ -1853,42 +2418,53 @@ function updateWorkspaceSpace({ id, name, sharing, visibility }) {
   }
 }
 
+// The compact menu scrolls with the document. Capture it before replacing
+// the list, since browser traversal can restore against a shorter section.
+let settingsHomePosition
 async function showSettings(section, request = 0) {
+  if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
   const url = new URL(location.href)
   if (!url.searchParams.has('settings')) {
-    if (!(await flushEditor()) || navigation !== state.navigation) return
     ++state.route
+    dismissMyPermissions()
+    if (!(await flushEditor()) || navigation !== state.navigation) return
+    settingsHomePosition = null
+  } else if (url.searchParams.get('settings') === 'home') {
+    settingsHomePosition = compactSettings() ? { section, top: window.scrollY } : null
   }
   const returning = navigateSettings(section, request)
-  if (returning) return returning
+  if (returning && (await returning || navigation !== state.navigation)) return
   closeFloatingPanel()
-  await renderSettings(section, true)
   window.scrollTo(0, 0)
+  await renderSettings(section, true)
 }
 
-function returnToWorkspace() {
-  ++state.navigation
-  const returning = leaveSettingsHistory()
-  if (returning) return returning
+async function returnToWorkspace() {
+  const navigation = ++state.navigation
+  if (await leaveSettingsHistory() || navigation !== state.navigation) return
   return loadWorkspaceURL(new URL(location.href), true)
 }
 
 async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
+  const sidebarTop = $('.settings-sidebar')?.scrollTop ?? 0
   prepareSettingsHistory(key)
-  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail']]]]
+  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['tokens', t('API 凭证'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail'], ['direct-notifications', t('私信通知'), 'bell']]]]
+  const application = managedApplication()
   const managedSpaces = state.spaces.filter(space => space.manageable)
+  const templates = ['templates', t('模板管理'), 'file']
   if (state.user.admin) {
-    groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['mail', t('邮件设置'), 'mail']]])
+    groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder'], templates]],
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['ai', t('AI 设置'), 'comment'], ['webhooks', 'Webhook', 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail'], ['attachment-index', t('附件全文检索'), 'search'], ['api-access', t('开放 API'), 'code']]])
   }
   if (managedSpaces.length) {
-    groups.push([t('空间'), [['managed', t('空间设置'), 'folder']]])
+    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ...(state.user.admin ? [] : [templates]), ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])
   }
   groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
-  const [section, label] = options.find(([entry]) => entry === key) || options[0]
+  const sectionKey = ['group-hooks', 'integrations'].includes(key) ? 'webhooks' : key === 'mattermost' ? 'direct-notifications' : key
+  const [section, label] = options.find(([entry]) => entry === sectionKey) || options[0]
   const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace, key === 'home')
   document.title = key === 'home' ? t('设置 · Knovia') : t`${label} · 设置 · Knovia`
   const base = new URL(location.href)
@@ -1896,11 +2472,24 @@ async function renderSettings(key, focus = false) {
   base.searchParams.delete('signupRequest')
   view.dataset.url = base.href
   app.replaceChildren(node)
+  if (!compactSettings()) {
+    const sidebar = node.querySelector('.settings-sidebar')
+    sidebar.scrollTop = sidebarTop
+    revealCurrent(sidebar)
+  }
   if (focus || previous) {
     const previousLink = previous && node.querySelector(`.settings-nav [data-section="${CSS.escape(previous)}"]`)
     const mobileTarget = key === 'home' ? previousLink || node.querySelector('.settings-name') : node.querySelector('.settings-home-back')
     const target = compactSettings() ? mobileTarget : node.querySelector('[aria-current="page"]')
     target?.focus({ preventScroll: true })
+    if (compactSettings() && key === 'home' && previousLink) {
+      if (settingsHomePosition?.section === previous) window.scrollTo(0, settingsHomePosition.top)
+      previousLink.scrollIntoView({ block: 'nearest' })
+    }
+  }
+  if (application && !managedSpaces.some(space => space.id === application.spaceId)) {
+    view.append(e('p', { role: 'status' }, t('事项已处理或权限已变化。')))
+    return
   }
   if (section === 'profile') renderProfile(view)
   else if (section === 'preferences') {
@@ -1908,11 +2497,49 @@ async function renderSettings(key, focus = false) {
     if (focus || previous) await refreshSession()
   }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
-  else if (section === 'licenses') await showLicenses(view, state.version)
-  else {
+  else if (section === 'templates') {
+    const { showTemplateSettings } = await import('./template-settings.js')
+    if (view.isConnected) showTemplateSettings(view, state.user, managedSpaces, state.space)
+  }
+  else if (section === 'ai') {
+    const { showAnswerSettings } = await import('./answer-settings.js')
+    if (view.isConnected) await showAnswerSettings(view, setAnswerMode)
+  }
+  else if (section === 'webhooks') {
+    const { showWebhooks } = await import('./webhooks.js')
+    if (view.isConnected) await showWebhooks(view, key)
+  }
+  else if (section === 'space-hooks') {
+    const { showGroupHooks } = await import('./group-hooks.js')
+    if (view.isConnected) await showGroupHooks(view, managedSpaces, state.space)
+  }
+  else if (section === 'tokens' || section === 'api-access') {
+    const { showAPIAccess } = await import('./api-access.js')
+    if (view.isConnected) await showAPIAccess(view, section === 'api-access')
+  }
+  else if (section === 'direct-notifications') {
+    const { showMattermost } = await import('./mattermost.js')
+    if (view.isConnected) await showMattermost(view, false)
+  }
+  else if (section === 'identities' || section === 'providers') {
+    const { showIdentitySettings } = await import('./identity-settings.js')
+    if (view.isConnected) await showIdentitySettings(view, state.user, section === 'providers')
+  }
+  else if (section === 'audit' || section === 'space-audit') {
+    const { showAuditCenter } = await import('./audit-center.js')
+    if (!view.isConnected) return
+    await showAuditCenter(view, state.user.id, section === 'space-audit' ? managedSpaces : null, state.space)
+  }
+  else if (section === 'licenses') {
+    const { showLicenses } = await import('./licenses.js')
+    if (!view.isConnected) return
+    await showLicenses(view, state.version)
+  } else {
     view.dataset.loading = 'true'
+    const { showAdminSettings } = await import('./admin-settings.js')
+    if (!view.isConnected) return
     await showAdminSettings(view, {
-      section, spaceID: state.space, managedSpaces: section === 'managed' ? managedSpaces : null,
+      section, spaceID: application?.spaceId || state.space, application, managedSpaces: section === 'managed' ? managedSpaces : null,
       signupRequest: state.user.admin && section === 'members' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
       deletionRequest: state.user.admin && section === 'spaces' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
       currentUserID: state.user.id, adminEmail: state.user.email,
@@ -1922,12 +2549,3 @@ async function renderSettings(key, focus = false) {
   }
   restoreSettingsPanels(view)
 }
-
-window.addEventListener('hashchange', () => {
-  const links = new URLSearchParams(location.hash.slice(1))
-  if (mailLinkKeys.some(key => links.get(key))) location.reload()
-})
-setTheme()
-boot().catch(error => {
-  app.replaceChildren(e('main', { class: 'empty' }, brand(), e('h1', {}, t('无法打开 Knovia')), e('p', {}, error.message), e('a', { href: appPath('/') }, t('返回首页'))))
-})

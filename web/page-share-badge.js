@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, element as e, iconButton, notice, openFloatingPanel } from './dom.js'
+import { api, button, element as e, iconButton, notice, openFloatingPanel, watchStatus } from './dom.js'
 import { icon } from './icons.js'
 
 let statusRequest = 0
@@ -89,7 +89,5 @@ export async function refreshShareBadge() {
 }
 
 export function watchPageShareStatus() {
-  window.addEventListener('focus', refreshShareBadge)
-  document.addEventListener('visibilitychange', refreshShareBadge)
-  window.setInterval(refreshShareBadge, 15000)
+  watchStatus(refreshShareBadge)
 }

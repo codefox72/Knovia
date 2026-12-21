@@ -1,9 +1,25 @@
-import { t, locale } from './i18n.js'
+import { t, locale, loadEntryLanguage } from './entry-i18n.js'
 import { icon, menuIcon } from './icons.js'
 
 export const $ = (selector, root = document) => root.querySelector(selector)
 export const basePath = new URL(document.baseURI).pathname.replace(/\/$/, '')
 export const appPath = path => basePath + path
+export let workspaceScope
+export let pageSaveGzip = false
+export let draftStoragePath = basePath
+
+export function sessionScope(session) {
+  return `knovia.${session.user.id}.${session.workspaceGeneration || ''}`
+}
+
+// Pin to this boot. A poll can see a replacement login cookie while the
+// editor still contains unsaved changes from the previous workspace.
+export function bindWorkspace(session) {
+  workspaceScope = sessionScope(session)
+  pageSaveGzip = Boolean(session.user.id) && session.pageSaveGzip === true
+  if (session.workspaceGeneration) draftStoragePath += '@' + session.workspaceGeneration
+}
+
 export const contentURL = url => /^\/(?:files\/|share\/|\?page=)/.test(url || '') ? appPath(url) : url
 export function documentPath(url) {
   return basePath && url.startsWith(basePath + '/') ? url.slice(basePath.length) : url
@@ -65,6 +81,22 @@ export function run(action) {
   return Promise.resolve().then(action).catch(error => notice(error.message))
 }
 
+// Coalesce automatic refreshes only. User actions and permission checks can
+// still force a newer read. Never let a stalled request block the next poll.
+export function watchStatus(refresh, interval = 15000) {
+  let active
+  let started
+  function check() {
+    if (document.hidden || (active && performance.now() - started < interval)) return
+    started = performance.now()
+    const request = active = refresh()
+    request.finally(() => { if (request === active) active = null })
+  }
+  window.addEventListener('focus', check)
+  document.addEventListener('visibilitychange', check)
+  window.setInterval(check, interval)
+}
+
 let messageTimer
 export function notice(text) {
   let toast = $('.toast')
@@ -86,16 +118,42 @@ class APIError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body, signal } = {}) {
+export async function fetchAttachment(path, options) {
+  const response = await fetch(appPath(path), options)
+  if (!response.ok) {
+    const error = [401, 403, 404].includes(response.status) ? t('附件不存在或无权访问。') : t('附件未能载入，可下载原文件查看。')
+    throw new APIError(response.status, { error })
+  }
+  return response
+}
+
+export async function api(path, { method = 'GET', body, signal, snapshot, compressedPage } = {}) {
   const json = body !== undefined && !(body instanceof FormData) && !(body instanceof Blob)
+  const previous = snapshot?.current
+  const headers = json ? { 'Content-Type': 'application/json' } : {}
+  if (workspaceScope && path !== '/api/session') headers['X-Knovia-Workspace'] = workspaceScope
+  if (compressedPage) {
+    headers['Content-Encoding'] = 'gzip'
+    if (compressedPage.token) headers['X-Knovia-Page-Ack'] = compressedPage.token
+  }
+  if (previous) headers['If-None-Match'] = previous.etag
   const response = await fetch(appPath(path), {
     method,
-    body: json ? JSON.stringify(body) : body,
-    headers: json ? { 'Content-Type': 'application/json' } : {},
+    body: compressedPage?.blob ?? (json ? JSON.stringify(body) : body),
+    headers,
     signal,
   })
+  if (previous && response.status === 304) return previous.value
   const value = await response.json()
-  if (!response.ok) throw new APIError(response.status, value)
+  if (snapshot && snapshot.current === previous) {
+    const etag = response.headers.get('ETag')
+    snapshot.current = response.ok && etag ? { etag, value } : undefined
+  }
+  if (!response.ok) {
+    // The initial session can fail before its fallback message is ready.
+    if (!value?.error) await loadEntryLanguage()
+    throw new APIError(response.status, value)
+  }
   return value
 }
 
@@ -134,7 +192,33 @@ export function dialog(title, content) {
   decorateMenu(node.querySelectorAll('.menu > :is(button,a)'))
   document.body.append(node)
   node.showModal()
+  fitDialog(node)
   return node
+}
+
+// Long forms and lists use a full page with document scrolling. Keep the
+// original modal, focus trap and form controls when its content grows.
+function fitDialog(node) {
+  const observer = new ResizeObserver(() => {
+    if (!node.open) return
+    const style = getComputedStyle(node)
+    const wide = node.scrollWidth > node.clientWidth + 1 && style.overflowX === 'auto'
+    const tall = node.scrollHeight > node.clientHeight + 1 && style.overflowY === 'auto'
+    if (!wide && !tall) return
+    observer.disconnect()
+    const top = window.scrollY
+    const url = location.href
+    node.classList.add('dialog-page')
+    window.scrollTo(0, 0)
+    if (node.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' })
+    node.addEventListener('close', () => {
+      if (url === location.href) window.scrollTo(0, top)
+    }, { once: true })
+  })
+  observer.observe(node)
+  observer.observe(node.querySelector('header'))
+  observer.observe(node.querySelector('.dialog-content'))
+  node.addEventListener('close', () => observer.disconnect(), { once: true })
 }
 
 export function htmlView(html, { scopedURLs = false } = {}) {
@@ -169,11 +253,15 @@ export function closeFloatingPanel() {
 
 export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onEscape, onClose, trackSize = false } = {}) {
   closeFloatingPanel()
+  // A caret can move independently of its editor, including inside a table.
+  const followsAnchor = typeof anchor === 'function'
+  let frame
   const listeners = new AbortController()
   const options = { capture: true, signal: listeners.signal }
   const close = (restoreFocus = false) => {
     if (listeners.signal.aborted) return
     listeners.abort()
+    if (frame != null) cancelAnimationFrame(frame)
     observer?.disconnect()
     panel.remove()
     trigger?.setAttribute('aria-expanded', 'false')
@@ -186,6 +274,7 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   host.append(panel)
   trigger?.setAttribute('aria-expanded', 'true')
   function position(rect) {
+    if (!rect) return close()
     const { width, height } = panel.getBoundingClientRect()
     const left = align === 'end' ? rect.right - width : rect.left
     const below = rect.bottom + 6
@@ -193,10 +282,12 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
     panel.style.left = `${Math.max(8, Math.min(left, innerWidth - width - 8))}px`
     panel.style.top = `${Math.max(8, Math.min(top, innerHeight - height - 8))}px`
   }
-  const observer = trackSize ? new ResizeObserver(() => position(trigger.getBoundingClientRect())) : null
+  const observer = trackSize || followsAnchor
+    ? new ResizeObserver(() => position(followsAnchor ? anchor() : trigger.getBoundingClientRect()))
+    : null
   observer?.observe(panel)
   if (observer && trigger.parentElement) observer.observe(trigger.parentElement)
-  position(anchor)
+  position(followsAnchor ? anchor() : anchor)
 
   document.addEventListener('pointerdown', event => {
     if (!panel.contains(event.target) && !trigger?.contains(event.target)) close()
@@ -211,6 +302,13 @@ export function openFloatingPanel(panel, anchor, { trigger, align = 'start', onE
   window.addEventListener('resize', () => close(), options)
   window.addEventListener('scroll', event => {
     if (event.target instanceof Node && panel.contains(event.target)) return
+    if (followsAnchor) {
+      frame ??= requestAnimationFrame(() => {
+        frame = undefined
+        position(anchor())
+      })
+      return
+    }
     // A scroll enqueued before the click can arrive after a picker opens.
     const rect = trigger?.getBoundingClientRect()
     if (rect && rect.top === anchor.top && rect.left === anchor.left) return
@@ -234,12 +332,12 @@ export function popoverMenu(trigger, label, children, align = 'start', className
   const buttons = [...menu.querySelectorAll('button')]
   for (const item of buttons) item.setAttribute('role', 'menuitem')
   decorateMenu(buttons)
-  const enabled = buttons.filter(item => !item.disabled)
   const close = openFloatingPanel(menu, trigger.getBoundingClientRect(), { trigger, align })
   menu.addEventListener('click', event => {
     if (event.target.closest('button:not([disabled])')) close(true)
   }, { capture: true })
   menu.addEventListener('keydown', event => {
+    const enabled = buttons.filter(item => item.isConnected && !item.disabled)
     const index = enabled.indexOf(document.activeElement)
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!enabled.length) return
@@ -251,6 +349,6 @@ export function popoverMenu(trigger, label, children, align = 'start', className
       enabled[event.key === 'Home' ? 0 : enabled.length - 1]?.focus()
     } else if (event.key === 'Tab') close(true)
   })
-  enabled[0]?.focus({ preventScroll: true })
+  buttons.find(item => !item.disabled)?.focus({ preventScroll: true })
   return menu
 }

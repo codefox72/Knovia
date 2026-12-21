@@ -12,10 +12,14 @@ One Go executable runs one workspace. It includes the web interface, diagram edi
 
 ## Features
 
-- **Organize documents** in spaces and page trees. Search titles and content, or find pages through tags, favorites and backlinks.
+- **Organize documents** with page, branch and space templates. Filter by space, branch, tag or date, jump to a match or resume reading from recent pages.
 - **Edit together** with rich text, Markdown, equations, code, tables, comments on selections and member mentions. Compare and restore previous versions.
 - **Review and publish** drafts with other members. Readers can still see the last published version during review.
-- **Control access** through space membership, groups and page permissions. Share a single page or selected chapters through a public link.
+- **Maintain published pages** by checking broken links, updating tags in bulk and handing pages to another owner. Schedule verification and name important versions for retention.
+- **Control access** through space membership, groups and page permissions. Select chapters and set an expiry for each external link. HTTPS sites can also require a separate password.
+- In **Settings → System → Identity and sign-in**, **enable [third-party sign-in](docs/deployment.en.md#third-party-sign-in)** for activated members with GitHub OAuth 2.0 or OIDC. Members confirm their own links and retain their local permissions.
+- Use [Webhook settings](docs/deployment.en.md#webhook) for HTTPS, Feishu, Mattermost, Slack and Rocket.Chat. For [direct messages](docs/notifications.en.md#direct-messages), members verify their identity and select which notifications to forward.
+- [Space webhooks](docs/deployment.en.md#space-webhooks) route events by branch to Feishu groups, Mattermost, Slack, Rocket.Chat and signed HTTPS receivers. Each destination has independent tests, pausing and retries.
 - **Import and export** Markdown and Notion exports. Export individual pages or entire branches as Markdown, HTML and attachments. Workspace backups also include an offline Markdown copy.
 - **Choose your language** from English, Simplified Chinese and Traditional Chinese. Administrators set the default and members can override it in Preferences.
 
@@ -34,6 +38,8 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 2. To allow registration, set up SMTP and the public site URL under **Settings → System → Mail settings**, then enable registration in **System settings**. New registrations require approval by default. You can restrict email domains.
 3. Set `-secure-cookie` behind an HTTPS reverse proxy. For a subpath, also set `-base-path`. See [Reverse proxy](docs/deployment.en.md#reverse-proxy).
 
+`make build` compiles the frontend, bundles local dependencies and precompresses static files before building the executable. Rebuild after frontend changes. The workspace loads without third-party script hosts. External content embedded by users may still require network access.
+
 ## Deployment and backups
 
 | Task | Command |
@@ -42,6 +48,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 | Build a Linux amd64 archive | `./scripts/package-linux-amd64.sh` |
 | Build a Debian amd64 package | `./scripts/build_install_deb.sh` |
 | Back up a stopped workspace | `./knovia -data ./data -backup ./knovia-backup.zip` |
+| Verify a backup and run an isolated restore drill | `./knovia -verify-backup ./knovia-backup.zip -drill` |
 
 **Keep the complete data directory.** The database `knovia.db` holds metadata and version references. Restoring full documents also requires `documents/` and `uploads/`. Only one instance can open a data directory at a time.
 
@@ -52,6 +59,10 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 | [Workspace guide](docs/workspace.en.md) | Languages, membership, permissions, review, external sharing, exports and trash |
 | [Registration and notifications](docs/notifications.en.md) | Approval, allowed domains, in-app events and email subscriptions |
 | [Deployment and maintenance](docs/deployment.en.md) | Linux installation, systemd, HTTPS proxy, upgrades and recovery |
+| [Audit log](docs/deployment.en.md#checking-audit-events) | Trace permission changes, shares and exports by scope, filter events and manage retention |
+| [Third-party sign-in](docs/deployment.en.md#third-party-sign-in) | Configuration examples, callback URLs, tests, activation, account linking and deactivation |
+| [API access](docs/api.en.md) | Read published content and optionally create or update plain-text pages, submit drafts and upload files |
+| [Knowledge base answers](docs/workspace.en.md#find-answers-in-published-sources) | Configure a model in AI settings, ask across documents, follow citations and ask follow-ups. External models require explicit approvals |
 | [Migration from Docmost](docs/docmost-migration.en.md) | Backup conversion, permission checks and cutover |
 | [Storage and collaboration](docs/architecture.en.md) | Version files, concurrency, synchronization and search |
 | [Development and testing](docs/development.en.md) | Source tree, builds, browser tests and dependency inventory |

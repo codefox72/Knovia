@@ -4,13 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"net/http"
+	"strconv"
 )
 
 type notification struct {
-	ActorSuspended                    bool `json:"actorSuspended,omitempty"`
+	Block                             string         `json:",omitempty"`
+	Handover                          []handoverLink `json:",omitempty"`
+	ActorSuspended                    bool           `json:"actorSuspended,omitempty"`
 	ID, Page, Space, Request, Created int64
 	Title, Actor, Kind                string
 	Seen                              bool
+	Updates                           int64  `json:",omitempty"`
 	From                              int64  `json:",omitempty"`
 	To                                int64  `json:",omitempty"`
 	Day                               string `json:",omitempty"`
@@ -33,7 +37,7 @@ func (s *Server) listNotifications(ctx context.Context, user User, unreadOnly bo
 		AND NOT EXISTS (SELECT 1 FROM suspended_users WHERE user_id=users.id)`, user.ID).Scan(&user.Admin); err != nil {
 		return nil, err
 	}
-	return queryNotifications(ctx, tx, user, unreadOnly, limit, " ORDER BY seen,created DESC,id DESC")
+	return queryNotifications(ctx, tx, user, unreadOnly, false, limit, " ORDER BY seen,created DESC,id DESC")
 }
 
 // The inbox and mail delivery share the same permission checks. Delivery looks
@@ -48,9 +52,13 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		JOIN spaces s ON s.id=d.space_id JOIN users a ON a.id=d.requested_by
 		WHERE n.user_id=?1 AND ?3 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
-		SELECT n.id,p.id,p.space_id,0,n.available_at,p.title,'',0,'pageWatch',n.seen,n.from_history_id,n.to_history_id,n.day,0,0,''
+		SELECT n.id,p.id,p.space_id,iif(n.batch<>0,n.batch,n.updates),n.available_at,p.title,'',0,'pageWatch',n.seen,
+               coalesce(n.from_history_id,0),coalesce(n.to_history_id,0),substr(n.day,1,10),0,0,
+               CASE WHEN n.batch<>0 THEN 'import' WHEN n.added THEN 'added' ELSE '' END
 		FROM page_watch_digests n JOIN pages p ON p.id=n.page_id
-		WHERE n.user_id=?1 AND p.deleted=0 AND n.available_at<=unixepoch() AND (NOT ?2 OR n.seen=0)
+		WHERE n.user_id=?1 AND n.available_at<=unixepoch() AND (NOT ?2 OR n.seen=0)
+        AND ((n.batch=0 AND p.deleted=0) OR (n.batch<>0 AND n.id=(SELECT min(d.id) FROM page_watch_digests d
+            WHERE d.user_id=n.user_id AND d.batch=n.batch AND d.batch<>0)))
 		UNION ALL
 		SELECT n.id,p.id,p.space_id,0,n.created,p.title,a.name,a.id IN (SELECT user_id FROM suspended_users),n.kind,n.seen,0,0,'',n.draft_id,coalesce(ar.round_id,0),coalesce(r.state,'')
 		FROM page_review_alerts n JOIN pages p ON p.id=n.page_id JOIN users a ON a.id=n.actor_id
@@ -59,7 +67,7 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		UNION ALL
 		SELECT n.id,0,0,x.id,n.created,'',u.name,u.id IN (SELECT user_id FROM suspended_users),'shareInvite',n.seen,0,0,'',0,0,''
 		FROM share_invite_alerts n JOIN external_shares x ON x.id=n.share_id JOIN users u ON u.id=x.user_id
-		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0)
+		WHERE (x.expires_at=0 OR x.expires_at>unixepoch()) AND n.user_id=?1 AND (NOT ?2 OR n.seen=0)
 		UNION ALL
 		SELECT n.id,coalesce(p.id,0),coalesce(p.space_id,n.space_id),n.request_id,n.created,
 			coalesce(p.title,s.name,n.title),coalesce(a.name,''),EXISTS(SELECT 1 FROM suspended_users WHERE user_id=a.id),n.kind,n.seen,0,0,'',n.draft_id,0,n.detail
@@ -67,9 +75,11 @@ const inboxSQL = `WITH inbox(id,page,space,request,created,title,actor,actor_sus
 		LEFT JOIN users a ON a.id=n.actor_id
 		LEFT JOIN active_spaces s ON s.id=n.space_id AND n.kind='spaceMember'
 		WHERE n.user_id=?1 AND (NOT ?2 OR n.seen=0) AND (n.page_id IS NULL OR p.deleted=0)
+        AND (n.kind NOT IN ('pageShared','shareExpiry') OR EXISTS (SELECT 1 FROM external_shares x WHERE x.id=n.request_id
+            AND (x.expires_at=0 OR x.expires_at>unixepoch())))
 	) SELECT * FROM inbox`
 
-func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly bool, limit int, suffix string, args ...any) ([]notification, error) {
+func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, detail bool, limit int, suffix string, args ...any) ([]notification, error) {
 	rows, err := tx.QueryContext(ctx, inboxSQL+suffix, append([]any{user.ID, unreadOnly, user.Admin}, args...)...)
 	if err != nil {
 		return nil, err
@@ -82,7 +92,23 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 			&alert.Actor, &alert.ActorSuspended, &alert.Kind, &alert.Seen, &alert.From, &alert.To, &alert.Day, &alert.Draft, &alert.Round, &alert.Detail); err != nil {
 			return nil, err
 		}
-		if alert.Kind == "shareInvite" {
+		switch alert.Kind {
+		case "apiCreated", "apiRotated", "apiRevoked", "apiFailure":
+			alert.To, _ = strconv.ParseInt(alert.Title, 10, 64)
+			alert.Title = ""
+		}
+		if identitySecurityNotice(alert.Kind) || alert.Kind == "providerFailure" {
+			alert.Request, alert.Detail = 0, ""
+		}
+		if alert.Kind == "shareExpiry" {
+			ok, err := visibleShareReminder(tx, user, &alert)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				continue
+			}
+		} else if alert.Kind == "shareInvite" {
 			item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", alert.Request))
 			if err != nil {
 				return nil, err
@@ -95,6 +121,45 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 				return nil, err
 			}
 			alert.Title = invitation.Title
+		} else if alert.Kind == "pageAccessRequest" || alert.Kind == "pageAccessResult" {
+			visible, err := pageAccessVisible(tx, user, alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+		} else if alert.Kind == "pageTask" {
+			visible, err := taskNoticeVisible(tx, user, &alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+		} else if alert.Kind == "pageFeedback" {
+			visible, err := feedbackNoticeVisible(tx, user, alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
+		} else if alert.Kind == "pageVerification" && alert.Detail == "batch" {
+			if err = handoverSummary(tx, user, &alert, detail); err != nil {
+				return nil, err
+			}
+			if alert.Updates == 0 {
+				continue
+			}
+		} else if alert.Kind == "pageVerification" {
+			visible, err := verificationNoticeVisible(tx, user, alert)
+			if err != nil {
+				return nil, err
+			}
+			if !visible {
+				continue
+			}
 		} else if !notificationVisible(tx, user, &alert) {
 			continue
 		}
@@ -114,20 +179,27 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly b
 
 func notificationVisible(q reader, user User, alert *notification) bool {
 	switch alert.Kind {
+	case "pageWatch":
+		return watchNotification(q, user, alert)
 	case "shareResult", "shareRevoked":
 		if alert.Page == 0 {
 			return true
 		}
 		fallthrough
-	case "mention", "pageWatch", "commentReply", "commentResolved", "commentReopened", "pageShared":
+	case "mention", "commentReply", "commentResolved", "commentReopened", "pageShared":
 		allowed, _ := pageRights(q, user, alert.Page, alert.Space)
 		return allowed
 	case "reviewInvite", "reviewRequest", "reviewResult":
 		return pageReviewNotificationVisible(q, user, alert)
 	case "reviewBlocked", "draftMember", "reviewComment":
 		return reviewActivityVisible(q, user, *alert)
-	case "personalQuota":
+	case "personalQuota", "apiCreated", "apiRotated", "apiRevoked", "apiFailure", "identityLinked", "identityUnlinked", "providerDisabled":
 		return true
+	case "groupHookFailure":
+		if alert.Space == 0 {
+			return user.Admin
+		}
+		return canManagePagePermissions(q, user, alert.Space)
 	case "spaceQuota":
 		return canManagePagePermissions(q, user, alert.Space)
 	case "spaceMember", "memberQuota":
@@ -140,7 +212,7 @@ func notificationVisible(q reader, user User, alert *notification) bool {
 		return true
 	case "spaceTrashed", "spacePurged", "spaceDeletionCancelled":
 		return true
-	case "spaceDeletion", "signupApproval":
+	case "spaceDeletion", "signupApproval", "backupFailure", "providerFailure", "mattermostFailure":
 		return user.Admin
 	default:
 		return false
@@ -159,7 +231,12 @@ func (s *Server) notifications(w http.ResponseWriter, r *http.Request, user User
 		}
 		for _, query := range []string{
 			"UPDATE notifications SET seen=1 WHERE user_id=? AND seen=0",
-			"UPDATE activity_alerts SET seen=1 WHERE user_id=? AND seen=0",
+			`UPDATE activity_alerts SET seen=1 WHERE user_id=? AND seen=0
+            AND (kind<>'groupHookFailure' OR
+ (space_id=0 AND EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1)) OR
+ EXISTS(SELECT 1 FROM active_managers m JOIN active_spaces s ON s.id=m.space_id WHERE m.space_id=activity_alerts.space_id
+ AND m.user_id=activity_alerts.user_id AND NOT EXISTS(SELECT 1 FROM space_bans b WHERE b.space_id=m.space_id AND b.user_id=m.user_id)))
+ AND (kind NOT IN ('providerFailure','mattermostFailure') OR EXISTS(SELECT 1 FROM users WHERE id=activity_alerts.user_id AND admin=1))`,
 			"UPDATE space_deletion_notifications SET seen=1 WHERE user_id=? AND seen=0",
 			"UPDATE page_watch_digests SET seen=1 WHERE user_id=? AND seen=0 AND available_at<=unixepoch()",
 			"UPDATE page_review_alerts SET seen=1 WHERE user_id=? AND seen=0",
@@ -196,8 +273,80 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 	args := []any{id, user.ID}
 	var query string
 	switch kind {
-	case "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval":
-		if kind == "signupApproval" && !user.Admin {
+	case "groupHookFailure":
+		tx, err := s.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err = verifyAccountSession(tx, r, user.ID, false); err != nil {
+			return err
+		}
+		var space int64
+		if err = tx.QueryRow("SELECT space_id FROM activity_alerts WHERE id=? AND user_id=? AND kind=?", id, user.ID, kind).Scan(&space); err != nil {
+			return err
+		}
+		if space == 0 && !user.Admin {
+			return sql.ErrNoRows
+		}
+		if err = verifyManagementScope(tx, r, user, space); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE activity_alerts SET seen=1 WHERE id=?", id); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		write(w, 200, nil)
+		return nil
+	case "apiCreated", "apiRotated", "apiRevoked", "apiFailure", "identityLinked", "identityUnlinked", "providerDisabled", "providerFailure", "mattermostFailure":
+		adminOnly := kind == "providerFailure" || kind == "mattermostFailure"
+		if adminOnly && !user.Admin {
+			return sql.ErrNoRows
+		}
+		tx, err := s.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err = verifyAccountSession(tx, r, user.ID, adminOnly); err != nil {
+			return err
+		}
+		if err = tx.QueryRow("UPDATE activity_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=? RETURNING id", id, user.ID, kind).Scan(&id); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		write(w, http.StatusOK, nil)
+		return nil
+	case "pageTask", "pageAccessRequest", "pageAccessResult":
+		tx, err := s.db.BeginTx(r.Context(), nil)
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if err = verifyAccountSession(tx, r, user.ID, false); err != nil {
+			return err
+		}
+		items, err := queryNotifications(r.Context(), tx, user, false, false, 1, " WHERE kind=?4 AND id=?5", kind, id)
+		if err != nil {
+			return err
+		}
+		if len(items) == 0 {
+			return sql.ErrNoRows
+		}
+		if _, err = tx.Exec("UPDATE activity_alerts SET seen=1 WHERE id=?", id); err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		write(w, 200, nil)
+		return nil
+	case "pageFeedback", "shareExpiry", "pageVerification", "commentReply", "commentResolved", "commentReopened", "pageShared", "shareResult", "shareRevoked", "reviewComment", "draftMember", "reviewBlocked", "spaceMember", "spaceUpdate", "personalQuota", "spaceQuota", "memberQuota", "spaceTrashed", "spacePurged", "spaceDeletionCancelled", "signupApproval", "backupFailure":
+		if (kind == "signupApproval" || kind == "backupFailure") && !user.Admin {
 			return sql.ErrNoRows
 		}
 		query = "UPDATE activity_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=?"
@@ -210,7 +359,8 @@ func (s *Server) readNotification(w http.ResponseWriter, r *http.Request, user U
 		}
 		query = "UPDATE space_deletion_notifications SET seen=1 WHERE request_id=? AND user_id=?"
 	case "pageWatch":
-		query = "UPDATE page_watch_digests SET seen=1 WHERE id=? AND user_id=? AND available_at<=unixepoch()"
+		query = `UPDATE page_watch_digests SET seen=1 WHERE user_id=?2 AND available_at<=unixepoch()
+            AND (id=?1 OR (batch<>0 AND batch=(SELECT batch FROM page_watch_digests WHERE id=?1 AND user_id=?2)))`
 	case "reviewInvite", "reviewRequest", "reviewResult":
 		query = "UPDATE page_review_alerts SET seen=1 WHERE id=? AND user_id=? AND kind=?"
 		args = append(args, kind)
@@ -240,7 +390,7 @@ func (s *Server) notificationByID(w http.ResponseWriter, r *http.Request, user U
 	if err = verifyAccountSession(tx, r, user.ID, user.Admin); err != nil {
 		return err
 	}
-	items, err := queryNotifications(r.Context(), tx, user, false, 1, " WHERE kind=?4 AND id=?5", r.PathValue("kind"), pageID(r))
+	items, err := queryNotifications(r.Context(), tx, user, false, true, 1, " WHERE kind=?4 AND id=?5", r.PathValue("kind"), pageID(r))
 	if err != nil {
 		return err
 	}
@@ -258,7 +408,12 @@ var emailEvents = map[string][]string{
 	"emailReviewResults":        {"reviewResult"},
 	"emailShareInvites":         {"shareInvite"},
 	"emailPageShared":           {"pageShared"},
+	"emailShareExpiry":          {"shareExpiry"},
 	"emailShareRevoked":         {"shareRevoked"},
+	"emailPageAccessRequests":   {"pageAccessRequest"},
+	"emailPageTask":             {"pageTask"},
+	"emailPageFeedback":         {"pageFeedback"},
+	"emailPageVerification":     {"pageVerification"},
 	"emailPageWatch":            {"pageWatch"},
 	"emailSignupApproval":       {"signupApproval"},
 	"emailSpaceDeletionResults": {"spaceTrashed", "spacePurged", "spaceDeletionCancelled"},

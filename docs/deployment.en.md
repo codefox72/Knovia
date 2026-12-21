@@ -241,13 +241,13 @@ If you cancel authorization, the provider is unavailable or the identity has no 
 
 ## Webhook
 
-Open **Settings → System → Webhook → Add webhook** as a workspace administrator. The same list manages outgoing messages to generic HTTPS receivers, Feishu and Mattermost. Choose the platform and enter a name and HTTPS destination. Leave the key blank to generate it. Generic webhooks require a signing secret of at least 32 bytes. Feishu signing is optional. Mattermost supports group delivery and direct messages. Use separate URLs for these two purposes.
+Open **Settings → System → Webhook → Add webhook** as a workspace administrator. The same list manages outgoing messages to generic HTTPS receivers, Feishu and Mattermost. Choose the platform and enter a name and HTTPS destination. Leave the key blank to generate it. Generic webhooks require a signing secret of at least 32 bytes. Feishu signing is optional. Mattermost supports group delivery and direct messages. The two connections can use the same incoming webhook or different ones. Under **URL source**, select a connection of the other type to copy its URL, or enter a URL manually. Test and approve each connection separately. Changes and deletions in Knovia affect only one connection. Revoking a shared token in Mattermost affects both.
 
 Save with your current password. Saving sends nothing. Expand **Test and authorize** to send a sample event or verify a direct message code. After testing, approve the scope and enable the connection. [Space managers](#space-webhooks) subscribe to events. Members opt in under **Account → Direct message notifications**. Changing a credential or URL clears the old approval, bindings, subscriptions and queued messages. A name-only change preserves them. Deleting a connection removes its delivery configuration.
 
 Both identity and webhook editors store credentials in the server data directory under `connections/` (directory mode 0700, file mode 0600). The files contain the original credentials. Protect the entire directory. Credentials cannot be read back through the UI. The database stores opaque references and fingerprints. Knovia backup archives omit the credential files, and restoration clears the references. Reconfigure, test and authorize destinations before resuming delivery. For an existing identity binding, a server operator can restore the original provider with its original key and issuer.
 
-Public HTTPS destinations can be configured in the UI. For internal networks use the server configuration with a pinned `private_ip` for webhooks. Server-managed entries are labeled and remain editable in the server configuration only. Restart after changing that file. Existing `group_webhooks` and `mattermost_webhooks` lists remain supported. Use each key and URL only once.
+Public HTTPS destinations can be configured in the UI. For internal networks use the server configuration with a pinned `private_ip` for webhooks. Server-managed entries are labeled and remain editable in the server configuration only. Restart after changing that file. Existing `group_webhooks` and `mattermost_webhooks` lists remain supported. Use a unique key per connection. Register a URL only once per purpose.
 
 ## Mattermost direct messages
 
@@ -260,11 +260,11 @@ Changing a credential or destination invalidates the previous approval. Queued m
 
 ## Space webhooks
 
-A space can send events to several Feishu groups, Mattermost channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). Group and personal connections have separate approvals and must use separate Mattermost webhooks.
+A space can send events to several Feishu groups, Mattermost channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). When sharing a Mattermost webhook, confirm the default channel for group notifications and allow recipient overrides for direct messages.
 
 ### Register destinations on the host
 
-Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys, URLs and credentials. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
+Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys. To share a Mattermost token between the two purposes, use the same full URL and network settings. Both entries can use the same `url_env`. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
 
 ```json
 {

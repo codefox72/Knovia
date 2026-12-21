@@ -474,5 +474,5 @@ GOMAXPROCS=2 go test ./internal/knovia -run '^$' -bench '^BenchmarkPageArchiveOv
 - 参阅[通知说明](notifications.md)区分站内通知和邮件，核对收件人语言、继承范围、静音及历史版本查看权限。
 - 参阅[部署说明](deployment.md)在隔离目录试用备份、演练、恢复和审计。不要用解压覆盖运行中的资料。恢复前先阻断外发并保留原始数据，恢复后按当前人员名单重新核对权限。
 - 管理员打开[身份与登录](http://localhost:8084/lab/?settings=providers)，参阅[第三方登录](deployment.md#第三方登录)配置身份源。本机 HTTP 站可保存配置，完成授权回调需要 HTTPS。
-- 在[统一 Webhook 设置](http://localhost:8084/lab/?settings=webhooks)中添加接收端。参考[连接列表](images/webhook-connections.png)、[Mattermost 个人私信](deployment.md#mattermost-个人私信)和[成员开通步骤](notifications.md#mattermost-个人私信)。群推送和个人私信各用独立地址。
+- 在[统一 Webhook 设置](http://localhost:8084/lab/?settings=webhooks)中添加接收端。参考[连接列表](images/webhook-connections.png)、[Mattermost 个人私信](deployment.md#mattermost-个人私信)和[成员开通步骤](notifications.md#mattermost-个人私信)。Mattermost 群推送和个人私信可复用同一地址，也可分开配置。
 - 参阅[群推送接入与验签](deployment.md#空间群推送)和[空间订阅](images/webhook-subscription.png)。群推送会把故障提醒发给有权恢复相应连接的管理员。

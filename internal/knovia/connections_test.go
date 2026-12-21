@@ -124,6 +124,76 @@ func TestManagedWebhookLifecycle(t *testing.T) {
 	}
 }
 
+func TestManagedWebhookConflictReasons(t *testing.T) {
+	f := newIdentityFixture(t)
+	send := func(kind, key, token, want string) {
+		t.Helper()
+		status := 200
+		if want != "" {
+			status = 400
+		}
+		in := map[string]string{"action": "create", "platform": "mattermost", "name": key,
+			"key": key, "kind": kind, "url": "https://" + key + ".example.test/hooks/" + token, "password": "admin secret"}
+		w := f.call(f.admin, "PUT", connectionAPI, status, in, nil)
+		if body := w.Body.String(); !strings.Contains(body, want) || strings.Contains(body, token) || strings.Contains(body, ".example.test") {
+			t.Errorf("%s: expected %q without credentials, got %s", key, want, body)
+		}
+	}
+	send("direct", "inbox", "private-token", "")
+	send("group", "channel", "private-token", "same Mattermost URL")
+	send("direct", "second", "private-token", "already used for direct messages")
+	send("group", "channel", "channel-token", "")
+	send("direct", "another", "channel-token", "same Mattermost URL")
+	send("group", "duplicate", "channel-token", "already used for group notifications")
+}
+
+func TestManagedWebhookSharedURL(t *testing.T) {
+	for _, first := range []string{"group", "direct"} {
+		t.Run(first, func(t *testing.T) {
+			f := newIdentityFixture(t)
+			const address = "https://chat.example.test/hooks/shared-token"
+			in := map[string]string{"action": "create", "platform": "mattermost", "name": "First", "kind": first,
+				"key": "first", "url": address, "password": "admin secret"}
+			f.call(f.admin, "PUT", connectionAPI, 200, in, nil)
+			table := "group_hooks"
+			in["kind"] = "direct"
+			if first == "direct" {
+				table, in["kind"] = "mattermost_connections", "group"
+			}
+			if _, err := f.server.db.Exec("UPDATE " + table + " SET enabled=1,tested=1"); err != nil {
+				t.Fatal(err)
+			}
+			in["key"], in["name"] = "next", "Next"
+			f.call(f.admin, "PUT", connectionAPI, 200, in, nil)
+			f.open()
+			group, dm := f.server.groupHook("first"), f.server.directHook("next")
+			if first == "direct" {
+				group, dm = f.server.groupHook("next"), f.server.directHook("first")
+			}
+			if group == nil || dm == nil || group.address != address || dm.address != address || group.webhook == dm {
+				t.Fatal("separate instances must survive restart")
+			}
+			key := "next"
+			source, target := group.configVersion, dm.configVersion
+			if first == "direct" {
+				source, target = target, source
+			}
+			in["action"], in["configVersion"], in["url"] = "delete", target, ""
+			f.call(f.admin, "PUT", connectionAPI, 200, in, nil)
+			in["action"], in["configVersion"], in["reuseVersion"] = "create", "", target
+			f.call(f.admin, "PUT", connectionAPI, 409, in, nil)
+			in["reuseVersion"] = source
+			f.call(f.admin, "PUT", connectionAPI, 200, in, nil)
+			for _, table := range []string{"group_hooks", "mattermost_connections"} {
+				var enabled, tested bool
+				if err := f.server.db.QueryRow("SELECT key,enabled,tested FROM "+table).Scan(&key, &enabled, &tested); err != nil || enabled != (key == "first") || tested != enabled {
+					t.Fatal("sharing a URL must not share test results or authorization", err)
+				}
+			}
+		})
+	}
+}
+
 func TestManagedRejectsUnsafeConfiguration(t *testing.T) {
 	f := newIdentityFixture(t)
 	base := map[string]string{"action": "create", "kind": "group", "platform": "generic", "key": "ops", "name": "Operations", "secret": strings.Repeat("x", 32), "password": "admin secret"}

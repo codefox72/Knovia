@@ -7,17 +7,17 @@ export const webhookPlatforms = { generic: t('通用 HTTPS'), feishu: t('飞书'
 const providers = { github: 'GitHub OAuth 2.0', oidc: 'OpenID Connect' }
 const uses = { group: t('群推送'), direct: t('个人私信') }
 
-export function configurationActions(kind, item, refresh) {
+export function configurationActions(kind, item, refresh, sources) {
   if (!item.configVersion) return e('span', { class: 'connection-source' }, t('由服务器管理'))
   const blocked = kind === 'identity' && item.enabled
   return [
-    button(t('编辑配置'), () => editConnection(kind, refresh, item), { disabled: blocked }),
-    button(kind === 'identity' ? t('删除提供方') : t('删除连接'), () => editConnection(kind, refresh, item, true), { class: 'danger', disabled: blocked }),
+    button(t('编辑配置'), () => editConnection(kind, refresh, item, { sources }), { disabled: blocked }),
+    button(kind === 'identity' ? t('删除提供方') : t('删除连接'), () => editConnection(kind, refresh, item, { remove: true }), { class: 'danger', disabled: blocked }),
     blocked ? e('span', { class: 'connection-source' }, t('停用登录后可修改配置。')) : null,
   ]
 }
 
-export function editConnection(kind, refresh, item, remove = false) {
+export function editConnection(kind, refresh, item, { remove = false, sources } = {}) {
   const identity = kind === 'identity'
   const title = remove ? (identity ? t('删除提供方') : t('删除连接')) : item ? t('编辑配置') : identity ? t('新增提供方') : t('新增 Webhook')
   const error = e('p', { class: 'account-form-error', role: 'alert' })
@@ -50,10 +50,23 @@ export function editConnection(kind, refresh, item, remove = false) {
       const direct = type === 'mattermost' && (item ? kind : purpose.value) === 'direct'
       if (type === 'mattermost' && !item) options.push(field(t('用途'), purpose))
       const example = { generic: 'https://example.org/events', mattermost: 'https://chat.example.org/hooks/…', feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/…' }
-      options.push(control('url', t('Webhook 地址'), { ...sensitive, maxlength: 2048, placeholder: item ? '' : example[type] }))
+      const address = control('url', t('Webhook 地址'), { ...sensitive, maxlength: 2048, placeholder: item ? '' : example[type] })
+      const reusable = type === 'mattermost' && sources ? [...sources.values()].filter(row => row.kind === (direct ? 'group' : 'direct')) : []
+      if (reusable.length) {
+        const source = select('reuseVersion', [['', item ? t('保留或手动更换地址') : t('手动填写地址')],
+          ...reusable.map(row => [row.version, t('复用') + ' · ' + row.label])], { 'aria-label': t('地址来源') })
+        const slot = e('div', {}, address)
+        source.addEventListener('change', () => {
+          address.querySelector('input').value = ''
+          slot.replaceChildren(source.value ? e('p', {}, t('只复制地址，测试和授权互相独立。以后修改一条连接不会同步修改另一条。')) : address)
+        })
+        options.push(field(t('地址来源'), source), slot)
+      } else options.push(address)
       if (type === 'generic') options.push(control('secret', t('签名密钥'), { ...sensitive, placeholder: t('至少 32 字节') }))
       if (type === 'feishu') options.push(control('secret', t('签名密钥（可选）'), { ...sensitive, required: false }))
-      options.push(e('p', {}, direct ? t('请使用专用于私信的地址。测试时将向本人发送验证码。') : t('测试只发送虚构事件。通过后再授权空间和事件。')))
+      options.push(e('p', {}, direct ? t('请确认此 Webhook 允许发送私信。测试时将向本人发送验证码。')
+        : type === 'mattermost' ? t('群推送发送到 Webhook 的默认频道。可与个人私信共用地址，也可分开。')
+          : t('测试只发送虚构事件。通过后再授权空间和事件。')))
     }
     if (item) options.push(e('p', {}, identity
       ? t('密钥留空保留原值。修改配置后需要重新测试。')
@@ -61,10 +74,7 @@ export function editConnection(kind, refresh, item, remove = false) {
     fields.replaceChildren(...options)
   }
   platform.addEventListener('change', () => { purpose.value = 'group'; update() })
-  purpose.addEventListener('change', () => {
-    // Changing the purpose must not silently reuse a private URL.
-    update()
-  })
+  purpose.addEventListener('change', update)
   const content = remove ? [e('strong', {}, item.name), e('p', {}, identity
     ? t('将移除登录配置，保留账号绑定和本地登录。此实例标识不能重复使用。')
     : t('将删除连接及其授权、订阅、绑定和待发任务。此操作无法撤销。'))] : [
@@ -88,6 +98,7 @@ export function editConnection(kind, refresh, item, remove = false) {
       if ([401, 403].includes(failure.status)) return location.reload()
       error.textContent = failure.message
       password.focus()
+      error.scrollIntoView({ block: 'nearest' })
       return
     }
     modal.close()

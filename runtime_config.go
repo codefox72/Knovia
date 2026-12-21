@@ -150,7 +150,7 @@ func readRuntimeConfig(path string, options *runtimeOptions) error {
 			options.GroupWebhooks = append(options.GroupWebhooks, h.GroupWebhook)
 		case "direct":
 			if h.Platform != "mattermost" || h.SecretEnv != "" {
-				return errors.New("direct webhooks require a dedicated Mattermost URL")
+				return errors.New("direct webhooks require Mattermost without a separate signing secret")
 			}
 			options.MattermostWebhooks = append(options.MattermostWebhooks, knovia.MattermostWebhook{Key: h.Key, Name: h.Name, Host: h.Host, URLEnv: h.URLEnv, PrivateIP: h.PrivateIP})
 		default:

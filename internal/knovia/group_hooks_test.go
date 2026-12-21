@@ -43,7 +43,7 @@ func TestGroupWebhookPurposeIsolation(t *testing.T) {
 	t.Setenv("KEY_G", "short")
 	for _, tc := range []struct{ key, platform, url, secret string }{
 		{"dm", "mattermost", "https://bot.example.test/hooks/different-key", ""},
-		{"ops", "mattermost", addr, ""},
+		{"ops", "mattermost", "https://bot.example.test/another/hooks/not-a-real-key", ""},
 		{"ops", "generic", addr, "KEY_G"},
 		{"ops", "mattermost", "https://bot.example.test/hooks/different-key", "KEY_G"},
 		{"ops", "feishu", "https://bot.example.test/hooks/different-key", ""},
@@ -72,6 +72,27 @@ func TestGroupWebhookPurposeIsolation(t *testing.T) {
 		if !errors.Is(err, invalidWebhook) {
 			t.Errorf("accepted ambiguous or invalid %s hook or returned sensitive details", tc.platform)
 		}
+	}
+}
+
+func TestGroupWebhookSharedMattermostDelivery(t *testing.T) {
+	f := groupSetup(t)
+	f.options.MattermostWebhooks = []MattermostWebhook{{Key: "inbox", Name: "Inbox", URLEnv: "GROUP_URL_chat",
+		Host: strings.TrimPrefix(f.endpoint.URL, "https://"), PrivateIP: "127.0.0.1"}}
+	f.setupHooks()
+	dm := f.app.directHook("inbox")
+	dm.client.Transport = f.endpoint.Client().Transport
+	if result := dm.sendDM(t.Context(), "alex", "direct"); result.status != "sent" {
+		t.Fatal(result)
+	}
+	private := f.take()
+	f.approve("chat")
+	if result := f.app.groupHook("chat").send(t.Context(), groupEvent{ID: "example", Kind: "published"}, "en", ""); result.status != "sent" {
+		t.Fatal(result)
+	}
+	channel := f.take()
+	if private.path != channel.path || !strings.Contains(private.body, `"channel":"@alex"`) || strings.Contains(channel.body, `"channel"`) || strings.Contains(channel.body, "direct") {
+		t.Fatal("received unexpected channel or private message")
 	}
 }
 

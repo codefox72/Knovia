@@ -58,7 +58,36 @@ func (s *Server) startHook(key string, group bool) {
 
 type connectionChange struct {
 	connectionConfig
-	Action, Password, ConfigVersion string
+	Action, Password, ConfigVersion, ReuseVersion string
+}
+
+// Only copy a UI-managed address from the opposite purpose. Each connection
+// keeps its own protected file and authorization, even after the source changes.
+func (s *Server) reuseMattermostURL(c *connectionConfig, version string) error {
+	if c.Platform != "mattermost" || c.URL != "" || c.Secret != "" {
+		return invalidConnection
+	}
+	s.connectionMu.RLock()
+	defer s.connectionMu.RUnlock()
+	switch c.Kind {
+	case "group":
+		for _, h := range s.mattermost {
+			if h.configVersion == version {
+				c.URL = h.address
+				return nil
+			}
+		}
+	case "direct":
+		for _, h := range s.groupHooks {
+			if h.platform == "mattermost" && h.configVersion == version {
+				c.URL = h.address
+				return nil
+			}
+		}
+	default:
+		return invalidConnection
+	}
+	return changedConnection
 }
 
 func (s *Server) changeConnection(w http.ResponseWriter, r *http.Request, user User) error {
@@ -79,6 +108,11 @@ func (s *Server) changeConnection(w http.ResponseWriter, r *http.Request, user U
 	defer tx.Rollback()
 	c := in.connectionConfig
 	c.Name = strings.TrimSpace(c.Name)
+	if in.ReuseVersion != "" {
+		if err := s.reuseMattermostURL(&c, in.ReuseVersion); err != nil {
+			return err
+		}
+	}
 	var ref string
 	err = tx.QueryRow("SELECT ref FROM managed_connections WHERE kind=? AND key=?", c.Kind, c.Key).Scan(&ref)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -87,7 +121,7 @@ func (s *Server) changeConnection(w http.ResponseWriter, r *http.Request, user U
 	switch in.Action {
 	case "create":
 		if ref != "" || in.ConfigVersion != "" {
-			return changedConnection
+			return problem{409, "该实例标识已使用，请选择新的标识"}
 		}
 	case "delete", "update":
 		if ref == "" || in.ConfigVersion != digest(ref) {
@@ -116,7 +150,10 @@ func (s *Server) changeConnection(w http.ResponseWriter, r *http.Request, user U
 		} else {
 			current = s.directHook(c.Key)
 		}
-		if (current != nil) != (ref != "") {
+		if current != nil && ref == "" {
+			return problem{409, "该实例标识已使用，请选择新的标识"}
+		}
+		if current == nil && ref != "" {
 			return changedConnection
 		}
 		if current != nil {
@@ -184,9 +221,6 @@ func (s *Server) editHook(tx *sql.Tx, c connectionConfig, remove bool) (func(), 
 		}
 	}
 	if err := syncHooks(tx, groups, direct); err != nil {
-		if errors.Is(err, invalidWebhook) {
-			return nil, problem{400, "连接重复、凭据被其他用途占用或连接数已达上限"}
-		}
 		return nil, err
 	}
 	return func() {

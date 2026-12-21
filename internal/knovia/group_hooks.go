@@ -59,8 +59,12 @@ func buildGroupHook(cfg GroupWebhook, address, secret string) (*groupHook, error
 		return nil, invalidWebhook
 	}
 	h.name = cfg.Name
-	h.fingerprint = digest(h.fingerprint + "\x00" + cfg.Platform + "\x00" + secret)
+	h.fingerprint = groupFingerprint(h.fingerprint, cfg.Platform, secret)
 	return &groupHook{h, cfg.Platform, secret}, nil
+}
+
+func groupFingerprint(endpoint, platform, secret string) string {
+	return digest(endpoint + "\x00" + platform + "\x00" + secret)
 }
 
 func operatorGroups(options Options) (map[string]*groupHook, error) {
@@ -70,7 +74,7 @@ func operatorGroups(options Options) (map[string]*groupHook, error) {
 	}
 	hooks := map[string]*groupHook{}
 	for _, cfg := range options.GroupWebhooks {
-		if privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] || hooks[cfg.Key] != nil {
+		if cfg.Platform != "mattermost" && privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] || hooks[cfg.Key] != nil {
 			return nil, invalidWebhook
 		}
 		h, err := newGroupHook(cfg)
@@ -82,33 +86,49 @@ func operatorGroups(options Options) (map[string]*groupHook, error) {
 	return hooks, nil
 }
 
-// A different hostname, proxy prefix or alias must not turn a private
-// credential into a channel destination, including across config sources.
+// One channel and one DM connection may use the same Mattermost receiver.
+// The URL and pinned address must match, including across config sources.
 func validateHooks(groups map[string]*groupHook, direct map[string]*webhook) error {
-	if len(groups) > 32 || len(direct) > 32 {
-		return invalidWebhook
+	if len(groups) > 32 {
+		return problem{400, "群推送连接已达上限（32 条）"}
 	}
-	tokens, privateURLs, addresses := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	if len(direct) > 32 {
+		return problem{400, "个人私信连接已达上限（32 条）"}
+	}
+	inboxes, channels := map[string]string{}, map[string]bool{}
+	urls, addresses := map[string]bool{}, map[string]bool{}
 	token := func(url string) string { return url[strings.LastIndex(url, "/")+1:] }
 	for key, h := range direct {
-		if groups[key] != nil || tokens[token(h.address)] {
-			return invalidWebhook
+		if groups[key] != nil {
+			return problem{400, "该实例标识已使用，请选择新的标识"}
 		}
-		tokens[token(h.address)] = true
-		privateURLs[h.address] = true
+		if inboxes[token(h.address)] != "" {
+			return problem{400, "此 Webhook 已用于个人私信，请使用已有连接或填写其他地址"}
+		}
+		inboxes[token(h.address)] = groupFingerprint(h.fingerprint, "mattermost", "")
+		urls[h.address] = true
 	}
 	for _, h := range groups {
 		if h.platform == "mattermost" {
-			if tokens[token(h.address)] {
-				return invalidWebhook
+			id := token(h.address)
+			if channels[id] {
+				return problem{400, "此 Webhook 已用于群推送，请使用已有连接或填写其他地址"}
 			}
-			tokens[token(h.address)] = true
+			if fingerprint := inboxes[id]; fingerprint != "" && fingerprint != h.fingerprint {
+				return problem{400, "复用令牌时请使用相同的 Mattermost 完整地址和网络配置"}
+			}
+			channels[id] = true
+			urls[h.address] = true
 		}
 	}
+	inUse := func(value string) bool { return channels[value] || inboxes[value] != "" }
 	for _, h := range groups {
 		address := strings.ToLower(h.address)
-		if addresses[address] || h.platform != "mattermost" && tokens[token(h.address)] || privateURLs[h.secret] || tokens[h.secret] {
-			return invalidWebhook
+		if addresses[address] {
+			return problem{400, "此 Webhook 已用于群推送，请使用已有连接或填写其他地址"}
+		}
+		if h.platform != "mattermost" && (inUse(token(h.address)) || urls[h.secret] || inUse(h.secret)) {
+			return problem{400, "其他平台不能使用 Mattermost 的地址或令牌"}
 		}
 		addresses[address] = true
 	}

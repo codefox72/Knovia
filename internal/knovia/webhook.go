@@ -159,6 +159,9 @@ func (s *Server) configureWebhooks(options Options) error {
 		}
 	}
 	if err = syncHooks(tx, groups, hooks); err != nil {
+		if _, ok := err.(problem); ok {
+			return invalidWebhook
+		}
 		return err
 	}
 	if err = tx.Commit(); err != nil {

@@ -8,14 +8,15 @@ export async function showWebhooks(host, route) {
   const legacy = { 'group-hooks': 'group', integrations: 'direct' }[route]
   let filter = legacy || 'all'
   const expanded = new Set()
+  const sources = new Map()
   const filters = e('div', { class: 'connection-filters' })
   const empty = e('div', { class: 'settings-card connection-empty', hidden: true })
   const groups = e('div')
   const direct = e('div')
   const panel = e('section', { class: 'settings-panel webhook-settings', 'aria-label': 'Webhook' },
     e('div', { class: 'workspace-settings-heading' }, e('h1', {}, 'Webhook'),
-      button(t('新增 Webhook'), () => editConnection(filter === 'direct' ? 'direct' : 'group', reload), { class: 'primary' })),
-    e('p', {}, t('将通知发送到通用 HTTPS、飞书或 Mattermost。每个地址单独测试和授权。')),
+      button(t('新增 Webhook'), () => editConnection(filter === 'direct' ? 'direct' : 'group', reload, null, { sources }), { class: 'primary' })),
+    e('p', {}, t('将通知发送到通用 HTTPS、飞书或 Mattermost。每条连接单独测试和授权。')),
     filters, empty, groups, direct)
   host.append(panel)
   const options = { all: t('全部'), group: t('群推送'), direct: t('个人私信') }
@@ -41,6 +42,7 @@ export async function showWebhooks(host, route) {
       if (filter !== 'all') filter = kind
     }
     empty.hidden = true
+    sources.clear()
     groups.replaceChildren()
     direct.replaceChildren()
     await Promise.all([showGroupHooks(groups, null, null, manager), showMattermost(direct, true, manager)])
@@ -51,6 +53,9 @@ export async function showWebhooks(host, route) {
     update,
     card(kind, item, details, status) {
       const name = item.name || item.destination
+      if (item.platform === 'mattermost' && item.configVersion) {
+        sources.set(item.key, { kind, version: item.configVersion, label: [name, item.host, item.key].join(' · ') })
+      }
       const caption = item.enabled ? t('已启用') : item.tested ? t('测试通过') : t('待测试')
       const body = e('details', { class: 'connection-details', open: expanded.has(item.key) || legacy === kind },
         e('summary', {}, t('测试与授权')), details)
@@ -62,7 +67,7 @@ export async function showWebhooks(host, route) {
         e('div', { class: 'connection-heading' }, e('h2', {}, name), e('span', { 'data-active': item.enabled }, caption)),
         e('p', {}, [webhookPlatforms[item.platform], options[kind], item.host, item.key].join(' · ')),
         status,
-        e('div', { class: 'connection-actions' }, configurationActions(kind, item, reload)), body)
+        e('div', { class: 'connection-actions' }, configurationActions(kind, item, reload, sources)), body)
     },
   }
   await reload()

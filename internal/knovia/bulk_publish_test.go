@@ -33,7 +33,11 @@ func TestBulkPublishWhileSaving(t *testing.T) {
 			child := f.page(space.ID, src.ID, "child")
 			dest := f.page(space.ID, 0, "destination")
 			other := f.page(space.ID, 0, "independent")
-			f.request(f.admin, "POST", src.api()+"/files", 201, uploadBody(t, "source.txt", []byte("content")), nil)
+			var file map[string]string
+			f.request(f.admin, "POST", src.api()+"/files", 201, uploadBody(t, "source.txt", []byte("content")), &file)
+			// Exercise actual attachment staging. A pending upload alone
+			// must never be included in an ordinary member's copy.
+			f.request(f.admin, "PUT", src.api(), 200, saveInput{Title: src.Title, HTML: `<a href="` + file["url"] + `">source</a>`}, &src)
 			entered, resume := make(chan struct{}), make(chan struct{})
 			var once sync.Once
 			writeDoc := func(id int64, title, html, body, state string) (string, error) {

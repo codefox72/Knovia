@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { chromium, webkit } from 'playwright'
 
 export async function launchWorkspace(t, {
-  backupTarget = false, identityProviders = [], basePath = '', localAnswers, trustLoopbackProxy = false,
+  backupTarget = false, identityProviders = [], basePath = '', localAnswers, externalAnswers, trustLoopbackProxy = false,
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), 'knovia-nav-'))
   let server
@@ -28,7 +28,7 @@ export async function launchWorkspace(t, {
   if (basePath) args.push('-base-path', basePath)
   if (trustLoopbackProxy) args.push('-trusted-proxies', '127.0.0.1/32')
   let dataDir = backupTarget ? join(dir, 'data') : dir
-  if (backupTarget || identityProviders.length || localAnswers) {
+  if (backupTarget || identityProviders.length || localAnswers || externalAnswers) {
     if (backupTarget) await mkdir(destination, { mode: 0o700 })
     const config = join(dir, 'config.json')
     await writeFile(config, JSON.stringify({
@@ -36,6 +36,7 @@ export async function launchWorkspace(t, {
       identity_site: identityProviders.length ? 'https://' + address : undefined,
       identity_providers: identityProviders,
       local_answers: localAnswers,
+      external_answers: externalAnswers?.config,
     }))
     args.push('-config', config)
   }
@@ -45,7 +46,7 @@ export async function launchWorkspace(t, {
     }
   }
   async function start() {
-    server = spawn(binary, [...args, '-data', dataDir], { cwd: dir })
+    server = spawn(binary, [...args, '-data', dataDir], { cwd: dir, env: { ...process.env, ...externalAnswers?.env } })
     let log = ''
     server.stderr.on('data', bytes => { log = (log + bytes).slice(-2048) })
     await once(server, 'spawn')

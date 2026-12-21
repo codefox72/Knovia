@@ -5,19 +5,27 @@ import { attachmentListPreview } from './attachments.js'
 import { matchLocation } from './attachment-matches.js'
 import { verificationLabel } from './page-verification.js'
 import { displayedAnswer, historyList, historyPath } from './answer-history.js'
+import { externalDisclosure } from './external-answers.js'
 import './local-answers.css'
 
 // A submitted preference change or deletion outlives the dialog. A newly
 // opened question in this tab must also wait for that write to settle.
 let historyWrite
 
-const labels = {
+const localLabels = {
   answer: t('根据以下原文回答'),
   conflict: t('资料存在分歧，请对照原文。'),
   unknown: t('现有资料无法确认。'),
   stale: t('来源或权限已变更，请重新提问。'),
   unavailable: t('本地模型不可用，仍可查看相关资料。'),
   timeout: t('本地模型响应超时，仍可查看相关资料。'),
+}
+
+const externalLabels = {
+  ...localLabels,
+  unavailable: t('外部模型不可用，仍可查看相关资料。'),
+  timeout: t('外部模型响应超时，仍可查看相关资料。'),
+  budget: t('今日外部问答额度已用完，仍可查看相关资料。'),
 }
 
 function directoryChoices(pages) {
@@ -33,13 +41,16 @@ function directoryChoices(pages) {
   })
 }
 
-export function showLocalAnswers({ user, spaces, space, directory: initialDirectory, query, back, open }) {
+export function showLocalAnswers({ user, spaces, space, directory: initialDirectory, query, back, open, external }) {
+  const labels = external ? externalLabels : localLabels
+  const currentSession = session => sessionScope(session) === workspaceScope && (external ? session.externalAnswers : session.localAnswers)
+  if (external && !space) space = null
   const names = new Map(spaces.map(item => [item.id, item.name]))
   const question = input('question', {
     type: 'search', value: query, 'aria-label': t('问题'), placeholder: t('向知识库提问'),
     autocomplete: 'off', spellcheck: 'false', maxlength: 512, autofocus: true,
   })
-  const spaceChoices = [[0, t('全部空间')], ...names]
+  const spaceChoices = external ? [...names] : [[0, t('全部空间')], ...names]
   if (space === null) spaceChoices.unshift(['', t('选择空间')])
   const scope = select('space', spaceChoices, { 'aria-label': t('空间') })
   scope.value = space ?? ''
@@ -53,10 +64,13 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   const viewport = e('section', { class: 'document-search-viewport' }, status, output)
   const preview = attachmentListPreview({ viewport, onUnavailable: invalidate })
   const saving = e('small')
+  const selection = () => ({ user, space: Number(scope.value), directory: directoryID, includeExpired: expired.checked })
+  const delivery = external ? externalDisclosure({ selection, updateSubmit, clear }) : null
   const options = e('div', { class: 'answer-options' },
-    e('small', {}, t('仅将问题与可访问的正式资料片段交给本机模型。'), ' ', saving),
+    e('small', {}, external ? t('将问题、可导出的正式资料标题、片段和复核状态发送给外部模型。附件另需下载权限。') : t('仅将问题与可访问的正式资料片段交给本机模型。'), ' ', saving),
     e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
     e('label', { class: 'check-line' }, expired, t('纳入已过期的资料')),
+    delivery?.panel,
     e('div', { class: 'answer-actions' }, question, run))
   const history = button(t('个人历史'), () => loadHistory())
   const ask = button(t('返回提问'), () => {
@@ -90,19 +104,21 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   }
 
   function updateSubmit() {
-    run.disabled = Boolean(historyWrite) || !rangeHint.hidden || !question.value.trim()
+    run.disabled = Boolean(pending || historyWrite || !rangeHint.hidden || !question.value.trim() || delivery && !delivery.confirmed)
   }
 
-  function invalidate() {
+  function invalidate(checkPolicy = true) {
     const hadResults = Boolean(pending || status.textContent)
     clear()
     if (hadResults) status.textContent = labels.stale
+    if (view === 'ask' && checkPolicy) void delivery?.load()
   }
 
   function changeView(next) {
     clear()
     checking?.abort()
     loading?.abort()
+    delivery?.reset()
     view = next
     if (view === 'ask') {
       viewport.before(options)
@@ -196,7 +212,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       if (entry.stale || entry.scope?.user !== user) return invalidate()
       const session = await api('/api/session', { signal })
       if (!modal.open || document.hidden || signal.aborted) return
-      if (sessionScope(session) !== workspaceScope || !session.localAnswers) return modal.close()
+      if (!currentSession(session)) return modal.close()
       displayed = displayedAnswer(entry.result, entry.scope, invalidate)
       const ok = await displayed.check()
       if (!modal.open || document.hidden || signal.aborted) return
@@ -213,6 +229,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   async function directories() {
     loading?.abort()
     directory.setChoices([])
+    void delivery?.load()
     const id = Number(scope.value)
     if (!id || document.hidden) return
     const request = loading = new AbortController()
@@ -272,12 +289,13 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   }
 
   async function submit() {
-    if (view !== 'ask' || pending || historyWrite || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
+    if (view !== 'ask' || pending || historyWrite || delivery && !delivery.confirmed || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
     clear()
     const request = pending = new AbortController()
     run.disabled = true
     status.textContent = t('正在核对资料…')
-    const range = { user, space: Number(scope.value), directory: directoryID, includeExpired: expired.checked }
+    const range = selection()
+    if (delivery) range.disclosure = delivery.consume()
     const body = { ...range, question: question.value.trim() }
     const active = () => modal.open && !document.hidden && !request.signal.aborted
     try {
@@ -286,9 +304,10 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       // An intervening login can replace the cookie while inference runs.
       const session = await api('/api/session', { signal: request.signal })
       if (!active()) return
-      if (sessionScope(session) !== workspaceScope || !session.localAnswers) return modal.close()
+      if (!currentSession(session)) return modal.close()
       displayed = displayedAnswer(result, range, invalidate)
       render(result, range)
+      if (result.status === 'stale') void delivery?.load()
     } catch (error) {
       if (!active()) return
       if (error.status === 401 || error.status === 404) return modal.close()
@@ -296,7 +315,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     } finally {
       if (pending === request) {
         pending = null
-        run.disabled = false
+        updateSubmit()
       }
     }
   }
@@ -310,8 +329,12 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   directory.addEventListener('change', () => {
     directoryID = directory.value === '' ? null : Number(directory.value)
     clear()
+    void delivery?.load()
   })
-  expired.addEventListener('change', clear)
+  expired.addEventListener('change', () => {
+    clear()
+    void delivery?.load()
+  })
   modal.addEventListener('keydown', event => {
     if (event.isComposing || event.defaultPrevented) return
     if (event.key === 'Escape') {
@@ -335,7 +358,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       else void loadHistory()
       return
     }
-    invalidate()
+    invalidate(false)
     if (view === 'entry') return
     void refreshSaving()
     // Keep the selected ID pinned across overlapping focus/visibility
@@ -349,6 +372,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     events.abort()
     checking?.abort()
     loading?.abort()
+    delivery?.reset()
     clear()
     question.value = ''
   })

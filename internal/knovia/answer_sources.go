@@ -51,13 +51,16 @@ type answerCitation struct {
 
 // This comparison key binds the caller's scope to the complete published
 // source and owner snapshots. It never grants access. No question is kept.
-func (src answerSource) reference(scope answerScope) string {
+func (src answerSource) reference(scope answerRange) string {
+	if scope.Disclosure == "" {
+		return digest(fmt.Sprintf("%#v/%#v", scope.answerScope, src))
+	}
 	return digest(fmt.Sprintf("%#v/%#v", scope, src))
 }
 
 func (s *Server) checkAnswerAttachment(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		answerScope
+		answerRange
 		Page      int64  `json:"page"`
 		File      string `json:"file"`
 		Version   string `json:"version"`
@@ -79,17 +82,17 @@ func (s *Server) checkAnswerAttachment(w http.ResponseWriter, r *http.Request, u
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	src, err := readAnswerSource(tx, u, in.answerScope, in.Page, in.File)
+	src, err := readAnswerSource(tx, u, in.answerRange, in.Page, in.File)
 	if err != nil {
 		return err
 	}
-	if src.Version != in.Version || src.reference(in.answerScope) != in.Reference {
+	if src.Version != in.Version || src.reference(in.answerRange) != in.Reference {
 		return sql.ErrNoRows
 	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	current, err := s.answerSourcesCurrent(r, u, in.answerScope, []answerCitation{{answerSource: src}}, nil)
+	current, err := s.answerSourcesCurrent(r, u, in.answerRange, []answerCitation{{answerSource: src}}, nil)
 	if err != nil {
 		return err
 	}
@@ -129,13 +132,13 @@ func readAnswerPage(tx *sql.Tx, u User, id int64, download bool) (answerPageStam
 	return stamp, nil
 }
 
-func readAnswerSource(tx *sql.Tx, u User, in answerScope, page int64, file string) (answerSource, error) {
+func readAnswerSource(tx *sql.Tx, u User, in answerRange, page int64, file string) (answerSource, error) {
 	p, err := readAnswerPage(tx, u, page, file != "")
 	src := answerSource{answerPageStamp: p, file: file}
 	if err != nil {
 		return src, err
 	}
-	if in.Space != 0 && p.Space != in.Space {
+	if in.Space != 0 && p.Space != in.Space || in.Disclosure != "" && !allowed(tx, u, page, p.Space, "export") {
 		return src, sql.ErrNoRows
 	}
 	// Do not resolve guessed directories through hidden ancestors.
@@ -178,7 +181,7 @@ func readAnswerSource(tx *sql.Tx, u User, in answerScope, page int64, file strin
 		if err != nil {
 			return src, err
 		}
-		if src.owner.Space != p.Space {
+		if src.owner.Space != p.Space || in.Disclosure != "" && !allowed(tx, u, owner, p.Space, "export") {
 			return src, sql.ErrNoRows
 		}
 		src.Expired = src.Expired || src.owner.Expired
@@ -204,7 +207,7 @@ func (s *Server) answerFileCurrent(ctx context.Context, src answerSource) bool {
 	return err == nil && n == info.Size() && hex.EncodeToString(h.Sum(nil)) == src.digest
 }
 
-func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerScope, sources []answerCitation, finish func(*sql.Tx) error) (bool, error) {
+func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerRange, sources []answerCitation, finish func(*sql.Tx) error) (bool, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	checked := map[answerSource]bool{}
@@ -224,6 +227,21 @@ func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerScope, s
 	defer tx.Rollback()
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return false, err
+	}
+	if in.Disclosure != "" {
+		if s.answers.external == nil {
+			return false, nil
+		}
+		p, err := s.answers.external.policy(tx, u, in.answerScope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		if p.Disclosure != in.Disclosure {
+			return false, nil
+		}
 	}
 	for src := range checked {
 		fresh, err := readAnswerSource(tx, u, in, src.ID, src.file)
@@ -354,7 +372,7 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 				}
 			}
 		}
-		src, err := readAnswerSource(tx, u, in.answerScope, hit.page, hit.file)
+		src, err := readAnswerSource(tx, u, in.answerRange, hit.page, hit.file)
 		if err == sql.ErrNoRows {
 			continue
 		}
@@ -391,7 +409,7 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		passages, err := s.answerPassages(ctx, tx, hit.answerSource, in.answerScope, terms)
+		passages, err := s.answerPassages(ctx, tx, hit.answerSource, in.answerRange, terms)
 		if err != nil {
 			return nil, err
 		}
@@ -405,7 +423,7 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 
 // History resolves the same immutable blocks and attachment locations as the
 // first request. A changed source or passage cannot silently replace the old one.
-func (s *Server) answerPassages(ctx context.Context, tx *sql.Tx, src answerSource, scope answerScope, terms []string) ([]answerCitation, error) {
+func (s *Server) answerPassages(ctx context.Context, tx *sql.Tx, src answerSource, scope answerRange, terms []string) ([]answerCitation, error) {
 	doc, err := s.loadDocument(src.ID, src.Version)
 	if err != nil {
 		return nil, nil

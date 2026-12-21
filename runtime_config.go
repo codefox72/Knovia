@@ -13,25 +13,26 @@ import (
 )
 
 type runtimeOptions struct {
-	LocalAnswers       *knovia.LocalAnswersConfig `json:"local_answers"`
-	GroupWebhooks      []knovia.GroupWebhook      `json:"group_webhooks"`
-	MattermostWebhooks []knovia.MattermostWebhook `json:"mattermost_webhooks"`
-	IdentitySite       string                     `json:"identity_site"`
-	IdentityProviders  []knovia.IdentityProvider  `json:"identity_providers"`
-	BackupDirectories  map[string]string          `json:"backup_directories"`
-	TrustedProxies     string                     `json:"trusted_proxies"`
-	Listen             string                     `json:"listen"`
-	Data               string                     `json:"data"`
-	BasePath           string                     `json:"base_path"`
-	SecureCookie       bool                       `json:"secure_cookie"`
-	Backup             string                     `json:"-"`
-	RestoreBackup      string                     `json:"-"`
-	Into               string                     `json:"-"`
-	RestoredMail       string                     `json:"-"`
-	VerifyBackup       string                     `json:"-"`
-	Drill              bool                       `json:"-"`
-	JSON               bool                       `json:"-"`
-	ShowVersion        bool                       `json:"-"`
+	ExternalAnswers    *knovia.ExternalAnswersConfig `json:"external_answers"`
+	LocalAnswers       *knovia.LocalAnswersConfig    `json:"local_answers"`
+	GroupWebhooks      []knovia.GroupWebhook         `json:"group_webhooks"`
+	MattermostWebhooks []knovia.MattermostWebhook    `json:"mattermost_webhooks"`
+	IdentitySite       string                        `json:"identity_site"`
+	IdentityProviders  []knovia.IdentityProvider     `json:"identity_providers"`
+	BackupDirectories  map[string]string             `json:"backup_directories"`
+	TrustedProxies     string                        `json:"trusted_proxies"`
+	Listen             string                        `json:"listen"`
+	Data               string                        `json:"data"`
+	BasePath           string                        `json:"base_path"`
+	SecureCookie       bool                          `json:"secure_cookie"`
+	Backup             string                        `json:"-"`
+	RestoreBackup      string                        `json:"-"`
+	Into               string                        `json:"-"`
+	RestoredMail       string                        `json:"-"`
+	VerifyBackup       string                        `json:"-"`
+	Drill              bool                          `json:"-"`
+	JSON               bool                          `json:"-"`
+	ShowVersion        bool                          `json:"-"`
 }
 
 func parseRuntimeOptions(flags *flag.FlagSet, args []string) (runtimeOptions, error) {

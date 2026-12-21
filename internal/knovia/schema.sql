@@ -229,6 +229,35 @@ CREATE TABLE IF NOT EXISTS space_trash_info(space_id INTEGER PRIMARY KEY REFEREN
  actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
 CREATE TABLE IF NOT EXISTS trash_batches(page_id INTEGER PRIMARY KEY REFERENCES pages ON DELETE CASCADE,root INTEGER NOT NULL,actor INTEGER NOT NULL,created INTEGER NOT NULL DEFAULT(unixepoch()));
 
+-- The host supplies one destination. Only its fingerprint and policy
+-- revisions survive a restart. Budgets span destination and policy changes.
+CREATE TABLE IF NOT EXISTS external_answer_policy(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint TEXT NOT NULL,
+ revision TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS external_answer_spaces(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ revision TEXT NOT NULL, authorizer INTEGER REFERENCES users ON DELETE SET NULL
+);
+CREATE TRIGGER IF NOT EXISTS external_answer_trash AFTER INSERT ON space_trash BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=new.space_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_manager AFTER DELETE ON space_administrators BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=old.space_id AND authorizer=old.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_leave AFTER DELETE ON space_memberships BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=old.space_id AND authorizer=old.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_suspend AFTER INSERT ON suspended_users BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE authorizer=new.user_id;
+END;
+CREATE TRIGGER IF NOT EXISTS external_answer_ban AFTER INSERT ON space_bans BEGIN
+ UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=new.space_id AND authorizer=new.user_id;
+END;
+CREATE TABLE IF NOT EXISTS external_answer_usage(
+ day TEXT PRIMARY KEY, calls INTEGER NOT NULL
+);
+
 -- Personal questions have independent consent and sequence numbers per user.
 CREATE TABLE IF NOT EXISTS answer_preferences(
  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,

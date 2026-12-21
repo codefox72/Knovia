@@ -8,6 +8,8 @@ const groupActions = {
   'groupHook.test': t('测试群推送'), 'groupHook.pause': t('暂停群推送'), 'groupHook.export': t('导出群推送记录'),
 }
 const workspaceActions = {
+  'answers.destination.configure': t('配置外部问答模型'), 'answers.destination.remove': t('移除外部问答模型'),
+  'answers.allow': t('允许工作区外发'), 'answers.revoke': t('停止工作区外发'),
   'templateSubmission.approve': t('通过模板副本'), 'templateSubmission.reject': t('拒绝模板副本'),
   'spaceTemplate.draft': t('保存空间模板草稿'), 'spaceTemplate.publish': t('发布空间模板'), 'spaceTemplate.disable': t('停用空间模板'),
   'api.enable': t('启用开放 API'), 'api.disable': t('停用开放 API'), 'api.create': t('创建凭证'), 'api.rotate': t('轮换凭证'), 'api.revoke': t('撤销凭证'),
@@ -23,6 +25,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'answers.allow': t('允许此空间外发'), 'answers.revoke': t('停止此空间外发'),
   'templateSubmission.submit': t('提交模板副本'),
   'directoryTemplate.draft': t('保存目录模板草稿'), 'directoryTemplate.publish': t('发布目录模板'), 'directoryTemplate.disable': t('停用目录模板'),
   ...groupActions, 'groupHook.save': t('保存群推送订阅'), 'groupHook.delete': t('删除群推送订阅'), 'groupHook.retry': t('重试群推送'),

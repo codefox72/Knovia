@@ -221,7 +221,7 @@ func (s *Server) openAnswerHistory(w http.ResponseWriter, r *http.Request, u Use
 	if err != nil {
 		return err
 	}
-	scope := record.Request.answerScope
+	scope := record.Request.answerRange
 	sources, current, err := s.resolveAnswer(r, u, scope, item.ID, record.Sources, record.Request.Question)
 	if err != nil {
 		return err
@@ -243,7 +243,7 @@ func (s *Server) openAnswerHistory(w http.ResponseWriter, r *http.Request, u Use
 // questions, passages or selections as a history record.
 func (s *Server) checkDisplayedAnswer(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		Scope     answerScope        `json:"scope"`
+		Scope     answerRange        `json:"scope"`
 		HistoryID int64              `json:"historyId"`
 		Sources   []answerDependency `json:"sources"`
 	}
@@ -258,7 +258,7 @@ func (s *Server) checkDisplayedAnswer(w http.ResponseWriter, r *http.Request, u 
 		// The client need not send the original dependencies and cannot
 		// narrow them to the visible or currently selected excerpt.
 		_, record, err := s.savedAnswer(r.Context(), u.ID, in.HistoryID)
-		if errors.Is(err, sql.ErrNoRows) || err == nil && record.Request.answerScope != in.Scope {
+		if errors.Is(err, sql.ErrNoRows) || err == nil && record.Request.answerRange != in.Scope {
 			write(w, 200, map[string]bool{"current": false})
 			return nil
 		}
@@ -277,7 +277,7 @@ func (s *Server) checkDisplayedAnswer(w http.ResponseWriter, r *http.Request, u 
 
 // Resolve exactly the original list, never a new ranked search. Include all
 // dependencies, even when only one is in the user's visible preview.
-func (s *Server) resolveAnswer(r *http.Request, u User, scope answerScope, id int64, deps []answerDependency, question string) ([]answerCitation, bool, error) {
+func (s *Server) resolveAnswer(r *http.Request, u User, scope answerRange, id int64, deps []answerDependency, question string) ([]answerCitation, bool, error) {
 	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 	defer cancel()
 	select {
@@ -329,7 +329,7 @@ func (s *Server) resolveAnswer(r *http.Request, u User, scope answerScope, id in
 			return nil
 		}
 		if len(deps) == 0 {
-			if err := emptyScopeAccess(tx, u, scope); err != nil {
+			if err := emptyScopeAccess(tx, u, scope.answerScope); err != nil {
 				return err
 			}
 		}

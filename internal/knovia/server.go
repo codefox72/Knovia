@@ -39,7 +39,7 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
-	answers             *localAnswers
+	answers             *answerModel
 	groupHooks          map[string]*groupHook
 	mattermost          map[string]*webhook
 	mattermostWorkers   sync.WaitGroup
@@ -104,6 +104,7 @@ type problem struct {
 func (p problem) Error() string { return p.message }
 
 type Options struct {
+	ExternalAnswers    *ExternalAnswersConfig
 	LocalAnswers       *LocalAnswersConfig
 	GroupWebhooks      []GroupWebhook
 	MattermostWebhooks []MattermostWebhook
@@ -131,7 +132,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, fmt.Errorf("invalid URL base path %q", options.BasePath)
 	}
 
-	answers, err := configureAnswers(options.LocalAnswers)
+	answers, err := configureAnswers(options)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +248,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	// Only a restore into a new data directory changes this value. Cache it
 	// for the lifetime of the exclusive lock, including all editor requests.
 	if err = db.QueryRow("SELECT coalesce((SELECT generation FROM restore_generation WHERE singleton=1),'')").Scan(&s.restoreGeneration); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if err = s.syncExternalAnswers(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -505,7 +510,7 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/search/ask", "POST /api/search/ask/attachment", "POST /api/search/ask/current",
+	case "GET /api/search/ask/external", "PUT /api/search/ask/external", "POST /api/search/ask", "POST /api/search/ask/attachment", "POST /api/search/ask/current",
 		"GET /api/search/ask/history", "PUT /api/search/ask/history", "DELETE /api/search/ask/history",
 		"GET /api/search/ask/history/{id}", "DELETE /api/search/ask/history/{id}":
 		return false
@@ -822,6 +827,10 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/search", true, s.searchDocuments)
 	s.registerDocumentSearchRoutes()
 	if s.answers != nil {
+		if s.answers.external != nil {
+			s.route("GET /api/search/ask/external", true, s.previewExternalAnswers)
+			s.route("PUT /api/search/ask/external", true, s.updateExternalAnswers)
+		}
 		s.route("POST /api/search/ask", true, s.askDocuments)
 		s.route("POST /api/search/ask/attachment", true, s.checkAnswerAttachment)
 		s.route("POST /api/search/ask/current", true, s.checkDisplayedAnswer)
@@ -921,7 +930,11 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	if u.ID != 0 {
 		session["pageSaveGzip"] = true
 		if s.answers != nil {
-			session["localAnswers"] = true
+			if s.answers.external != nil {
+				session["externalAnswers"] = true
+			} else {
+				session["localAnswers"] = true
+			}
 		}
 	}
 	if u.ID == 0 && exists && len(s.providers) > 0 {

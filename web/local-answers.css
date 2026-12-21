@@ -46,3 +46,22 @@
 .answer-history-open { text-align: left; color: var(--tone); overflow-wrap: anywhere; }
 .answer-history-pages { justify-content: center; }
 .answer-history-question { overflow-wrap: anywhere; }
+
+.answer-external {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  border-inline-start: 3px solid var(--tone);
+  border-radius: 6px;
+  background: var(--wash);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.answer-external:empty { display: none; }
+.answer-permissions { display: flex; flex-wrap: wrap; gap: 4px; }
+.answer-permissions button { padding: 5px 8px; border: 1px solid var(--rule); font-size: 12px; }
+.answer-external .check-line { font-weight: 600; }
+.local-answers:has(.answer-external) .document-search-viewport { min-height: 120px; }
+@media (max-width: 540px) {
+  .answer-options:has(.answer-external) { gap: 6px; padding-inline: 12px; }
+}

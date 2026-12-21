@@ -28,14 +28,19 @@ type LocalAnswersConfig struct {
 	TimeoutSeconds int    `json:"timeout_seconds"`
 }
 
-type localAnswers struct {
+type answerModel struct {
+	external        *externalAnswers
 	endpoint, model string
 	client          http.Client
 	slot            chan struct{}
 	rate            authLimits
 }
 
-func configureAnswers(config *LocalAnswersConfig) (*localAnswers, error) {
+func configureAnswers(options Options) (*answerModel, error) {
+	if options.ExternalAnswers != nil {
+		return configureExternalAnswers(options)
+	}
+	config := options.LocalAnswers
 	if config == nil {
 		return nil, nil
 	}
@@ -62,12 +67,18 @@ func configureAnswers(config *LocalAnswersConfig) (*localAnswers, error) {
 		Transport:     &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &localAnswers{endpoint: endpoint.String(), model: model, client: client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}, nil
+	return &answerModel{endpoint: endpoint.String(), model: model, client: client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}, nil
 }
 
 type answerRequest struct {
-	answerScope
+	answerRange
 	Question string `json:"question"`
+}
+
+// Preserve the old answerScope identity in local history reference keys.
+type answerRange struct {
+	answerScope
+	Disclosure string `json:"disclosure,omitempty"`
 }
 
 type answerScope struct {
@@ -110,8 +121,28 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 	out := answerResult{Status: "failed", Citations: []answerCitation{}, Related: []answerCitation{}}
 	calls := 0
 	defer func() {
-		log.Printf("local_answers calls=%d elapsed_ms=%d cost=0 status=%s", calls, time.Since(start).Milliseconds(), out.Status)
+		if a.external != nil {
+			log.Printf("external_answers calls=%d elapsed_ms=%d estimated_usd_micros=%d status=%s", calls, time.Since(start).Milliseconds(), int64(calls)*a.external.CostMicros, out.Status)
+		} else {
+			log.Printf("local_answers calls=%d elapsed_ms=%d cost=0 status=%s", calls, time.Since(start).Milliseconds(), out.Status)
+		}
 	}()
+	// A stale tab must never transfer a local question to an external model.
+	if a.external != nil || in.Disclosure != "" {
+		current := false
+		if a.external != nil && in.Disclosure != "" && in.Space > 0 {
+			var err error
+			current, err = s.answerSourcesCurrent(r, u, in.answerRange, nil, nil)
+			if err != nil {
+				return err
+			}
+		}
+		if !current {
+			out.Status = "stale"
+			write(w, http.StatusOK, out)
+			return nil
+		}
+	}
 	generation, err := answerConsent(s.readers, u.ID)
 	if err != nil {
 		return err
@@ -124,21 +155,36 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 	} else {
 		choice := answerChoice{Status: "unknown", IDs: []int{}}
 		if len(candidates) != 0 {
-			current, err := s.answerSourcesCurrent(r, u, in.answerScope, candidates, nil)
-			if err != nil {
-				return err
+			var reserve func(*sql.Tx) error
+			if a.external != nil {
+				reserve = a.external.reserveCall
 			}
-			if !current {
+			current, err := s.answerSourcesCurrent(r, u, in.answerRange, candidates, reserve)
+			switch {
+			case errors.Is(err, errAnswerBudget):
+				choice = answerChoice{Status: "budget"}
+			case err != nil:
+				return err
+			case !current:
 				out.Status = "stale"
 				write(w, http.StatusOK, out)
 				return nil
+			default:
+				calls = 1
+				client := &a.client
+				ctx := r.Context()
+				if a.external != nil {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, a.client.Timeout)
+					defer cancel()
+					client = s.externalAnswerClient(r.WithContext(ctx), u, in.answerRange, candidates)
+				}
+				choice = a.choose(ctx, client, in.Question, candidates)
 			}
-			calls = 1
-			choice = a.choose(r.Context(), in.Question, candidates)
 		}
 		// Recheck every source (even on model failure) and consent together.
 		finish := out.saveAnswer(u, generation, in, candidates, choice)
-		current, err := s.answerSourcesCurrent(r, u, in.answerScope, candidates, finish)
+		current, err := s.answerSourcesCurrent(r, u, in.answerRange, candidates, finish)
 		if err != nil {
 			return err
 		}
@@ -176,7 +222,7 @@ type answerChoice struct {
 	IDs    []int  `json:"ids"`
 }
 
-func (a *localAnswers) choose(ctx context.Context, question string, sources []answerCitation) answerChoice {
+func (a *answerModel) choose(ctx context.Context, client *http.Client, question string, sources []answerCitation) answerChoice {
 	unavailable := answerChoice{Status: "unavailable"}
 	data := make([]map[string]any, 0, len(sources))
 	for i, src := range sources {
@@ -194,7 +240,10 @@ func (a *localAnswers) choose(ctx context.Context, question string, sources []an
 		return unavailable
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, err := a.client.Do(req)
+	if a.external != nil {
+		req.Header.Set("Authorization", "Bearer "+a.external.secret)
+	}
+	res, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return answerChoice{Status: "timeout"}

@@ -17,9 +17,13 @@ const viewport = mobile ? { width: 390, height: 844 } : { width: 1440, height: 9
 const paragraphsPerPage = profile === 'long' ? 1200 : 40
 
 async function ready(page, id, action = '') {
+  // The article can render before the tree. Measure from the click, after the control appears.
+  if (action) await page.locator(action).waitFor({ state: 'visible', timeout: 20000 })
   return page.evaluate(({ id, action }) => {
+    const control = action && document.querySelector(action)
+    if (action && !control) throw new Error('Control disappeared before click: ' + action)
     const start = action ? performance.now() : 0
-    if (action) document.querySelector(action).click()
+    if (control) control.click()
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error('Document did not become ready')), 20000)
       function check() {
@@ -106,7 +110,6 @@ async function measure(browser, baseURL, storageState, first, { id: second, epoc
     assert.ok(cached.every(file => file.transferred === 0), 'workspace assets re-downloaded')
     if (mobile) {
       await page.getByRole('button', { name: '导航', exact: true }).tap()
-      await page.locator('.tree-link[title="操作手册2"]').waitFor({ state: 'visible' })
     }
     const navigate = await ready(page, second, '.tree-link[title="操作手册2"]')
     await delay(240)

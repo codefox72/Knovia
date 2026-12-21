@@ -241,7 +241,7 @@ If you cancel authorization, the provider is unavailable or the identity has no 
 
 ## Webhook
 
-Open **Settings → System → Webhook → Add webhook** as a workspace administrator. The same list manages outgoing messages to generic HTTPS receivers, Feishu and Mattermost. Choose the platform and enter a name and HTTPS destination. Leave the key blank to generate it. Generic webhooks require a signing secret of at least 32 bytes. Feishu signing is optional. Mattermost supports group delivery and direct messages. The two connections can use the same incoming webhook or different ones. Under **URL source**, select a connection of the other type to copy its URL, or enter a URL manually. Test and approve each connection separately. Changes and deletions in Knovia affect only one connection. Revoking a shared token in Mattermost affects both.
+Open **Settings → System → Webhook → Add webhook** as a workspace administrator. Choose a platform, name and credentials. A workspace can have up to 32 group connections and 32 direct message connections, including server presets, disabled and untested entries. Sharing a connection among spaces or members counts once. Leave the key blank to generate it. Generic webhooks require a signing secret of at least 32 bytes. Feishu signing is optional. Mattermost and Rocket.Chat support group delivery and direct messages. The two connections can use the same incoming webhook or different ones. Under **URL source**, select a connection of the other type to copy its URL, or enter a URL manually. Test and approve each connection separately. Changes and deletions in Knovia affect only one connection. Revoking a shared token at the provider affects both.
 
 Save with your current password. Saving sends nothing. Expand **Test and authorize** to send a sample event or verify a direct message code. After testing, approve the scope and enable the connection. [Space managers](#space-webhooks) subscribe to events. Members opt in under **Account → Direct message notifications**. Changing a credential or URL clears the old approval, bindings, subscriptions and queued messages. A name-only change preserves them. Deleting a connection removes its delivery configuration.
 
@@ -249,22 +249,33 @@ Both identity and webhook editors store credentials in the server data directory
 
 Public HTTPS destinations can be configured in the UI. For internal networks use the server configuration with a pinned `private_ip` for webhooks. Server-managed entries are labeled and remain editable in the server configuration only. Restart after changing that file. Existing `group_webhooks` and `mattermost_webhooks` lists remain supported. Use a unique key per connection. Register a URL only once per purpose.
 
+### Slack and Rocket.Chat
+
+| Platform | Group notifications | Direct messages |
+| --- | --- | --- |
+| Slack | Install an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) for the target channel and enter the `https://hooks.slack.com/services/…` URL. | Supply a bot token starting with `xoxb-` with the `chat:write` scope for [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/). Verify using your member ID, for example `U0123456789`. |
+| Rocket.Chat | Configure the default channel in the [incoming integration](https://docs.rocket.chat/docs/integrations). Enter `https://chat.example.org/hooks/integrationId/token`. | Enable **Allow to overwrite destination channel in the body parameters** and use `@username`. Otherwise the default channel may receive verification codes and private notifications. Test in a controlled channel first and confirm the code arrives only in your DM. |
+
+Under **Test and authorize**, verify your account, choose members, spaces and notification types, preview and enable. Each member verifies one direct message connection at a time under **Account → Direct message notifications**.
+
+Server presets accept `slack` or `rocketchat` as the platform. For Slack direct messages set `purpose` to `direct` and point `secret_env` at the bot token. Omit `host`, `url_env` and `private_ip` because the endpoint is fixed. For Slack group delivery and both Rocket.Chat modes use `host` and `url_env`. Pin `private_ip` for internal Rocket.Chat servers.
+
 ## Mattermost direct messages
 
 1. Create an incoming webhook using a dedicated service account. [Mattermost documents](https://docs.mattermost.com/developer/webhooks-incoming) how a `channel` of `@username` delivers a direct message between the webhook creator and the recipient. Restrict access to the service account. Use a separate account for verification. If the site enforces a fixed channel, leave the policy in place and keep this connection disabled.
 2. In Webhook settings, choose Mattermost and **Direct messages**. For an internal server, see the `direct` entry in the [server example](#register-destinations-on-the-host).
 3. Expand **Test and authorize**. Test each connection with your own username and confirm the code arrived in the expected direct message. Select members, groups, spaces and notification types. Personal quota alerts require separate permission because they have no space. Enable the connection and select **Preview access**. Review the number of eligible members and deliveries to be cancelled before confirming.
-4. Have two test members [verify their accounts and opt in](notifications.en.md#mattermost-direct-messages). Reply to just one member in an allowed space. Check both inboxes and recipients. Test an unselected event, an excluded space, pause and revocation. Verify actual delivery on your Mattermost instance before general use.
+4. Have two test members [verify their accounts and opt in](notifications.en.md#direct-messages). Reply to just one member in an allowed space. Check both inboxes and recipients. Test an unselected event, an excluded space, pause and revocation. Verify actual delivery on your Mattermost instance before general use.
 
 Changing a credential or destination invalidates the previous approval. Queued messages stay off the new target. Review and reauthorize connections and member bindings after restoring a backup. Direct messages contain a generic alert. If the mail settings contain a site origin, Knovia adds `base_path` and a link to the authenticated inbox. Without an origin, delivery still works with text alone.
 
 ## Space webhooks
 
-A space can send events to several Feishu groups, Mattermost channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). When sharing a Mattermost webhook, confirm the default channel for group notifications and allow recipient overrides for direct messages.
+A space can send events to Feishu groups, Mattermost, Slack and Rocket.Chat channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). When sharing a Mattermost webhook, confirm the default channel for group notifications and allow recipient overrides for direct messages.
 
 ### Register destinations on the host
 
-Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys. To share a Mattermost token between the two purposes, use the same full URL and network settings. Both entries can use the same `url_env`. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
+Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys. To share a Mattermost or Rocket.Chat token between the two purposes, use the same full URL and network settings. Both entries can use the same `url_env`. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
 
 ```json
 {
@@ -319,6 +330,8 @@ Set the full HTTPS URLs and any signing keys in the service environment. Use `gr
 | Platform | Receiver | Successful response |
 | --- | --- | --- |
 | Feishu | [Custom bot](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=en-US) at `/open-apis/bot/v2/hook/…`. Set `secret_env` to the name of the variable holding the bot key if signing is enabled. | HTTP 2xx and a numeric `code: 0` in JSON. Code `11232` indicates throttling. |
+| Slack | Incoming webhook for the selected channel | HTTP 200 with `ok` |
+| Rocket.Chat | Default channel of an [incoming webhook](https://docs.rocket.chat/apidocs/execute-incoming-webhook) | HTTP 2xx with JSON `success` set to `true` |
 | Mattermost | [Incoming webhook](https://docs.mattermost.com/developer/webhooks-incoming) at `/hooks/…`. The message carries text only and uses the configured channel. | HTTP 200 with `ok` in the response body. |
 | Generic HTTPS | For example, `https://events.example.org/events`. Use a separate random secret of at least 32 bytes per destination. | Return HTTP 2xx after verifying the signature and storing the event. |
 
@@ -491,7 +504,7 @@ Events contain limited identifiers, statuses and field summaries. Routine reads 
 
 To check when a chapter was shared, filter by page ID and look for changes to shared pages. For example, `share:7,root:42,decision:withdrawn` means the author withdrew consent for this chapter on link 7, rooted at page 42. Retained events remain searchable after the link is revoked. For a page access approval, **View related events** shows both the decision and the permission change.
 
-For group webhooks and Mattermost direct messages, use the request ID to match one attempt with its outcome. Use the batch ID to find other attempts on that connection. This opaque ID omits the webhook address and recipient account. Replacing the destination or its credentials can change this ID. Check the relevant workspace or space for group webhooks. Direct message results are visible only in the workspace audit log. Success indicates acceptance by the receiving service. It does not prove that a recipient read the message. When only an attempt is recorded or the outcome is unknown, check with the receiving service before retrying to avoid duplicates.
+For group webhooks and direct messages, use the request ID to match one attempt with its outcome. Use the batch ID to find other attempts on that connection. This opaque ID omits the webhook address and recipient account. Replacing the destination or its credentials can change this ID. Check the relevant workspace or space for group webhooks. Direct message results are visible only in the workspace audit log. Success indicates acceptance by the receiving service. It does not prove that a recipient read the message. When only an attempt is recorded or the outcome is unknown, check with the receiving service before retrying to avoid duplicates.
 
 The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. For a space sharing rule change, this includes the shortening and revocation of individual links under that rule. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
 

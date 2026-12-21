@@ -18,13 +18,17 @@ With approval enabled, users see **Awaiting administrator approval** after submi
 
 Administrators can review names, addresses and submission times in **Notifications** or **Settings → Workspace → Members → Pending registration requests**. Approval creates a regular member who can sign in with the original password. Declining deletes the request. Both decisions clear the task for all administrators and trigger an attempt to email the result. If someone tries to process a request twice, Knovia reports that it was already handled or expired.
 
-## Mattermost direct messages
+<a id="mattermost-direct-messages"></a>
+
+## Direct messages
+
+Choose one authorized Mattermost, Slack or Rocket.Chat connection. Use your Slack member ID or your Mattermost or Rocket.Chat username. See [platform configuration](deployment.en.md#webhook).
 
 For example, an administrator allows the Engineering group to use the HQ connection for mentions and comment replies in the Product Manual space. Lin verifies `@lin.lan` and selects mentions only. A mention in Product Manual now reaches both Lin’s inbox and Mattermost. A comment reply or a mention in another space follows the usual inbox rules without a direct message.
 
-1. Open **Settings → Account → Direct message notifications**. If no connection is available, ask a workspace administrator to [configure and authorize one](deployment.en.md#mattermost-direct-messages).
-2. Choose a connection and enter your username on that server. Request a test direct message and return its six-digit code in the same login session within five minutes. Select **Verify account**. Tests are limited to one per minute per user and per destination. Never share the code.
-3. Check **Also send to Mattermost**, choose your notification types and save. **Select all allowed types** includes only the current choices. A new type is never enabled automatically.
+1. Open **Settings → Account → Direct message notifications**. If no connection is available, ask a workspace administrator to [configure and authorize one](deployment.en.md#webhook).
+2. Choose a connection and enter your username or Slack member ID. Request a test direct message and return its six-digit code in the same login session within five minutes. Select **Verify account**. Tests are limited to one per minute per user and per destination. Never share the code.
+3. Enable forwarding to the selected platform, choose your notification types and save. **Select all allowed types** includes only the current choices. A new type is never enabled automatically.
 4. To pause forwarding, clear the checkbox and save. Resuming forwards only new events. Unbind to remove the recipient. Confirming a change of account or connection stops delivery and cancels queued messages to the previous target. Verify the new target before enabling it. Verification lasts 90 days. Usernames may be reassigned, so unbind before changing an account or leaving an organization.
 
 | Category | Eligible notifications |
@@ -42,9 +46,9 @@ Temporary failures use retry intervals of 1, 5 and 30 minutes. HTTP 429 pauses a
 
 ## Dashboard and unread notifications
 
-[My dashboard](workspace.en.md#plan-your-day-on-the-dashboard) counts work based on its current status. After you mark all messages as read, a draft still needs your review. Completing the review removes it from **To do**. Opening the dashboard sends no additional notifications, emails or Mattermost messages.
+[My dashboard](workspace.en.md#plan-your-day-on-the-dashboard) counts work based on its current status. After you mark all messages as read, a draft still needs your review. Completing the review removes it from **To do**. Opening the dashboard sends no additional notifications, emails or direct messages.
 
-Workspace administrators handle [template copies](workspace.en.md#submitting-a-template-for-workspace-review) in **Manage space templates → Review template copies**. Submitters can check the outcome in **My submissions** in the original library. Submission and review update the status in place without sending in-app alerts, emails or Mattermost messages.
+Workspace administrators handle [template copies](workspace.en.md#submitting-a-template-for-workspace-review) in **Manage space templates → Review template copies**. Submitters can check the outcome in **My submissions** in the original library. Submission and review update the status in place without sending in-app alerts, emails or direct messages.
 
 ## In-app events and email options
 
@@ -70,7 +74,7 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Watching | Page update `pageWatch` | Page, branch and space watches share a daily digest in Beijing time. Bulk imports are grouped. Muted and inaccessible pages are excluded. Comparisons require history access. | Updates to pages I watch |
 | Verification | Content verification `pageVerification` | Owners receive assignment, content change, upcoming deadline and expiry alerts. Space managers receive a handover alert if the owner loses eligibility. A batch transfer sends one summary to the new owner. Email shows the count only. In-app details list only pages the recipient still owns and can read and edit. | Document ownership and verification reminders |
 | Feedback | Page feedback `pageFeedback` | New issues go to the eligible document owner, or to space managers when no owner qualifies. A fix or decline reaches the submitter only while they can still read the page. Helpful votes create no work. A bulk transfer summarizes the handover without sending previous reports individually. | Page feedback and outcomes |
-| Tasks | Page task `pageTask` | The current assignee receives the published assignment or reassignment and any enabled reminders one day before and one day after the due date. Completion reports go to the assigning editor or an eligible space manager. Email links to the signed-in workspace and omits task details. Mattermost forwarding is unavailable for this event. | Task assignments, reminders and completion reports |
+| Tasks | Page task `pageTask` | The current assignee receives the published assignment or reassignment and any enabled reminders one day before and one day after the due date. Completion reports go to the assigning editor or an eligible space manager. Email links to the signed-in workspace and omits task details. Direct message forwarding is unavailable for this event. | Task assignments, reminders and completion reports |
 | Permissions | Page access request `pageAccessRequest` | The space administrators who can act receive one task per pending request. A decision clears the task for all administrators. | Page access request awaiting review |
 | Permissions | Page access decision `pageAccessResult` | Applicants who can currently read the page receive approval, decline or expiry notices. Hidden pages stay undisclosed. | No email |
 | Operations | Backup issue `backupFailure` | Current workspace administrators see first and repeat warnings for backup, verification or cleanup failures and paused destinations. Open the alert to check automatic backups. | No email |
@@ -91,7 +95,7 @@ In **Notifications** on the sidebar, mark one event or all events as read. **Sha
 | Account | API request failed `apiFailure` | The owner sees the operation and status of a denied or rate-limited request for a recognized credential. Repeated failures for that credential are grouped over five minutes. | No email |
 | Account | Provider disabled `providerDisabled` | Active members linked to that provider. Use local sign-in or password recovery. | Security email |
 | Administration | Provider failure `providerFailure` | Active workspace administrators after two consecutive failures within ten minutes. Alerts for one provider are combined and clear on recovery or deactivation. | No email |
-| Administration | Mattermost connection disabled `mattermostFailure` | Active workspace administrators when the receiver rejects the connection. The alert clears after successful verification. | No email |
+| Administration | Direct message connection disabled `mattermostFailure` | Active workspace administrators when the receiver rejects the connection. The alert clears after successful verification. | No email |
 | Administration | Space group delivery failure `groupHookFailure` | Rejection or exhausted retries alert space managers. If a rejected workspace retest suspends an active approval, workspace administrators receive the alert. Repeated failures share one alert per recipient and scope. Success clears the alert when no exhausted items remain. See [delivery logs](deployment.en.md#pausing-and-troubleshooting). | No email |
 | Administration | Registration `signupApproval` | Active workspace administrators after form submission and email verification. The task clears after a decision. | Registration requests awaiting approval |
 

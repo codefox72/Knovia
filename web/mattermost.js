@@ -80,7 +80,7 @@ export async function showMattermost(host, admin, manager) {
       if (admin) {
         for (const item of data.connections) {
           const status = [lastResult(item), e('p', {}, t`待发送 ${item.pending}，失败 ${item.failed}`)]
-          entries.append(manager.card('direct', { ...item, platform: 'mattermost' }, adminEntry(item, data.kinds, directory), status))
+          entries.append(manager.card('direct', { platform: 'mattermost', ...item }, adminEntry(item, data.kinds, directory), status))
         }
       } else entries.append(memberEntry(data))
     } catch (failure) {
@@ -109,9 +109,17 @@ export async function showMattermost(host, admin, manager) {
 
   function challenge(item, data, onEdit) {
     const area = e('div', { class: 'mm-check' })
-    const username = input('username', { required: true, maxlength: 23, autocomplete: 'off', placeholder: '@alice', value: data?.key === item.key ? data.username : '' })
-    const normalized = () => username.value.trim().toLowerCase().replace(/^@/, '')
-    const changed = () => data?.username && (data.key !== item.key || normalized() !== data.username.slice(1))
+    const slack = item.platform === 'slack'
+    const rocket = item.platform === 'rocketchat'
+    const label = slack ? t('Slack 成员 ID') : rocket ? t('Rocket.Chat 用户名') : t('Mattermost 用户名')
+    const username = input('username', { required: true, maxlength: slack ? 32 : rocket ? 65 : 23, autocomplete: 'off',
+      placeholder: slack ? 'U0123456789' : '@alice', value: data?.key === item.key ? data.username : '' })
+    function normalize(value) {
+      if (slack) return value.trim().toUpperCase()
+      const handle = value.trim().replace(/^@/, '')
+      return rocket ? handle : handle.toLowerCase()
+    }
+    const changed = () => data?.username && (data.key !== item.key || normalize(username.value) !== normalize(data.username))
     if (onEdit) username.addEventListener('input', () => onEdit(changed()))
     async function send() {
       const target = username.value
@@ -129,12 +137,13 @@ export async function showMattermost(host, admin, manager) {
     area.append(form(() => {
       if (changed()) return confirmAction(t('更换收件账号'), t('将停止原账号的转发并取消排队中的私信。新账号需要重新验证。'), send)
       return send()
-    }, [field(t('Mattermost 用户名'), username)], data?.verified && data.key === item.key ? t('再次测试') : t('发送测试私信')))
+    }, [field(label, username)], data?.verified && data.key === item.key ? t('再次测试') : t('发送测试私信')))
     return area
   }
 
   function adminEntry(item, allowed, directory) {
-    const card = e('div', {}, e('p', {}, t('请先用本人账号确认验证码到达私信。')), challenge(item))
+    const card = e('div', {}, item.platform === 'rocketchat' ? e('p', {}, t('请先在 Rocket.Chat 中允许覆盖目标频道，否则私信可能发到默认频道。')) : null,
+      e('p', {}, t('请先用本人账号确认验证码到达私信。')), challenge(item))
     if (item.failed && item.enabled) card.append(button(t('重试失败的投递'), () => submit(item, { action: 'retry' })))
     if (!item.tested) return card
     const scope = (label, name, rows) => choices(label, rows.map(row =>
@@ -172,8 +181,9 @@ export async function showMattermost(host, admin, manager) {
       const controls = e('div')
       function choose() {
         const item = data.connections.find(row => row.key === selector.value)
+        const forward = item.platform === 'slack' ? t('同时发到 Slack') : item.platform === 'rocketchat' ? t('同时发到 Rocket.Chat') : t('同时发到 Mattermost')
         const prefs = form((values, fields) => submit(item, { action: 'save', username: data.username, enabled: !!values.enabled, kinds: fields.getAll('kinds') }),
-          [checkbox('enabled', t('同时发到 Mattermost'), data.enabled), kindOptions(item.kinds, data.kinds)], t('保存'))
+          [checkbox('enabled', forward, data.enabled), kindOptions(item.kinds, data.kinds)], t('保存'))
         prefs.classList.add('mm-scope')
         const bound = data.verified && data.key === item.key
         const info = bound ? e('p', {}, t('已验证'), ' · ', data.username, data.expires ? ' · ' + t`请于 ${new Date(data.expires * 1000).toLocaleDateString(locale)} 前重新验证` : '') : null

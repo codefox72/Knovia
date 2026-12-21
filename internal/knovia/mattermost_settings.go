@@ -231,7 +231,8 @@ func (s *Server) accountMattermost(w http.ResponseWriter, r *http.Request, user 
 			if err != nil {
 				return err
 			}
-			if !mmUsernameAllowed(tx, username) || in.Username != "" && normalizeDM(in.Username) != username {
+			hook := s.directHook(in.Key)
+			if !hook.allowedRecipient(tx, username) || in.Username != "" && hook.normalizeDM(in.Username) != username {
 				return changedMattermost
 			}
 			if in.Kinds == nil && !in.Enabled {
@@ -280,6 +281,7 @@ func (s *Server) listMattermost(w http.ResponseWriter, tx *sql.Tx, u User, admin
 			return changedMattermost
 		}
 		c["name"] = h.name
+		c["platform"] = h.platform
 		c["kinds"] = json.RawMessage(c["kinds"].(string))
 		if admin {
 			c["configVersion"] = h.configVersion
@@ -306,7 +308,11 @@ func (s *Server) listMattermost(w http.ResponseWriter, tx *sql.Tx, u User, admin
 		if key != "" {
 			if status != "revoked" {
 				result["key"] = key
-				result["username"] = "@" + username
+				if hook := s.directHook(key); hook != nil && hook.platform == "slack" {
+					result["username"] = username
+				} else {
+					result["username"] = "@" + username
+				}
 				result["kinds"] = json.RawMessage(kinds)
 			}
 			result["verified"] = verified

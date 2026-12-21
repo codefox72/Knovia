@@ -63,8 +63,8 @@ type connectionChange struct {
 
 // Only copy a UI-managed address from the opposite purpose. Each connection
 // keeps its own protected file and authorization, even after the source changes.
-func (s *Server) reuseMattermostURL(c *connectionConfig, version string) error {
-	if c.Platform != "mattermost" || c.URL != "" || c.Secret != "" {
+func (s *Server) reuseChatURL(c *connectionConfig, version string) error {
+	if !supportsSharedURL(c.Platform) || c.URL != "" || c.Secret != "" {
 		return invalidConnection
 	}
 	s.connectionMu.RLock()
@@ -72,14 +72,14 @@ func (s *Server) reuseMattermostURL(c *connectionConfig, version string) error {
 	switch c.Kind {
 	case "group":
 		for _, h := range s.mattermost {
-			if h.configVersion == version {
+			if h.platform == c.Platform && h.configVersion == version {
 				c.URL = h.address
 				return nil
 			}
 		}
 	case "direct":
 		for _, h := range s.groupHooks {
-			if h.platform == "mattermost" && h.configVersion == version {
+			if h.platform == c.Platform && h.configVersion == version {
 				c.URL = h.address
 				return nil
 			}
@@ -109,7 +109,7 @@ func (s *Server) changeConnection(w http.ResponseWriter, r *http.Request, user U
 	c := in.connectionConfig
 	c.Name = strings.TrimSpace(c.Name)
 	if in.ReuseVersion != "" {
-		if err := s.reuseMattermostURL(&c, in.ReuseVersion); err != nil {
+		if err := s.reuseChatURL(&c, in.ReuseVersion); err != nil {
 			return err
 		}
 	}

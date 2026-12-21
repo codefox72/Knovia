@@ -139,3 +139,48 @@ test('connection controls have distinct label and action spacing without coverin
   assert.ok(input.y - label.y - label.height >= 6)
   assert.ok(save.y - input.y - input.height >= 12)
 })
+
+test('Slack and Rocket.Chat keep channel webhooks and private recipients distinct', async t => {
+  const { context } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.setViewportSize({ width: 320, height: 630 })
+  await page.goto('/?settings=webhooks')
+  const modal = page.getByRole('dialog')
+  const choose = async (label, option) => {
+    await modal.getByRole('combobox', { name: label }).click()
+    await page.getByRole('option', { name: option, exact: typeof option === 'string' }).click()
+  }
+  for (const [platform, name, kind, value] of [
+    ['Slack', 'Slack 频道', '群推送', 'https://hooks.slack.com/services/T00000000/B00000000/tokenForTestSlack'],
+    ['Slack', 'Slack 收件箱', '个人私信', 'xoxb-0000000-test-only-bot'],
+    ['Rocket.Chat', '火箭频道', '群推送', 'https://chat.example.test/hooks/integration/rocketOnlyToken'],
+    ['Rocket.Chat', '火箭收件箱', '个人私信', ''],
+  ]) {
+    await byButton(page, kind).click()
+    await byButton(page, '新增 Webhook').click()
+    await choose('平台', platform)
+    assert.equal(await modal.locator('[name=kind]').inputValue(), kind === '群推送' ? 'group' : 'direct')
+    if (kind === '个人私信' && platform === 'Slack') {
+      assert.equal(await modal.locator('[name=url]').count(), 0)
+      await modal.getByLabel('Slack Bot Token').fill(value)
+    } else if (!value) {
+      await choose('地址来源', /火箭频道/)
+      assert.equal(await modal.locator('[name=url]').count(), 0)
+    } else await fill(modal, { url: value })
+    await fill(modal, { name, password })
+    await byButton(modal, '保存配置').click()
+    await page.getByRole('heading', { name, exact: true }).waitFor()
+  }
+  await page.reload()
+  for (const [name, label] of [['Slack 收件箱', 'Slack 成员 ID'], ['火箭收件箱', 'Rocket.Chat 用户名']]) {
+    const region = page.getByRole('region', {name, exact: true})
+    await region.locator('summary').first().click()
+    await region.getByLabel(label).waitFor()
+    await byButton(region, '编辑配置').click()
+    assert.equal(await modal.locator('input[type=password]').first().inputValue(), '')
+    await byButton(modal, '关闭').click()
+  }
+  assert.doesNotMatch(await page.content(), /test-only-bot|rocketOnlyToken|tokenForTestSlack/)
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+})

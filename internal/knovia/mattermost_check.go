@@ -15,19 +15,34 @@ import (
 var dmHandle = regexp.MustCompile(`^[a-z][a-z0-9._-]{1,21}$`)
 var dmCodeError = problem{400, "验证码无效或已过期，请重新检查"}
 
-func normalizeDM(raw string) string {
+var slackMember = regexp.MustCompile(`^[UW][A-Z0-9]{7,31}$`)
+var rocketMember = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$`)
+
+func (h *webhook) normalizeDM(raw string) string {
+	if h.platform == "slack" {
+		return strings.ToUpper(strings.TrimSpace(raw))
+	}
+	if h.platform == "rocketchat" {
+		return strings.TrimPrefix(strings.TrimSpace(raw), "@")
+	}
 	return strings.ToLower(strings.TrimPrefix(strings.Trim(raw, " "), "@"))
 }
-func mattermostUsername(name string) bool {
-	switch name {
+func (h *webhook) validRecipient(name string) bool {
+	if h.platform == "slack" {
+		return slackMember.MatchString(name)
+	}
+	switch strings.ToLower(name) {
 	case "all", "channel", "here", "everyone", "team", "group", "groups", "system", "mattermost":
 		return false
 	}
+	if h.platform == "rocketchat" {
+		return rocketMember.MatchString(name)
+	}
 	return dmHandle.MatchString(name)
 }
-func mmUsernameAllowed(tx *sql.Tx, name string) bool {
+func (h *webhook) allowedRecipient(tx *sql.Tx, name string) bool {
 	var group bool
-	return mattermostUsername(name) && tx.QueryRow("SELECT EXISTS(SELECT 1 FROM groups WHERE lower(trim(name,' @'))=?)", name).Scan(&group) == nil && !group
+	return h != nil && h.validRecipient(name) && (h.platform == "slack" || tx.QueryRow("SELECT EXISTS(SELECT 1 FROM groups WHERE lower(trim(name,' @'))=?)", strings.ToLower(name)).Scan(&group) == nil && !group)
 }
 
 func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql.Tx, u User, admin bool, in mmSettings) error {
@@ -48,8 +63,14 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 	if limited {
 		return problem{429, "请求过于频繁，请稍后重试"}
 	}
-	username := normalizeDM(in.Username)
-	if !mmUsernameAllowed(tx, username) {
+	username := hook.normalizeDM(in.Username)
+	if !hook.allowedRecipient(tx, username) {
+		if hook.platform == "slack" {
+			return problem{400, "请输入个人 Slack 成员 ID"}
+		}
+		if hook.platform == "rocketchat" {
+			return problem{400, "请输入个人 Rocket.Chat 用户名"}
+		}
 		return problem{400, "请输入个人 Mattermost 用户名"}
 	}
 	if _, err := tx.Exec("DELETE FROM mattermost_throttle WHERE expires<=unixepoch()"); err != nil {
@@ -159,7 +180,8 @@ func (s *Server) verifyMattermost(w http.ResponseWriter, r *http.Request, tx *sq
 	if err != nil {
 		return err
 	}
-	if !mmUsernameAllowed(tx, username) || (in.Username != "" && normalizeDM(in.Username) != username) || subtle.ConstantTimeCompare([]byte(proof), []byte(digest(string(s.visitorKey)+nonce+in.Code))) != 1 {
+	hook := s.directHook(in.Key)
+	if !hook.allowedRecipient(tx, username) || (in.Username != "" && hook.normalizeDM(in.Username) != username) || subtle.ConstantTimeCompare([]byte(proof), []byte(digest(string(s.visitorKey)+nonce+in.Code))) != 1 {
 		if err = tx.Commit(); err != nil {
 			return err
 		}

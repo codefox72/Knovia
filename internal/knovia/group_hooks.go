@@ -27,7 +27,18 @@ type groupHook struct {
 }
 
 var feishuPath = regexp.MustCompile(`^/open-apis/bot/v2/hook/[a-zA-Z0-9_-]{8,256}$`)
+var rocketPath = regexp.MustCompile(`^(/[a-zA-Z0-9_-]+)*/hooks/[a-zA-Z0-9_-]{1,128}/[a-zA-Z0-9_-]{8,256}$`)
+var slackPath = regexp.MustCompile(`^/services/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]+/[a-zA-Z0-9_-]{8,256}$`)
 var groupPath = regexp.MustCompile(`^(/[a-zA-Z0-9_-]+)+/?$`)
+
+func supportsSharedURL(platform string) bool {
+	return platform == "mattermost" || platform == "rocketchat"
+}
+
+func chatPath(platform, path string) bool {
+	return platform == "mattermost" && mattermostPath.MatchString(path) ||
+		platform == "rocketchat" && rocketPath.MatchString(path)
+}
 
 func newGroupHook(cfg GroupWebhook) (*groupHook, error) {
 	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 ||
@@ -43,12 +54,18 @@ func buildGroupHook(cfg GroupWebhook, address, secret string) (*groupHook, error
 	}
 	path := strings.TrimPrefix(address, "https://"+cfg.Host)
 	switch cfg.Platform {
-	case "mattermost":
-		if secret != "" || !mattermostPath.MatchString(path) {
+	case "mattermost", "rocketchat":
+		if secret != "" || !chatPath(cfg.Platform, path) {
+			return nil, invalidWebhook
+		}
+	case "slack":
+		if secret != "" || cfg.PrivateIP != "" || (cfg.Host != "hooks.slack.com" && cfg.Host != "hooks.slack-gov.com") || !slackPath.MatchString(path) {
 			return nil, invalidWebhook
 		}
 	case "generic":
-		if len(secret) < 32 || !groupPath.MatchString(path) || mattermostPath.MatchString(strings.TrimSuffix(path, "/")) || feishuPath.MatchString(strings.TrimSuffix(path, "/")) {
+		endpoint := strings.TrimSuffix(path, "/")
+		if len(secret) < 32 || !groupPath.MatchString(path) || mattermostPath.MatchString(endpoint) || feishuPath.MatchString(endpoint) ||
+			rocketPath.MatchString(endpoint) || slackPath.MatchString(endpoint) {
 			return nil, invalidWebhook
 		}
 	case "feishu":
@@ -70,11 +87,16 @@ func groupFingerprint(endpoint, platform, secret string) string {
 func operatorGroups(options Options) (map[string]*groupHook, error) {
 	privateEnv := map[string]bool{}
 	for _, dm := range options.MattermostWebhooks {
-		privateEnv[dm.URLEnv] = true
+		if dm.URLEnv != "" {
+			privateEnv[dm.URLEnv] = true
+		}
+		if dm.SecretEnv != "" {
+			privateEnv[dm.SecretEnv] = true
+		}
 	}
 	hooks := map[string]*groupHook{}
 	for _, cfg := range options.GroupWebhooks {
-		if cfg.Platform != "mattermost" && privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] || hooks[cfg.Key] != nil {
+		if !supportsSharedURL(cfg.Platform) && privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] || hooks[cfg.Key] != nil {
 			return nil, invalidWebhook
 		}
 		h, err := newGroupHook(cfg)
@@ -86,7 +108,7 @@ func operatorGroups(options Options) (map[string]*groupHook, error) {
 	return hooks, nil
 }
 
-// One channel and one DM connection may use the same Mattermost receiver.
+// One channel and one DM connection may use the same chat receiver.
 // The URL and pinned address must match, including across config sources.
 func validateHooks(groups map[string]*groupHook, direct map[string]*webhook) error {
 	if len(groups) > 32 {
@@ -102,19 +124,26 @@ func validateHooks(groups map[string]*groupHook, direct map[string]*webhook) err
 		if groups[key] != nil {
 			return problem{400, "该实例标识已使用，请选择新的标识"}
 		}
-		if inboxes[token(h.address)] != "" {
+		id := token(h.address)
+		if h.platform == "slack" {
+			id = h.bearer
+		}
+		if inboxes[id] != "" {
 			return problem{400, "此 Webhook 已用于个人私信，请使用已有连接或填写其他地址"}
 		}
-		inboxes[token(h.address)] = groupFingerprint(h.fingerprint, "mattermost", "")
+		inboxes[id] = groupFingerprint(h.fingerprint, h.platform, "")
 		urls[h.address] = true
 	}
 	for _, h := range groups {
-		if h.platform == "mattermost" {
+		if supportsSharedURL(h.platform) {
 			id := token(h.address)
 			if channels[id] {
 				return problem{400, "此 Webhook 已用于群推送，请使用已有连接或填写其他地址"}
 			}
 			if fingerprint := inboxes[id]; fingerprint != "" && fingerprint != h.fingerprint {
+				if h.platform == "rocketchat" {
+					return problem{400, "复用令牌时请使用相同的 Rocket.Chat 完整地址和网络配置"}
+				}
 				return problem{400, "复用令牌时请使用相同的 Mattermost 完整地址和网络配置"}
 			}
 			channels[id] = true
@@ -127,8 +156,8 @@ func validateHooks(groups map[string]*groupHook, direct map[string]*webhook) err
 		if addresses[address] {
 			return problem{400, "此 Webhook 已用于群推送，请使用已有连接或填写其他地址"}
 		}
-		if h.platform != "mattermost" && (inUse(token(h.address)) || urls[h.secret] || inUse(h.secret)) {
-			return problem{400, "其他平台不能使用 Mattermost 的地址或令牌"}
+		if !supportsSharedURL(h.platform) && (inUse(token(h.address)) || urls[h.secret] || inUse(h.secret)) {
+			return problem{400, "请勿跨平台使用已有连接的地址或令牌"}
 		}
 		addresses[address] = true
 	}

@@ -18,8 +18,8 @@ One Go executable runs one workspace. It includes the web interface, diagram edi
 - **Maintain published pages** by checking broken links, updating tags in bulk and handing pages to another owner. Schedule verification and name important versions for retention.
 - **Control access** through space membership, groups and page permissions. Select chapters and set an expiry for each external link. HTTPS sites can also require a separate password.
 - In **Settings → System → Identity and sign-in**, **enable [third-party sign-in](docs/deployment.en.md#third-party-sign-in)** for activated members with GitHub OAuth 2.0 or OIDC. Members confirm their own links and retain their local permissions.
-- Use [Webhook settings](docs/deployment.en.md#webhook) for HTTPS, Feishu and Mattermost. For [direct messages](docs/notifications.en.md#mattermost-direct-messages), members verify their identity and select which notifications to forward.
-- [Space webhooks](docs/deployment.en.md#space-webhooks) route events by branch to multiple Feishu groups, Mattermost channels and signed HTTPS receivers. Each destination has independent tests, pausing and retries.
+- Use [Webhook settings](docs/deployment.en.md#webhook) for HTTPS, Feishu, Mattermost, Slack and Rocket.Chat. For [direct messages](docs/notifications.en.md#direct-messages), members verify their identity and select which notifications to forward.
+- [Space webhooks](docs/deployment.en.md#space-webhooks) route events by branch to Feishu groups, Mattermost, Slack, Rocket.Chat and signed HTTPS receivers. Each destination has independent tests, pausing and retries.
 - **Import and export** Markdown and Notion exports. Export individual pages or entire branches as Markdown, HTML and attachments. Workspace backups also include an offline Markdown copy.
 - **Choose your language** from English, Simplified Chinese and Traditional Chinese. Administrators set the default and members can override it in Preferences.
 

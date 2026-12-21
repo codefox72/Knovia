@@ -25,7 +25,7 @@ func (s *Server) runMattermost(ctx context.Context, key string) {
 			if err := s.deliverNextMattermost(ctx, key); err != nil {
 				if ctx.Err() == nil && !errors.Is(err, sql.ErrNoRows) && time.Now().After(nextReport) {
 					// Never log driver diagnostics, aliases, usernames or messages.
-					log.Print("Mattermost queue processing failed")
+					log.Print("Direct message queue processing failed")
 					nextReport = time.Now().Add(time.Minute)
 				}
 				break
@@ -141,7 +141,7 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 	if err != nil {
 		return err
 	}
-	if !mmUsernameAllowed(tx, recipient) {
+	if !s.directHook(key).allowedRecipient(tx, recipient) {
 		return nil
 	}
 	matches := "id IN (SELECT value FROM json_each(?5))"

@@ -38,7 +38,7 @@ func (h *groupHook) send(ctx context.Context, e groupEvent, lang language, templ
 	switch h.platform {
 	case "generic":
 		payload = e
-	case "mattermost":
+	case "mattermost", "slack", "rocketchat":
 		payload = map[string]string{"text": e.text(lang, template)}
 	case "feishu":
 		m := map[string]any{"msg_type": "text", "content": map[string]string{"text": e.text(lang, template)}}
@@ -91,10 +91,12 @@ func (h *groupHook) send(ctx context.Context, e groupEvent, lang language, templ
 	switch h.platform {
 	case "generic":
 		return webhookResult{status: "sent"}
-	case "mattermost":
+	case "mattermost", "slack":
 		if status == 200 && strings.TrimSpace(string(body)) == "ok" {
 			return webhookResult{status: "sent"}
 		}
+	case "rocketchat":
+		return rocketResult(body)
 	case "feishu":
 		var response struct {
 			Code *int `json:"code"`

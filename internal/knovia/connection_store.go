@@ -143,7 +143,8 @@ func (c connectionConfig) provider(base string) (*identityProvider, error) {
 }
 
 func (c connectionConfig) addHook(groups map[string]*groupHook, direct map[string]*webhook) error {
-	if !c.valid() || !publicEndpoint(c.URL) || c.Site != "" || c.ClientID != "" || c.Issuer != "" || c.AuthorizationURL != "" || c.TokenURL != "" || c.JWKSURL != "" {
+	bot := c.Kind == "direct" && c.Platform == "slack"
+	if !c.valid() || (!bot && !publicEndpoint(c.URL)) || (bot && c.URL != "") || c.Site != "" || c.ClientID != "" || c.Issuer != "" || c.AuthorizationURL != "" || c.TokenURL != "" || c.JWKSURL != "" {
 		return invalidConnection
 	}
 	if groups[c.Key] != nil || direct[c.Key] != nil {
@@ -159,10 +160,7 @@ func (c connectionConfig) addHook(groups map[string]*groupHook, direct map[strin
 		h.configVersion = digest(c.ref)
 		groups[c.Key] = h
 	case "direct":
-		if c.Platform != "mattermost" || c.Secret != "" || !mattermostPath.MatchString(u.Path) {
-			return invalidConnection
-		}
-		h, err := newWebhook(u.Host, "", c.URL)
+		h, err := newDirectHook(c.Platform, u.Host, "", c.URL, c.Secret)
 		if err != nil {
 			return invalidConnection
 		}

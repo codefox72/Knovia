@@ -149,10 +149,19 @@ func readRuntimeConfig(path string, options *runtimeOptions) error {
 		case "group":
 			options.GroupWebhooks = append(options.GroupWebhooks, h.GroupWebhook)
 		case "direct":
-			if h.Platform != "mattermost" || h.SecretEnv != "" {
-				return errors.New("direct webhooks require Mattermost without a separate signing secret")
+			switch h.Platform {
+			case "mattermost", "rocketchat":
+				if h.SecretEnv != "" || h.URLEnv == "" {
+					return errors.New("direct webhooks require url_env without a separate signing secret")
+				}
+			case "slack":
+				if h.SecretEnv == "" || h.URLEnv != "" || h.PrivateIP != "" || h.Host != "" && h.Host != "slack.com" {
+					return errors.New("Slack direct messages require secret_env and use the fixed Slack API")
+				}
+			default:
+				return errors.New("unsupported direct message platform")
 			}
-			options.MattermostWebhooks = append(options.MattermostWebhooks, knovia.MattermostWebhook{Key: h.Key, Name: h.Name, Host: h.Host, URLEnv: h.URLEnv, PrivateIP: h.PrivateIP})
+			options.MattermostWebhooks = append(options.MattermostWebhooks, knovia.MattermostWebhook{Key: h.Key, Name: h.Name, Host: h.Host, URLEnv: h.URLEnv, PrivateIP: h.PrivateIP, Platform: h.Platform, SecretEnv: h.SecretEnv})
 		default:
 			return errors.New("webhook purpose must be group or direct")
 		}

@@ -16,7 +16,7 @@ export async function showWebhooks(host, route) {
   const panel = e('section', { class: 'settings-panel webhook-settings', 'aria-label': 'Webhook' },
     e('div', { class: 'workspace-settings-heading' }, e('h1', {}, 'Webhook'),
       button(t('新增 Webhook'), () => editConnection(filter === 'direct' ? 'direct' : 'group', reload, null, { sources }), { class: 'primary' })),
-    e('p', {}, t('将通知发送到通用 HTTPS、飞书或 Mattermost。每条连接单独测试和授权。')),
+    e('p', {}, t('支持通用 HTTPS、飞书、Mattermost、Slack 和 Rocket.Chat。每条连接单独测试和授权。')),
     filters, empty, groups, direct)
   host.append(panel)
   const options = { all: t('全部'), group: t('群推送'), direct: t('个人私信') }
@@ -33,7 +33,7 @@ export async function showWebhooks(host, route) {
     heading.textContent = filter === 'group' ? t('群推送授权') : t('私信授权')
     empty.hidden = [groups, direct].some(node => !node.hidden && node.querySelector('.settings-card, [role=alert]:not(:empty)'))
     empty.replaceChildren(e('strong', {}, filter === 'all' ? t('尚未添加 Webhook。') : t('此分类暂无连接。')),
-      e('p', {}, t('选择“新增 Webhook”添加接收地址。Mattermost 支持群推送和个人私信，两种用途需分别创建连接。')))
+      e('p', {}, t('选择“新增 Webhook”添加连接。Mattermost、Slack 和 Rocket.Chat 支持群推送和个人私信。')))
   }
   async function reload(kind, key) {
     if (!host.isConnected) return
@@ -53,8 +53,8 @@ export async function showWebhooks(host, route) {
     update,
     card(kind, item, details, status) {
       const name = item.name || item.destination
-      if (item.platform === 'mattermost' && item.configVersion) {
-        sources.set(item.key, { kind, version: item.configVersion, label: [name, item.host, item.key].join(' · ') })
+      if (['mattermost', 'rocketchat'].includes(item.platform) && item.configVersion) {
+        sources.set(item.key, { kind, platform: item.platform, version: item.configVersion, label: [name, item.host, item.key].join(' · ') })
       }
       const caption = item.enabled ? t('已启用') : item.tested ? t('测试通过') : t('待测试')
       const body = e('details', { class: 'connection-details', open: expanded.has(item.key) || legacy === kind },

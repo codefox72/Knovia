@@ -10,7 +10,7 @@ const results = {
   sent: t('已发送'), retry: t('等待重试'), failed: t('重试已用尽'),
   connection: t('连接被拒绝，请检查并重新测试。'), unknown: t('接收结果未知，重试时可能重复。'),
 }
-const platforms = { feishu: t('飞书'), mattermost: 'Mattermost', generic: t('通用 HTTPS') }
+const platforms = { feishu: t('飞书'), mattermost: 'Mattermost', generic: t('通用 HTTPS'), slack: 'Slack', rocketchat: 'Rocket.Chat' }
 const disclosure = t('仅发送事件类别、时间、事件编号和可选的登录入口。不会发送标题、正文、评论、草稿、附件或公开链接。')
 
 watchStatus(async () => {

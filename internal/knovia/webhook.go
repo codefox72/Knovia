@@ -20,6 +20,8 @@ import (
 
 // Operator configuration only. Neither URLs nor credentials are sent to the UI.
 type MattermostWebhook struct {
+	Platform  string `json:"-"` // Empty in the legacy mattermost_webhooks list.
+	SecretEnv string `json:"-"`
 	Key       string `json:"key"`
 	Name      string `json:"name"`
 	Host      string `json:"host"`
@@ -30,6 +32,7 @@ type MattermostWebhook struct {
 type webhook struct {
 	delivery                                        sync.Mutex
 	name, host, address, fingerprint, configVersion string
+	platform, bearer                                string
 	client                                          *http.Client
 }
 
@@ -87,15 +90,25 @@ func webhookRetryAfter(raw string) int64 {
 
 // Never return network errors, the URL, or a response body to callers.
 func (h *webhook) sendDM(ctx context.Context, username, text string) webhookResult {
-	if !mattermostUsername(username) {
+	if !h.validRecipient(username) {
 		return webhookResult{status: "recipient"}
 	}
-	data, _ := json.Marshal(map[string]string{"channel": "@" + username, "text": text})
+	channel := "@" + username
+	if h.platform == "slack" {
+		if h.address != slackMessages || h.bearer == "" {
+			return webhookResult{status: "connection"}
+		}
+		channel = username
+	}
+	data, _ := json.Marshal(map[string]string{"channel": channel, "text": text})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.address, bytes.NewReader(data))
 	if err != nil {
 		return webhookResult{status: "connection"}
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if h.platform == "slack" {
+		req.Header.Set("Authorization", "Bearer "+h.bearer)
+	}
 	res, err := h.client.Do(req)
 	if err != nil {
 		return webhookResult{status: "unknown"}
@@ -111,7 +124,16 @@ func (h *webhook) sendDM(ctx context.Context, username, text string) webhookResu
 		if err != nil {
 			return webhookResult{status: "unknown"}
 		}
-		if len(body) <= 4096 && strings.TrimSpace(string(body)) == "ok" {
+		if len(body) > 4096 {
+			return webhookResult{status: "connection"}
+		}
+		if h.platform == "rocketchat" {
+			return rocketResult(body)
+		}
+		if h.platform == "slack" {
+			return slackDMResult(body, res.Header.Get("Retry-After"))
+		}
+		if strings.TrimSpace(string(body)) == "ok" {
 			return webhookResult{status: "sent"}
 		}
 	}
@@ -139,12 +161,21 @@ func (s *Server) configureWebhooks(options Options) error {
 		return err
 	}
 	for _, cfg := range configs {
-		if !providerKey.MatchString(cfg.Key) || hooks[cfg.Key] != nil || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || !secretReference.MatchString(cfg.URLEnv) {
+		if !providerKey.MatchString(cfg.Key) || hooks[cfg.Key] != nil || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 {
 			return invalidWebhook
 		}
-		address := os.Getenv(cfg.URLEnv)
-		h, err := newWebhook(cfg.Host, cfg.PrivateIP, address)
-		if err != nil || !mattermostPath.MatchString(strings.TrimPrefix(address, "https://"+cfg.Host)) {
+		if cfg.Platform == "" {
+			cfg.Platform = "mattermost"
+		}
+		if cfg.Platform == "slack" {
+			if cfg.URLEnv != "" || !secretReference.MatchString(cfg.SecretEnv) {
+				return invalidWebhook
+			}
+		} else if cfg.SecretEnv != "" || !secretReference.MatchString(cfg.URLEnv) {
+			return invalidWebhook
+		}
+		h, err := newDirectHook(cfg.Platform, cfg.Host, cfg.PrivateIP, os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv))
+		if err != nil {
 			return invalidWebhook
 		}
 		h.name = cfg.Name

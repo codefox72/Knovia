@@ -254,7 +254,7 @@ func TestMattermostWorkerErrors(t *testing.T) {
 	defer cancel()
 	f.app.runMattermost(ctx, "hq")
 	text := logs.String()
-	if strings.Count(strings.ToLower(text), "mattermost") != 1 || strings.Contains(text, "secret") ||
+	if strings.Count(text, "Direct message queue processing failed") != 1 || strings.Contains(text, "secret") ||
 		strings.Contains(text, "alice") || strings.Contains(text, "hq") || strings.Contains(text, "private") {
 		t.Fatal("missing, repeated or sensitive queue diagnostic", text)
 	}

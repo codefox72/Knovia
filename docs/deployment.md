@@ -241,7 +241,7 @@ location /knovia/ {
 
 ## Webhook
 
-工作区管理员进入「设置 → 系统 → Webhook → 新增 Webhook」。通用 HTTPS、飞书和 Mattermost 共用一份出站连接列表。选择平台，填写名称和 HTTPS 地址。实例标识留空可自动生成。通用 HTTPS 须提供至少 32 字节的签名密钥，飞书按机器人设置选填。Mattermost 还可选择「群推送」或「个人私信」，两种用途可以共用同一条 Incoming Webhook，也可以各用独立地址。已有另一种用途的界面连接时，在「地址来源」选择复用，或手动填写地址。复用只复制地址，仍要分别测试、授权和启用。后续在 Knovia 修改或删除一条连接不影响另一条。在 Mattermost 撤销共用令牌会同时影响两条连接。
+工作区管理员进入「设置 → 系统 → Webhook → 新增 Webhook」。选择平台，填写连接名称和对应凭据。群推送和个人私信各最多 32 条。服务器预设、停用和待测试连接均计入对应类别。多个空间或成员使用同一连接只占一个名额。实例标识留空可自动生成。通用 HTTPS 须提供至少 32 字节的签名密钥，飞书按机器人设置选填。Mattermost 和 Rocket.Chat 可以选择「群推送」或「个人私信」，两种用途可以共用同一条 Incoming Webhook，也可以各用独立地址。已有另一种用途的界面连接时，在「地址来源」选择复用，或手动填写地址。复用只复制地址，仍要分别测试、授权和启用。后续在 Knovia 修改或删除一条连接不影响另一条。在外部平台撤销共用令牌会同时影响两条连接。
 
 用当前密码保存。保存时不会外发，展开「测试与授权」后才会发送虚构事件或私信验证码。测试通过后勾选范围和事件，再启用。群推送由[空间管理员订阅](#空间群推送)，私信由成员在「账号 → 私信通知」选择并验证。仅修改 Webhook 名称会保留授权。更换地址或凭据会清除旧授权、订阅、绑定和队列，删除连接也会移除相应投递设置。
 
@@ -251,22 +251,33 @@ location /knovia/ {
 
 公网 HTTPS 目标可直接在界面配置。内网接收端请由运维人员在服务器配置中指定 `private_ip`。标有「由服务器管理」的项目仍在配置文件中修改，修改文件后重启服务。旧的 `group_webhooks`、`mattermost_webhooks` 数组继续兼容。每条连接使用独立的实例标识。同一用途下不要重复登记地址。
 
+### Slack 和 Rocket.Chat
+
+| 平台 | 群推送 | 个人私信 |
+| --- | --- | --- |
+| Slack | 在目标频道安装 [Incoming Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)，填写 `https://hooks.slack.com/services/…` 地址。 | 填写授予 `chat:write` 的 Bot Token（`xoxb-` 开头）。Knovia 通过 [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) 发送。测试和绑定填写成员 ID，例如 `U0123456789`。 |
+| Rocket.Chat | 在[入站集成](https://docs.rocket.chat/docs/integrations)中选择默认频道，填写 `https://chat.example.org/hooks/集成ID/令牌`。 | 在 Rocket.Chat 开启 **Allow to overwrite destination channel in the body parameters**，收件人填写 `@用户名`。若未开启，验证码和私信可能进入默认频道。请先在受控频道测试，并确认验证码只出现在本人私信中。 |
+
+管理员展开「测试与授权」，验证后勾选允许的成员、空间和类型，预览并启用。成员在「账号 → 私信通知」验证本人账号。每名成员同时只能绑定一条私信连接。
+
+服务器预设使用 `platform` 值 `slack` 或 `rocketchat`。Slack 私信设置 `purpose` 为 `direct`，用 `secret_env` 指向 Bot Token 环境变量，接口固定，省略 `host`、`url_env` 和 `private_ip`。Slack 群推送和 Rocket.Chat 两种用途均使用 `host` 和 `url_env`。内网 Rocket.Chat 可另设 `private_ip`。
+
 ## Mattermost 个人私信
 
 1. 用专用服务账号在 Mattermost 创建允许发送私信的 Incoming Webhook。根据 [Mattermost 的接入说明](https://docs.mattermost.com/developer/webhooks-incoming)，把 `@用户名` 放在 `channel` 字段即可指定私信，消息会出现在收件人和 Webhook 创建者之间。限制服务账号访问权，使用另一个账号试收验证码。如果站点只允许发到固定群，请保持该限制，停用这条个人连接。
 2. 在统一 Webhook 设置中选择 Mattermost 和「个人私信」。内网实例参考[服务器配置示例](#预设接收端)中的 `direct` 条目。
 3. 展开「测试与授权」，逐条用本人的 Mattermost 账号试收验证码并完成验证。确认验证码只出现在预期的私信后，再勾选成员、用户组、空间和通知类型。个人总额提醒没有所属空间，须单独允许。勾选「启用连接」，点「预览授权」，核对可用成员数和将取消的队列条数后确认。
-4. 使用两个测试成员分别[验证账号并开启个人转发](notifications.md#mattermost-个人私信)。在已选空间仅回复其中一人的评论，检查另一人收不到私信，再复测未选类别、范围外页面、暂停与撤权。正式使用前应在目标 Mattermost 实例验证私信能力。
+4. 使用两个测试成员分别[验证账号并开启个人转发](notifications.md#个人私信)。在已选空间仅回复其中一人的评论，检查另一人收不到私信，再复测未选类别、范围外页面、暂停与撤权。正式使用前应在目标 Mattermost 实例验证私信能力。
 
 更换凭据或目标会使原连接授权失效，待发消息不转送到新地址。恢复备份后重新检查所有授权和个人绑定。私信只带通用提醒。配置了站点地址时附上需登录的通知中心入口，站点地址使用邮件设置里的站点根地址，程序会自行追加 `base_path`。没有该地址时仍可发文字提醒。
 
 ## 空间群推送
 
-一个空间可以同时使用多个飞书群、Mattermost 频道和内部系统。群推送默认关闭，适合向一个固定团队发布动态。需要把本人的站内通知发到私信时，请使用[个人私信连接](#mattermost-个人私信)。共用 Mattermost 地址时，群推送发往默认频道，私信用 `@用户名` 指定收件人。请先确认默认频道正确且允许覆盖接收人。
+一个空间可以同时使用多个飞书群、Mattermost、Slack、Rocket.Chat 频道和内部系统。群推送默认关闭，适合向一个固定团队发布动态。需要把本人的站内通知发到私信时，请使用[个人私信连接](#mattermost-个人私信)。共用 Mattermost 地址时，群推送发往默认频道，私信用 `@用户名` 指定收件人。请先确认默认频道正确且允许覆盖接收人。
 
 ### 预设接收端
 
-主机运维人员在服务运行环境中设置完整 HTTPS 地址，按平台设置密钥。把下面的 `webhooks` 合入现有配置。用途 `group` 表示群推送，`direct` 表示个人私信。只保留要使用的条目。每条连接使用独立的标识。复用 Mattermost 令牌时，两条连接使用相同的完整地址和网络配置，可以共用同一个 `url_env`。配置文件仅记录环境变量名。请勿把真实地址、密钥或请求体写入日志。
+主机运维人员在服务运行环境中设置完整 HTTPS 地址，按平台设置密钥。把下面的 `webhooks` 合入现有配置。用途 `group` 表示群推送，`direct` 表示个人私信。只保留要使用的条目。每条连接使用独立的标识。复用 Mattermost 或 Rocket.Chat 令牌时，两条连接使用相同的完整地址和网络配置，可以共用同一个 `url_env`。配置文件仅记录环境变量名。请勿把真实地址、密钥或请求体写入日志。
 
 ```json
 {
@@ -321,6 +332,8 @@ location /knovia/ {
 | 平台 | 接收端 | 接收成功的条件 |
 | --- | --- | --- |
 | 飞书 | [自定义机器人](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=zh-CN)的 `/open-apis/bot/v2/hook/…` 地址。若启用了签名校验，`secret_env` 指向机器人签名密钥 | HTTP 2xx 且 JSON 含数值 `code: 0`。业务码 `11232` 按限流处理 |
+| Slack | 目标频道的 Incoming Webhook | HTTP 200 且响应内容为 `ok` |
+| Rocket.Chat | [入站 Webhook](https://docs.rocket.chat/apidocs/execute-incoming-webhook) 的默认频道 | HTTP 2xx 且 JSON 中 `success` 为 `true` |
 | Mattermost | [Incoming Webhook](https://docs.mattermost.com/developer/webhooks-incoming) 的 `/hooks/…` 地址。群推送只发文本，沿用既定频道 | HTTP 200 且响应内容为 `ok` |
 | 通用 HTTPS | 如 `https://events.example.org/events`。每个接收端用独立随机密钥，至少 32 字节 | 完成签名校验和持久化后返回 HTTP 2xx |
 
@@ -493,7 +506,7 @@ sudo systemctl start knovia.service
 
 要查某一章何时对外开放，按页面编号筛选「分享页面变更」。例如 `share:7,root:42,decision:withdrawn` 表示作者撤回了对该章节的分享同意，链接编号为 7，根页面编号为 42。链接撤销后，保留期内的记录仍可查询。审批页面访问申请时，「查看同一请求」能同时查到审批结果和对应的授权变更。
 
-查询群推送或 Mattermost 私信时，用请求编号核对同一次尝试和结果，用批次编号查同一连接。这里的批次编号是连接代号，不含 Webhook 地址和收件人账号。替换目标地址或凭据后，后续投递可使用新的代号。群推送按授权或投递所在的范围查询，私信只在工作区查询。成功表示接收服务已接受请求，无法据此确认收件人已读。只有尝试记录或结果未知时，重试前应先向接收方核对，以免重复发送。
+查询群推送或个人私信时，用请求编号核对同一次尝试和结果，用批次编号查同一连接。这里的批次编号是连接代号，不含 Webhook 地址和收件人账号。替换目标地址或凭据后，后续投递可使用新的代号。群推送按授权或投递所在的范围查询，私信只在工作区查询。成功表示接收服务已接受请求，无法据此确认收件人已读。只有尝试记录或结果未知时，重试前应先向接收方核对，以免重复发送。
 
 默认查询本地最近 7 个自然日，可按动作、结果、操作人和对象编号、请求编号或批次筛选。「查看同一请求」可展开关联事件。例如，调整空间分享规则时，可以一并查看此次缩短期限和撤销链接的记录。CSV 导出采用同样的权限和筛选，时间统一为 UTC，单次最多 5,000 条。超出上限时缩短日期范围或增加条件。导出动作本身也会记录。
 

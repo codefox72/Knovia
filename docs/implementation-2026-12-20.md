@@ -312,7 +312,7 @@ GOMAXPROCS=2 go test ./internal/knovia -run '^$' -bench '^BenchmarkPageArchiveOv
 | 28 | 操作审计 | 可试用 | [工作区和空间管理员分层查询](deployment.md#查看审计记录)。覆盖账号、成员、权限、分享、页面交付、备份、恢复和集成。可按请求编号追查审批与授权、章节同意与撤回，支持 CSV 导出和保留期预览。旧操作不补录 |
 | 29 | 第三方登录 | 可试用 | OIDC 和 GitHub OAuth 2.0 默认关闭。管理员可在「身份与登录」新增、测试、启用、停用、编辑和删除提供方，也支持服务器预设。成员确认绑定和解绑。绑定、解绑、停用均有独立安全通知，管理员可查看身份源连续故障 |
 | 30 | 开放 API | 可试用 | [开放 API](api.md)默认关闭。成员按空间、操作和有效期签发凭证。支持搜索、正文与 Markdown 读取、附件下载、新建与条件更新纯文本、草稿修订和上传。新建可安全重试，已有凭证保持只读。保留审阅、配额、限流和站内提醒 |
-| 31 | Webhook | 可试用 | 在「系统 → Webhook」统一配置通用 HTTPS、飞书和 Mattermost。群推送按目录和 4 种事件筛选，分别试发、暂停、重试、导出和撤销。Mattermost 还支持独立的个人私信连接。管理员按成员、用户组、空间和类别授权，成员验证用户名后按需勾选 20 类提醒 |
+| 31 | Webhook | 可试用 | 在「系统 → Webhook」统一配置通用 HTTPS、飞书、Mattermost、Slack 和 Rocket.Chat。群推送按目录和 4 种事件筛选，分别试发、暂停、重试、导出和撤销。后三者也支持个人私信连接。管理员按成员、用户组、空间和类别授权，成员验证用户名后按需勾选 20 类提醒 |
 | 32 | 可选知识库问答 | 可试用 | [知识库问答](workspace.md#从原文中找答案)默认关闭。可选本机模型或[单个外部服务](deployment.md#外部模型问答)。外发需工作区、空间和本人当次确认，受导出、下载权限与每日额度约束。[个人历史](workspace.md#管理个人问答历史)需本人开启，最近 50 条可重开或删除。使用本机模拟服务验收，真实服务的回答质量、费用和留存需另行验证 |
 
 ## 联合验收索引
@@ -474,5 +474,5 @@ GOMAXPROCS=2 go test ./internal/knovia -run '^$' -bench '^BenchmarkPageArchiveOv
 - 参阅[通知说明](notifications.md)区分站内通知和邮件，核对收件人语言、继承范围、静音及历史版本查看权限。
 - 参阅[部署说明](deployment.md)在隔离目录试用备份、演练、恢复和审计。不要用解压覆盖运行中的资料。恢复前先阻断外发并保留原始数据，恢复后按当前人员名单重新核对权限。
 - 管理员打开[身份与登录](http://localhost:8084/lab/?settings=providers)，参阅[第三方登录](deployment.md#第三方登录)配置身份源。本机 HTTP 站可保存配置，完成授权回调需要 HTTPS。
-- 在[统一 Webhook 设置](http://localhost:8084/lab/?settings=webhooks)中添加接收端。参考[连接列表](images/webhook-connections.png)、[Mattermost 个人私信](deployment.md#mattermost-个人私信)和[成员开通步骤](notifications.md#mattermost-个人私信)。Mattermost 群推送和个人私信可复用同一地址，也可分开配置。
+- 在[统一 Webhook 设置](http://localhost:8084/lab/?settings=webhooks)中添加接收端。参考[连接列表](images/webhook-connections.png)、[Mattermost 个人私信](deployment.md#mattermost-个人私信)和[成员开通步骤](notifications.md#个人私信)。Mattermost 和 Rocket.Chat 群推送与个人私信可复用同一地址，也可分开配置。
 - 参阅[群推送接入与验签](deployment.md#空间群推送)和[空间订阅](images/webhook-subscription.png)。群推送会把故障提醒发给有权恢复相应连接的管理员。

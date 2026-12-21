@@ -3,7 +3,8 @@ import { select } from './select.js'
 import { t } from './i18n.js'
 import './connections.css'
 
-export const webhookPlatforms = { generic: t('通用 HTTPS'), feishu: t('飞书'), mattermost: 'Mattermost' }
+const chatPlatforms = { mattermost: 'Mattermost', slack: 'Slack', rocketchat: 'Rocket.Chat' }
+export const webhookPlatforms = { generic: t('通用 HTTPS'), feishu: t('飞书'), ...chatPlatforms }
 const providers = { github: 'GitHub OAuth 2.0', oidc: 'OpenID Connect' }
 const uses = { group: t('群推送'), direct: t('个人私信') }
 
@@ -23,7 +24,7 @@ export function editConnection(kind, refresh, item, { remove = false, sources } 
   const error = e('p', { class: 'account-form-error', role: 'alert' })
   const fields = e('div', { class: 'connection-fields' })
   const password = input('password', { type: 'password', required: true, autocomplete: 'current-password' })
-  const platforms = identity ? providers : webhookPlatforms
+  const platforms = identity ? providers : kind === 'direct' ? chatPlatforms : webhookPlatforms
   const platform = select('platform', Object.entries(platforms), { 'aria-label': t('平台') })
   const purpose = select('kind', Object.entries(uses), { 'aria-label': t('用途') })
   if (kind === 'direct') {
@@ -47,12 +48,16 @@ export function editConnection(kind, refresh, item, { remove = false, sources } 
       }
       options.push(e('p', {}, t('站点地址需包含部署路径。保存后复制回调地址，在提供方登记后再测试。')))
     } else {
-      const direct = type === 'mattermost' && (item ? kind : purpose.value) === 'direct'
-      if (type === 'mattermost' && !item) options.push(field(t('用途'), purpose))
-      const example = { generic: 'https://example.org/events', mattermost: 'https://chat.example.org/hooks/…', feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/…' }
+      const chat = Object.hasOwn(chatPlatforms, type)
+      const direct = chat && (item ? kind : purpose.value) === 'direct'
+      if (chat && !item) options.push(field(t('用途'), purpose))
+      const example = { generic: 'https://example.org/events', mattermost: 'https://chat.example.org/hooks/…', feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/…',
+        slack: 'https://hooks.slack.com/services/…', rocketchat: 'https://chat.example.org/hooks/…/…' }
       const address = control('url', t('Webhook 地址'), { ...sensitive, maxlength: 2048, placeholder: item ? '' : example[type] })
-      const reusable = type === 'mattermost' && sources ? [...sources.values()].filter(row => row.kind === (direct ? 'group' : 'direct')) : []
-      if (reusable.length) {
+      const reusable = sources ? [...sources.values()].filter(row => row.platform === type && row.kind === (direct ? 'group' : 'direct')) : []
+      if (type === 'slack' && direct) {
+        options.push(control('secret', 'Slack Bot Token', { ...sensitive, placeholder: 'xoxb-…' }))
+      } else if (reusable.length) {
         const source = select('reuseVersion', [['', item ? t('保留或手动更换地址') : t('手动填写地址')],
           ...reusable.map(row => [row.version, t('复用') + ' · ' + row.label])], { 'aria-label': t('地址来源') })
         const slot = e('div', {}, address)
@@ -64,16 +69,22 @@ export function editConnection(kind, refresh, item, { remove = false, sources } 
       } else options.push(address)
       if (type === 'generic') options.push(control('secret', t('签名密钥'), { ...sensitive, placeholder: t('至少 32 字节') }))
       if (type === 'feishu') options.push(control('secret', t('签名密钥（可选）'), { ...sensitive, required: false }))
-      options.push(e('p', {}, direct ? t('请确认此 Webhook 允许发送私信。测试时将向本人发送验证码。')
-        : type === 'mattermost' ? t('群推送发送到 Webhook 的默认频道。可与个人私信共用地址，也可分开。')
-          : t('测试只发送虚构事件。通过后再授权空间和事件。')))
+      let help = t('测试只发送虚构事件。通过后再授权空间和事件。')
+      if (type === 'slack') help = direct
+        ? t('使用具有 chat:write 权限的机器人令牌。测试时请提供本人 Slack 成员 ID。')
+        : t('请粘贴 Slack 为目标频道生成的 Incoming Webhook 地址。')
+      if (type === 'mattermost' || type === 'rocketchat') help = !direct
+        ? t('群推送发送到 Webhook 的默认频道。可与个人私信共用地址，也可分开。')
+        : type === 'rocketchat' ? t('请先在 Rocket.Chat 中允许覆盖目标频道，否则私信可能发到默认频道。')
+          : t('请确认此 Webhook 允许发送私信。测试时将向本人发送验证码。')
+      options.push(e('p', {}, help))
     }
     if (item) options.push(e('p', {}, identity
       ? t('密钥留空保留原值。修改配置后需要重新测试。')
       : t('地址和密钥留空保留原值。更换凭据将清除授权、订阅、绑定和待发任务。')))
     fields.replaceChildren(...options)
   }
-  platform.addEventListener('change', () => { purpose.value = 'group'; update() })
+  platform.addEventListener('change', () => { if (!Object.hasOwn(chatPlatforms, platform.value)) purpose.value = 'group'; update() })
   purpose.addEventListener('change', update)
   const content = remove ? [e('strong', {}, item.name), e('p', {}, identity
     ? t('将移除登录配置，保留账号绑定和本地登录。此实例标识不能重复使用。')

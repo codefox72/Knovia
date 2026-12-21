@@ -49,6 +49,8 @@ test('unified webhook list supports Mattermost in both roles and generic hooks, 
     } else {
       await fill(modal, { url: 'https://api.example.test/events', secret: 'a'.repeat(32) })
     }
+    if (key === 'group') await fill(modal, { defaultChannel: '#engineering' })
+    else assert.equal(await modal.locator('[name=defaultChannel]').count(), 0)
     await fill(modal, { name, key, password })
     await byButton(modal, '保存配置').click()
     await page.getByRole('heading', { name, exact: true }).first().waitFor()
@@ -60,7 +62,8 @@ test('unified webhook list supports Mattermost in both roles and generic hooks, 
   const card = page.getByRole('region', { name: 'Team', exact: true })
   await byButton(card, '编辑配置').click()
   assert.equal(await modal.locator('[name=url]').inputValue(), '')
-  await fill(modal, { name: 'Development', password })
+  assert.equal(await modal.locator('[name=defaultChannel]').inputValue(), 'engineering')
+  await fill(modal, { name: 'Development', defaultChannel: '', password })
   await byButton(modal, '保存配置').click()
   await page.getByRole('heading', { name: 'Development', exact: true }).waitFor()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
@@ -161,6 +164,7 @@ test('Slack and Rocket.Chat keep channel webhooks and private recipients distinc
     await byButton(page, '新增 Webhook').click()
     await choose('平台', platform)
     assert.equal(await modal.locator('[name=kind]').inputValue(), kind === '群推送' ? 'group' : 'direct')
+    assert.equal(await modal.locator('[name=defaultChannel]').count(), kind === '群推送' && platform === 'Rocket.Chat' ? 1 : 0)
     if (kind === '个人私信' && platform === 'Slack') {
       assert.equal(await modal.locator('[name=url]').count(), 0)
       await modal.getByLabel('Slack Bot Token').fill(value)

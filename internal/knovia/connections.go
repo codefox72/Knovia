@@ -57,6 +57,7 @@ func (s *Server) startHook(key string, group bool) {
 }
 
 type connectionChange struct {
+	DefaultChannel *string
 	connectionConfig
 	Action, Password, ConfigVersion, ReuseVersion string
 }
@@ -171,6 +172,18 @@ func (s *Server) changeConnection(w http.ResponseWriter, r *http.Request, user U
 	}
 	if err != nil {
 		return err
+	}
+	if !remove && in.DefaultChannel != nil {
+		if c.Kind != "group" {
+			return badChannel
+		}
+		ch, err := groupChannel(c.Platform, *in.DefaultChannel)
+		if err != nil {
+			return err
+		}
+		if err = setDefaultChannel(tx, c.Key, ch); err != nil {
+			return err
+		}
 	}
 	if err = recordAuditAction(tx, user.ID, 0, "connection."+in.Action, c.Kind); err != nil {
 		return err

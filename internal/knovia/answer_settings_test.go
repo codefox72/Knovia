@@ -246,3 +246,29 @@ func TestAnswerSettingsExternalBaseURLProbe(t *testing.T) {
 		}
 	}
 }
+
+func TestAnswerSettingsGatewayDiagnostics(t *testing.T) {
+	replies := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		fmt.Fprint(w, <-replies)
+	}))
+	defer server.Close()
+	model, err := configureAnswers(Options{LocalAnswers: &LocalAnswersConfig{Endpoint: server.URL + "/v1/chat/completions", Model: "reader", TimeoutSeconds: 2}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ body, hint string }{
+		{`{"error":{"message":"当前分组 secret 下对于模型 x 无可用渠道（distributor）"}}`, "无可用渠道"},
+		{`{"error":{"code":"no_available_channel","message":"secret"}}`, "无可用渠道"},
+		{`{"error":{"message":"No available channels for model secret"}}`, "无可用渠道"},
+		{`{"error":{"message":"model is overloaded (secret)"}}`, "繁忙"},
+		{`<html>secret upstream</html>`, "聊天接口暂时不可用"},
+	} {
+		replies <- tc.body
+		_, err := testAnswerModel(httptest.NewRequest("POST", "/", nil), model, "zh-CN")
+		if err == nil || !strings.Contains(err.Error(), "503") || !strings.Contains(err.Error(), tc.hint) || strings.Contains(err.Error(), "secret") {
+			t.Errorf("wanted %q, got %v", tc.hint, err)
+		}
+	}
+}

@@ -16,6 +16,8 @@ var badGroup = problem{400, "请检查群推送连接、授权范围和事件"}
 var changedGroup = problem{409, "群推送设置已变化或未经测试，请重新检查"}
 
 type groupChange struct {
+	Channel                *string
+	ExpectedDefault        *string
 	Action, Name, Template string
 	Language               language
 	Revision, Authorizer   int64
@@ -64,13 +66,13 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 	}
 	var rev, approval int64
 	var tested bool
-	var allowed string
+	var allowed, channel, fallback string
 	lang := user.lang
 	if admin {
-		err = tx.QueryRow("SELECT revision,tested,kinds FROM group_hooks WHERE key=?", key).Scan(&rev, &tested, &allowed)
+		err = tx.QueryRow("SELECT revision,tested,kinds,default_channel FROM group_hooks WHERE key=?", key).Scan(&rev, &tested, &allowed, &channel)
 	} else {
-		err = tx.QueryRow(`SELECT c.revision,h.revision,h.kinds,c.retest=0,CASE WHEN c.name='' THEN ? ELSE c.language END
- FROM group_subscriptions c JOIN group_hooks h USING(key) WHERE c.key=? AND c.space_id=? AND h.enabled AND h.tested`, lang, key, space).Scan(&rev, &approval, &allowed, &tested, &lang)
+		err = tx.QueryRow(`SELECT c.revision,h.revision,h.kinds,c.retest=0,c.channel,h.default_channel,CASE WHEN c.name='' THEN ? ELSE c.language END
+ FROM group_subscriptions c JOIN group_hooks h USING(key) WHERE c.key=? AND c.space_id=? AND h.enabled AND h.tested`, lang, key, space).Scan(&rev, &approval, &allowed, &tested, &channel, &fallback, &lang)
 	}
 	if err != nil {
 		return err
@@ -84,6 +86,21 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 	}
 	if in.Revision != rev {
 		return changedGroup
+	}
+	// Clearing an override in a stale tab must not send to an unseen
+	// replacement default. Explicit channels remain independent.
+	if in.ExpectedDefault != nil && (admin || *in.ExpectedDefault != fallback) {
+		return changedGroup
+	}
+	savedChannel := channel
+	if in.Channel != nil {
+		if in.Action != "save" && in.Action != "test" || admin && h.configVersion != "" && in.Action == "save" {
+			return badGroup
+		}
+		channel, err = groupChannel(h.platform, *in.Channel)
+		if err != nil {
+			return err
+		}
 	}
 	if in.Action == "export" {
 		logs, err := groupLogs(tx, key, space)
@@ -103,12 +120,17 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 		return changedGroup
 	}
 	if in.Action == "test" {
-		return s.testGroupHook(w, r, tx, user, space, key, rev, approval, lang)
+		return s.testGroupHook(w, r, tx, user, space, key, rev, approval, lang, effectiveChannel(channel, fallback), channel != savedChannel)
 	}
 	if admin {
+		if channel != savedChannel {
+			if err = setDefaultChannel(tx, key, channel); err != nil {
+				return err
+			}
+		}
 		err = approveGroups(tx, key, in)
 	} else {
-		err = saveGroupSubscription(tx, key, space, in, allowed)
+		err = saveGroupSubscription(tx, key, space, in, allowed, channel)
 	}
 	if err != nil {
 		return err
@@ -172,7 +194,7 @@ func approveGroups(tx *sql.Tx, key string, in groupChange) error {
 	return err
 }
 
-func saveGroupSubscription(tx *sql.Tx, key string, space int64, in groupChange, approved string) error {
+func saveGroupSubscription(tx *sql.Tx, key string, space int64, in groupChange, approved, channel string) error {
 	switch in.Action {
 	case "retry":
 		// One explicit attempt per exhausted event, preserving its original ID.
@@ -210,13 +232,13 @@ func saveGroupSubscription(tx *sql.Tx, key string, space int64, in groupChange, 
 	if count != len(in.Roots) {
 		return badGroup
 	}
-	_, err := tx.Exec(`UPDATE group_subscriptions SET enabled=?,revision=revision+1,name=?,authorizer=?,roots=?,kinds=?,language=?,template=?,retries=?
- WHERE key=? AND space_id=?`, in.Enabled, in.Name, in.Authorizer, roots, mmJSON(in.Kinds), in.Language, in.Template, in.Retries, key, space)
+	_, err := tx.Exec(`UPDATE group_subscriptions SET enabled=?,revision=revision+1,name=?,authorizer=?,roots=?,kinds=?,language=?,template=?,retries=?,channel=?
+ WHERE key=? AND space_id=?`, in.Enabled, in.Name, in.Authorizer, roots, mmJSON(in.Kinds), in.Language, in.Template, in.Retries, channel, key, space)
 	return err
 }
 
 func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user User, tx *sql.Tx, space int64) error {
-	q := settingsQuery{statement: `SELECT key,fingerprint,revision,enabled,tested,kinds,result,updated,cooldown,
+	q := settingsQuery{statement: `SELECT key,fingerprint,revision,enabled,tested,kinds,result,updated,cooldown,default_channel AS defaultChannel,
  (SELECT json_group_array(space_id) FROM group_subscriptions c WHERE c.key=h.key) AS spaces
  FROM group_hooks h ORDER BY key`}
 	queries := map[string]settingsQuery{}
@@ -244,7 +266,7 @@ func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user Use
 	}
 	if space != 0 {
 		q = settingsQuery{`SELECT c.key,h.fingerprint,c.revision,c.enabled,c.retest=0 AS tested,c.kinds,h.kinds AS approved,c.result,c.updated,h.cooldown,
- c.name,c.roots,c.authorizer,c.language,c.template,c.retries,
+ c.name,c.roots,c.authorizer,c.language,c.template,c.retries,c.channel,h.default_channel AS defaultChannel,
  (SELECT count(*) FROM group_outbox WHERE subscription=c.id AND failed=0) AS pending,
  (SELECT count(*) FROM group_outbox WHERE subscription=c.id AND failed=1) AS failed
  FROM group_subscriptions c JOIN group_hooks h USING(key) WHERE c.space_id=? AND h.enabled AND h.tested ORDER BY c.key`, []any{space}}
@@ -312,7 +334,7 @@ func groupLogs(tx *sql.Tx, key string, space int64) ([]map[string]any, error) {
 	return logs["logs"], err
 }
 
-func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.Tx, user User, space int64, key string, revision, approval int64, lang language) error {
+func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.Tx, user User, space int64, key string, revision, approval int64, lang language, channel string, preview bool) error {
 	h := s.groupHook(key)
 	if !h.delivery.TryLock() {
 		return problem{429, "请求过于频繁，请稍后重试"}
@@ -334,7 +356,7 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	}
 	start := time.Now()
 	e := groupEvent{ID: rand.Text(), Kind: "test", Time: start.Unix()}
-	result := h.send(r.Context(), e, lang, "compact")
+	result := h.send(r.Context(), e, lang, "compact", channel)
 	duration := time.Since(start).Milliseconds()
 	auditErr := audit.outcome(s.db, result)
 	if err := s.recordGroupCooldown(key, h, result); err != nil {
@@ -357,6 +379,21 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	}
 	if !current {
 		return changedGroup
+	}
+	// A draft channel may be tested before saving. Its result must not
+	// enable or pause the previously saved subscription.
+	if preview {
+		if auditErr != nil {
+			return auditErr
+		}
+		if err = verifyManagementScope(tx, r, user, space); err != nil {
+			return err
+		}
+		if result.status != "sent" {
+			return problem{502, "频道测试失败，请检查频道名和 Webhook 的发送权限"}
+		}
+		write(w, 200, nil)
+		return nil
 	}
 	if result.status == "sent" {
 		if auditErr != nil {

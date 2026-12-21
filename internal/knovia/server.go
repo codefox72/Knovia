@@ -198,6 +198,9 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		_, err = db.Exec(connectionSchema + identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + treeTemplateSchema + templateSubmissionSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive + apiSchema)
 	}
 	if err == nil {
+		err = upgradeGroupChannels(db)
+	}
+	if err == nil {
 		err = upgradePageArchive(db)
 	}
 	if err == nil {

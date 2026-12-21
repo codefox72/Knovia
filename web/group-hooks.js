@@ -113,6 +113,32 @@ export async function showGroupHooks(host, spaces, current, manager) {
       e('h2', {}, item.destination),
       e('p', {}, [platforms[item.platform], item.host, item.enabled ? t('已启用') : t('未启用')].join(' · ')),
       e('p', {}, t`待发送 ${item.pending || 0}，失败 ${item.failed || 0}`), status)
+    const canRoute = ['mattermost', 'rocketchat'].includes(item.platform)
+    const savedChannel = (admin ? item.defaultChannel : item.channel) || ''
+    const channel = canRoute && (!admin || !item.configVersion)
+      ? input('channel', { maxlength: 129, autocomplete: 'off', value: savedChannel,
+        placeholder: !admin && item.defaultChannel ? '#' + item.defaultChannel : t('使用 Webhook 自带频道') }) : null
+    const channelData = () => {
+      if (!channel) return {}
+      const value = channel.value.trim()
+      if (admin || value) return { channel: value }
+      return { channel: '', expectedDefault: item.defaultChannel || '' }
+    }
+    const target = () => {
+      const name = (channel?.value ?? savedChannel).trim().replace(/^#/, '')
+      if (name) return t('推送到') + ' #' + name
+      return !admin && item.defaultChannel ? t('使用工作区默认频道') + ' #' + item.defaultChannel : t('使用 Webhook 自带频道')
+    }
+    if (canRoute) {
+      const hint = e('strong', { 'aria-live': 'polite' }, target())
+      channel?.addEventListener('input', () => { hint.textContent = target() })
+      section.append(e('div', { class: 'hook-channel' },
+        channel ? field(admin ? t('默认推送频道（选填）') : t('空间推送频道（选填）'), channel) : null,
+        hint, channel ? e('span', {}, t('填写频道名，可带 #。空间可单独指定，两处都留空时使用 Webhook 自带频道。')) : null,
+        e('span', {}, item.platform === 'rocketchat'
+          ? t('指定频道需在 Rocket.Chat 允许覆盖目标频道。请试发并在目标频道核对。')
+          : t('使用频道网址末尾的名称。请确认 Mattermost 允许覆盖频道，并在目标频道核对测试消息。'))))
+    }
     async function submit(action, values = {}) {
       if (!section.isConnected || token !== request) return
       try {
@@ -125,16 +151,24 @@ export async function showGroupHooks(host, spaces, current, manager) {
           if (!access.ok && token === request) await load()
           return access.ok && token === request && section.isConnected ? result : null
         }
+        if (action === 'test' && values.channel !== undefined) {
+          if (token === request) notice(t('测试请求成功，请在目标频道核对。频道修改尚未保存。'))
+          return
+        }
         if (token === request) {
           await load()
           notice(action === 'test' ? t('测试通过') : t('设置已保存'))
         }
       } catch (error) {
-        if (token === request && [401, 403, 404, 409, 502].includes(error.status)) await load()
+        if (token === request && ([401, 403, 404, 409].includes(error.status) || (error.status === 502 && values.channel === undefined))) await load()
         throw error
       }
     }
-    const actions = e('div', { class: 'hook-actions' }, button(t('测试连接'), () => submit('test')))
+    const actions = e('div', { class: 'hook-actions' }, button(t('测试连接'), () => {
+      const draft = channel?.value.trim()
+      const changed = channel && draft !== savedChannel && !(savedChannel && draft === '#' + savedChannel)
+      return submit('test', changed ? channelData() : {})
+    }))
     const cancellation = t('停用、删除或更改订阅会取消相关的待发和失败任务。外部已收到的消息无法撤回。')
     if (item.enabled) actions.append(button(t('暂停'), () => confirm(item.destination, cancellation, () => submit('pause'))))
     if (!admin && item.enabled && item.failed) actions.append(button(t('重试失败的投递'), () =>
@@ -152,13 +186,14 @@ export async function showGroupHooks(host, spaces, current, manager) {
       const settings = form((values, fields) => {
         const ids = name => fields.getAll(name).map(Number)
         const body = { enabled: !!values.enabled, kinds: fields.getAll('kinds') }
+        Object.assign(body, channelData())
         if (admin) body.spaces = scope.selected ? [...scope.selected] : ids('spaces')
         else Object.assign(body, {
           name: values.name, authorizer: Number(values.authorizer), template: values.template,
           language: values.language, retries: Number(values.retries), roots: ids('roots'),
         })
         const warning = !admin && !body.roots.length ? t('将订阅整个空间。') : ''
-        confirm(item.destination, warning + cancellation, () => submit('save', body))
+        confirm(item.destination, (canRoute ? target() + ' · ' : '') + warning + cancellation, () => submit('save', body))
       }, [
         admin ? scope : subscriptionFields(values, data, scope),
         choices(t('通知事件'), options.map(key => check('kinds', kinds[key], values.kinds.includes(key), key))),

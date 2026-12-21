@@ -142,6 +142,8 @@ Use non-streaming Chat Completions with the [same answer protocol](#local-knowle
 4. Test with two accounts with different permissions. Include duplicate page titles, multiple spaces, missing evidence, conflicting statements and expired material. Open each citation and check that it supports the answer. Revoke read, export and attachment download rights separately and verify that excluded content stays out of requests. Test a revocation during inference, a timeout and a depleted allowance. Stale answers should disappear and ordinary search should remain available. Stop sharing if any unauthorized data appears.
 5. Provider configuration, URL or credential changes and recovery from a backup require new approvals. **Stop workspace sharing** also revokes approvals in all spaces. Disable the service in AI settings. Data already sent is subject to the provider’s retention policy.
 
+If model discovery works but the connection test returns HTTP 503, check the chat request in the gateway logs at the same time. A listed model may have no available route. For a missing channel in New API or One API, check the token’s effective group, the enabled channel groups and the exact model ID. If the gateway gives no specific reason, check upstream availability. Knovia omits raw error bodies from diagnostics.
+
 ### Daily AI limits
 
 Under **AI settings → Daily AI limits per space**, set the workspace default or choose an individual space. Leave a field blank or enter 0 for unlimited use of that resource. **Restore workspace defaults** removes an override. The first limit reached stops further requests. All spaces also share the external call limit. Usage resets at 00:00 UTC. Changing limits, restarting and switching models do not clear the day's space usage.
@@ -290,6 +292,16 @@ Changing a credential or destination invalidates the previous approval. Queued m
 
 A space can send events to Feishu groups, Mattermost, Slack and Rocket.Chat channels and internal systems. Delivery is off by default. To forward your own inbox notifications, use [Mattermost direct messages](#mattermost-direct-messages). When sharing a Mattermost webhook, confirm the default channel for group notifications and allow recipient overrides for direct messages.
 
+### Select a delivery channel
+
+[Mattermost](https://docs.mattermost.com/developers/integrate/webhooks/incoming) and [Rocket.Chat](https://docs.rocket.chat/docs/integrations) use the first nonempty setting in this order.
+
+1. A space manager sets **Space channel** on the subscription in **Settings → Space → Space group delivery**.
+2. A workspace administrator sets **Default channel** when adding or editing a connection under **Settings → System → Webhook → Group delivery**. For server-managed connections use **Test and authorize**.
+3. Leave both blank to omit `channel` and use the destination selected when creating the webhook.
+
+Enter one channel name with or without `#`. In Mattermost use the name in the URL, such as `town-square`. Confirm the webhook permits channel overrides. Rocket.Chat requires the destination override option. Verify a test message in the intended channel because the receiver may ignore the override. Testing an edited space channel leaves the draft unsaved. Changing the workspace default cancels pending and failed jobs that inherit it. Explicit space channels keep their queues. [Slack incoming webhooks](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) use the channel selected at installation.
+
 ### Register destinations on the host
 
 Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys. To share a Mattermost or Rocket.Chat token between the two purposes, use the same full URL and network settings. Both entries can use the same `url_env`. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
@@ -349,7 +361,7 @@ Set the full HTTPS URLs and any signing keys in the service environment. Use `gr
 | Feishu | [Custom bot](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot?lang=en-US) at `/open-apis/bot/v2/hook/…`. Set `secret_env` to the name of the variable holding the bot key if signing is enabled. | HTTP 2xx and a numeric `code: 0` in JSON. Code `11232` indicates throttling. |
 | Slack | Incoming webhook for the selected channel | HTTP 200 with `ok` |
 | Rocket.Chat | Default channel of an [incoming webhook](https://docs.rocket.chat/apidocs/execute-incoming-webhook) | HTTP 2xx with JSON `success` set to `true` |
-| Mattermost | [Incoming webhook](https://docs.mattermost.com/developer/webhooks-incoming) at `/hooks/…`. The message carries text only and uses the configured channel. | HTTP 200 with `ok` in the response body. |
+| Mattermost | [Incoming webhook](https://docs.mattermost.com/developer/webhooks-incoming) at `/hooks/…`. Routing follows the space, connection and webhook defaults in that order. | HTTP 200 with `ok` in the response body. |
 | Generic HTTPS | For example, `https://events.example.org/events`. Use a separate random secret of at least 32 bytes per destination. | Return HTTP 2xx after verifying the signature and storing the event. |
 
 Set `host` to match the hostname and port in the URL. For an internal receiver, set `private_ip` to pin the connection to its approved address. TLS still checks the hostname. Knovia does not follow redirects. Keep response bodies within 4 KiB.
@@ -374,7 +386,7 @@ For example, publishing **Delivery manual → Installation guide → Checklist**
 - The standard template can include a sign-in link built from the site URL in email settings and `base_path`. The compact template omits it. Generic receivers always get stable event codes.
 - Select zero to three retries at intervals of 1, 5 and 30 minutes. Rate limits apply per destination. Each publication gets its own event ID. All destinations and retries use that ID. Autosaves of directly edited pages can trigger publication events. Subscribe only to review outcomes and named versions to reduce traffic.
 - The delivery log shows and exports the latest 50 attempts with event ID, type, time, outcome, duration and attempt count. Workspace tests and each space have separate histories capped at 100 records each. Check the receiver's log before manually retrying exhausted deliveries.
-- Explicit rejection of a live delivery pauses that destination in the affected spaces. Retest and resume separately in each space. New approvals also require a successful retest. Affected space managers receive an [inbox alert](notifications.en.md) for a failed subscription. Rejection of a workspace test on a live destination suspends approval and alerts the workspace administrators who can restore it.
+- Explicit rejection of a live delivery with a channel override pauses just that subscription. A rejected delivery using the webhook’s own channel pauses subscriptions on the connection. Retest and resume separately in each space. New approvals also require a successful retest. Affected space managers receive an [inbox alert](notifications.en.md) for a failed subscription. Rejection of a workspace test on a live destination suspends approval and alerts the workspace administrators who can restore it.
 - Losing the authorizing manager, pausing or deleting a subscription cancels its queue. Changing the receiver URL or signing key or restoring a backup requires a fresh test and authorization. Earlier events cannot transfer to a new destination.
 
 ### Verify generic deliveries

@@ -46,7 +46,7 @@ func TestChatWebhookGroups(t *testing.T) {
 					}
 					return chatResponse(tc2.payload), nil
 				})
-				if result := h.send(t.Context(), groupEvent{ID: "event", Kind: "test"}, "en", ""); result.status != tc2.want {
+				if result := h.send(t.Context(), groupEvent{ID: "event", Kind: "test"}, "en", "", ""); result.status != tc2.want {
 					t.Fatal(result)
 				}
 			}

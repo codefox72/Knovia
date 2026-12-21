@@ -3,8 +3,10 @@ package knovia
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -369,10 +371,43 @@ func testAnswerModel(r *http.Request, model *answerModel, lang language) (answer
 			hint = "模型服务拒绝访问，请核对 API 密钥和模型权限"
 		case 404, 405:
 			hint = "未找到可用接口，请核对完整服务地址和模型名称"
+		case 503:
+			hint = result.diagnostic
 		case 429:
 			hint = "模型服务限制了请求，请检查服务商额度或稍后重试"
 		}
 		return answerProbe{}, problem{400, fmt.Sprintf("HTTP %d · %s", status, lang.text(hint))}
 	}
 	return answerProbe{Synthesis: len(result.points) > 0, SupportsTokens: result.usage.Reported > 0}, nil
+}
+
+// Gateway error details can contain credentials, upstream addresses and
+// account data. Only recognize a bounded set of diagnostic categories.
+func answerGatewayHint(body io.Reader) string {
+	const unavailable = "聊天接口暂时不可用，请检查网关日志和上游服务，或选择其他聊天模型"
+	var reply struct {
+		Error struct {
+			Message string
+			Code    any
+			Type    string
+		}
+		Message string
+	}
+	raw, err := io.ReadAll(io.LimitReader(body, 8193))
+	if err != nil || len(raw) > 8192 || json.Unmarshal(raw, &reply) != nil {
+		return unavailable
+	}
+	code, _ := reply.Error.Code.(string)
+	message := strings.ToLower(strings.Join([]string{code, reply.Error.Type, reply.Error.Message, reply.Message}, " "))
+	for _, part := range []string{"无可用渠道", "無可用渠道", "可用渠道不存在", "no available channel", "no_available_channel", "no eligible channel", "no channels available", "channel_not_found"} {
+		if strings.Contains(message, part) {
+			return "当前分组下该模型无可用渠道，请核对令牌分组、渠道启用状态和渠道中的模型 ID"
+		}
+	}
+	for _, part := range []string{"overload", "at capacity", "server busy", "服务繁忙", "服务过载"} {
+		if strings.Contains(message, part) {
+			return "模型服务繁忙，请稍后重试或选择其他聊天模型"
+		}
+	}
+	return unavailable
 }

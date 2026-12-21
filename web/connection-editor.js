@@ -87,14 +87,20 @@ export function editConnection(kind, refresh, item, { remove = false, sources } 
       } else options.push(address)
       if (type === 'generic') options.push(control('secret', t('签名密钥'), { ...sensitive, placeholder: t('至少 32 字节') }))
       if (type === 'feishu') options.push(control('secret', t('签名密钥（可选）'), { ...sensitive, required: false }))
+      if (!direct && (type === 'mattermost' || type === 'rocketchat')) {
+        options.push(control('defaultChannel', t('默认推送频道（选填）'), { required: false, maxlength: 129, placeholder: 'town-square' }))
+      }
       let help = t('测试只发送虚构事件。通过后再授权空间和事件。')
       if (type === 'slack') help = direct
         ? t('使用具有 chat:write 权限的机器人令牌。测试时请提供本人 Slack 成员 ID。')
         : t('请粘贴 Slack 为目标频道生成的 Incoming Webhook 地址。')
       if (type === 'mattermost' || type === 'rocketchat') help = !direct
-        ? t('群推送发送到 Webhook 的默认频道。可与个人私信共用地址，也可分开。')
+        ? t('填写频道名，可带 #。空间可单独指定，两处都留空时使用 Webhook 自带频道。')
         : type === 'rocketchat' ? t('请先在 Rocket.Chat 中允许覆盖目标频道，否则私信可能发到默认频道。')
           : t('请确认此 Webhook 允许发送私信。测试时将向本人发送验证码。')
+      if (item && !direct && (type === 'mattermost' || type === 'rocketchat')) {
+        help += ' ' + t('更改默认频道会取消沿用该频道的待发和失败任务。')
+      }
       options.push(e('p', {}, help))
     }
     if (item) options.push(e('p', {}, identity

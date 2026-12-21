@@ -1,4 +1,6 @@
 {
+  "频道测试失败，请检查频道名和 Webhook 的发送权限": {"en":"Channel test failed. Check the channel name and webhook permissions.","zh-TW":"頻道測試失敗，請檢查頻道名稱和 Webhook 的傳送權限"},
+  "请填写单个频道名，可带 #，不能填写私信用户、网址或多个频道": {"en":"Enter one channel name, optionally starting with #. Direct messages, URLs and lists are not supported.","zh-TW":"請填寫單一頻道名稱，可帶 #，不能填寫私訊使用者、網址或多個頻道"},
   "问答模式与提交的配置不匹配，请重新选择模式": {"en":"Select the answer mode again. The submitted fields do not match it.","zh-TW":"問答模式與提交的設定不符，請重新選擇模式"},
   "服务地址请填写根地址、以 /v1 结尾的基础地址，或以 /chat/completions 结尾的完整地址": {"en":"Enter a root URL, a base URL ending in /v1 or a full endpoint ending in /chat/completions.","zh-TW":"服務位址請填寫根位址、以 /v1 結尾的基礎位址，或以 /chat/completions 結尾的完整位址"},
   "服务地址无效，请检查域名和端口，勿包含账号、查询参数或片段": {"en":"Check the host and port. Omit credentials, query parameters and fragments.","zh-TW":"服務位址無效，請檢查網域和連接埠，勿包含帳號、查詢參數或片段"},
@@ -14,6 +16,9 @@
   "模型响应超时，请检查服务状态或增加超时秒数": {"en":"The model timed out. Check service availability or increase the timeout.","zh-TW":"模型回應逾時，請檢查服務狀態或增加逾時秒數"},
   "无法连接模型服务，请检查服务地址、网络和证书": {"en":"Could not reach the model. Check the URL, network and certificate.","zh-TW":"無法連線至模型服務，請檢查服務位址、網路和憑證"},
   "已连接模型服务，但样例未返回有效引用，请检查 Chat Completions 响应格式": {"en":"Connected, but the sample did not return valid citations. Check the Chat Completions response format.","zh-TW":"已連線至模型服務，但範例未傳回有效引用，請檢查 Chat Completions 回應格式"},
+  "当前分组下该模型无可用渠道，请核对令牌分组、渠道启用状态和渠道中的模型 ID": {"en":"No channel is available for this model in the current group. Check the token group, enabled channels and model ID.","zh-TW":"目前群組下此模型無可用管道，請核對權杖群組、管道啟用狀態和管道中的模型 ID"},
+  "模型服务繁忙，请稍后重试或选择其他聊天模型": {"en":"The model is busy. Retry later or choose another chat model.","zh-TW":"模型服務繁忙，請稍後重試或選擇其他聊天模型"},
+  "聊天接口暂时不可用，请检查网关日志和上游服务，或选择其他聊天模型": {"en":"The chat endpoint is temporarily unavailable. Check the gateway logs and upstream service or try another chat model.","zh-TW":"聊天介面暫時無法使用，請檢查閘道記錄和上游服務，或選擇其他聊天模型"},
   "模型服务返回错误，请检查服务状态": {"en":"The model returned an error. Check service availability.","zh-TW":"模型服務傳回錯誤，請檢查服務狀態"},
   "模型服务拒绝了请求，请核对模型名称和 Chat Completions 参数": {"en":"The service rejected the request. Check the model name and Chat Completions parameters.","zh-TW":"模型服務拒絕了請求，請核對模型名稱和 Chat Completions 參數"},
   "模型服务拒绝访问，请核对 API 密钥和模型权限": {"en":"Access denied. Check the API key and model permissions.","zh-TW":"模型服務拒絕存取，請核對 API 金鑰和模型權限"},

@@ -226,3 +226,44 @@ test('a workspace receiver refusal opens the workspace approval screen', async t
   await dialog.getByRole('button', { name: '群推送授权' }).click()
   await page.getByRole('heading', { name: '群推送授权' }).waitFor()
 })
+
+test('space push channels show the effective destination, preview a draft and clear back to defaults', async t => {
+  const { context } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.setViewportSize({ width: 320, height: 640 })
+  const item = { key: 'chat', name: 'Ops', destination: 'Ops', host: 'm•••t', platform: 'mattermost', revision: 42, tested: true,
+    enabled: true, kinds: ['published'], approved: ['published'], channel: '', defaultChannel: 'team', roots: [], authorizer: 1,
+    retries: 3, template: 'standard', language: 'zh-CN', logs: [] }
+  const calls = []
+  await page.route('**/api/spaces/1/group-hooks**', route => {
+    if (route.request().method() === 'GET') return route.fulfill({ json: { connections: [item], managers: [{ id: 1, name: '作者' }], pages: [] } })
+    const body = route.request().postDataJSON()
+    calls.push(body)
+    if (body.action === 'save') item.channel = body.channel
+    return route.fulfill({ json: null })
+  })
+  await page.goto('/?settings=space-hooks')
+  const channel = page.getByLabel('空间推送频道（选填）')
+  await page.getByText(/工作区默认频道.*#team/).first().waitFor()
+  await channel.fill('#deploy')
+  await page.getByRole('button', { name: '测试连接' }).click()
+  await page.getByText(/请在目标频道核对/).first().waitFor()
+  assert.equal(calls[0].channel, '#deploy')
+  assert.equal(await channel.inputValue(), '#deploy')
+  async function save() {
+    await page.getByRole('button', { name: '保存', exact: true }).click()
+    await page.getByRole('button', { name: '确认保存' }).click()
+    await page.getByRole('dialog').waitFor({ state: 'detached' })
+  }
+  await save()
+  assert.equal(calls[1].channel, '#deploy')
+  await channel.fill('')
+  await save()
+  assert.equal(calls[2].channel, '')
+  assert.equal(calls[2].expectedDefault, 'team')
+  item.defaultChannel = ''
+  await page.reload()
+  await page.getByText(/使用 Webhook 自带频道/).first().waitFor()
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+})

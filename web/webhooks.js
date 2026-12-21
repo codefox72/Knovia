@@ -66,6 +66,8 @@ export async function showWebhooks(host, route) {
       return e('section', { class: 'settings-card', 'aria-label': name, 'data-connection': item.key },
         e('div', { class: 'connection-heading' }, e('h2', {}, name), e('span', { 'data-active': item.enabled }, caption)),
         e('p', {}, [webhookPlatforms[item.platform], options[kind], item.host, item.key].join(' · ')),
+        kind === 'group' && ['mattermost', 'rocketchat'].includes(item.platform)
+          ? e('p', {}, item.defaultChannel ? t('工作区默认频道') + ' · #' + item.defaultChannel : t('使用 Webhook 自带频道')) : null,
         status,
         e('div', { class: 'connection-actions' }, configurationActions(kind, item, reload, sources)), body)
     },

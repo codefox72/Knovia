@@ -11,6 +11,10 @@ test('AI settings test a sample, switch providers live and never show a saved ke
     if (req.url === '/v1/models') return res.end(JSON.stringify({ data: [{ id: 'reader' }, { id: 'writer' }] }))
     let body = ''
     for await (const chunk of req) body += chunk
+    if (JSON.parse(body).model === 'unrouted') {
+      res.writeHead(503, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({ error: { message: '当前分组 hidden-group 下对于模型 unrouted 无可用渠道' } }))
+    }
     prompts.push(JSON.parse(JSON.parse(body).messages[1].content))
     const answer = { status: 'answer', points: [{ text: 'OK', ids: [1] }] }
     res.end(JSON.stringify({ usage: JSON.parse(body).model === 'reader' ? { total_tokens: 25 } : undefined, choices: [{ message: { content: JSON.stringify(answer) } }] }))
@@ -73,8 +77,13 @@ test('AI settings test a sample, switch providers live and never show a saved ke
   await fill('endpoint', 'http://model.lan:8000/v1')
   await tab.getByText(/HTTP 明文传输/).waitFor()
   await fill('endpoint', httpURL + '/v1')
-  await fill('model', 'studio')
+  await fill('model', 'unrouted')
   await fill('secret', 'synthetic-key')
+  await fill('password', 'navigation test password')
+  await click('测试连接')
+  await tab.getByText(/HTTP 503.*无可用渠道/).waitFor()
+  assert.doesNotMatch(await tab.locator('.ai-settings').first().innerText(), /hidden-group|synthetic-key/)
+  await fill('model', 'studio')
   await save()
   assert.equal(await tab.locator('input[name=secret]').inputValue(), '')
   assert.equal(await tab.locator('input[name=endpoint]').inputValue(), httpURL + '/v1/chat/completions')

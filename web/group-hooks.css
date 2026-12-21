@@ -27,3 +27,15 @@
 .hook-cards small { display: block; color: var(--muted); margin-block: 8px; }
 .group-settings > .field + button { margin-top: 12px; }
 .group-settings details[open] > summary { margin-bottom: 10px; }
+.group-settings .hook-channel {
+  display: grid;
+  gap: 8px;
+  margin-block: 16px;
+  padding: 14px 16px;
+  background: var(--wash);
+  border-radius: 10px;
+  min-width: 0;
+}
+.group-settings .hook-channel input { min-width: 0; width: 100%; }
+.group-settings .hook-channel > span { color: var(--muted); font-size: 13px; line-height: 1.55; }
+.group-settings .hook-channel > strong { font-size: 14px; }

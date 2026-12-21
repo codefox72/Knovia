@@ -35,7 +35,7 @@ type groupAttempt struct {
 	id, space, revision, approval int64
 	attempts, retries             int
 	lang                          language
-	template                      string
+	template, channel             string
 }
 
 func (s *Server) deliverGroup(ctx context.Context, key string) error {
@@ -59,7 +59,7 @@ func (s *Server) deliverGroup(ctx context.Context, key string) error {
 		return err
 	}
 	start := time.Now()
-	result := h.send(ctx, a.groupEvent, a.lang, a.template)
+	result := h.send(ctx, a.groupEvent, a.lang, a.template, a.channel)
 	duration := time.Since(start).Milliseconds()
 	auditErr := a.audit.outcome(s.db, result)
 	if err = s.recordGroupCooldown(key, h, result); err != nil {
@@ -93,9 +93,12 @@ func (a *groupAttempt) claim(ctx context.Context, s *Server, key string) (bool, 
 		return false, err
 	}
 	defer tx.Rollback()
-	var base string
+	var base, override, fallback string
 	err = tx.QueryRow(`SELECT event,kind,created,space_id,revision,approval,attempts,retries,language,template,
- (SELECT base_url FROM smtp_settings WHERE singleton=1) FROM group_ready WHERE id=? AND key=?`, a.id, key).Scan(&a.ID, &a.Kind, &a.Time, &a.space, &a.revision, &a.approval, &a.attempts, &a.retries, &a.lang, &a.template, &base)
+ (SELECT base_url FROM smtp_settings WHERE singleton=1),
+ (SELECT channel FROM group_subscriptions WHERE id=r.subscription),
+ (SELECT default_channel FROM group_hooks WHERE key=r.key)
+ FROM group_ready r WHERE id=? AND key=?`, a.id, key).Scan(&a.ID, &a.Kind, &a.Time, &a.space, &a.revision, &a.approval, &a.attempts, &a.retries, &a.lang, &a.template, &base, &override, &fallback)
 	if errors.Is(err, sql.ErrNoRows) {
 		if _, err = tx.Exec("DELETE FROM group_outbox WHERE id=?", a.id); err != nil {
 			return false, err
@@ -105,6 +108,7 @@ func (a *groupAttempt) claim(ctx context.Context, s *Server, key string) (bool, 
 	if err != nil {
 		return false, err
 	}
+	a.channel = effectiveChannel(override, fallback)
 	if a.template == "standard" && validSignupOrigin(base) {
 		a.Link = base + s.basePath + "/"
 	}
@@ -135,6 +139,11 @@ func (a groupAttempt) finish(tx *sql.Tx, key string, res webhookResult, duration
 			_, err = tx.Exec("UPDATE group_outbox SET failed=1 WHERE id=?", a.id)
 		}
 	case "connection":
+		// A bad channel must not take unrelated spaces offline.
+		if a.channel != "" {
+			_, err = tx.Exec("UPDATE group_subscriptions SET retest=1,enabled=0,revision=revision+1 WHERE key=? AND space_id=?", key, a.space)
+			break
+		}
 		// A permanent receiver error affects the whole operator destination.
 		// Keep its approvals visible so managers can diagnose and test again.
 		if _, err = tx.Exec(`UPDATE group_hooks SET result='connection',updated=unixepoch() WHERE key=?`, key); err != nil {

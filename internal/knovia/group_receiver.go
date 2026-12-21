@@ -32,14 +32,21 @@ func (e groupEvent) text(lang language, template string) string {
 	return text
 }
 
-func (h *groupHook) send(ctx context.Context, e groupEvent, lang language, template string) webhookResult {
+func (h *groupHook) send(ctx context.Context, e groupEvent, lang language, template, channel string) webhookResult {
 	stamp := strconv.FormatInt(time.Now().Unix(), 10)
 	var payload any
 	switch h.platform {
 	case "generic":
 		payload = e
 	case "mattermost", "slack", "rocketchat":
-		payload = map[string]string{"text": e.text(lang, template)}
+		msg := map[string]string{"text": e.text(lang, template)}
+		if channel != "" {
+			if h.platform == "rocketchat" {
+				channel = "#" + channel
+			}
+			msg["channel"] = channel
+		}
+		payload = msg
 	case "feishu":
 		m := map[string]any{"msg_type": "text", "content": map[string]string{"text": e.text(lang, template)}}
 		if h.secret != "" {

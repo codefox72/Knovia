@@ -87,7 +87,7 @@ func TestGroupWebhookSharedMattermostDelivery(t *testing.T) {
 	}
 	private := f.take()
 	f.approve("chat")
-	if result := f.app.groupHook("chat").send(t.Context(), groupEvent{ID: "example", Kind: "published"}, "en", ""); result.status != "sent" {
+	if result := f.app.groupHook("chat").send(t.Context(), groupEvent{ID: "example", Kind: "published"}, "en", "", ""); result.status != "sent" {
 		t.Fatal(result)
 	}
 	channel := f.take()

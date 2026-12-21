@@ -488,6 +488,8 @@ To investigate an unintended grant, select the space and date range, then filter
 
 Events contain limited identifiers, statuses and field summaries. Routine reads and autosaves do not generate individual audit events. Repeated rejections in the same scope for the same actor and action are recorded at most once per minute, so the log cannot provide an exact attempt count. An export event records authorization for release. It cannot confirm that the recipient saved the file. Test email results are logged after sending. If logging fails, check with the recipient before retrying.
 
+To check when a chapter was shared, filter by page ID and look for changes to shared pages. For example, `share:7,root:42,decision:withdrawn` means the author withdrew consent for this chapter on link 7, rooted at page 42. Retained events remain searchable after the link is revoked. For a page access approval, **View related events** shows both the decision and the permission change.
+
 The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. For a space sharing rule change, this includes the shortening and revocation of individual links under that rule. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
 
 The default retention period is 180 days. Workspace administrators can preview and confirm a period from 1 to 3,650 days. Confirming permanently removes expired records across the workspace and all spaces. **Existing backup archives keep their copies of audit events.** Manage archive retention separately.

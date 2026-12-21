@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
+import { enableSharing } from './space-access.js'
 import { testWorkspace } from './test-workspace.js'
 import { chooseOption } from './select-controls.js'
 import { memberInviter } from './smtp-inbox.js'
@@ -161,12 +162,18 @@ test('space audit filters and identifies the template modified by the administra
 test('workspace group actions and space permission changes have scoped filters and translated summaries', async t => {
   const { context, request, create } = await testWorkspace(t)
   assert.ok((await request.post('/api/admin', { data: { action: 'group', name: 'Private label' } })).ok())
+  await enableSharing(request)
   const doc = await create('/api/pages', { space: 1, title: 'Private title' })
+  assert.ok((await request.put('/api/pages/' + doc.id + '/share', { data: { descendants: false } })).ok())
+  const stale = { name: 'Private trash confirmation', password: 'navigation test password' }
+  assert.equal((await request.post('/api/admin/space-trash/empty', { data: stale })).status(), 409)
   assert.ok((await request.put('/api/pages/' + doc.id + '/permissions', { data: { defaultRole: 'none' } })).ok())
   const tab = await context.newPage()
   tab.setDefaultTimeout(5000)
   for (const [route, action, object, label] of [
     ['audit', 'group.create', 'group', '创建用户组'],
+    ['audit', 'space.empty', 'workspace', '清空空间回收站'],
+    ['space-audit', 'share.page', 'page', '分享页面变更'],
     ['space-audit', 'page.permissions', 'page', '修改页面权限'],
   ]) {
     await tab.goto('/?settings=' + route)
@@ -174,9 +181,13 @@ test('workspace group actions and space permission changes have scoped filters a
     await button(panel, '更多筛选条件').click()
     await chooseOption(panel.getByRole('combobox', { name: '动作', exact: true }), action)
     await chooseOption(panel.getByRole('combobox', { name: '对象类型', exact: true }), object)
+    const filtered = tab.waitForResponse(res => new URL(res.url()).searchParams.get('action') === action)
     await button(panel, '查询').click()
-    await panel.locator('summary strong').waitFor()
+    assert.equal((await filtered).status(), 200)
+    await panel.locator('summary strong').filter({ hasText: label }).waitFor()
     assert.equal(await panel.locator('summary strong').innerText(), label)
-    assert.doesNotMatch(await panel.innerText(), /Private/)
+    await panel.locator('summary').click()
+    assert.doesNotMatch(await panel.innerText(), /Private|navigation test password/)
+    if (action === 'share.page') assert.ok((await panel.innerText()).includes('root:' + doc.id + ',decision:published'))
   }
 })

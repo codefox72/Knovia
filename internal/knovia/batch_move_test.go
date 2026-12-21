@@ -139,7 +139,7 @@ func TestBatchMoveRechecksEntireSelectionAndEffectiveAccess(t *testing.T) {
 		assertMoveParents(f, map[int64]int64{a.ID: 0, b.ID: 0, child.ID: b.ID})
 	}
 	var n int
-	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='page.move'").Scan(&n); err != nil || n != 0 {
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='page.move' AND result='success'").Scan(&n); err != nil || n != 0 {
 		t.Fatal(err, n)
 	}
 	planBatchMove(f, f.admin, 1, in)

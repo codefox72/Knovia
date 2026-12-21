@@ -1052,9 +1052,13 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ User) error {
 	if err := read(w, r, &c); err != nil {
 		return err
 	}
+	reject := func() error {
+		auditObjectRejection(r.Context(), s.db, 0, 0, "workspace", 1, "account.login", "credentials")
+		return problem{401, "邮箱或密码错误"}
+	}
 	email := strings.TrimSpace(c.Email)
 	if len(email) > 254 || len(c.Password) > 72 {
-		return problem{401, "邮箱或密码错误"}
+		return reject()
 	}
 	key := loginKey(email)
 	if wait := s.auth.cooldown(key, time.Now()); wait > 0 {
@@ -1075,7 +1079,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request, _ User) error {
 	}
 	s.auth.record(key, ok, time.Now())
 	if !ok {
-		return problem{401, "邮箱或密码错误"}
+		return reject()
 	}
 	if id == 0 {
 		return problem{403, "注册申请正在等待工作区管理员审批，通过后即可登录。"}

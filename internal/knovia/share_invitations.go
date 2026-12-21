@@ -1,8 +1,10 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 )
@@ -164,14 +166,18 @@ type shareSelection struct {
 	ExpectedAvailable bool `json:"expectedAvailable,omitempty"`
 }
 
-func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandidate) ([]int64, error) {
+func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandidate, request string) ([]int64, error) {
 	switch in.Action {
 	case "add":
 		if !item.manager {
 			return nil, problem{403, "需要工作区管理员或本空间管理员权限"}
 		}
 		if len(in.Pages) > 0 {
-			return addSelectedChapters(tx, item, pages, in.Pages, in.ExpectedAvailable)
+			published, err := addSelectedChapters(tx, item, pages, in.Pages, in.ExpectedAvailable)
+			if err == nil && len(published) > 0 {
+				err = recordWebAudit(tx, item.CreatorID, item.space, item.ID, "share", "share.chapters", fmt.Sprintf("published:%d", len(published)), request)
+			}
+			return published, err
 		}
 	case "", "invite":
 		if item.manager {
@@ -224,7 +230,7 @@ func (s *Server) shareCandidates(w http.ResponseWriter, r *http.Request, user Us
 		if in.ExpectedIndexable != nil && *in.ExpectedIndexable != item.Indexable {
 			return problem{409, "分享的索引设置已变化，请重新打开分享设置"}
 		}
-		published, err := in.apply(tx, item, pages)
+		published, err := in.apply(tx, item, pages, rand.Text())
 		if err != nil {
 			return err
 		}
@@ -502,6 +508,17 @@ func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView
 		if !item.Prepared && changed["withdrawn"] > 0 {
 			return item.trimFixed(tx)
 		}
+		return nil
+	}
+	request := rand.Text()
+	if changed["approved"]+changed["declined"] > 0 {
+		fields := fmt.Sprintf("approved:%d,declined:%d", changed["approved"], changed["declined"])
+		if err := recordWebAudit(tx, author, item.space, item.ID, "share", "share.decision", fields, request); err != nil {
+			return err
+		}
+	}
+	if n := changed["withdrawn"]; n > 0 {
+		return recordWebAudit(tx, author, item.space, item.ID, "share", "share.withdraw", fmt.Sprintf("withdrawn:%d", n), request)
 	}
 	return nil
 }

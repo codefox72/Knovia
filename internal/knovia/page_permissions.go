@@ -251,7 +251,7 @@ type pagePermissionDetails struct {
 	Groups           []permissionPrincipal `json:"groups"`
 }
 
-func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	var change pagePermissions
 	if r.Method == http.MethodPut {
 		if err := read(w, r, &change); err != nil {
@@ -277,6 +277,7 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 		return sql.ErrNoRows
 	}
 	if r.Method == http.MethodPut {
+		defer s.auditRejectedChange(r, tx, &failure, u.ID, space, id, "page", "page.permissions", "permissions")
 		if change.Preview != "" {
 			if err := s.checkPagePermissionPreview(tx, u, id, space, change); err != nil {
 				return err
@@ -302,6 +303,10 @@ func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermi
 	if err != nil {
 		return err
 	}
+	rules, err := directAuditRules(tx, id)
+	if err != nil {
+		return err
+	}
 	if err := applyPagePermissions(tx, id, space, change); err != nil {
 		return err
 	}
@@ -314,7 +319,7 @@ func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermi
 	if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {
 		return err
 	}
-	return nil
+	return auditPermissionChanges(tx, u.ID, space, id, rules)
 }
 
 func validPageRole(role string) bool {

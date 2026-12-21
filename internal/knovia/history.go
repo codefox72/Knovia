@@ -42,7 +42,7 @@ func (s *Server) updateHistorySettings(w http.ResponseWriter, r *http.Request, u
 	if settings.IntervalMinutes < 1 || settings.IntervalMinutes > 1440 {
 		return problem{400, "快照间隔须为 1 至 1440 分钟"}
 	}
-	if _, err := s.db.ExecContext(r.Context(), "UPDATE history_settings SET interval_minutes=? WHERE singleton=1", settings.IntervalMinutes); err != nil {
+	if err := s.changeWorkspaceSetting(r, u.ID, "settings.history", "intervalMinutes", "UPDATE history_settings SET interval_minutes=?1 WHERE singleton=1 AND interval_minutes<>?1", settings.IntervalMinutes); err != nil {
 		return err
 	}
 	s.wakeHistory()

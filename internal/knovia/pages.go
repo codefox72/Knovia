@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -648,8 +649,15 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return problem{400, "请分别保存移动、回收站和分享设置"}
 		}
 		if change.Public != nil && !*change.Public {
-			if _, err := tx.Exec("DELETE FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID); err != nil {
+			var link int64
+			err = tx.QueryRow("DELETE FROM external_shares WHERE page_id=? AND user_id=? RETURNING id", p.ID, u.ID).Scan(&link)
+			if err != nil && err != sql.ErrNoRows {
 				return err
+			}
+			if err == nil {
+				if err = auditShareChange(tx, space, u.ID, link, "share.revoke", "token"); err != nil {
+					return err
+				}
 			}
 		} else if err := saveOwnShare(tx, p, u, change.Descendants, nil, change.Public != nil); err != nil {
 			return err
@@ -680,6 +688,9 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	var before visitorScopes
 	if parent != p.Parent && change.Deleted == nil {
+		if err = recordOperation(tx, u.ID, space, p.ID, "page", "page.reparent", fmt.Sprintf("parent:%d->%d", p.Parent, parent)); err != nil {
+			return err
+		}
 		if p.Parent != 0 {
 			if err := retireChapterVisitors(tx, p.ID); err != nil {
 				return err
@@ -706,6 +717,13 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			event = "trashPage"
 		}
 		if err = logSpaceAction(tx, space, u.ID, p.ID, event, ""); err != nil {
+			return err
+		}
+		action, fields := "page.restore", "deleted:true->false"
+		if *change.Deleted {
+			action, fields = "page.trash", "deleted:false->true"
+		}
+		if err = recordOperation(tx, u.ID, space, p.ID, "page", action, fields); err != nil {
 			return err
 		}
 		if err = recordTrashPaths(tx, p.ID, *change.Deleted); err != nil {

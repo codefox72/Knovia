@@ -177,10 +177,13 @@ func recordQuota(tx *sql.Tx, actor, space int64, scope string, user int64, old, 
 		return err
 	}
 	_, err = tx.Exec("INSERT INTO storage_events(actor,space_id,scope,subject,previous,current) VALUES(?,?,?,?,?,?)", actor, space, scope, user, string(before), string(after))
-	return err
+	if err != nil {
+		return err
+	}
+	return auditQuota(tx, actor, space, scope, user, old, current)
 }
 
-func (s *Server) updateMemberStorage(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) updateMemberStorage(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	space := pageID(r)
 	var change struct {
 		User     *int64 `json:"user"`
@@ -204,6 +207,9 @@ func (s *Server) updateMemberStorage(w http.ResponseWriter, r *http.Request, u U
 	}
 	if err = requireSpaceManagement(tx, u, space); err != nil {
 		return err
+	}
+	if !change.Preview {
+		defer s.auditRejectedChange(r, tx, &failure, u.ID, space, space, "space", "quota.update", "limit")
 	}
 	if change.User == nil || *change.User < 0 || change.Limit == nil || *change.Limit < -1 || *change.Limit > maxQuota || change.System == nil || change.Revision == nil {
 		return problem{400, "存储设置无效"}

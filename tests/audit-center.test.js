@@ -84,7 +84,7 @@ test('a delayed audit download is discarded after workspace administrator access
   const page = await context.newPage()
   page.setDefaultTimeout(6000)
   await page.goto('/?settings=audit')
-  await page.locator('.audit-center details').waitFor()
+  await page.locator('.audit-center details').first().waitFor()
   let downloaded = false
   page.on('download', () => { downloaded = true })
   await page.route('**/api/admin/audit/export?*', async route => {
@@ -156,4 +156,27 @@ test('space audit filters and identifies the template modified by the administra
   const csv = await readFile(await (await savedCSV).path(), 'utf8')
   assert.ok(csv.includes('template,' + id + ',space.templates.draft,success'), csv)
   assert.doesNotMatch(csv, /本周进展/)
+})
+
+test('workspace group actions and space permission changes have scoped filters and translated summaries', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  assert.ok((await request.post('/api/admin', { data: { action: 'group', name: 'Private label' } })).ok())
+  const doc = await create('/api/pages', { space: 1, title: 'Private title' })
+  assert.ok((await request.put('/api/pages/' + doc.id + '/permissions', { data: { defaultRole: 'none' } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  for (const [route, action, object, label] of [
+    ['audit', 'group.create', 'group', '创建用户组'],
+    ['space-audit', 'page.permissions', 'page', '修改页面权限'],
+  ]) {
+    await tab.goto('/?settings=' + route)
+    const panel = tab.locator('.audit-center')
+    await button(panel, '更多筛选条件').click()
+    await chooseOption(panel.getByRole('combobox', { name: '动作', exact: true }), action)
+    await chooseOption(panel.getByRole('combobox', { name: '对象类型', exact: true }), object)
+    await button(panel, '查询').click()
+    await panel.locator('summary strong').waitFor()
+    assert.equal(await panel.locator('summary strong').innerText(), label)
+    assert.doesNotMatch(await panel.innerText(), /Private/)
+  }
 })

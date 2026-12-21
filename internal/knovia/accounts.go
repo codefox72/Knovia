@@ -146,6 +146,9 @@ func (s *Server) changePassword(w http.ResponseWriter, r *http.Request, user Use
 		digest(value), user.ID, time.Now().Add(sessionDuration).Unix()); err != nil {
 		return err
 	}
+	if err = recordOperation(tx, user.ID, 0, user.ID, "user", "account.password", "credentials"); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -168,7 +171,7 @@ func requireOtherAdmin(tx *sql.Tx, member int64) error {
 	return err
 }
 
-func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role string) error {
+func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role string) (failure error) {
 	if role != "member" && role != "admin" {
 		return problem{400, "请选择成员或管理员"}
 	}
@@ -180,6 +183,14 @@ func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role str
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
+	var admin bool
+	if err = tx.QueryRow("SELECT admin FROM users WHERE id=?", member).Scan(&admin); err != nil {
+		return err
+	}
+	if admin == (role == "admin") {
+		return nil
+	}
+	defer s.auditRejectedChange(r, tx, &failure, actor, 0, member, "user", "account.role", "role")
 	if role == "member" {
 		if err = requireOtherAdmin(tx, member); err != nil {
 			return err
@@ -198,10 +209,17 @@ func (s *Server) changeMemberRole(r *http.Request, actor, member int64, role str
 	if err = refreshAffectedAccess(tx, 0, verificationScope{owner: member}); err != nil {
 		return err
 	}
+	fields := "role:member->admin"
+	if admin {
+		fields = "role:admin->member"
+	}
+	if err = recordOperation(tx, actor, 0, member, "user", "account.role", fields); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
-func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspended bool) error {
+func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspended bool) (failure error) {
 	if member <= 0 {
 		return problem{400, "请选择成员"}
 	}
@@ -219,6 +237,7 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 		FROM users WHERE id=?`, member).Scan(&email, &wasSuspended); err != nil {
 		return err
 	}
+	defer s.auditRejectedChange(r, tx, &failure, actor, 0, member, "user", "account.status", "status")
 	var before visitorScopes
 	if wasSuspended == suspended {
 		return nil
@@ -252,6 +271,13 @@ func (s *Server) changeMemberStatus(r *http.Request, actor, member int64, suspen
 		}
 	}
 	if err = refreshAffectedAccess(tx, 0, verificationScope{owner: member, includeManaged: true}); err != nil {
+		return err
+	}
+	fields := "status:active->suspended"
+	if !suspended {
+		fields = "status:suspended->active"
+	}
+	if err = recordOperation(tx, actor, 0, member, "user", "account.status", fields); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

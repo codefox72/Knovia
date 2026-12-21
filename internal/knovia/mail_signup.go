@@ -62,7 +62,7 @@ func (s *Server) smtpSettings(w http.ResponseWriter, r *http.Request, u User) er
 	return nil
 }
 
-func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -80,11 +80,19 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 		return err
 	}
 	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+		return err
+	}
+	defer s.auditRejectedChange(r, tx, &failure, u.ID, 0, 1, "workspace", "settings.smtp", "smtp")
+	old, err := scanSMTPSettings(tx.QueryRowContext(ctx, smtpSettingsQuery))
+	if err != nil {
+		return err
+	}
 	c := in.smtpConfig
 	if in.Signup != nil {
 		c.SignupEnabled = *in.Signup
-	} else if err = tx.QueryRowContext(ctx, "SELECT signup_enabled FROM smtp_settings WHERE singleton=1").Scan(&c.SignupEnabled); err != nil {
-		return err
+	} else {
+		c.SignupEnabled = old.SignupEnabled
 	}
 	c.Host = strings.TrimSpace(c.Host)
 	c.Username = strings.TrimSpace(c.Username)
@@ -93,9 +101,7 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	if in.Password != nil {
 		c.Password = *in.Password
 	} else if c.Username != "" {
-		if err = tx.QueryRowContext(ctx, "SELECT password FROM smtp_settings WHERE singleton=1").Scan(&c.Password); err != nil {
-			return err
-		}
+		c.Password = old.Password
 	}
 	if err = c.validate(); err != nil {
 		return err
@@ -109,6 +115,16 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 			return err
 		}
 	}
+	if old != c {
+		fields := changedFields(map[string]bool{
+			"host": old.Host != c.Host, "port": old.Port != c.Port, "security": old.Security != c.Security,
+			"username": old.Username != c.Username, "password": old.Password != c.Password, "from": old.From != c.From,
+			"baseURL": old.BaseURL != c.BaseURL, "signupEnabled": old.SignupEnabled != c.SignupEnabled,
+		})
+		if err = recordAuditAction(tx, u.ID, 0, "settings.smtp", fields); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -116,7 +132,7 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	return nil
 }
 
-func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user User) error {
+func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user User) (failure error) {
 	if !user.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -161,6 +177,11 @@ func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user Use
 	if err = verifyAccountSession(tx, r, user.ID, true); err != nil {
 		return err
 	}
+	defer s.auditRejectedChange(r, tx, &failure, user.ID, 0, 1, "workspace", "settings.signup", "signup")
+	if err = load(tx); err != nil {
+		return err
+	}
+	old := result
 	if input.Enabled != nil {
 		if *input.Enabled {
 			config, err := scanSMTPSettings(tx.QueryRowContext(r.Context(), smtpSettingsQuery))
@@ -201,6 +222,12 @@ func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user Use
 	if err = load(tx); err != nil {
 		return err
 	}
+	fields := changedFields(map[string]bool{"signupEnabled": old.Enabled != result.Enabled, "signupApprovalRequired": old.Approval != result.Approval, "signupAllowedDomains": string(old.Domains) != string(result.Domains)})
+	if fields != "unchanged" {
+		if err = recordAuditAction(tx, user.ID, 0, "settings.signup", fields); err != nil {
+			return err
+		}
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -237,7 +264,23 @@ func (s *Server) testSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	if err := c.validate(); err != nil {
 		return err
 	}
+	if err = s.recheckManagementScope(r, u, 0); err != nil {
+		return err
+	}
 	if err := sendSMTPMail(ctx, c, recipient, u.lang.text("Knovia SMTP 测试邮件"), u.lang.text("这封邮件通过工作区已保存的 SMTP 设置发送。\r\n")); err != nil {
+		auditFailure(context.WithoutCancel(ctx), s.db, u.ID, 0, "workspace", 1, "smtp.test", "delivery", "failed")
+		return err
+	}
+	// SMTP may take seconds. Keep network I/O outside the writer.
+	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = recordAuditAction(tx, u.ID, 0, "smtp.test", "delivery"); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
 		return err
 	}
 	write(w, http.StatusOK, nil)
@@ -535,6 +578,14 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 	}
 	var id int64
 	if err = tx.QueryRowContext(ctx, insert+" RETURNING id", email, strings.TrimSpace(in.Name), hash).Scan(&id); err != nil {
+		return err
+	}
+	if approval {
+		err = recordOperation(tx, 0, 0, id, "signup", "signup.request", "request")
+	} else {
+		err = recordOperation(tx, id, 0, id, "user", "signup.create", "account")
+	}
+	if err != nil {
 		return err
 	}
 	if !approval {

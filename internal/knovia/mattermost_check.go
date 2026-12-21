@@ -89,6 +89,15 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 		return err
 	}
 	code := fmt.Sprintf("%06d", n)
+	// Commit the test dispatch decision before sending the DM, along with
+	// the challenge. No handle, connection key or code enters the log.
+	field := "account"
+	if admin {
+		field = "connection"
+	}
+	if err = recordAuditAction(tx, u.ID, 0, "mattermost.test", field); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}

@@ -248,8 +248,12 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool
 	if _, err := (&shareChange{}).checkCurrent(tx, p.ID, u.ID, nil, policy); err != nil {
 		return err
 	}
-	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create, nil)
-	if err != nil || id == 0 || !p.ManagePermissions {
+	request := rand.Text()
+	id, err := writeShareSettings(tx, p, u, descendants, autoNewChildren, create, nil, request)
+	if err != nil || id == 0 {
+		return err
+	}
+	if err = recordWebAudit(tx, u.ID, p.Space, id, "share", "share.create", "scope", request); err != nil || !p.ManagePermissions {
 		return err
 	}
 	item := shareRecord{ID: id, CreatorID: u.ID, space: p.Space}
@@ -258,7 +262,7 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool
 
 // Return the new link ID only on insertion, so the form can combine a newly
 // public root and its selected chapters into a single batch.
-func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool, deadline *int64) (int64, error) {
+func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool, create bool, deadline *int64, request string) (int64, error) {
 	if autoNewChildren != nil && *autoNewChildren && !p.ManagePermissions {
 		return 0, problem{403, "只有工作区管理员和本空间管理员可以自动加入新增子页面"}
 	}
@@ -267,6 +271,30 @@ func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren
 		err := tx.QueryRow("INSERT INTO external_shares(page_id,space_id,user_id) VALUES(?,?,?) ON CONFLICT(page_id,user_id) DO NOTHING RETURNING id", p.ID, p.Space, u.ID).Scan(&id)
 		if err != nil && err != sql.ErrNoRows {
 			return 0, err
+		}
+	}
+	if id == 0 && (descendants != nil || autoNewChildren != nil) {
+		var link int64
+		var oldChildren, oldAuto bool
+		err := tx.QueryRow("SELECT id,descendants,auto_new_children FROM external_shares WHERE page_id=? AND user_id=?", p.ID, u.ID).Scan(&link, &oldChildren, &oldAuto)
+		if err != nil && err != sql.ErrNoRows {
+			return 0, err
+		}
+		if err == nil {
+			children, auto := oldChildren, oldAuto
+			if descendants != nil {
+				children = *descendants
+			}
+			if autoNewChildren != nil {
+				auto = *autoNewChildren
+			}
+			auto = auto && children
+			if oldChildren != children || oldAuto != auto {
+				fields := fmt.Sprintf("descendants:%t->%t,autoNewChildren:%t->%t", oldChildren, children, oldAuto, auto)
+				if err = recordWebAudit(tx, u.ID, p.Space, link, "share", "share.scope", fields, request); err != nil {
+					return 0, err
+				}
+			}
 		}
 	}
 	if descendants != nil && !*descendants {
@@ -303,9 +331,10 @@ type shareChange struct {
 	ExpectedPolicyRevision       *int64
 }
 
-func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	started := time.Now().UnixMilli()
 	var options shareChange
+	var request string
 	var created, previous int64
 	var deadline *int64
 	db := s.readers
@@ -346,6 +375,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if !allowed {
 			return problem{403, "站外分享未开启或你没有分享权限"}
 		}
+		defer s.auditRejectedChange(r, tx, &failure, u.ID, page.Space, id, "page", "share.settings", "share")
 		if options.ExpectedPolicyRevision != nil && *options.ExpectedPolicyRevision != policy.Revision {
 			return problem{409, shareSettingsChanged}
 		}
@@ -357,7 +387,8 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 		if err != nil {
 			return err
 		}
-		created, err = writeShareSettings(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil || options.ReplaceExpired, deadline)
+		request = rand.Text()
+		created, err = writeShareSettings(tx, page, u, options.Descendants, options.AutoNewChildren, options.ID == nil || options.ReplaceExpired, deadline, request)
 		if err != nil {
 			return err
 		}
@@ -412,7 +443,7 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 				}
 			}
 			if !preview {
-				published, err = options.apply(tx, item, result.Pages)
+				published, err = options.apply(tx, item, result.Pages, request)
 				if err != nil {
 					return err
 				}
@@ -431,12 +462,12 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) error 
 			} else if created != 0 {
 				action = "share.create"
 			}
-			if err := auditShareChange(tx, page.Space, u.ID, item.ID, action, "expiresAt"); err != nil {
+			if err := recordWebAudit(tx, u.ID, page.Space, item.ID, "share", action, "expiresAt", request); err != nil {
 				return err
 			}
 		}
 		if options.PasswordAction == "set" || options.PasswordAction == "change" || options.PasswordAction == "remove" {
-			if err := auditShareChange(tx, page.Space, u.ID, item.ID, "share.password", "passwordProtected"); err != nil {
+			if err := recordWebAudit(tx, u.ID, page.Space, item.ID, "share", "share.password", "passwordProtected", request); err != nil {
 				return err
 			}
 		}

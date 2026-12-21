@@ -7,7 +7,46 @@ import './audit-center.css'
 const groupActions = {
   'groupHook.test': t('测试群推送'), 'groupHook.pause': t('暂停群推送'), 'groupHook.export': t('导出群推送记录'),
 }
+const commonActions = {
+  'quota.update': t('调整存储配额'),
+  'space.deletion.request': t('申请删除空间'),
+  'space.deletion.cancel': t('取消空间删除申请'),
+  'space.trash': t('空间移入回收站'),
+  'space.restore': t('从回收站恢复空间'),
+  'space.purge': t('永久删除空间'),
+}
 const workspaceActions = {
+  'account.password': t('修改账号密码'),
+  'account.reset': t('重置账号密码'),
+  'account.resetLink': t('签发密码重置链接'),
+  'mattermost.test': t('请求发送测试私信'),
+  ...commonActions,
+  'account.login': t('登录异常'),
+  'account.status': t('修改账号状态'),
+  'account.role': t('修改工作区角色'),
+  'account.spaceCreation': t('修改个人建空间权限'),
+  'invitation.issue': t('发出成员邀请'),
+  'invitation.approve': t('审批成员邀请'),
+  'invitation.revoke': t('撤销成员邀请'),
+  'invitation.accept': t('接受成员邀请'),
+  'signup.request': t('提交注册申请'),
+  'signup.approve': t('通过注册申请'),
+  'signup.decline': t('拒绝注册申请'),
+  'signup.create': t('自助注册'),
+  'group.create': t('创建用户组'),
+  'group.add': t('添加用户组成员'),
+  'group.remove': t('移除用户组成员'),
+  'settings.spaceCreation': t('修改空间创建策略'),
+  'settings.spaceRetention': t('修改空间删除策略'),
+  'settings.language': t('修改默认语言'),
+  'settings.history': t('修改快照间隔'),
+  'settings.signup': t('修改注册设置'),
+  'settings.smtp': t('修改邮件设置'),
+  'smtp.test': t('发送测试邮件'),
+  'mattermost.verify': t('验证私信连接'),
+  'mattermost.save': t('保存私信设置'),
+  'mattermost.retry': t('重试私信'),
+  'mattermost.unbind': t('解绑私信账号'),
   'answers.destination.configure': t('配置外部问答模型'), 'answers.destination.remove': t('移除外部问答模型'),
   'answers.allow': t('允许工作区外发'), 'answers.revoke': t('停止工作区外发'),
   'templateSubmission.approve': t('通过模板副本'), 'templateSubmission.reject': t('拒绝模板副本'),
@@ -25,6 +64,47 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'share.settings': t('修改分享设置'),
+  'answers.reserve': t('预留外部模型调用额度'),
+  'review.settings': t('修改页面审阅设置'),
+  'review.disable': t('停用页面审阅'),
+  'review.approve': t('同意发布（待其他人审阅）'),
+  'review.return': t('退回审阅草稿'),
+  'review.publish': t('审阅通过并发布'),
+  'review.transfer': t('转交审阅草稿'),
+  'share.scope': t('修改分享范围'),
+  'share.chapters': t('加入分享章节'),
+  'share.decision': t('答复章节分享邀请'),
+  'share.withdraw': t('撤回章节分享授权'),
+  'page.reparent': t('更改上级页面'),
+  'space.member.apply': t('申请加入空间'),
+  'space.member.invite': t('邀请加入空间'),
+  'space.member.withdraw': t('撤回加入申请'),
+  'space.member.reject': t('拒绝加入申请'),
+  'space.member.decline': t('拒绝加入邀请'),
+  'space.member.cancel': t('取消加入邀请'),
+  'space.member.join': t('加入空间'),
+  'space.member.leave': t('退出空间'),
+  'space.member.remove': t('移除空间成员'),
+  'space.member.ban': t('禁止加入空间'),
+  'space.member.unban': t('解除空间封禁'),
+  'space.manager.invite': t('邀请共同管理空间'),
+  'space.manager.accept': t('接受管理邀请'),
+  'space.manager.decline': t('拒绝管理邀请'),
+  'space.manager.cancel': t('取消管理邀请'),
+  'space.manager.resign': t('退出空间管理'),
+  'space.profile': t('修改空间开放设置'),
+  'space.settings': t('修改空间设置'),
+  'permissionSet.create': t('创建权限集合'),
+  'permissionSet.update': t('修改权限集合'),
+  'permissionSet.delete': t('删除权限集合'),
+  'page.permissions': t('修改页面权限'),
+  'page.trash': t('页面移入回收站'),
+  'page.restore': t('从回收站恢复页面'),
+  'page.purge': t('永久删除页面'),
+  'page.export': t('导出页面'),
+  'space.export': t('导出空间'),
+  ...commonActions,
   'answers.allow': t('允许此空间外发'), 'answers.revoke': t('停止此空间外发'),
   'templateSubmission.submit': t('提交模板副本'),
   'directoryTemplate.draft': t('保存目录模板草稿'), 'directoryTemplate.publish': t('发布目录模板'), 'directoryTemplate.disable': t('停用目录模板'),
@@ -54,7 +134,15 @@ const spaceActions = {
   'history.label.update': t('修改版本信息'),
 }
 const results = { success: t('成功'), rejected: t('已拒绝'), failed: t('失败') }
-const objects = { templateSubmission: t('模板副本'), api: t('开放 API'), share: t('站外分享'), workspace: t('工作区'), space: t('空间'), backup: t('备份'), history: t('版本'), page: t('页面'), template: t('页面模板'), directoryTemplate: t('目录模板'), spaceTemplate: t('空间模板') }
+const sharedObjects = { user: t('账号'), space: t('空间'), templateSubmission: t('模板副本') }
+const workspaceObjects = {
+  ...sharedObjects, workspace: t('工作区'), group: t('用户组'), signup: t('注册申请'),
+  invitation: t('成员邀请'), backup: t('备份'), api: t('开放 API'), spaceTemplate: t('空间模板'),
+}
+const spaceObjects = {
+  ...sharedObjects, permissionSet: t('权限集合'), share: t('站外分享'), page: t('页面'),
+  history: t('版本'), template: t('页面模板'), directoryTemplate: t('目录模板'),
+}
 const backupStates = {
   verified: t('校验通过'), failed: t('备份失败，请检查存储空间和数据完整性'),
   rotation: t('校验通过，清理旧备份失败'), destination: t('备份目录不可用，请检查路径、权限和剩余空间'),
@@ -92,9 +180,8 @@ export function showAuditCenter(host, userId, spaces, current) {
   const until = input('until', { type: 'date', required: true })
   const action = select('action', options(actions))
   const result = select('result', options(results))
-  const object = select('objectType', options(scope
-    ? { templateSubmission: objects.templateSubmission, space: objects.space, share: objects.share, page: objects.page, history: objects.history, template: objects.template, directoryTemplate: objects.directoryTemplate }
-    : { templateSubmission: objects.templateSubmission, workspace: objects.workspace, backup: objects.backup, api: objects.api, spaceTemplate: objects.spaceTemplate }))
+  const objects = scope ? spaceObjects : workspaceObjects
+  const object = select('objectType', options(objects))
   const actor = input('actorId', { type: 'number', min: 0 })
   const target = input('objectId', { type: 'number', min: 0 })
   const request = input('requestId', { maxlength: 256 })

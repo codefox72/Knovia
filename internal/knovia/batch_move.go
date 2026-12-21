@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -217,7 +218,7 @@ func (p *batchMovePlan) sign(tx *sql.Tx, u User, space int64, in batchMoveReques
 }
 
 func (s *Server) batchMove(preview bool) endpoint {
-	return func(w http.ResponseWriter, r *http.Request, u User) error {
+	return func(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 		var in batchMoveRequest
 		w.Header().Set("Cache-Control", "private, no-store")
 		r.Body = maxRequestBody(w, r.Body, 1<<20)
@@ -260,6 +261,9 @@ func (s *Server) batchMove(preview bool) endpoint {
 		}
 		defer finish()
 		out, err := s.readMoveBatch(tx, r, u, space, in)
+		if !preview && canEnterSpace(tx, u, space) {
+			defer s.auditRejectedChange(r, tx, &failure, u.ID, space, space, "space", "page.move", "parent")
+		}
 		if err != nil {
 			if issue, ok := err.(problem); err == sql.ErrNoRows || ok && (issue.code == 400 || issue.code == 409) {
 				return moveConflict
@@ -287,7 +291,7 @@ func (s *Server) batchMove(preview bool) endpoint {
 			digest := sha256.Sum256(data)
 			batch = hex.EncodeToString(digest[:])
 			var count int
-			if err = tx.QueryRow("SELECT count(*) FROM audit_events WHERE space_id=? AND actor_id=? AND request_id=? AND action='page.move'", space, u.ID, batch).Scan(&count); err != nil {
+			if err = tx.QueryRow("SELECT count(*) FROM audit_events WHERE space_id=? AND actor_id=? AND request_id=? AND action='page.move' AND result='success' AND batch_id=request_id", space, u.ID, batch).Scan(&count); err != nil {
 				return err
 			}
 			if count != 0 {
@@ -336,13 +340,13 @@ func (p batchMovePlan) apply(tx *sql.Tx, actor, space, parent int64, batch strin
 			}
 		}
 	}
-	for _, item := range p.Items {
+	for i, item := range p.Items {
 		if !item.Changed {
 			continue
 		}
 		fields := "path"
 		if item.Root == item.ID {
-			fields = "parent"
+			fields = fmt.Sprintf("parent:%d->%d", p.nodes[i].Parent, parent)
 			if _, err = tx.Exec("UPDATE pages SET parent_id=nullif(?,0),updated=unixepoch() WHERE id=?", parent, item.ID); err != nil {
 				return err
 			}

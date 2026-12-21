@@ -98,6 +98,18 @@ func (s *Server) actOnPageReview(w http.ResponseWriter, r *http.Request, u User)
 	if err != nil {
 		return err
 	}
+	switch in.Action {
+	case "publish", "return":
+		action := "review.return"
+		if published {
+			action = "review.publish"
+		} else if in.Action == "publish" {
+			action = "review.approve"
+		}
+		if err = recordOperation(tx, user.ID, page.Space, page.ID, "page", action, "decision"); err != nil {
+			return err
+		}
+	}
 	if published || in.Action == "return" {
 		if err = s.queueGroupEvent(tx, page.ID, "review"); err != nil {
 			return err
@@ -336,6 +348,9 @@ func (s *Server) transferPageReview(w http.ResponseWriter, r *http.Request, tx *
 		return err
 	}
 	if err = clearPageReviewRequest(tx, draft.ID); err != nil {
+		return err
+	}
+	if err = recordOperation(tx, manager.ID, page.Space, page.ID, "page", "review.transfer", fmt.Sprintf("owner:%d->%d", draft.AuthorID, recipient.ID)); err != nil {
 		return err
 	}
 	draft.AuthorID = recipient.ID

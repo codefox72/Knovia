@@ -38,7 +38,7 @@ func requireSpaceManagement(q reader, user User, space int64) error {
 	return nil
 }
 
-func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	space := pageID(r)
 	update := r.Method == http.MethodPost
 	var change spaceSettingsChange
@@ -61,6 +61,10 @@ func (s *Server) spaceSettings(w http.ResponseWriter, r *http.Request, u User) e
 	if update {
 		if change.Space != 0 && change.Space != space {
 			return sql.ErrNoRows
+		}
+		switch change.Action {
+		case "space", "profile", "set", "deleteSet", "approve", "reject", "invite", "cancel", "manager", "remove", "ban", "unban":
+			defer s.auditRejectedChange(r, tx, &failure, u.ID, space, space, "space", "space.settings", change.Action)
 		}
 		if err = applySpaceSettingsWithPreview(tx, u, space, change); err != nil {
 			return err
@@ -151,11 +155,18 @@ func applySpaceSettingsWithPreview(tx *sql.Tx, actor User, space int64, change s
 			return err
 		}
 	}
+	settings, err := readSpaceAuditSettings(tx, space, change)
+	if err != nil {
+		return err
+	}
 	if err := applySpaceSettings(tx, actor.ID, space, change); err != nil {
 		return err
 	}
 	switch change.Action {
 	case "space", "profile", "set", "deleteSet":
+		if err = settings.record(tx, actor.ID, space, change); err != nil {
+			return err
+		}
 		if err := logSpaceAction(tx, space, actor.ID, change.User, change.Action, change.Name); err != nil {
 			return err
 		}

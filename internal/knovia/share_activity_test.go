@@ -74,12 +74,17 @@ func TestShareActivityLegacyRootAndSeparateSelection(t *testing.T) {
 	chapter := shareTestPage(f, writer.client, space.ID, root.ID, "章节")
 	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": true}, nil)
 	record := testShare(f, f.admin, root, true, false)
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.create", "success")
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.scope", "success")
 	selectShareChapters(f, f.admin, record.ID, chapter.ID)
 	selectShareChapters(f, f.admin, record.ID, chapter.ID)
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.chapters", "success")
 	got := shareActivity(f, writer.client, "pageShared")
 	if len(got) != 2 || got[0].Page != chapter.ID || got[1].Page != root.ID || got[1].Request != record.ID {
 		t.Fatalf("expected one notification for each publication: %+v", got)
 	}
+	f.request(f.admin, "PATCH", root.api(), 200, map[string]bool{"public": false}, nil)
+	operationEvent(f, space.ID, 1, record.ID, "share", "share.revoke", "success")
 }
 
 func TestShareActivityAutoNewAndCopiedTree(t *testing.T) {
@@ -131,6 +136,8 @@ func TestShareActivityConsentResultsAndRevocation(t *testing.T) {
 		t.Fatalf("author approved own page: %+v", got)
 	}
 	decide(shareDecision{first.ID, "withdrawn"})
+	operationEvent(f, space.ID, writer.id, record.ID, "share", "share.decision", "success")
+	operationEvent(f, space.ID, writer.id, record.ID, "share", "share.withdraw", "success")
 	got = shareActivity(f, owner.client, "shareRevoked")
 	if len(got) != 1 || got[0].Request != record.ID || !strings.Contains(got[0].Detail, "撤回 1 页") {
 		t.Fatalf("expected an effective withdrawal: %+v", got)

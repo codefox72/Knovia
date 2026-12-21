@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"context"
+	"crypto/rand"
 	"log"
 	"time"
 )
@@ -79,7 +80,11 @@ func (s *Server) expireTrash() error {
 	if len(spaces) == 0 && !pagesDue {
 		return nil
 	}
+	request := rand.Text()
 	for _, space := range spaces {
+		if err = recordSpaceChange(tx, 0, space, "space.purge", "expired", request); err != nil {
+			return err
+		}
 		if err = deleteSpaceData(tx, space); err != nil {
 			return err
 		}

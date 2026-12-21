@@ -27,22 +27,35 @@ func (s *Server) spaceCreationSettings(w http.ResponseWriter, r *http.Request, u
 	if input.Enabled == nil {
 		return problem{400, "请选择是否允许所有用户创建空间"}
 	}
+	if err := s.changeWorkspaceSetting(r, user.ID, "settings.spaceCreation", "membersCanCreateSpaces", "UPDATE workspace_settings SET members_can_create_spaces=?1 WHERE singleton=1 AND members_can_create_spaces<>?1", *input.Enabled); err != nil {
+		return err
+	}
+	write(w, http.StatusOK, settings{Enabled: *input.Enabled})
+	return nil
+}
+
+// Each statement uses a difference predicate. Repeating the same setting
+// must not create another event or expose its value.
+func (s *Server) changeWorkspaceSetting(r *http.Request, actor int64, action, field, statement string, value any) error {
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, user.ID, true); err != nil {
+	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("UPDATE workspace_settings SET members_can_create_spaces=? WHERE singleton=1", *input.Enabled); err != nil {
+	result, err := tx.Exec(statement, value)
+	if err != nil {
 		return err
 	}
-	if err = tx.Commit(); err != nil {
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
-	write(w, http.StatusOK, settings{Enabled: *input.Enabled})
-	return nil
+	if err = recordAuditAction(tx, actor, 0, action, field); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // A missing override follows the current workspace setting, including later changes.
@@ -59,11 +72,18 @@ func (s *Server) changeMemberSpaceCreation(r *http.Request, actor, member int64,
 		return err
 	}
 	var admin bool
-	if err = tx.QueryRow("SELECT admin FROM users WHERE id=?", member).Scan(&admin); err != nil {
+	var old string
+	if err = tx.QueryRow("SELECT admin,coalesce((SELECT CASE WHEN allowed THEN 'allow' ELSE 'deny' END FROM space_creation_overrides WHERE user_id=users.id),'inherit') FROM users WHERE id=?", member).Scan(&admin, &old); err != nil {
 		return err
 	}
 	if admin {
 		return problem{400, "工作区管理员始终可以创建空间"}
+	}
+	if old == policy {
+		return nil
+	}
+	if err = recordOperation(tx, actor, 0, member, "user", "account.spaceCreation", "spaceCreation:"+old+"->"+policy); err != nil {
+		return err
 	}
 	if policy == "inherit" {
 		_, err = tx.Exec("DELETE FROM space_creation_overrides WHERE user_id=?", member)

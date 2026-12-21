@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -95,6 +96,12 @@ func (s *Server) inviteMember(r *http.Request, actor int64, email, role string, 
 			return problem{400, "请选择有效的用户组"}
 		}
 	}
+	if role == "" {
+		role = "member"
+	}
+	if err = recordOperation(tx, actor, 0, id, "invitation", "invitation.issue", fmt.Sprintf("role:%s,groups:%d", role, len(selected))); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -119,7 +126,14 @@ func (s *Server) revokeInvitation(r *http.Request, actor, id int64) error {
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM member_invitations WHERE id=?", id); err != nil {
+	result, err := tx.Exec("DELETE FROM member_invitations WHERE id=?", id)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	if err = recordOperation(tx, actor, 0, id, "invitation", "invitation.revoke", "invitation"); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -170,6 +184,9 @@ func (s *Server) acceptInvitation(w http.ResponseWriter, r *http.Request, _ User
 		}
 		return err
 	}
+	if err = recordOperation(tx, user, 0, invitation, "invitation", "invitation.accept", fmt.Sprintf("user#%d", user)); err != nil {
+		return err
+	}
 	if err = recordVerifiedMailbox(tx, user); err != nil {
 		return err
 	}
@@ -205,7 +222,7 @@ func recordVerifiedMailbox(tx *sql.Tx, user int64) error {
 	return err
 }
 
-func (s *Server) sendPasswordReset(r *http.Request, email string) error {
+func (s *Server) sendPasswordReset(r *http.Request, email string, admin int64) error {
 	ctx := r.Context()
 	config, err := s.accountSMTP(ctx)
 	if err != nil {
@@ -229,6 +246,11 @@ func (s *Server) sendPasswordReset(r *http.Request, email string) error {
 	if err != nil {
 		return err
 	}
+	if admin != 0 {
+		if err = verifyAccountSession(tx, r, admin, true); err != nil {
+			return err
+		}
+	}
 	var limited bool
 	if err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM account_links WHERE user_id=? AND purpose='reset' AND expires>unixepoch()+3540)
 		OR (SELECT count(*) FROM account_links WHERE purpose='reset' AND expires>unixepoch()+3540)>=30`, user).Scan(&limited); err != nil || limited {
@@ -239,6 +261,11 @@ func (s *Server) sendPasswordReset(r *http.Request, email string) error {
 		ON CONFLICT(user_id,purpose) DO UPDATE SET email=excluded.email,token=excluded.token,expires=excluded.expires`,
 		user, email, digest(value)); err != nil {
 		return err
+	}
+	if admin != 0 {
+		if err = recordOperation(tx, admin, 0, user, "user", "account.resetLink", "credentials"); err != nil {
+			return err
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -264,7 +291,7 @@ func (s *Server) requestPasswordReset(w http.ResponseWriter, r *http.Request, _ 
 	if !validMailbox(email) {
 		return problem{400, "请输入有效的邮箱地址"}
 	}
-	if err := s.sendPasswordReset(r, email); err != nil {
+	if err := s.sendPasswordReset(r, email, 0); err != nil {
 		var p problem
 		if !errors.As(err, &p) {
 			return err
@@ -321,6 +348,9 @@ func (s *Server) redeemPassword(w http.ResponseWriter, r *http.Request, _ User) 
 		return err
 	}
 	if _, err = tx.Exec("DELETE FROM sessions WHERE user_id=?", user); err != nil {
+		return err
+	}
+	if err = recordOperation(tx, user, 0, user, "user", "account.reset", "credentials"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

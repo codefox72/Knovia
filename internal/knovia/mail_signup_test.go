@@ -143,6 +143,9 @@ func TestAdminCanSendATestEmailUsingSavedSMTP(t *testing.T) {
 
 	var result map[string]string
 	f.request(f.admin, "POST", endpoint, 502, map[string]string{"email": rejected}, &result)
+	f.assertOperationRows("audit_events WHERE action='smtp.test' AND result='success'", 2)
+	operationEvent(f, 0, 1, 1, "workspace", "smtp.test", "failed")
+	checkAuditRedaction(f, "@example.test", "127.0.0.1")
 	if result["error"] != "SMTP 服务器拒绝收件人地址" {
 		t.Fatalf("unexpected SMTP failure feedback: %q", result["error"])
 	}
@@ -240,6 +243,7 @@ func TestSignupRequiresAnUnexpiredSingleUseEmailLink(t *testing.T) {
 	f.request(f.member, "POST", "/api/signup/verify", 400, complete, nil)
 	complete["name"] = "Registered Visitor"
 	f.request(f.member, "POST", "/api/signup/verify", 201, complete, nil)
+	operationEvent(f, 0, 2, 2, "user", "signup.create", "success")
 	f.request(f.member, "POST", "/api/signup/verify", 400, complete, nil)
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": email, "password": "visitor secret"}, nil)
 	var login struct {

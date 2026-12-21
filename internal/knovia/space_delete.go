@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"log"
 	"net/http"
@@ -75,6 +76,9 @@ func (s *Server) requestSpaceDeletion(w http.ResponseWriter, r *http.Request, u 
 		return err
 	}
 	if inserted == 1 {
+		if err = recordSpaceAdministration(tx, u.ID, space, "space.deletion.request", "deletionRequest"); err != nil {
+			return err
+		}
 		if _, err = tx.Exec(`INSERT INTO space_deletion_notifications(request_id,user_id)
 			SELECT ?,u.id FROM users u WHERE u.admin=1 AND u.id<>?
 			AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)`, pending.ID, u.ID); err != nil {
@@ -126,6 +130,9 @@ func (s *Server) cancelSpaceDeletion(w http.ResponseWriter, r *http.Request, u U
 	if count == 0 {
 		return problem{409, "删除申请已变更，请刷新后再操作"}
 	}
+	if err = recordSpaceAdministration(tx, u.ID, space, "space.deletion.cancel", "deletionRequest"); err != nil {
+		return err
+	}
 	if err = tx.Commit(); err != nil {
 		return err
 	}
@@ -133,7 +140,7 @@ func (s *Server) cancelSpaceDeletion(w http.ResponseWriter, r *http.Request, u U
 	return nil
 }
 
-func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -184,6 +191,11 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 		FROM active_spaces spaces WHERE id=?`, space).Scan(&name, &current, &pendingID); err != nil {
 		return err
 	}
+	auditAction := "space.trash"
+	if immediate {
+		auditAction = "space.purge"
+	}
+	defer s.auditRejectedChange(r, tx, &failure, u.ID, 0, space, "space", auditAction, "deleted")
 	// Check the exact request in the same transaction as moving the space into trash.
 	if immediate != current || immediate && confirm != name {
 		return problem{409, "请核对空间名和删除方式"}
@@ -197,6 +209,9 @@ func (s *Server) deleteSpace(w http.ResponseWriter, r *http.Request, u User) err
 		action = "purgeSpace"
 	}
 	if err = logSpaceAction(tx, space, u.ID, 0, action, name); err != nil {
+		return err
+	}
+	if err = recordSpaceAdministration(tx, u.ID, space, auditAction, "deleted"); err != nil {
 		return err
 	}
 	approval = pendingID
@@ -282,6 +297,10 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 	if err = tx.QueryRow("SELECT expires_at<=unixepoch() FROM space_trash WHERE space_id=?", space).Scan(&expired); err != nil {
 		return err
 	}
+	auditAction := "space.restore"
+	if purge {
+		auditAction = "space.purge"
+	}
 	action := "restoreSpace"
 	if purge {
 		action = "purgeSpace"
@@ -317,6 +336,9 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 		if err = refreshAccessDependents(tx, space); err != nil {
 			return err
 		}
+	}
+	if err = recordSpaceAdministration(tx, u.ID, space, auditAction, "deleted"); err != nil {
+		return err
 	}
 	if err = tx.Commit(); err != nil {
 		return err
@@ -476,8 +498,12 @@ func (s *Server) emptySpaceTrash(w http.ResponseWriter, r *http.Request, u User)
 	if expected != confirm {
 		return problem{409, "空间回收站已变化，请重新确认"}
 	}
+	request := rand.Text()
 	for _, id := range ids {
 		if _, err = tx.Exec("INSERT INTO space_events(space_id,actor,subject,action,detail) SELECT id,?,0,'purgeSpace',name FROM spaces WHERE id=?", u.ID, id); err != nil {
+			return err
+		}
+		if err = recordSpaceChange(tx, u.ID, id, "space.purge", "deleted", request); err != nil {
 			return err
 		}
 		if err = deleteSpaceData(tx, id); err != nil {

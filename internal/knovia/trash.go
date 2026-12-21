@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"database/sql"
 	"net/http"
 )
@@ -163,11 +164,19 @@ func purgePages(tx *sql.Tx, prefix, filter string, id int64, actor *User) error 
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	actorID := int64(0)
+	if actor != nil {
+		actorID = actor.ID
+	}
+	request := rand.Text()
 	for _, page := range pages {
 		if actor != nil {
 			if !canManagePagePermissions(tx, *actor, page[1]) {
 				return sql.ErrNoRows
 			}
+		}
+		if err = recordOperationSource(tx, actorID, page[1], page[0], "page", "page.purge", "deleted", request); err != nil {
+			return err
 		}
 		limited, err := pageRestricted(tx, page[0])
 		if err != nil {

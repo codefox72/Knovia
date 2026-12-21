@@ -157,7 +157,14 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 		if len(candidates) != 0 {
 			var reserve func(*sql.Tx) error
 			if a.external != nil {
-				reserve = a.external.reserveCall
+				// The audited event is acceptance of an external call, not a
+				// claim about delivery. Outcome and cost stay in aggregate metrics.
+				reserve = func(tx *sql.Tx) error {
+					if err := a.external.reserveCall(tx); err != nil {
+						return err
+					}
+					return recordAuditAction(tx, u.ID, in.Space, "answers.reserve", "call")
+				}
 			}
 			current, err := s.answerSourcesCurrent(r, u, in.answerRange, candidates, reserve)
 			switch {

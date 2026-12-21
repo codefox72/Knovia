@@ -257,6 +257,9 @@ func TestExternalAnswersBudgetAndFailure(t *testing.T) {
 			t.Fatal("sensitive data in metrics")
 		}
 	}
+	f.assertOperationRows("audit_events WHERE action='answers.reserve'", 4)
+	f.assertOperationRows("audit_events WHERE space_id=1 AND actor_id=1 AND action='answers.reserve' AND object_type='space' AND object_id=1 AND fields='call' AND result='success'", 4)
+	checkAuditRedaction(f, externalToken, p.Disclosure, "Deploy", "Runbook", p.Host)
 	if calls.Load() != 4 || len(listAnswers(f, f.admin, "").Items) != 0 {
 		t.Fatal("unexpected inference or saved history")
 	}
@@ -508,4 +511,22 @@ func TestExternalAnswersManagerRevocationIsPermanent(t *testing.T) {
 			t.Errorf("old consent survived %s", tc.remove)
 		}
 	}
+}
+
+func TestExternalAnswerReservationNeedsAudit(t *testing.T) {
+	f := setupFixture(t)
+	answerPage(f, f.page(1, 0, "Runbook"), "Deploy by noon.")
+	var calls atomic.Int32
+	withExternal(f, 1, func(w http.ResponseWriter, p answerPrompt) { calls.Add(1); externalReply(w) })
+	changeExternal(f, 0, true)
+	changeExternal(f, 1, true)
+	p := previewExternal(f, f.admin, 1, 0, false)
+	if _, err := f.app.db.Exec("CREATE TRIGGER no_audit BEFORE INSERT ON audit_events BEGIN SELECT raise(ABORT,'audit unavailable'); END"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(f.admin, "POST", askEndpoint, 500, map[string]any{"space": 1, "user": 1, "question": "Deploy", "disclosure": p.Disclosure}, nil)
+	if calls.Load() != 0 {
+		t.Fatal("inference dispatched without audit")
+	}
+	f.assertOperationRows("external_answer_usage", 0)
 }

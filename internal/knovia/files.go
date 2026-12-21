@@ -394,6 +394,9 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			}
 			ext, kind = ".md", "text/markdown; charset=utf-8"
 		}
+		if err := s.auditContentExport(r, u, p.Space, p.ID, []Page{p}, nil); err != nil {
+			return err
+		}
 		releaseDocuments()
 		if err := ctx.Err(); err != nil {
 			return err
@@ -415,7 +418,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 	}
-	return s.exportArchive(ctx, w, releaseDocuments, p.Title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
+	return s.exportArchive(r, w, releaseDocuments, p.Space, p.ID, p.Title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
@@ -440,7 +443,7 @@ func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) err
 	if err != nil {
 		return err
 	}
-	return s.exportArchive(ctx, w, releaseDocuments, name, exportablePages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
+	return s.exportArchive(r, w, releaseDocuments, id, 0, name, exportablePages(q, u, pages), r.URL.Query().Get("format") == "markdown", true, u, site)
 }
 
 func exportHTML(title, document string) string {
@@ -564,13 +567,22 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 	return converter.RenderSuccess
 }
 
-func (s *Server) exportArchive(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
-	return serveExportZip(ctx, w, releaseDocuments, name, func(archive *zip.Writer) error {
-		return s.writeReadingArchive(ctx, archive, readingSource{}, pages, markdown, includeAttachments, u, site)
+func (s *Server) exportArchive(r *http.Request, w http.ResponseWriter, releaseDocuments func(), space, root int64, name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
+	ctx := r.Context()
+	var files []attachment
+	finish := func() error {
+		if err := s.auditContentExport(r, u, space, root, pages, files); err != nil {
+			return err
+		}
+		releaseDocuments()
+		return nil
+	}
+	return serveExportZip(ctx, w, finish, name, func(archive *zip.Writer) error {
+		return s.writeReadingArchive(ctx, archive, readingSource{manifest: &files}, pages, markdown, includeAttachments, u, site)
 	})
 }
 
-func serveExportZip(ctx context.Context, w http.ResponseWriter, releaseDocuments func(), name string, writeArchive func(*zip.Writer) error) error {
+func serveExportZip(ctx context.Context, w http.ResponseWriter, finish func() error, name string, writeArchive func(*zip.Writer) error) error {
 	file, err := os.CreateTemp("", "knovia-export-*.zip")
 	if err != nil {
 		return err
@@ -587,7 +599,9 @@ func serveExportZip(ctx context.Context, w http.ResponseWriter, releaseDocuments
 	if _, err = file.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	releaseDocuments()
+	if err = finish(); err != nil {
+		return err
+	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".zip"}))
 	_, err = io.Copy(w, cancelableReader{ctx, file})
@@ -600,6 +614,7 @@ type archiveEntries interface {
 
 // The zero value uses the request's loaded pages and download rights.
 type readingSource struct {
+	manifest   *[]attachment
 	root       string
 	html       func(Page) (string, error)
 	attachment func(reader, string) (attachment, error)
@@ -701,6 +716,9 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 		if _, err = io.WriteString(entry, document); err != nil {
 			return err
 		}
+	}
+	if files != nil && source.manifest != nil {
+		*source.manifest = files.files
 	}
 	return files.write(ctx, archive, root)
 }

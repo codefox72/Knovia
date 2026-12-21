@@ -50,6 +50,7 @@ func TestShareExpiryLifetimeAndAuthority(t *testing.T) {
 		t.Fatal("extension replaced link or failed")
 	}
 	f.request(f.member, "PUT", path, 409, alter, nil)
+	operationEvent(f, 1, member, page.ID, "page", "share.settings", "rejected")
 	deadline := now + 600
 	f.request(f.member, "PUT", path, 200, map[string]any{"id": first.ID, "expectedExpiresAt": r.Share.ExpiresAt, "expiresAt": deadline}, &r)
 	f.request(f.member, "PUT", path, 200, map[string]any{"descendants": true}, &r)
@@ -65,9 +66,11 @@ func TestShareExpiryLifetimeAndAuthority(t *testing.T) {
 		t.Fatal("failed to make link permanent")
 	}
 	var n int
-	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action LIKE 'share.%' AND actor_id=? AND fields NOT LIKE '%private-title%' AND instr(fields,?)=0", member, first.Token).Scan(&n); err != nil || n != 4 {
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action IN ('share.create','share.expiry') AND result='success' AND actor_id=? AND fields NOT LIKE '%private-title%' AND instr(fields,?)=0", member, first.Token).Scan(&n); err != nil || n != 4 {
 		t.Fatalf("audit events %d, %v", n, err)
 	}
+	operationEvent(f, 1, member, first.ID, "share", "share.scope", "success")
+	checkAuditRedaction(f, first.Token, "private-title")
 	setPermissionRows(f, page, "view")
 	f.request(f.member, "PUT", path, 403, map[string]any{"id": first.ID, "expectedExpiresAt": 0, "expiresInDays": 1}, nil)
 }

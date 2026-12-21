@@ -49,12 +49,16 @@ func auditSpaceRejection(ctx context.Context, db *sql.DB, actor, space int64, ac
 }
 
 func auditObjectRejection(ctx context.Context, db *sql.DB, actor, space int64, object string, id int64, action, fields string) {
+	auditFailure(ctx, db, actor, space, object, id, action, fields, "rejected")
+}
+
+func auditFailure(ctx context.Context, db *sql.DB, actor, space int64, object string, id int64, action, fields, result string) {
 	_, err := db.ExecContext(ctx, `INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
-		SELECT ?1,?2,?3,'web',?7,?8,?5,'rejected',?4,?6
+		SELECT ?1,?2,?3,'web',?7,?8,?5,?9,?4,?6
 		WHERE NOT EXISTS(SELECT 1 FROM audit_events WHERE space_id=?2 AND actor_id=?3 AND created>unixepoch()-60
-			AND action=?5 AND result='rejected')`, rand.Text(), space, actor, rand.Text(), action, fields, object, id)
+			AND action=?5 AND result=?9)`, rand.Text(), space, actor, rand.Text(), action, fields, object, id, result)
 	if err != nil && ctx.Err() == nil {
-		log.Print("failed to record a rejected space update")
+		log.Print("failed to record an audit failure")
 	}
 }
 

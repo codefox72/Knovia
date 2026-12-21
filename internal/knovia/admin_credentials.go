@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"crypto/rand"
+	"fmt"
 	"math/big"
 	"net/http"
 )
@@ -43,7 +44,7 @@ func (s *Server) resetMemberPassword(w http.ResponseWriter, r *http.Request, act
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	if err = s.sendPasswordReset(r, email); err != nil {
+	if err = s.sendPasswordReset(r, email, actor); err != nil {
 		return err
 	}
 	write(w, 200, nil)
@@ -66,7 +67,11 @@ func (s *Server) approveInvitation(w http.ResponseWriter, r *http.Request, actor
 	if err = verifyAccountSession(tx, r, actor, true); err != nil {
 		return err
 	}
-	if _, err = createInvitedAccount(tx, invitation, name, hash); err != nil {
+	user, err := createInvitedAccount(tx, invitation, name, hash)
+	if err != nil {
+		return err
+	}
+	if err = recordOperation(tx, actor, 0, invitation, "invitation", "invitation.approve", fmt.Sprintf("user#%d", user)); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

@@ -181,6 +181,9 @@ func TestMattermostChallengeScope(t *testing.T) {
 	}
 	f.request(f.member, "POST", mmMemberPath, 400, map[string]string{"action": "test", "key": "hq", "username": "@alice", "url": "https://unsafe", "text": "text"}, nil)
 	code := f.test(f.member, mmMemberPath, "@ALIce")
+	operationEvent(f.fixture, 0, 1, 1, "workspace", "mattermost.test", "success")
+	operationEvent(f.fixture, 0, 2, 1, "workspace", "mattermost.test", "success")
+	checkAuditRedaction(f.fixture, "@alice", "@ALIce", "privatehq")
 	f.request(f.member, "POST", mmMemberPath, 429, map[string]string{"action": "test", "key": "hq", "username": "bob"}, nil)
 	f.request(f.admin, "POST", mmMemberPath, 400, map[string]string{"action": "verify", "key": "hq", "code": code}, nil)
 	f.request(f.member, "POST", mmMemberPath, 409, map[string]any{"action": "save", "enabled": true, "key": "hq", "kinds": []string{"mention"}}, nil)

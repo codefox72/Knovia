@@ -209,6 +209,7 @@ func TestMemberInvitationRoleGroupsAndRevocation(t *testing.T) {
 	value := accountMailToken(t, messages, "invitee@example.test", "invite")
 	redeem := map[string]string{"token": value, "name": "邀请成员", "password": "invitee secret"}
 	f.request(f.admin, "POST", "/api/admin", 200, map[string]any{"action": "revokeInvitation", "invitation": data.Invitations[0].ID}, nil)
+	operationEvent(f, 0, 1, int64(data.Invitations[0].ID), "invitation", "invitation.revoke", "success")
 	f.request(f.member, "POST", "/api/account/invitation", 400, redeem, nil)
 	f.request(f.admin, "POST", "/api/admin", 200, invite, nil)
 	redeem["token"] = accountMailToken(t, messages, "invitee@example.test", "invite")
@@ -263,6 +264,9 @@ func TestAdminApprovesInvitationWithoutSMTP(t *testing.T) {
 	var result struct{ Password string }
 	f.request(f.admin, "POST", "/api/admin", 201, approval, &result)
 	checkGeneratedPassword(t, result.Password)
+	operationEvent(f, 0, 1, data.Invitations[0].ID, "invitation", "invitation.issue", "success")
+	operationEvent(f, 0, 1, data.Invitations[0].ID, "invitation", "invitation.approve", "success")
+	checkAuditRedaction(f, "no-mail@example.test", result.Password, "手动审批")
 	f.request(f.admin, "POST", "/api/admin", 409, approval, nil)
 	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "no-mail@example.test", "password": result.Password}, nil)
 	var session struct{ User User }
@@ -299,6 +303,10 @@ func TestAccountSecurityNotices(t *testing.T) {
 	accountMailToken(t, inbox, email, "reset")
 
 	status := map[string]any{"action": "status", "user": member, "suspended": true}
+	operationEvent(f, 0, member, member, "user", "account.password", "success")
+	operationEvent(f, 0, member, member, "user", "account.reset", "success")
+	operationEvent(f, 0, 1, member, "user", "account.resetLink", "success")
+	checkAuditRedaction(f, token, email, oldPassword, changed, recovered)
 	f.request(f.admin, "POST", "/api/admin", 200, status, nil)
 	checkAccountNotice(t, inbox, email, "账号已停用", recovered)
 	f.request(f.admin, "POST", "/api/admin", 200, status, nil)

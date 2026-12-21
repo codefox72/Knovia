@@ -85,18 +85,7 @@ func (s *Server) languageSettings(w http.ResponseWriter, r *http.Request, user U
 		if !settings.Default.valid() {
 			return problem{400, "请选择有效的语言"}
 		}
-		tx, err := s.db.BeginTx(r.Context(), nil)
-		if err != nil {
-			return err
-		}
-		defer tx.Rollback()
-		if err = verifyAccountSession(tx, r, user.ID, true); err != nil {
-			return err
-		}
-		if _, err = tx.Exec("UPDATE workspace_language SET language=? WHERE singleton=1", settings.Default); err != nil {
-			return err
-		}
-		if err = tx.Commit(); err != nil {
+		if err := s.changeWorkspaceSetting(r, user.ID, "settings.language", "defaultLanguage", "UPDATE workspace_language SET language=?1 WHERE singleton=1 AND language<>?1", settings.Default); err != nil {
 			return err
 		}
 	}

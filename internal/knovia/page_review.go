@@ -642,6 +642,9 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 			if err = advanceReviewSettings(tx, page.ID, !page.ReviewEnabled); err != nil {
 				return err
 			}
+			if err = recordOperation(tx, user.ID, page.Space, page.ID, "page", "review.settings", "policy"); err != nil {
+				return err
+			}
 		}
 	} else {
 		_, err = activePageReviewDraft(tx, page.ID)
@@ -652,6 +655,9 @@ func (s *Server) setPageReview(w http.ResponseWriter, r *http.Request, u User) e
 			return err
 		}
 		err = closeReviewSettings(tx, page.ID, false)
+		if err == nil && page.ReviewEnabled {
+			err = recordOperation(tx, user.ID, page.Space, page.ID, "page", "review.disable", "enabled:true->false")
+		}
 	}
 	if err != nil {
 		return err

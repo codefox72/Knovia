@@ -182,6 +182,7 @@ func TestPageAccessMinimalGrantAndPreviewScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.request(f.admin, "POST", path, 200, fresh.approve(), nil)
+	f.assertOperationRows("audit_events a JOIN audit_events p ON p.request_id=a.request_id AND p.object_id=a.object_id WHERE a.action='access.approve' AND p.action='page.permissions'", 1)
 	var doc Page
 	f.request(a.client, "GET", p.api(), 200, nil, &doc)
 	if !doc.Writable || !doc.Abilities.Has("download") || doc.Abilities.Has("share") {

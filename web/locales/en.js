@@ -1,4 +1,6 @@
 export default {
+  "分享页面变更": "Shared page change",
+  "清空空间回收站": "Empty space trash",
   "修改账号密码": "Change account password",
   "重置账号密码": "Reset account password",
   "签发密码重置链接": "Issue password reset link",

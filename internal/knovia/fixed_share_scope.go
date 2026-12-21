@@ -156,6 +156,10 @@ func (item shareRecord) fixedChapters(q reader, downloads map[int64]bool) ([]pub
 // Remove an invalid branch in the same transaction as the change to its
 // authorization. Moving it back or re-granting a role cannot revive it.
 func (item shareRecord) trimFixed(tx *sql.Tx) error {
+	return item.trimFixedAfterDecision(tx, 0, "")
+}
+
+func (item shareRecord) trimFixedAfterDecision(tx *sql.Tx, author int64, request string) error {
 	entries, err := item.fixedEntries(tx, false)
 	if err != nil {
 		return err
@@ -164,6 +168,11 @@ func (item shareRecord) trimFixed(tx *sql.Tx) error {
 	var ids []int64
 	for _, p := range entries {
 		if removed[p.Parent] || !p.present || (!item.Prepared && p.State != "approved") {
+			if request != "" && p.State != "withdrawn" {
+				if err := item.auditPage(tx, author, p.ID, p.HistoryID, "removed", request); err != nil {
+					return err
+				}
+			}
 			removed[p.ID] = true
 			ids = append(ids, p.ID)
 		}

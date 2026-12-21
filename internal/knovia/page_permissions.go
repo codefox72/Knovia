@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -283,7 +284,7 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 				return err
 			}
 		}
-		if err := commitPagePermissions(tx, u, id, space, change); err != nil {
+		if err := commitPagePermissions(tx, u, id, space, change, rand.Text()); err != nil {
 			return err
 		}
 	}
@@ -298,7 +299,7 @@ func (s *Server) pagePermissions(w http.ResponseWriter, r *http.Request, u User)
 	return nil
 }
 
-func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermissions) error {
+func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermissions, request string) error {
 	before, err := (shareAccessChange{space: space, page: id}).capture(tx)
 	if err != nil {
 		return err
@@ -319,7 +320,7 @@ func commitPagePermissions(tx *sql.Tx, u User, id, space int64, change pagePermi
 	if err := refreshAffectedAccess(tx, space, verificationScope{root: id}); err != nil {
 		return err
 	}
-	return auditPermissionChanges(tx, u.ID, space, id, rules)
+	return auditPermissionChanges(tx, u.ID, space, id, rules, request)
 }
 
 func validPageRole(role string) bool {

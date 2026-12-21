@@ -1,7 +1,6 @@
 package knovia
 
 import (
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -118,8 +117,4 @@ func (change *shareChange) checkCurrent(tx *sql.Tx, page, user int64, deadline *
 		}
 	}
 	return previous, nil
-}
-
-func auditShareChange(tx *sql.Tx, space, actor, id int64, action, fields string) error {
-	return recordWebAudit(tx, actor, space, id, "share", action, fields, rand.Text())
 }

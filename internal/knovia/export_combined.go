@@ -52,7 +52,9 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 	if err != nil {
 		return err
 	}
+	var manifest exportManifest
 	lookup := newPageTitleLookup(tx, u, site)
+	lookup.manifest = &manifest
 	pages, err := s.combinedExportPages(tx, root, lookup)
 	if err != nil {
 		return err
@@ -70,8 +72,9 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 	}
 	name := safeFilename(root.Title)
 	if files != nil && len(files.files) > 0 {
+		manifest.files = files.files
 		finish := func() error {
-			if err := s.auditContentExport(r, u, root.Space, root.ID, pages, files.files); err != nil {
+			if err := s.auditContentExport(r, u, root.Space, root.ID, pages, manifest); err != nil {
 				return err
 			}
 			unlock()
@@ -88,7 +91,7 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 			return files.write(ctx, archive, "")
 		})
 	}
-	if err := s.auditContentExport(r, u, root.Space, root.ID, pages, nil); err != nil {
+	if err := s.auditContentExport(r, u, root.Space, root.ID, pages, manifest); err != nil {
 		return err
 	}
 	unlock()

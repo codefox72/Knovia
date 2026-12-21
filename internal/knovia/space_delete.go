@@ -270,7 +270,7 @@ func (s *Server) purgeSpace(w http.ResponseWriter, r *http.Request, u User) erro
 	return s.manageTrashedSpace(w, r, u, true)
 }
 
-func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u User, purge bool) error {
+func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u User, purge bool) (failure error) {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -301,6 +301,7 @@ func (s *Server) manageTrashedSpace(w http.ResponseWriter, r *http.Request, u Us
 	if purge {
 		auditAction = "space.purge"
 	}
+	defer s.auditRejectedChange(r, tx, &failure, u.ID, 0, space, "space", auditAction, "deleted")
 	action := "restoreSpace"
 	if purge {
 		action = "purgeSpace"
@@ -458,7 +459,7 @@ func (s *Server) confirmDestruction(w http.ResponseWriter, r *http.Request, u Us
 	return in.Name, nil
 }
 
-func (s *Server) emptySpaceTrash(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) emptySpaceTrash(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
@@ -495,6 +496,7 @@ func (s *Server) emptySpaceTrash(w http.ResponseWriter, r *http.Request, u User)
 	if err = rows.Err(); err != nil {
 		return err
 	}
+	defer s.auditRejectedChange(r, tx, &failure, u.ID, 0, 1, "workspace", "space.empty", "deleted")
 	if expected != confirm {
 		return problem{409, "空间回收站已变化，请重新确认"}
 	}

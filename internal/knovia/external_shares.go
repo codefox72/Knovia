@@ -253,10 +253,10 @@ func saveOwnShare(tx *sql.Tx, p Page, u User, descendants, autoNewChildren *bool
 	if err != nil || id == 0 {
 		return err
 	}
-	if err = recordWebAudit(tx, u.ID, p.Space, id, "share", "share.create", "scope", request); err != nil || !p.ManagePermissions {
+	item := shareRecord{ID: id, PageID: p.ID, CreatorID: u.ID, space: p.Space}
+	if err = item.auditSummary(tx, u.ID, "share.create", "scope", request); err != nil || !p.ManagePermissions {
 		return err
 	}
-	item := shareRecord{ID: id, CreatorID: u.ID, space: p.Space}
 	return item.notifyPublished(tx, []int64{p.ID})
 }
 
@@ -273,6 +273,7 @@ func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren
 			return 0, err
 		}
 	}
+	enabled := false
 	if id == 0 && (descendants != nil || autoNewChildren != nil) {
 		var link int64
 		var oldChildren, oldAuto bool
@@ -291,7 +292,17 @@ func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren
 			auto = auto && children
 			if oldChildren != children || oldAuto != auto {
 				fields := fmt.Sprintf("descendants:%t->%t,autoNewChildren:%t->%t", oldChildren, children, oldAuto, auto)
-				if err = recordWebAudit(tx, u.ID, p.Space, link, "share", "share.scope", fields, request); err != nil {
+				item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.id=?", link))
+				if err != nil {
+					return 0, err
+				}
+				enabled = !oldChildren && children
+				if oldChildren && !children {
+					if err = item.auditLiveScope(tx, u.ID, false, "removed", request); err != nil {
+						return 0, err
+					}
+				}
+				if err = item.auditSummary(tx, u.ID, "share.scope", fields, request); err != nil {
 					return 0, err
 				}
 			}
@@ -313,6 +324,13 @@ func writeShareSettings(tx *sql.Tx, p Page, u User, descendants, autoNewChildren
 		auto_new_children=CASE WHEN coalesce(?,descendants) THEN coalesce(?,auto_new_children) ELSE 0 END,
 		descendants=coalesce(?,descendants),expires_at=coalesce(?,expires_at) WHERE page_id=? AND user_id=?`,
 		descendants, deadline, deadline, descendants, p.ManagePermissions, descendants, autoNewChildren, descendants, deadline, p.ID, u.ID)
+	if err == nil && (id != 0 || enabled) {
+		item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", p.ID, u.ID))
+		if err != nil {
+			return 0, err
+		}
+		return id, item.auditLiveScope(tx, u.ID, id != 0, "published", request)
+	}
 	return id, err
 }
 
@@ -462,12 +480,12 @@ func (s *Server) ownShare(w http.ResponseWriter, r *http.Request, u User) (failu
 			} else if created != 0 {
 				action = "share.create"
 			}
-			if err := recordWebAudit(tx, u.ID, page.Space, item.ID, "share", action, "expiresAt", request); err != nil {
+			if err := item.auditSummary(tx, u.ID, action, "expiresAt", request); err != nil {
 				return err
 			}
 		}
 		if options.PasswordAction == "set" || options.PasswordAction == "change" || options.PasswordAction == "remove" {
-			if err := recordWebAudit(tx, u.ID, page.Space, item.ID, "share", "share.password", "passwordProtected", request); err != nil {
+			if err := item.auditSummary(tx, u.ID, "share.password", "passwordProtected", request); err != nil {
 				return err
 			}
 		}
@@ -741,11 +759,11 @@ func newChapterShares(tx *sql.Tx, space, parent, author int64) ([]shareRecord, e
 // All pages in a creation batch are new and are attached below the same
 // destination parent. Record grants at creation so enabling the option later
 // or moving an existing page cannot retroactively add it to a link.
-func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
+func shareNewChapters(tx *sql.Tx, space, parent, author int64, pages []int64) error {
 	if parent == 0 || len(pages) == 0 {
 		return nil
 	}
-	items, err := newChapterShares(tx, space, parent, 0)
+	items, err := newChapterShares(tx, space, parent, author)
 	if err != nil || len(items) == 0 {
 		return err
 	}
@@ -755,16 +773,23 @@ func shareNewChapters(tx *sql.Tx, space, parent int64, pages []int64) error {
 	}
 	// New pages share one creator and inherit the destination's permissions.
 	// A copied subtree's root need not have the smallest allocated ID.
-	var author, root int64
-	err = tx.QueryRow(`SELECT c.creator_id,p.id FROM json_each(?) batch
-		JOIN pages p ON p.id=batch.value JOIN page_creation c ON c.page_id=p.id
-		WHERE p.parent_id=? LIMIT 1`, string(ids), parent).Scan(&author, &root)
+	var root int64
+	err = tx.QueryRow(`SELECT p.id FROM json_each(?) batch
+		JOIN pages p ON p.id=batch.value
+		WHERE p.parent_id=? LIMIT 1`, string(ids), parent).Scan(&root)
 	if err != nil {
 		return err
 	}
+	request := rand.Text()
 	var source shareRecord
 	for _, item := range items {
-		if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
+		// Implicit personal links already include the new author's pages.
+		if item.AutoNewChildren && item.manager {
+			if _, err = tx.Exec("INSERT INTO share_selected_chapters(share_id,page_id) SELECT ?,value FROM json_each(?)", item.ID, string(ids)); err != nil {
+				return err
+			}
+		}
+		if err = item.auditChapters(tx, author, pages, "automatic", request); err != nil {
 			return err
 		}
 		if source.ID == 0 && item.CreatorID != author {
@@ -783,10 +808,23 @@ func (item shareRecord) revoke(tx *sql.Tx, actor int64, request string) error {
 	if item.CreatorID != actor && item.active(tx) {
 		kind = "shareRevoked"
 	}
+	if item.Fixed {
+		versions, err := item.auditVersions(tx)
+		if err != nil {
+			return err
+		}
+		for page, history := range versions {
+			if err = item.auditPage(tx, actor, page, history, "revoked", request); err != nil {
+				return err
+			}
+		}
+	} else if err := item.auditLiveScope(tx, actor, true, "revoked", request); err != nil {
+		return err
+	}
 	if _, err := tx.Exec("DELETE FROM external_shares WHERE id=?", item.ID); err != nil {
 		return err
 	}
-	if err := recordWebAudit(tx, actor, item.space, item.ID, "share", "share.revoke", "token", request); err != nil {
+	if err := item.auditSummary(tx, actor, "share.revoke", "token", request); err != nil {
 		return err
 	}
 	if item.CreatorID != actor {

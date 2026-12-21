@@ -91,10 +91,8 @@ func wantsAccess(ops abilities, op string) bool {
 	return op == "read" && !ops.Has("read") || op == "edit" && ops.Has("read") && !ops.Has("edit")
 }
 
-func (item pageAccessItem) audit(tx *sql.Tx, actor int64, action string) error {
-	_, err := tx.Exec(`INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
-  VALUES(?,?,?,'web','page',?,?,'success',?,?)`, rand.Text(), item.Space, actor, item.Page, action, rand.Text(), item.Operation)
-	return err
+func (item pageAccessItem) audit(tx *sql.Tx, actor int64, action, request string) error {
+	return recordWebAudit(tx, actor, item.Space, item.Page, "page", action, item.Operation, request)
 }
 
 // The acceptance receipt is deliberately independent of page existence, space
@@ -184,7 +182,7 @@ func (item *pageAccessItem) submit(tx *sql.Tx, withdraw bool) error {
 		if err != nil {
 			return err
 		}
-		return item.audit(tx, item.Requester, "access.withdraw")
+		return item.audit(tx, item.Requester, "access.withdraw", rand.Text())
 	}
 	if !wantsAccess(ops, item.Operation) || !spaceHasManager(tx, item.Space) {
 		return nil
@@ -200,7 +198,7 @@ func (item *pageAccessItem) submit(tx *sql.Tx, withdraw bool) error {
 	if err != nil {
 		return err
 	}
-	if err = item.audit(tx, item.Requester, "access.request"); err != nil {
+	if err = item.audit(tx, item.Requester, "access.request", rand.Text()); err != nil {
 		return err
 	}
 	return queuePageAccess(tx, item.Space, item.ID)

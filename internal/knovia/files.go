@@ -375,8 +375,11 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 		if err := s.loadPage(&p); err != nil {
 			return err
 		}
+		var manifest exportManifest
 		if !(markdown && options.Get("source") == "1") {
-			p.HTML, err = newPageTitleLookup(q, u, site).project(p.HTML)
+			lookup := newPageTitleLookup(q, u, site)
+			lookup.manifest = &manifest
+			p.HTML, err = lookup.project(p.HTML)
 			if err != nil {
 				return err
 			}
@@ -394,7 +397,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			}
 			ext, kind = ".md", "text/markdown; charset=utf-8"
 		}
-		if err := s.auditContentExport(r, u, p.Space, p.ID, []Page{p}, nil); err != nil {
+		if err := s.auditContentExport(r, u, p.Space, p.ID, []Page{p}, manifest); err != nil {
 			return err
 		}
 		releaseDocuments()
@@ -569,16 +572,16 @@ func renderSourceTask(ctx converter.Context, w converter.Writer, paragraph *html
 
 func (s *Server) exportArchive(r *http.Request, w http.ResponseWriter, releaseDocuments func(), space, root int64, name string, pages []Page, markdown, includeAttachments bool, u User, site pageLinkSite) error {
 	ctx := r.Context()
-	var files []attachment
+	var manifest exportManifest
 	finish := func() error {
-		if err := s.auditContentExport(r, u, space, root, pages, files); err != nil {
+		if err := s.auditContentExport(r, u, space, root, pages, manifest); err != nil {
 			return err
 		}
 		releaseDocuments()
 		return nil
 	}
 	return serveExportZip(ctx, w, finish, name, func(archive *zip.Writer) error {
-		return s.writeReadingArchive(ctx, archive, readingSource{manifest: &files}, pages, markdown, includeAttachments, u, site)
+		return s.writeReadingArchive(ctx, archive, readingSource{manifest: &manifest}, pages, markdown, includeAttachments, u, site)
 	})
 }
 
@@ -614,7 +617,7 @@ type archiveEntries interface {
 
 // The zero value uses the request's loaded pages and download rights.
 type readingSource struct {
-	manifest   *[]attachment
+	manifest   *exportManifest
 	root       string
 	html       func(Page) (string, error)
 	attachment func(reader, string) (attachment, error)
@@ -667,6 +670,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 		}
 	}
 	lookup := newPageTitleLookup(q, u, site)
+	lookup.manifest = source.manifest
 	for _, item := range pages {
 		lookup.titles[item.ID] = item.Title
 	}
@@ -718,7 +722,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 		}
 	}
 	if files != nil && source.manifest != nil {
-		*source.manifest = files.files
+		source.manifest.files = files.files
 	}
 	return files.write(ctx, archive, root)
 }

@@ -170,6 +170,11 @@ func TestFixedShareRequiresSpecificAuthorConsentAndFreshConfirmation(t *testing.
 		t.Fatal(err)
 	}
 	decide(history, "withdrawn", 200)
+	assertSharePageAudit(f, group.ID, 1, d.Share.ID, root.ID, root.ID, d.Chapters[0].HistoryID, "share.prepare", "prepared")
+	assertSharePageAudit(f, group.ID, 1, d.Share.ID, root.ID, nested.ID, d.Chapters[2].HistoryID, "share.publish", "published")
+	assertSharePageAudit(f, group.ID, author.id, d.Share.ID, root.ID, child.ID, history, "share.consent", "approved")
+	assertSharePageAudit(f, group.ID, author.id, d.Share.ID, root.ID, child.ID, history, "share.consent", "withdrawn")
+	assertSharePageAudit(f, group.ID, author.id, d.Share.ID, root.ID, nested.ID, d.Chapters[2].HistoryID, "share.consent", "removed")
 	if err := render.recheckOutput(req); err != sql.ErrNoRows {
 		t.Fatal("stale file projection", err)
 	}
@@ -250,6 +255,7 @@ func TestFixedShareRejectsMissingFileAndObsoletePreparation(t *testing.T) {
 		t.Fatal(changed)
 	}
 	f.request(f.admin, "POST", path, 200, map[string]any{"action": "remove", "id": d.Share.ID, "confirmation": changed.Confirmation, "pages": []int64{child.ID}}, &changed)
+	assertSharePageAudit(f, 1, 1, d.Share.ID, root.ID, child.ID, d.Chapters[1].HistoryID, "share.remove", "removed")
 	if !changed.Ready || len(changed.Chapters) != 1 {
 		t.Fatal(changed)
 	}
@@ -382,6 +388,7 @@ func TestFixedSharePendingPolicyAndVersionRefresh(t *testing.T) {
 		t.Fatal(stale)
 	}
 	f.request(f.admin, "POST", path, 200, map[string]any{"action": "refresh", "confirmation": stale.Confirmation, "id": d.Share.ID}, &refreshed)
+	assertSharePageAudit(f, group.ID, 1, d.Share.ID, root.ID, a.ID, refreshed.Chapters[1].HistoryID, "share.refresh", "refreshed")
 	if refreshed.Ready || len(refreshed.Chapters) != 3 || refreshed.Chapters[1].HistoryID == d.Chapters[1].HistoryID || refreshed.Chapters[1].Title != "updated" || refreshed.Chapters[1].State != "pending" || refreshed.Chapters[2].State != "approved" {
 		t.Fatal(refreshed)
 	}

@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"net/http"
@@ -221,12 +222,13 @@ func (s *Server) reviewPageAccess(w http.ResponseWriter, r *http.Request, actor 
 	} else if n != 1 {
 		return errPermissionImpactChanged
 	}
+	request := rand.Text()
 	if in.Decision == "approved" {
-		if err = commitPagePermissions(tx, actor, item.Page, item.Space, impact.change); err != nil {
+		if err = commitPagePermissions(tx, actor, item.Page, item.Space, impact.change, request); err != nil {
 			return err
 		}
 	}
-	if err = item.audit(tx, actor.ID, action); err != nil {
+	if err = item.audit(tx, actor.ID, action, request); err != nil {
 		return err
 	}
 	if in.Decision == "approved" || item.Operation == "edit" {

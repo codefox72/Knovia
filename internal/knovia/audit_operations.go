@@ -3,6 +3,7 @@ package knovia
 import (
 	"crypto/rand"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -106,7 +107,7 @@ func directAuditRules(tx *sql.Tx, id int64) (map[string]string, error) {
 	return rules, rows.Err()
 }
 
-func auditPermissionChanges(tx *sql.Tx, actor, space, id int64, before map[string]string) error {
+func auditPermissionChanges(tx *sql.Tx, actor, space, id int64, before map[string]string, request string) error {
 	after, err := directAuditRules(tx, id)
 	if err != nil {
 		return err
@@ -140,12 +141,63 @@ func auditPermissionChanges(tx *sql.Tx, actor, space, id int64, before map[strin
 	if len(keys) > 16 {
 		fields = append(fields, fmt.Sprintf("changes:%d", len(keys)))
 	}
-	return recordOperation(tx, actor, space, id, "page", "page.permissions", strings.Join(fields, ","))
+	return recordWebAudit(tx, actor, space, id, "page", "page.permissions", strings.Join(fields, ","), request)
+}
+
+type exportManifest struct {
+	files   []attachment
+	targets map[int64][]int64 // visible link targets by space, excluding cached export pages
+}
+
+// Batch each space's targets through the same resolver as direct page reads.
+// Archival and frozen status can restrict editing, but preserve read access.
+func checkExportTargets(tx *sql.Tx, user User, space int64, ids []int64) error {
+	base, manager, err := spaceAccess(tx, user, space)
+	if err != nil {
+		return err
+	}
+	data, err := json.Marshal(ids)
+	if err != nil {
+		return err
+	}
+	rows, err := tx.Query(`SELECT CASE WHEN ? THEN 'edit' ELSE (`+choosePagePermissionFor("target.id")+`
+ SELECT role FROM chosen) END FROM json_each(?) ids JOIN pages target ON target.id=ids.value
+ WHERE target.space_id=? AND target.deleted=0`, manager, user.ID, base, string(data), space)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	roles := map[string]bool{}
+	count := 0
+	for rows.Next() {
+		var role string
+		if err = rows.Scan(&role); err != nil {
+			return err
+		}
+		roles[role] = true
+		count++
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if count != len(ids) {
+		return sql.ErrNoRows
+	}
+	for role := range roles {
+		ops, err := roleAbilities(tx, space, role)
+		if err != nil {
+			return err
+		}
+		if !ops.Has("read") {
+			return sql.ErrNoRows
+		}
+	}
+	return nil
 }
 
 // Commit the release decision after rendering (including ZIP finalization),
 // before setting download headers. Never hold the writer while streaming.
-func (s *Server) auditContentExport(r *http.Request, user User, space, root int64, pages []Page, files []attachment) error {
+func (s *Server) auditContentExport(r *http.Request, user User, space, root int64, pages []Page, manifest exportManifest) error {
 	tx, err := s.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		return err
@@ -176,7 +228,12 @@ func (s *Server) auditContentExport(r *http.Request, user User, space, root int6
 	if !rootChecked {
 		return sql.ErrNoRows
 	}
-	for _, file := range files {
+	for targetSpace, ids := range manifest.targets {
+		if err = checkExportTargets(tx, user, targetSpace, ids); err != nil {
+			return err
+		}
+	}
+	for _, file := range manifest.files {
 		if _, err = s.attachmentAccess(tx, file.id, user); err != nil {
 			return err
 		}
@@ -188,7 +245,7 @@ func (s *Server) auditContentExport(r *http.Request, user User, space, root int6
 	if root == 0 {
 		kind, id = "space", space
 	}
-	fields := fmt.Sprintf("pages:%d,attachments:%d", len(pages), len(files))
+	fields := fmt.Sprintf("pages:%d,attachments:%d", len(pages), len(manifest.files))
 	if err = recordOperation(tx, user.ID, space, id, kind, kind+".export", fields); err != nil {
 		return err
 	}

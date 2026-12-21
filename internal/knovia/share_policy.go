@@ -295,7 +295,8 @@ func (out sharePolicyImpact) apply(tx *sql.Tx, space, actor int64, policy shareP
 				return err
 			}
 		}
-		if err = recordWebAudit(tx, actor, space, id, "share", "share.expiry", "expiresAt", request); err != nil {
+		item := shareRecord{ID: id, PageID: alert.Page, space: space}
+		if err = item.auditSummary(tx, actor, "share.expiry", "expiresAt", request); err != nil {
 			return err
 		}
 	}

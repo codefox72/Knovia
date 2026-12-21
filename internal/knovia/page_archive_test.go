@@ -539,6 +539,8 @@ func TestPageArchiveMovedImplicitGrant(t *testing.T) {
 	}
 	f.request(guest, "GET", publicChapterPath(link.Token, other.ID), 200, nil, nil)
 	var n int
+	assertSharePageAudit(f, 1, id, link.ID, root.ID, p.ID, 0, "share.create", "published")
+	assertSharePageAudit(f, 1, 1, link.ID, root.ID, p.ID, 0, "share.exclude", "excluded")
 	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='share.exclude' AND object_id=?", link.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatal(err, n)
 	}

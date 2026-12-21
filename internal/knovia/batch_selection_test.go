@@ -114,6 +114,9 @@ func TestBatchArchiveUnionPreflightAndReplay(t *testing.T) {
 	if err := f.app.db.QueryRow("SELECT count(*),min(page_id) FROM page_archives").Scan(&n, &id); err != nil || n != 1 || id != d.ID {
 		t.Fatal(n, id, err)
 	}
+	for _, chapter := range []Page{a, b, c} {
+		assertSharePageAudit(f, 1, 1, link.ID, root.ID, chapter.ID, 0, "share.trim", "removed")
+	}
 	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE action='share.trim' AND object_id=?", link.ID).Scan(&n); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}

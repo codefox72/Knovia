@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/csv"
 	"fmt"
+	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // Exercise the public query, not just the producer's INSERT. Every action
@@ -311,8 +313,95 @@ func TestAuditOperationsRootRevokedWhileFilteringArchive(t *testing.T) {
 	if len(pages) != 1 || pages[0].ID != child.ID {
 		t.Fatal("expected only the child to remain visible")
 	}
-	if err := f.app.auditContentExport(req, user, 1, root.ID, pages, nil); err == nil {
+	if err := f.app.auditContentExport(req, user, 1, root.ID, pages, exportManifest{}); err == nil {
 		t.Fatal("allowed release with a revoked root")
 	}
 	f.assertOperationRows("audit_events WHERE action='page.export'", 0)
+}
+
+func TestAuditExportRejectsRevokedCrossSpaceTitle(t *testing.T) {
+	f := setupFixture(t)
+	id := f.addAccountTestMember()
+	f.allowDefaultPages(id, "view")
+	other := permissionScenarioSpace(f, "view")
+	f.addSpaceMember(other.ID, id)
+	p := f.page(1, 0, "Manual")
+	target := f.page(other.ID, 0, "PrivateTarget")
+	body := strings.Repeat(fmt.Sprintf(`<span data-page-ref="%d"></span>`, target.ID), 2)
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: "<p>" + body + "</p>"}, nil)
+	path := p.api() + "/export?format=markdown&children=1&layout=combined"
+	if raw := f.request(f.member, "GET", path, 200, nil, nil); !bytes.Contains(raw, []byte(target.Title)) {
+		t.Fatalf("target title never projected: %s", raw)
+	}
+	tx, err := f.app.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	// Render under the old read snapshot. Membership is lost before the
+	// release transaction can acquire the single writer.
+	waits := f.app.db.Stats().WaitCount
+	req := workspaceRequest(f, f.member, "GET", path, nil)
+	w := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() { defer close(done); f.app.ServeHTTP(w, req) }()
+	deadline := time.Now().Add(3 * time.Second)
+	for f.app.db.Stats().WaitCount == waits {
+		select {
+		case <-done:
+			t.Fatalf("no fresh writer check, status %d", w.Code)
+		default:
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("release was never queued")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if _, err = tx.Exec("DELETE FROM space_memberships WHERE space_id=? AND user_id=?", other.ID, id); err != nil {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+	if w.Code != 404 || w.Header().Get("Content-Disposition") != "" || strings.Contains(w.Body.String(), target.Title) {
+		t.Errorf("export retained a revoked title or download headers, status %d", w.Code)
+	}
+	f.assertOperationRows("audit_events WHERE action='page.export'", 1)
+	// Already hidden titles are placeholders and must not prevent a new export.
+	for _, suffix := range []string{"", "?zip=1", "?format=markdown&children=1&layout=combined"} {
+		raw := f.request(f.member, "GET", p.api()+"/export"+suffix, 200, nil, nil)
+		if bytes.Contains(raw, []byte(target.Title)) {
+			t.Fatal("leaked a cross-space title")
+		}
+	}
+}
+
+func TestAuditTrashConflictsAreSampledAfterRollback(t *testing.T) {
+	f := setupFixture(t)
+	f.request(f.admin, "DELETE", "/api/spaces/1", 200, nil, nil)
+	data := map[string]string{"password": "admin secret", "name": "PRIVATE_STALE"}
+	for range 2 {
+		f.request(f.admin, "DELETE", "/api/admin/space-trash/1", 409, data, nil)
+		f.request(f.admin, "POST", "/api/admin/space-trash/empty", 409, data, nil)
+	}
+	if _, err := f.app.db.Exec("UPDATE space_trash SET expires_at=0"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		f.request(f.admin, "POST", "/api/admin/space-trash/1/restore", 409, nil, nil)
+	}
+	for _, action := range []string{"space.purge", "space.restore", "space.empty"} {
+		kind := "space"
+		if action == "space.empty" {
+			kind = "workspace"
+		}
+		operationEvent(f, 0, 1, 1, kind, action, "rejected")
+	}
+	f.assertOperationRows("space_events WHERE action IN ('restoreSpace','purgeSpace')", 0)
+	f.assertOperationRows("audit_events WHERE action IN ('space.restore','space.purge','space.empty') AND result='success'", 0)
+	raw := f.request(f.admin, "GET", workspaceAudit, 200, nil, nil)
+	if bytes.Contains(raw, []byte(data["password"])) || bytes.Contains(raw, []byte(data["name"])) {
+		t.Fatal("audit leaked confirmation")
+	}
 }

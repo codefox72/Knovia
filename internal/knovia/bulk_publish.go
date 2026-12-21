@@ -323,7 +323,7 @@ func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, histo
 		for i, p := range b.pages {
 			ids[i] = p.ID
 		}
-		if err = shareNewChapters(tx, d.Space, d.Parent, ids); err != nil {
+		if err = shareNewChapters(tx, d.Space, d.Parent, u.ID, ids); err != nil {
 			return err
 		}
 	}

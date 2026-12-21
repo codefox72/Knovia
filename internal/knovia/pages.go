@@ -1,6 +1,7 @@
 package knovia
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
@@ -528,7 +529,7 @@ func (s *Server) insertNewPage(tx *sql.Tx, u User, in *Page) error {
 	if err = recordNewPageWatches(tx, *in, in.Created, 0); err != nil {
 		return err
 	}
-	if err = shareNewChapters(tx, in.Space, in.Parent, []int64{in.ID}); err != nil {
+	if err = shareNewChapters(tx, in.Space, in.Parent, u.ID, []int64{in.ID}); err != nil {
 		return err
 	}
 	return nil
@@ -649,13 +650,12 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 			return problem{400, "请分别保存移动、回收站和分享设置"}
 		}
 		if change.Public != nil && !*change.Public {
-			var link int64
-			err = tx.QueryRow("DELETE FROM external_shares WHERE page_id=? AND user_id=? RETURNING id", p.ID, u.ID).Scan(&link)
+			item, err := scanShare(tx.QueryRow(selectShare+"WHERE x.page_id=? AND x.user_id=?", p.ID, u.ID))
 			if err != nil && err != sql.ErrNoRows {
 				return err
 			}
 			if err == nil {
-				if err = auditShareChange(tx, space, u.ID, link, "share.revoke", "token"); err != nil {
+				if err = item.revoke(tx, u.ID, rand.Text()); err != nil {
 					return err
 				}
 			}

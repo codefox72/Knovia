@@ -27,10 +27,11 @@ func (site pageLinkSite) target(tag string, attrs []html.Attribute) (id int64, a
 }
 
 type pageTitleLookup struct {
-	site   pageLinkSite
-	q      reader
-	user   User
-	titles map[int64]string
+	site     pageLinkSite
+	q        reader
+	user     User
+	titles   map[int64]string
+	manifest *exportManifest
 }
 
 func newPageTitleLookup(q reader, user User, site pageLinkSite) *pageTitleLookup {
@@ -50,6 +51,13 @@ func (lookup *pageTitleLookup) title(id int64) (string, error) {
 		return "", err
 	} else if allowed, _ := pageRights(lookup.q, lookup.user, id, space); !allowed {
 		title = ""
+	}
+	if title != "" && lookup.manifest != nil {
+		// The lookup cache ensures each projected ID is checked only once.
+		if lookup.manifest.targets == nil {
+			lookup.manifest.targets = make(map[int64][]int64)
+		}
+		lookup.manifest.targets[space] = append(lookup.manifest.targets[space], id)
 	}
 	lookup.titles[id] = title
 	return title, nil

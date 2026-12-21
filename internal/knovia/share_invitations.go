@@ -175,7 +175,7 @@ func (in shareSelection) apply(tx *sql.Tx, item shareRecord, pages []shareCandid
 		if len(in.Pages) > 0 {
 			published, err := addSelectedChapters(tx, item, pages, in.Pages, in.ExpectedAvailable)
 			if err == nil && len(published) > 0 {
-				err = recordWebAudit(tx, item.CreatorID, item.space, item.ID, "share", "share.chapters", fmt.Sprintf("published:%d", len(published)), request)
+				err = item.auditChapters(tx, item.CreatorID, published, "published", request)
 			}
 			return published, err
 		}
@@ -450,6 +450,7 @@ func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView
 		pages[view.Pages[i].ID] = &view.Pages[i]
 	}
 	submitted := make(map[int64]string, len(decisions))
+	request := rand.Text()
 	changed := make(map[string]int)
 	var published []publicChapter
 	if slices.ContainsFunc(decisions, func(d shareDecision) bool { return d.State == "withdrawn" }) && item.active(tx) {
@@ -487,6 +488,9 @@ func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView
 			WHERE share_id=? AND page_id=? AND author_id=? AND state=?`, d.State, view.ShareID, p.ID, author, p.State); err != nil {
 			return err
 		}
+		if err := item.auditPage(tx, author, p.ID, p.HistoryID, d.State, request); err != nil {
+			return err
+		}
 		p.State = d.State
 		changed[d.State]++
 	}
@@ -502,23 +506,22 @@ func decideShareConsents(tx *sql.Tx, item shareRecord, view *shareInvitationView
 		return err
 	}
 	if item.Fixed {
-		if err := auditShareChange(tx, item.space, author, item.ID, "share.consent", "historyId,state"); err != nil {
+		if err := item.auditSummary(tx, author, "share.consent", "historyId,state", request); err != nil {
 			return err
 		}
 		if !item.Prepared && changed["withdrawn"] > 0 {
-			return item.trimFixed(tx)
+			return item.trimFixedAfterDecision(tx, author, request)
 		}
 		return nil
 	}
-	request := rand.Text()
 	if changed["approved"]+changed["declined"] > 0 {
 		fields := fmt.Sprintf("approved:%d,declined:%d", changed["approved"], changed["declined"])
-		if err := recordWebAudit(tx, author, item.space, item.ID, "share", "share.decision", fields, request); err != nil {
+		if err := item.auditSummary(tx, author, "share.decision", fields, request); err != nil {
 			return err
 		}
 	}
 	if n := changed["withdrawn"]; n > 0 {
-		return recordWebAudit(tx, author, item.space, item.ID, "share", "share.withdraw", fmt.Sprintf("withdrawn:%d", n), request)
+		return item.auditSummary(tx, author, "share.withdraw", fmt.Sprintf("withdrawn:%d", n), request)
 	}
 	return nil
 }

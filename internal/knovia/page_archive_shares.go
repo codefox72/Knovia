@@ -133,9 +133,21 @@ func (a archiveShare) apply(tx *sql.Tx, actor int64, batch string) error {
 	if a.Revoke {
 		return a.link.revoke(tx, actor, batch)
 	}
+	// The fixed manifest is deleted with the branch.
+	var versions map[int64]int64
+	if a.Fixed {
+		var err error
+		versions, err = a.link.auditVersions(tx)
+		if err != nil {
+			return err
+		}
+	}
 	ids := make([]int64, len(a.Chapters))
 	for i, p := range a.Chapters {
 		ids[i] = p.ID
+		if err := a.link.auditPage(tx, actor, p.ID, versions[p.ID], "removed", batch); err != nil {
+			return err
+		}
 	}
 	if err := retireShareVisitors(tx, a.ID); err != nil {
 		return err
@@ -163,7 +175,7 @@ func (a archiveShare) apply(tx *sql.Tx, actor int64, batch string) error {
 			return err
 		}
 	}
-	return recordWebAudit(tx, actor, a.link.space, a.ID, "share", "share.trim", "chapters", batch)
+	return a.link.auditSummary(tx, actor, "share.trim", "chapters", batch)
 }
 
 // Used by both unarchiving and relocating a detached trash branch. Only
@@ -239,13 +251,19 @@ func (out implicitSharePlan) excludeImplicitChapters(tx *sql.Tx, actor, space in
 	if _, err = tx.Exec(`INSERT INTO archive_share_exclusions SELECT value->>0,value->>1 FROM json_each(?)`, string(data)); err != nil {
 		return err
 	}
-	var previous int64
+	var item shareRecord
 	for _, pair := range out.exclusions {
-		if pair[0] != previous {
-			if err = recordWebAudit(tx, actor, space, pair[0], "share", "share.exclude", "chapters", batch); err != nil {
+		if pair[0] != item.ID {
+			item = shareRecord{ID: pair[0], space: space}
+			if err = tx.QueryRow("SELECT page_id FROM external_shares WHERE id=?", item.ID).Scan(&item.PageID); err != nil {
 				return err
 			}
-			previous = pair[0]
+			if err = item.auditSummary(tx, actor, "share.exclude", "chapters", batch); err != nil {
+				return err
+			}
+		}
+		if err = item.auditPage(tx, actor, pair[1], 0, "excluded", batch); err != nil {
+			return err
 		}
 	}
 	return nil

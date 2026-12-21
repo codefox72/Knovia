@@ -2,6 +2,7 @@ package knovia
 
 import (
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -295,14 +296,15 @@ func (s *Server) prepareFixed(tx *sql.Tx, u User, item shareRecord, entries []fi
 	if err = planShareReminder(tx, item.ID, item.ExpiresAt); err != nil {
 		return item, err
 	}
-	if err = s.pinFixedEntries(tx, u, item, entries, false); err != nil {
+	request := rand.Text()
+	if err = s.pinFixedEntries(tx, u, item, entries, false, request); err != nil {
 		return item, err
 	}
-	if err = auditShareChange(tx, item.space, u.ID, item.ID, "share.prepare", "versions,expiresAt,passwordProtected"); err != nil {
+	if err = item.auditSummary(tx, u.ID, "share.prepare", "versions,expiresAt,passwordProtected", request); err != nil {
 		return item, err
 	}
 	if len(hash) > 0 {
-		if err = auditShareChange(tx, item.space, u.ID, item.ID, "share.password", "passwordProtected"); err != nil {
+		if err = item.auditSummary(tx, u.ID, "share.password", "passwordProtected", request); err != nil {
 			return item, err
 		}
 	}
@@ -311,7 +313,7 @@ func (s *Server) prepareFixed(tx *sql.Tx, u User, item shareRecord, entries []fi
 
 // Replacing a default snapshot removes the consent for that version only.
 // Named versions and all unchanged chapters keep their original grants.
-func (s *Server) pinFixedEntries(tx *sql.Tx, u User, item shareRecord, entries []fixedEntry, refreshing bool) error {
+func (s *Server) pinFixedEntries(tx *sql.Tx, u User, item shareRecord, entries []fixedEntry, refreshing bool, request string) error {
 	var invitations []shareCandidate
 	var ids []int64
 	var err error
@@ -344,6 +346,13 @@ func (s *Server) pinFixedEntries(tx *sql.Tx, u User, item shareRecord, entries [
 		if _, err = tx.Exec("INSERT INTO fixed_share_pages VALUES(?,?,?,?,?,?,?,?,?)", item.ID, p.ID, p.Parent, i, p.author, p.HistoryID, p.version, p.epoch, p.Named); err != nil {
 			return err
 		}
+		decision := "prepared"
+		if refreshing {
+			decision = "refreshed"
+		}
+		if err = item.auditPage(tx, u.ID, p.ID, p.HistoryID, decision, request); err != nil {
+			return err
+		}
 		if _, err = tx.Exec("INSERT INTO history_holds VALUES(?,'fixed',?)", p.HistoryID, item.ID); err != nil {
 			return err
 		}
@@ -359,8 +368,12 @@ func (s *Server) pinFixedEntries(tx *sql.Tx, u User, item shareRecord, entries [
 }
 
 func (item shareRecord) publishFixed(tx *sql.Tx, chapters []fixedEntry) error {
+	request := rand.Text()
 	var pages []int64
 	for _, p := range chapters {
+		if err := item.auditPage(tx, item.CreatorID, p.ID, p.HistoryID, "published", request); err != nil {
+			return err
+		}
 		pages = append(pages, p.ID)
 		for _, file := range p.Files {
 			if _, err := tx.Exec("INSERT INTO fixed_share_files VALUES(?,?,?,?,?,?)", item.ID, p.ID, file.id, file.owner, file.Name, file.mime); err != nil {
@@ -371,7 +384,7 @@ func (item shareRecord) publishFixed(tx *sql.Tx, chapters []fixedEntry) error {
 	if _, err := tx.Exec("UPDATE fixed_shares SET prepared=0 WHERE share_id=?", item.ID); err != nil {
 		return err
 	}
-	if err := auditShareChange(tx, item.space, item.CreatorID, item.ID, "share.publish", "versions,files"); err != nil {
+	if err := item.auditSummary(tx, item.CreatorID, "share.publish", "versions,files", request); err != nil {
 		return err
 	}
 	item.Prepared = false
@@ -519,10 +532,11 @@ func (s *Server) fixedDelivery(w http.ResponseWriter, r *http.Request, u User) e
 		}
 		switch in.Action {
 		case "refresh":
-			if err = s.pinFixedEntries(tx, u, item, current, true); err != nil {
+			request := rand.Text()
+			if err = s.pinFixedEntries(tx, u, item, current, true, request); err != nil {
 				return err
 			}
-			if err = auditShareChange(tx, item.space, u.ID, item.ID, "share.refresh", "versions"); err != nil {
+			if err = item.auditSummary(tx, u.ID, "share.refresh", "versions", request); err != nil {
 				return err
 			}
 			for id, resource := range replacements {
@@ -551,10 +565,24 @@ func (s *Server) fixedDelivery(w http.ResponseWriter, r *http.Request, u User) e
 					return staleDelivery
 				}
 			}
+			request := rand.Text()
+			removed := make(map[int64]bool)
+			for _, id := range in.Pages {
+				removed[id] = true
+			}
+			// Entries are ordered parent first, including nested removed branches.
+			for _, p := range current {
+				if removed[p.ID] || removed[p.Parent] {
+					removed[p.ID] = true
+					if err = item.auditPage(tx, u.ID, p.ID, p.HistoryID, "removed", request); err != nil {
+						return err
+					}
+				}
+			}
 			if err = item.removeFixedBranches(tx, in.Pages); err != nil {
 				return err
 			}
-			if err = auditShareChange(tx, item.space, u.ID, item.ID, "share.remove", "versions"); err != nil {
+			if err = item.auditSummary(tx, u.ID, "share.remove", "versions", request); err != nil {
 				return err
 			}
 			out, err = s.previewFixed(tx, item, policy, resources)

@@ -16,6 +16,7 @@ const commonActions = {
   'space.purge': t('永久删除空间'),
 }
 const workspaceActions = {
+  'space.empty': t('清空空间回收站'),
   'account.password': t('修改账号密码'),
   'account.reset': t('重置账号密码'),
   'account.resetLink': t('签发密码重置链接'),
@@ -64,6 +65,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'share.page': t('分享页面变更'),
   'share.settings': t('修改分享设置'),
   'answers.reserve': t('预留外部模型调用额度'),
   'review.settings': t('修改页面审阅设置'),

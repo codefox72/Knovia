@@ -31,6 +31,7 @@ func (s *Server) runGroupHook(ctx context.Context, key string) {
 
 type groupAttempt struct {
 	groupEvent
+	audit                         webhookAudit
 	id, space, revision, approval int64
 	attempts, retries             int
 	lang                          language
@@ -54,6 +55,7 @@ func (s *Server) deliverGroup(ctx context.Context, key string) error {
 	start := time.Now()
 	result := h.send(ctx, a.groupEvent, a.lang, a.template)
 	duration := time.Since(start).Milliseconds()
+	auditErr := a.audit.outcome(s.db, result)
 	if err = s.recordGroupCooldown(key, h, result); err != nil {
 		return err
 	}
@@ -73,12 +75,10 @@ func (s *Server) deliverGroup(ctx context.Context, key string) error {
 		if _, err = tx.Exec("DELETE FROM group_outbox WHERE id=? AND revision=? AND attempts=?", a.id, a.revision, a.attempts); err != nil {
 			return err
 		}
-		return tx.Commit()
-	}
-	if err = a.finish(tx, key, result, duration); err != nil {
+	} else if err = a.finish(tx, key, result, duration); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return errors.Join(tx.Commit(), auditErr)
 }
 
 func (a *groupAttempt) claim(ctx context.Context, s *Server, key string) (bool, error) {
@@ -106,6 +106,10 @@ func (a *groupAttempt) claim(ctx context.Context, s *Server, key string) (bool, 
 	err = tx.QueryRow(`UPDATE group_outbox SET attempts=attempts+1,due=unixepoch()+60 WHERE id=? AND failed=0 AND due<=unixepoch()
  AND EXISTS(SELECT 1 FROM group_hooks WHERE key=? AND cooldown<=unixepoch()) RETURNING attempts`, a.id, key).Scan(&a.attempts)
 	if err != nil {
+		return false, err
+	}
+	a.audit = s.groupHooks[key].audit(key, 0, a.space, "groupHook.delivery", "connection")
+	if err = a.audit.record(tx, "attempted"); err != nil {
 		return false, err
 	}
 	return true, tx.Commit()

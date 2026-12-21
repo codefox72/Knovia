@@ -509,7 +509,11 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 		return m, err
 	}
 	rows.Close()
-	files, err := tx.Query(liveCopyTree+`SELECT f.page_id,f.id,f.name,f.mime FROM files f JOIN tree ON tree.id=f.page_id ORDER BY f.id`, root)
+	// Only managers can enumerate all owned uploads. For other copies the
+	// reference and the owner must both be inside this live, copyable branch.
+	files, err := tx.Query(liveCopyTree+`SELECT f.page_id,f.id,f.name,f.mime FROM files f JOIN tree ON tree.id=f.page_id
+	WHERE ? OR EXISTS(SELECT 1 FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
+	  WHERE r.file_id=f.id AND r.page_id IN (SELECT id FROM tree)) ORDER BY f.id`, root, src.ManagePermissions)
 	if err != nil {
 		return m, err
 	}
@@ -521,7 +525,22 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 		}
 		m.files = append(m.files, f)
 	}
-	return m, files.Err()
+	if err = files.Err(); err != nil {
+		return m, err
+	}
+	if len(m.files) != 0 {
+		if !allowed(tx, u, d.Parent, d.Space, "upload") {
+			return m, sql.ErrNoRows
+		}
+		checked := map[int64]bool{}
+		for _, file := range m.files {
+			if !checked[file.owner] && !allowed(tx, u, file.owner, src.Space, "download") {
+				return m, sql.ErrNoRows
+			}
+			checked[file.owner] = true
+		}
+	}
+	return m, nil
 }
 
 func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write bulkDocumentWriter) (int64, error) {

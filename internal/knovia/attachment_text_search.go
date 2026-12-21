@@ -156,9 +156,6 @@ func (s *Server) matchAttachmentText(tx *sql.Tx, u User, c textCandidates, h *do
 // restricted or removed. Ordinary filename and document links keep their
 // existing access rules, including the separate history and draft paths.
 func (s *Server) attachmentRequestAccess(r *http.Request, u User, id string) (attachment, error) {
-	if r.URL.Query().Get("currentText") != "1" {
-		return s.attachmentAccess(s.db, id, u)
-	}
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return attachment{}, err
@@ -167,8 +164,15 @@ func (s *Server) attachmentRequestAccess(r *http.Request, u User, id string) (at
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return attachment{}, err
 	}
+	return s.requestedAttachment(tx, r, u, id)
+}
+
+func (s *Server) requestedAttachment(tx *sql.Tx, r *http.Request, u User, id string) (attachment, error) {
+	if r.URL.Query().Get("currentText") != "1" {
+		return s.attachmentAccess(tx, id, u)
+	}
 	var current bool
-	err = tx.QueryRow(`SELECT enabled AND EXISTS(SELECT 1 FROM attachment_text_jobs
+	err := tx.QueryRow(`SELECT enabled AND EXISTS(SELECT 1 FROM attachment_text_jobs
   WHERE file_id=? AND status='success' AND parser=?) FROM attachment_text_settings`, id, textParserVersion).Scan(&current)
 	if err != nil {
 		return attachment{}, err
@@ -184,4 +188,27 @@ func (s *Server) attachmentRequestAccess(r *http.Request, u User, id string) (at
 		return attachment{}, sql.ErrNoRows
 	}
 	return s.attachmentAccess(tx, id, u)
+}
+
+// Queue behind pending revocations only after disk reads, sniffing and
+// directory parsing. Release the writer before sending headers or bytes.
+func (s *Server) recheckAttachments(r *http.Request, u User, files ...attachment) error {
+	tx, err := s.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
+		return err
+	}
+	for _, file := range files {
+		current, err := s.requestedAttachment(tx, r, u, file.id)
+		if err != nil {
+			return err
+		}
+		if current != file {
+			return sql.ErrNoRows
+		}
+	}
+	return nil
 }

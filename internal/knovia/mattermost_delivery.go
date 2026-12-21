@@ -35,6 +35,7 @@ func (s *Server) runMattermost(ctx context.Context, key string) {
 }
 
 type mattermostBatch struct {
+	audit                    webhookAudit
 	ids                      []int64
 	recipient, text, version string
 	revision                 int64
@@ -65,9 +66,11 @@ func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
 	if len(b.ids) == 0 {
 		return nil
 	}
+	var auditErr error
 	result := webhookResult{status: "cancelled"}
 	if b.recipient != "" {
 		result = hook.sendDM(ctx, b.recipient, b.text)
+		auditErr = b.audit.outcome(s.db, result)
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -80,7 +83,7 @@ func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
 	if err = b.finish(tx, key, hook.name, result); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return errors.Join(tx.Commit(), auditErr)
 }
 
 func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) error {
@@ -189,6 +192,10 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
 		// whole batch and its retry budget before releasing the writer.
 		if _, err = tx.Exec(`UPDATE mattermost_outbox SET attempts=attempts+1,due=unixepoch()+?1,failed=(?1=0)
  WHERE id IN (SELECT value FROM json_each(?2))`, b.retryDelay(), mmJSON(b.ids)); err != nil {
+			return err
+		}
+		b.audit = s.mattermost[key].audit(key, 0, 0, "mattermost.delivery", "connection")
+		if err = b.audit.record(tx, "attempted"); err != nil {
 			return err
 		}
 		return tx.Commit()

@@ -95,7 +95,8 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 	if admin {
 		field = "connection"
 	}
-	if err = recordAuditAction(tx, u.ID, 0, "mattermost.test", field); err != nil {
+	audit := hook.audit(in.Key, u.ID, 0, "mattermost.test", field)
+	if err = audit.record(tx, "attempted"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -104,6 +105,7 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 	// No writer transaction during network I/O. A failed or superseded check
 	// never creates a usable proof, even if its message reached the server.
 	result := hook.sendDM(r.Context(), username, fmt.Sprintf(u.lang.text("Knovia 私信验证码为 %s，5 分钟内有效。请勿转发。"), code))
+	auditErr := audit.outcome(s.db, result)
 	if result.status != "sent" {
 		// A delayed refusal only applies to the tested binding or connection.
 		failure, err := s.db.BeginTx(r.Context(), nil)
@@ -126,7 +128,13 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 		if err = failure.Commit(); err != nil {
 			return err
 		}
+		if auditErr != nil {
+			return auditErr
+		}
 		return problem{502, "测试私信发送失败，请检查用户名和连接设置"}
+	}
+	if auditErr != nil {
+		return auditErr
 	}
 	proof := digest(string(s.visitorKey) + nonce + code)
 	res, err := s.db.ExecContext(r.Context(), "UPDATE mattermost_checks SET proof=? WHERE challenge=? AND expires>unixepoch()", proof, nonce)
@@ -180,7 +188,7 @@ func (s *Server) verifyMattermost(w http.ResponseWriter, r *http.Request, tx *sq
 			return err
 		}
 	}
-	if err = recordAuditAction(tx, u.ID, 0, "mattermost.verify", field); err != nil {
+	if err = s.mattermost[in.Key].audit(in.Key, u.ID, 0, "mattermost.verify", field).record(tx, "success"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

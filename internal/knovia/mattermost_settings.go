@@ -112,7 +112,7 @@ func (s *Server) adminMattermost(w http.ResponseWriter, r *http.Request, user Us
 	default:
 		return badMattermost
 	}
-	if err = recordAuditAction(tx, user.ID, 0, "mattermost."+in.Action, "connection"); err != nil {
+	if err = hook.audit(in.Key, user.ID, 0, "mattermost."+in.Action, "connection").record(tx, "success"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -201,7 +201,8 @@ func (s *Server) accountMattermost(w http.ResponseWriter, r *http.Request, user 
 		if _, err = tx.Exec("DELETE FROM mattermost_checks WHERE admin=0 AND user_id=?", user.ID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec("DELETE FROM mattermost_bindings WHERE user_id=?", user.ID); err != nil {
+		in.Key = ""
+		if err = tx.QueryRow("DELETE FROM mattermost_bindings WHERE user_id=? RETURNING key", user.ID).Scan(&in.Key); err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
 	} else {
@@ -247,7 +248,7 @@ func (s *Server) accountMattermost(w http.ResponseWriter, r *http.Request, user 
 			return badMattermost
 		}
 	}
-	if err = recordAuditAction(tx, user.ID, 0, "mattermost."+in.Action, "account"); err != nil {
+	if err = s.mattermost[in.Key].audit(in.Key, user.ID, 0, "mattermost."+in.Action, "account").record(tx, "success"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

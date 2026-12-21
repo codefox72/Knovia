@@ -145,7 +145,7 @@ func auditPermissionChanges(tx *sql.Tx, actor, space, id int64, before map[strin
 }
 
 type exportManifest struct {
-	files   []attachment
+	files   []exportFile
 	targets map[int64][]int64 // visible link targets by space, excluding cached export pages
 }
 
@@ -212,20 +212,45 @@ func (s *Server) auditContentExport(r *http.Request, user User, space, root int6
 	}
 	// Page archives use the root title in the filename. Even if a visible
 	// child survives filtering, the root itself must pass the final check.
+	// Each non-inventory file was resolved from an actual link. Bind its
+	// release to that exact formal version, even for cross-page links.
+	sources := map[int64]bool{}
+	for _, file := range manifest.files {
+		if file.source == 0 {
+			if !manager {
+				return sql.ErrNoRows
+			}
+			continue
+		}
+		sources[file.source] = true
+	}
 	rootChecked := root == 0
 	for _, page := range pages {
 		if page.ID == root {
 			rootChecked = true
 		}
-		var live bool
-		if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM pages WHERE id=? AND space_id=? AND deleted=0)", page.ID, space).Scan(&live); err != nil {
+		var current publishedVersion
+		if err = tx.QueryRow(`SELECT p.epoch,p.revision,coalesce(d.version,'') FROM pages p LEFT JOIN page_documents d ON d.page_id=p.id
+ WHERE p.id=? AND p.space_id=? AND p.deleted=0`, page.ID, space).Scan(&current.epoch, &current.revision, &current.document); err != nil {
 			return err
 		}
-		if !live || !manager && !allowed(tx, user, page.ID, space, "export") {
-			return sql.ErrNoRows
+		if !manager {
+			ops, _, err := memberAbilities(tx, user, page.ID, space)
+			if err != nil {
+				return err
+			}
+			if !ops.Has("export") || sources[page.ID] && !ops.Has("download") {
+				return sql.ErrNoRows
+			}
+		}
+		if sources[page.ID] {
+			if current != versionOfPublishedPage(page) {
+				return sql.ErrNoRows
+			}
+			delete(sources, page.ID)
 		}
 	}
-	if !rootChecked {
+	if !rootChecked || len(sources) != 0 {
 		return sql.ErrNoRows
 	}
 	for targetSpace, ids := range manifest.targets {
@@ -234,8 +259,12 @@ func (s *Server) auditContentExport(r *http.Request, user User, space, root int6
 		}
 	}
 	for _, file := range manifest.files {
-		if _, err = s.attachmentAccess(tx, file.id, user); err != nil {
+		current, err := s.resolveAttachment(tx, file.id, user, false)
+		if err != nil {
 			return err
+		}
+		if current != file.attachment {
+			return sql.ErrNoRows
 		}
 	}
 	if r.Method == http.MethodHead {

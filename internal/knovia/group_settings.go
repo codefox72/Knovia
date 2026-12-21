@@ -90,7 +90,7 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 		if err != nil {
 			return err
 		}
-		if err = recordAuditAction(tx, user.ID, space, "groupHook.export", "connection"); err != nil {
+		if err = h.audit(key, user.ID, space, "groupHook.export", "connection").record(tx, "success"); err != nil {
 			return err
 		}
 		if err = tx.Commit(); err != nil {
@@ -113,7 +113,7 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 	if err != nil {
 		return err
 	}
-	if err = recordAuditAction(tx, user.ID, space, "groupHook."+in.Action, "connection"); err != nil {
+	if err = h.audit(key, user.ID, space, "groupHook."+in.Action, "connection").record(tx, "success"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -320,7 +320,8 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	if limited {
 		return problem{429, "请求过于频繁，请稍后重试"}
 	}
-	if err := recordAuditAction(tx, user.ID, space, "groupHook.test", "connection"); err != nil {
+	audit := h.audit(key, user.ID, space, "groupHook.test", "connection")
+	if err := audit.record(tx, "attempted"); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
@@ -330,6 +331,7 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	e := groupEvent{ID: rand.Text(), Kind: "test", Time: start.Unix()}
 	result := h.send(r.Context(), e, lang, "compact")
 	duration := time.Since(start).Milliseconds()
+	auditErr := audit.outcome(s.db, result)
 	if err := s.recordGroupCooldown(key, h, result); err != nil {
 		return err
 	}
@@ -352,6 +354,9 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 		return changedGroup
 	}
 	if result.status == "sent" {
+		if auditErr != nil {
+			return auditErr
+		}
 		if err = verifyManagementScope(tx, r, user, space); err != nil {
 			return err
 		}
@@ -399,6 +404,9 @@ func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.T
 	}
 	if err = tx.Commit(); err != nil {
 		return err
+	}
+	if auditErr != nil {
+		return auditErr
 	}
 	if result.status != "sent" {
 		return problem{502, "群推送测试失败，请检查连接和投递记录"}

@@ -179,7 +179,8 @@ func TestGroupHooksApproval(t *testing.T) {
 	if f.entry(groupSpace, "alpha").Key != "" || f.entry(groupAdmin, "alpha").Tested {
 		t.Fatal("approval survived deletion")
 	}
-	f.count("audit_events WHERE action LIKE 'groupHook.%'", 6)
+	f.count("audit_events WHERE action LIKE 'groupHook.%' AND result='success'", 6)
+	f.count("audit_events WHERE action='groupHook.test' AND result='attempted'", 1)
 }
 
 func TestGroupHooksAdapters(t *testing.T) {

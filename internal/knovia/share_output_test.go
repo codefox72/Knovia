@@ -132,7 +132,7 @@ func TestPublicFileRevalidatesAfterProjection(t *testing.T) {
 				t.Fatalf("unexpected page recheck result after %s: %v", action, pageErr)
 			}
 			w := httptest.NewRecorder()
-			err = f.app.serveAttachment(w, req, render.files[file["id"]], render)
+			err = f.app.serveAttachment(w, req, render.files[file["id"]], render.recheckOutput)
 			if action == "unchanged" {
 				if err != nil || w.Code != 206 || w.Body.String() != "conf" {
 					t.Fatalf("unchanged range failed: status %d %v", w.Code, err)

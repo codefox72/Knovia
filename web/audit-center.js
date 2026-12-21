@@ -20,6 +20,7 @@ const workspaceActions = {
   'account.password': t('修改账号密码'),
   'account.reset': t('重置账号密码'),
   'account.resetLink': t('签发密码重置链接'),
+  'mattermost.delivery': t('投递通知私信'),
   'mattermost.test': t('请求发送测试私信'),
   ...commonActions,
   'account.login': t('登录异常'),
@@ -65,6 +66,7 @@ const workspaceActions = {
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'groupHook.delivery': t('投递群通知'),
   'share.page': t('分享页面变更'),
   'share.settings': t('修改分享设置'),
   'answers.reserve': t('预留外部模型调用额度'),
@@ -135,7 +137,7 @@ const spaceActions = {
   'verification.assign': t('设置复核'), 'verification.disable': t('停用复核'), 'verification.confirm': t('确认内容有效'),
   'history.label.update': t('修改版本信息'),
 }
-const results = { success: t('成功'), rejected: t('已拒绝'), failed: t('失败') }
+const results = { success: t('成功'), rejected: t('已拒绝'), failed: t('失败'), attempted: t('已尝试投递'), unknown: t('投递结果未知') }
 const sharedObjects = { user: t('账号'), space: t('空间'), templateSubmission: t('模板副本') }
 const workspaceObjects = {
   ...sharedObjects, workspace: t('工作区'), group: t('用户组'), signup: t('注册申请'),
@@ -192,7 +194,7 @@ export function showAuditCenter(host, userId, spaces, current) {
     scope ? field(t('空间'), scope) : null, field(t('开始日期'), from), field(t('结束日期'), until),
     field(t('动作'), action), field(t('结果'), result))
   const extra = e('div', { id: 'audit-extra', class: 'audit-filters', hidden: true }, field(t('操作人编号'), actor),
-    field(t('对象类型'), object), field(t('对象编号'), target), field(t('请求编号'), request), field(t('批次编号'), batch))
+    field(t('对象类型'), object), field(t('对象编号'), target), field(t('请求编号'), request), field(t('批次或连接编号'), batch))
   const toggle = button(t('更多筛选条件'), () => expand(extra.hidden), { 'aria-expanded': 'false', 'aria-controls': 'audit-extra' })
   function expand(visible) {
     extra.hidden = !visible
@@ -251,6 +253,7 @@ export function showAuditCenter(host, userId, spaces, current) {
   }
 
   function eventRow(item) {
+    const connection = item.action.startsWith('groupHook.') || item.action.startsWith('mattermost.')
     const detail = (label, value) => [e('dt', {}, label), e('dd', {}, value)]
     return e('details', {},
       e('summary', {}, e('time', {}, stamp(item.created)), e('strong', {}, actions[item.action] || item.action),
@@ -260,7 +263,7 @@ export function showAuditCenter(host, userId, spaces, current) {
       item.backupState ? e('p', {}, backupStates[item.backupState]) : null,
       e('dl', {}, detail(t('事件编号'), item.eventId), detail(t('动作'), item.action),
         detail(t('来源'), item.source), detail(t('变更字段'), item.fields || '—'),
-        detail(t('请求编号'), item.requestId), detail(t('批次编号'), item.batchId || '—')),
+        detail(t('请求编号'), item.requestId), detail(connection ? t('连接编号') : t('批次编号'), item.batchId || '—')),
       button(t('查看同一请求'), () => {
         reset()
         expand(true)

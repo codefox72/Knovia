@@ -85,13 +85,17 @@ func (s *Server) uploadTarget(q reader, u User, page, draft int64, api *apiReque
 }
 
 func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, error) {
+	return s.resolveAttachment(q, id, u, true)
+}
+
+func (s *Server) resolveAttachment(q reader, id string, u User, includeDraft bool) (attachment, error) {
 	if u.ID == 0 {
 		return attachment{}, sql.ErrNoRows
 	}
 	file := attachment{id: id}
 	var page int64
 	err := q.QueryRow("SELECT page_id,name,mime FROM files WHERE id=?", id).Scan(&page, &file.name, &file.mime)
-	if errors.Is(err, sql.ErrNoRows) {
+	if includeDraft && errors.Is(err, sql.ErrNoRows) {
 		var draft int64
 		err = q.QueryRow("SELECT draft_id,name,mime FROM review_draft_files WHERE id=?", id).Scan(&draft, &file.name, &file.mime)
 		if !errors.Is(err, sql.ErrNoRows) {
@@ -108,6 +112,8 @@ func (s *Server) attachmentAccess(q reader, id string, u User) (attachment, erro
 			}
 			return file, err
 		}
+	}
+	if errors.Is(err, sql.ErrNoRows) {
 		var space int64
 		err = q.QueryRow("SELECT space_id,name,mime FROM retained_files WHERE id=?", id).Scan(&space, &file.name, &file.mime)
 		if err == nil && !allowed(q, u, 0, space, "download") {
@@ -130,7 +136,9 @@ func (s *Server) download(w http.ResponseWriter, r *http.Request, u User) error 
 	if err != nil {
 		return err
 	}
-	return s.serveAttachment(w, r, metadata, nil)
+	return s.serveAttachment(w, r, metadata, func(req *http.Request) error {
+		return s.recheckAttachments(req, u, metadata)
+	})
 }
 
 // Preview eligibility comes from the bytes, including for imports with legacy MIME metadata.
@@ -266,6 +274,7 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 		return problem{400, "每次最多读取 100 个附件"}
 	}
 	result := []fileMetadata{}
+	var staged []attachment
 	seen := map[string]bool{}
 	for _, id := range ids {
 		if seen[id] || !documentVersion.MatchString(id) {
@@ -294,21 +303,23 @@ func (s *Server) fileMetadata(w http.ResponseWriter, r *http.Request, u User) er
 		}
 		file.Close()
 		result = append(result, item)
+		staged = append(staged, metadata)
+	}
+	if err := s.recheckAttachments(r, u, staged...); err != nil {
+		return err
 	}
 	write(w, http.StatusOK, result)
 	return nil
 }
 
-func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment, public *shareRenderer) error {
+func (s *Server) serveAttachment(w http.ResponseWriter, r *http.Request, metadata attachment, recheck func(*http.Request) error) error {
 	file, info, item, err := s.openAttachment(metadata)
 	if err != nil {
 		return err
 	}
 	defer file.Close()
-	if public != nil {
-		if err := public.recheckOutput(r); err != nil {
-			return err
-		}
+	if err := recheck(r); err != nil {
+		return err
 	}
 	mode := "attachment"
 	inline := item.Preview == "image"
@@ -701,10 +712,10 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 					return prefix + location(target) + preserveFragment(parsed), nil
 				}
 			}
-			if err != nil || parsed.Host != "" || parsed.Scheme != "" || !strings.HasPrefix(parsed.Path, "/") {
+			if err != nil || site.exportFileID(parsed) == "" {
 				return ref, nil
 			}
-			return files.reference(parsed, ref, prefix)
+			return files.reference(item.ID, parsed, ref, prefix)
 		})
 		if err != nil {
 			return err
@@ -727,48 +738,63 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 	return files.write(ctx, archive, root)
 }
 
+type exportFile struct {
+	attachment
+	source int64 // zero for a manager's inventory or a private backup
+}
+
 type exportAttachments struct {
-	lookup func(reader, string) (attachment, error)
-	server *Server
-	q      reader
-	user   User
-	names  map[string]string
-	files  []attachment
+	lookup  func(reader, string) (attachment, error)
+	server  *Server
+	q       reader
+	user    User
+	names   map[string]string
+	sources map[int64]bool
+	files   []exportFile
 }
 
 func (s *Server) collectExportAttachments(q reader, u User, pages []Page, include bool) (*exportAttachments, error) {
 	if !include {
 		return nil, nil
 	}
-	set := &exportAttachments{server: s, q: q, user: u, names: map[string]string{}}
+	set := &exportAttachments{server: s, q: q, user: u, names: map[string]string{}, sources: map[int64]bool{}}
 	for _, page := range pages {
-		if u.ID != 0 && !allowed(q, u, page.ID, page.Space, "download") {
-			continue
+		if u.ID != 0 {
+			ops, manager, err := memberAbilities(q, u, page.ID, page.Space)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			set.sources[page.ID] = ops.Has("download")
+			// Members add files only when rewriting an actual link from
+			// the exported formal document. Ownership alone reveals uploads.
+			if !manager || !set.sources[page.ID] {
+				continue
+			}
 		}
 		files, err := attachments(q, page.ID)
 		if err != nil {
 			return nil, err
 		}
 		for _, file := range files {
-			set.add(file)
+			set.add(file, 0)
 		}
 	}
 	return set, nil
 }
 
-func (set *exportAttachments) add(file attachment) string {
+func (set *exportAttachments) add(file attachment, source int64) string {
 	if name, ok := set.names[file.id]; ok {
 		return name
 	}
 	name := "files/" + file.id + "/" + url.PathEscape(safeFilename(file.name))
 	set.names[file.id] = name
-	set.files = append(set.files, file)
+	set.files = append(set.files, exportFile{file, source})
 	return name
 }
 
-func (set *exportAttachments) reference(parsed *url.URL, original, prefix string) (string, error) {
+func (set *exportAttachments) reference(source int64, parsed *url.URL, original, prefix string) (string, error) {
 	id := attachmentReference(parsed)
-	if set == nil || id == "" {
+	if set == nil || id == "" || set.user.ID != 0 && !set.sources[source] {
 		return original, nil
 	}
 	name, ok := set.names[id]
@@ -778,7 +804,7 @@ func (set *exportAttachments) reference(parsed *url.URL, original, prefix string
 		if set.lookup != nil {
 			file, err = set.lookup(set.q, id)
 		} else {
-			file, err = set.server.attachmentAccess(set.q, id, set.user)
+			file, err = set.server.resolveAttachment(set.q, id, set.user, false)
 		}
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -786,7 +812,7 @@ func (set *exportAttachments) reference(parsed *url.URL, original, prefix string
 		case err != nil:
 			return "", err
 		default:
-			name = set.add(file)
+			name = set.add(file, source)
 		}
 	}
 	if name == "" {

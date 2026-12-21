@@ -165,7 +165,7 @@ func (s *Server) publicFile(w http.ResponseWriter, r *http.Request, _ User) erro
 	query := r.URL.Query()
 	query.Del("preview")
 	r.URL.RawQuery = query.Encode()
-	return publicError(s.serveAttachment(w, r, file, render))
+	return publicError(s.serveAttachment(w, r, file, render.recheckOutput))
 }
 
 func shareAttr(n *html.Node, key string) string {

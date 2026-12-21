@@ -1086,11 +1086,13 @@ test('a manager publishes selected chapters and notifies the author without a co
   await admin.getByRole('button', { name: '分享', exact: true }).click()
   const settings = admin.getByRole('dialog', { name: '页面分享' })
   const include = settings.getByRole('radio', { name: '包含子页面' })
-  const auto = settings.getByRole('switch', { name: '自动加入新增子页面' })
+  const auto = settings.getByRole('switch', { name: '自动加入新增子页面', exact: true })
   assert.equal(await include.isChecked(), false)
   assert.equal(await auto.count(), 0)
   await include.check()
   assert.equal(await auto.isChecked(), false)
+  const autoLabel = settings.locator('.share-auto-setting label')
+  assert.match(await autoLabel.innerText(), /已关闭/)
   assert.equal(await settings.getByText('更多设置', { exact: true }).count(), 0)
   const picker = settings.getByRole('region', { name: '选择子页面' })
   await picker.getByRole('checkbox', { name: '全选可加入的子页' }).check()
@@ -1114,6 +1116,7 @@ test('a manager publishes selected chapters and notifies the author without a co
   assert.deepEqual(await publicIDs(), [root.id, first.id, second.id])
   assert.equal((await guest.request.get(publicAPI + '/' + later.id)).status(), 404)
   await auto.check()
+  assert.match(await autoLabel.innerText(), /已开启/)
   const [saved] = await Promise.all([
     admin.waitForResponse(res => res.url().endsWith('/share') && res.request().method() === 'PUT'),
     settings.getByRole('button', { name: '保存更改' }).click(),
@@ -1121,6 +1124,7 @@ test('a manager publishes selected chapters and notifies the author without a co
   assert.equal((await saved.json()).share.autoNewChildren, true)
   await picker.getByRole('checkbox', { name: '选择《新增章节》' }).waitFor()
   assert.ok(await auto.isChecked())
+  assert.match(await autoLabel.innerText(), /已开启/)
   const automatic = await create('自动加入的附录', first.id)
   const excluded = await create('未分享的附录', later.id)
   assert.equal((await guest.request.get(publicAPI + '/' + automatic.id)).status(), 200)

@@ -1,3 +1,4 @@
+import { switchState } from './switch.js'
 import { api, button, dialog, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
 import { locale, t } from './i18n.js'
 import { select } from './select.js'
@@ -186,7 +187,8 @@ export async function showMattermost(host, admin, manager) {
           [checkbox('enabled', forward, data.enabled), kindOptions(item.kinds, data.kinds)], t('保存'))
         prefs.classList.add('mm-scope')
         const bound = data.verified && data.key === item.key
-        const info = bound ? e('p', {}, t('已验证'), ' · ', data.username, data.expires ? ' · ' + t`请于 ${new Date(data.expires * 1000).toLocaleDateString(locale)} 前重新验证` : '') : null
+        const info = bound ? e('p', {}, t('已验证'), ' · ', data.username, ' · ', t('私信转发'), ' · ', switchState(data.enabled),
+          data.expires ? ' · ' + t`请于 ${new Date(data.expires * 1000).toLocaleDateString(locale)} 前重新验证` : '') : null
         controls.replaceChildren(challenge(item, data, edited => { prefs.hidden = edited }))
         if (bound) controls.append(info, prefs)
       }

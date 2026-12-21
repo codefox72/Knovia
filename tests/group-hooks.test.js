@@ -41,12 +41,15 @@ test('only approved subscriptions are editable and copying leaves the new destin
   assert.equal(await page.getByRole('checkbox', { name: '启用连接' }).isEnabled(), false)
   await page.getByRole('button', { name: '测试连接' }).click()
   await page.getByRole('checkbox', { name: '启用连接' }).check()
+  const savedState = page.locator('.connection-heading span')
+  assert.equal(await savedState.innerText(), '未启用 · 测试通过')
   await page.getByRole('checkbox', { name: 'Docs' }).check()
   await page.getByRole('checkbox', { name: '正式发布' }).check()
   await page.getByRole('button', { name: '保存', exact: true }).click()
   await page.getByRole('dialog').getByText(/事件编号/).waitFor()
   await page.getByRole('button', { name: '确认保存' }).click()
   await page.getByText('设置已保存').waitFor()
+  assert.equal(await savedState.innerText(), '已启用')
   assert.deepEqual(calls, [{ action: 'test', revision: 42 }, { action: 'save', revision: 42, enabled: true, spaces: [1], kinds: ['published'] }])
   const item = { ...dest, name: '', enabled: false, kinds: [], approved: ['published'], roots: [], authorizer: 0, retries: 3, template: 'standard', language: 'zh-CN' }
   const space = { connections: [item, { ...item, key: 'other', destination: 'Other' }], managers: [{ id: 1, name: '作者' }], pages: [{ id: 9, title: 'Manual' }] }

@@ -1,5 +1,6 @@
 import { api, button, element as e, field, form, input } from './dom.js'
 import { t, locale } from './i18n.js'
+import { switchIndicator, switchState } from './switch.js'
 import { select } from './select.js'
 import './answer-settings.css'
 
@@ -49,34 +50,57 @@ function spaceUsage(item) {
 }
 
 export function spaceAISettings(space) {
-  const host = e('div', { class: 'space-ai' }, note(t('正在加载设置…')))
   const url = '/api/spaces/' + space + '/answers'
+  let data
+  const label = t('允许此空间使用 AI')
+  const toggle = button([], () => load({ space, revision: data.revision, allowed: !data.spaceAllowed }),
+    { class: 'mode-switch', role: 'switch', 'aria-label': label, hidden: true })
+  const details = e('div', { class: 'space-ai-details' }, note(t('正在加载设置…')))
+  const host = e('div', { class: 'space-ai' }, toggle, details)
   async function load(body) {
-    host.inert = true
+    if (toggle.hasAttribute('aria-busy')) return
+    toggle.setAttribute('aria-busy', 'true')
+    if (body) {
+      toggle.setAttribute('aria-disabled', 'true')
+      toggle.replaceChildren(label, switchIndicator(t('正在保存…')))
+    }
     try {
       if (body) await api(url, { method: 'PUT', body })
-      const data = await api(url)
+      data = await api(url)
       const external = data.mode === 'external'
-      const toggle = button(t('允许此空间使用 AI'), () => load({ space, revision: data.revision, allowed: !data.spaceAllowed }),
-        { class: 'mode-switch', role: 'switch', 'aria-checked': String(data.spaceAllowed), disabled: !data.workspaceAllowed })
-      host.replaceChildren(toggle)
-      if (data.mode === 'off' || !data.tested) host.append(note(t('默认关闭。请先由工作区管理员配置模型并通过连接测试。')))
-      else {
+      toggle.setAttribute('aria-checked', String(data.spaceAllowed))
+      toggle.replaceChildren(label, switchIndicator(switchState(data.spaceAllowed)))
+      toggle.disabled = !data.workspaceAllowed
+      toggle.hidden = false
+      details.replaceChildren()
+      if (toggle.disabled) {
+        const reason = data.mode === 'off' || !data.tested
+          ? t('默认关闭。请先由工作区管理员配置模型并通过连接测试。') : t('工作区尚未允许向此模型外发资料。')
+        details.append(e('p', { class: 'ai-note', id: 'space-ai-reason' }, reason))
+        toggle.setAttribute('aria-describedby', 'space-ai-reason')
+      } else toggle.removeAttribute('aria-describedby')
+      if (data.mode !== 'off' && data.tested) {
         const address = (data.plainHTTP ? 'http://' : 'https://') + data.host
-        host.append(e('strong', {}, external ? [t('外部模型'), data.name === data.host ? '' : data.name, address].filter(Boolean).join(' · ')
+        details.append(e('strong', {}, external ? [t('外部模型'), data.name === data.host ? '' : data.name, address].filter(Boolean).join(' · ')
           : t('本机模型') + ' · ' + data.name))
-        if (!data.workspaceAllowed) host.append(note(t('工作区尚未允许向此模型外发资料。')))
-        if (data.plainHTTP) host.append(e('p', { class: 'ai-warning' }, t('HTTP 明文传输，问题、文档片段和密钥均未加密。')))
-        host.append(note(t('开启时不会上传整个空间。成员提问时，系统会把问题、追问带入的先前问题、标题或文件名、复核状态和匹配的原文片段发送给上方模型。附件只发送已提取的相关文字，不会上传附件原文件。')),
+        if (data.plainHTTP) details.append(e('p', { class: 'ai-warning' }, t('HTTP 明文传输，问题、文档片段和密钥均未加密。')))
+        details.append(note(t('开启时不会上传整个空间。成员提问时，系统会把问题、追问带入的先前问题、标题或文件名、复核状态和匹配的原文片段发送给上方模型。附件只发送已提取的相关文字，不会上传附件原文件。')),
           note(external ? t('仅使用提问者可导出的资料，附件还需下载权限。每次外发前须由本人确认，服务方可能留存收到的内容。')
             : t('本机问答只检索提问者有权访问的资料，跨空间提问也可能使用本空间内容。')),
           note(t('关闭后，新的问答不再使用此空间的资料。已发送的内容无法撤回。')))
-        if (!data.limit.supportsTokens) host.append(note(unsupported()))
+        if (!data.limit.supportsTokens) details.append(note(unsupported()))
       }
-      host.append(spaceUsage(data.limit), note(reset()))
+      details.append(spaceUsage(data.limit), note(reset()))
     } catch (error) {
-      host.replaceChildren(e('p', { role: 'alert' }, error.message), button(t('重试'), () => load()))
-    } finally { host.inert = false }
+      const hadFocus = document.activeElement === toggle
+      toggle.hidden = true
+      const retry = button(t('重试'), () => load())
+      details.replaceChildren(e('p', { role: 'alert' }, t('暂时无法确认此空间的 AI 状态。请重试以读取最新设置。'), ' ', error.message), retry)
+      if (hadFocus) retry.focus({ preventScroll: true })
+    } finally {
+      toggle.removeAttribute('aria-busy')
+      toggle.removeAttribute('aria-disabled')
+    }
   }
   void load()
   return host

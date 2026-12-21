@@ -316,10 +316,10 @@ test('personal answer history is opt-in, private and manageable at compact width
   const doc = await create('/notes/api/pages', { title: 'Checklist', space: 1 })
   const quote = 'Inventory requires approval.'
   assert.ok((await request.put('/notes/api/pages/' + doc.id, { data: { ...doc, body: quote, html: '<p>' + quote + '</p>' } })).ok())
-  for (const [language, ask, history, enable, stop, back, remove, empty, clear, confirm] of [
-    ['zh-CN', '提问', '个人历史', '开启历史记录', '停止保存', '返回提问', '删除记录', '还没有问答记录。', '清空历史记录', '确认清空'],
-    ['zh-TW', '提問', '個人歷史', '開啟歷史記錄', '停止儲存', '返回提問', '刪除記錄', '還沒有問答記錄。', '清空歷史記錄', '確認清空'],
-    ['en', 'Ask', 'My history', 'Enable history', 'Stop saving', 'Back to question', 'Delete entry', 'No questions saved yet.', 'Clear history', 'Confirm clearing'],
+  for (const [language, ask, history, enable, stop, back, remove, empty, clear, confirm, off, on] of [
+    ['zh-CN', '提问', '个人历史', '开启历史记录', '停止保存', '返回提问', '删除记录', '还没有问答记录。', '清空历史记录', '确认清空', '已关闭', '已开启'],
+    ['zh-TW', '提問', '個人歷史', '開啟歷史記錄', '停止儲存', '返回提問', '刪除記錄', '還沒有問答記錄。', '清空歷史記錄', '確認清空', '已關閉', '已開啟'],
+    ['en', 'Ask', 'My history', 'Enable history', 'Stop saving', 'Back to question', 'Delete entry', 'No questions saved yet.', 'Clear history', 'Confirm clearing', 'Off', 'On'],
   ]) {
     assert.ok((await request.put('/notes/api/account/preferences', { data: { language, theme: 'light' } })).ok())
     const tab = await context.newPage()
@@ -342,9 +342,12 @@ test('personal answer history is opt-in, private and manageable at compact width
     await click(history)
     await modal.getByText(empty).waitFor()
     assert.match(await modal.innerText(), /50/)
+    const status = modal.locator('.answer-history-controls strong')
+    assert.equal(await status.innerText(), off)
     await fits()
     await click(enable)
     await modal.getByRole('button', { name: stop }).waitFor()
+    assert.equal(await status.innerText(), on)
     await click(back)
     await send('Inventory private')
     await send('Inventory second')

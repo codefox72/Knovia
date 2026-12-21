@@ -1,3 +1,4 @@
+import { switchTrack } from './switch.js'
 import { t, locale, languages } from './i18n.js'
 import { accountNameField, brand, confirmPasswordMatch, newPasswordFields } from './auth.js'
 import { homePage } from './space-home.js'
@@ -1444,7 +1445,7 @@ function renderPage(host, page, space) {
   const presence = e('span', { class: 'presence' })
   const { title, field: heading } = titleField(page.title, t('页面标题'), !writable || !can(page, 'properties'))
   const canSwitchMode = current => current.writable && !current.reviewEnabled && !current.deleted
-  const mode = !page.deleted ? button(state.readOnly ? t('阅读') : t('编辑'), async () => {
+  const mode = !page.deleted ? button([switchTrack(), state.readOnly ? t('阅读模式') : t('编辑模式')], async () => {
     const navigation = ++state.navigation
     const scrollTop = window.scrollY
     // The old editor remains mounted during the access check. Opening
@@ -1460,7 +1461,8 @@ function renderPage(host, page, space) {
         if (control.isConnected && (control !== source?.toggle || source === state.source)) control.disabled = false
       }
     }
-  }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'), 'aria-checked': String(!state.readOnly) }) : null
+  }, { class: 'mode-switch', hidden: !canSwitchMode(page), role: 'switch', 'aria-label': t('编辑模式'),
+    title: state.readOnly ? t('切换到编辑模式') : t('切换到阅读模式'), 'aria-checked': String(!state.readOnly) }) : null
   const readingMode = mode ? e('span', { class: 'mobile-reading-mode', hidden: canSwitchMode(page) }, t('只读')) : null
   const permissions = button([icon('key'), t('权限')], () => showPagePermissions(state.page, () => visit(page.id, page.space)), {
     class: 'has-icon', 'aria-haspopup': 'dialog', hidden: !page.managePermissions,

@@ -268,15 +268,25 @@ body:has(.side-panel[open]) > .toast { z-index: 11; }
 .recent-pages button { text-align: left; border-bottom: 1px solid var(--rule); border-radius: 0; }
 
 
-.mode-switch { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
-.mode-switch::before {
-  content: ''; width: 30px; height: 17px; border-radius: 10px; background: var(--wash);
-  border: 1px solid var(--rule);
-  background-image: radial-gradient(circle at 8px 50%, var(--muted) 5px, transparent 5.5px);
+.mode-switch, .switch-indicator { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; }
+.switch-indicator { flex: none; white-space: nowrap; }
+.switch-state { font-size: 13px; color: var(--muted); }
+.mode-switch[aria-checked=true] .switch-state, .switch-indicator:has(:checked) .switch-state { color: var(--tone); }
+.switch-track, .switch-indicator input[role=switch] {
+  appearance: none; width: 34px; height: 20px; border-radius: 16px; padding: 2px; margin: 0;
+  cursor: inherit; background: var(--wash); border: 1px solid var(--muted); flex: none;
 }
-.mode-switch[aria-checked=true]::before {
-  background-color: var(--accent);
-  background-image: radial-gradient(circle at 20px 50%, var(--tone) 5px, transparent 5.5px);
+.switch-track::before, .switch-indicator input[role=switch]::before {
+  content: ''; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--muted);
+}
+.mode-switch[aria-checked=true] .switch-track, .switch-indicator input[role=switch]:checked {
+  background: var(--button); border-color: var(--button);
+}
+.mode-switch[aria-checked=true] .switch-track::before, .switch-indicator input[role=switch]:checked::before {
+  background: var(--button-text); transform: translateX(14px);
+}
+@media (forced-colors: active) {
+  .switch-track::before, .switch-indicator input[role=switch]::before { border: 7px solid ButtonText; box-sizing: border-box; }
 }
 .action-popover {
   display: flex; flex-direction: column; gap: 2px;

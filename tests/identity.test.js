@@ -27,6 +27,7 @@ test('disabled identity provider is private and local sign-in and invitation sti
   await admin.getByRole('heading', { name: 'GitHub' }).waitFor()
   await admin.getByText(/\/auth\/callback\/github-com/).waitFor()
   assert.ok(await admin.getByRole('button', { name: '测试连接' }).isDisabled())
+  assert.match(await admin.getByRole('region', { name: 'GitHub' }).innerText(), /未启用 · 未设置密钥/)
   assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth), 320)
 
   const invite = await memberInviter(t, request, baseURL)

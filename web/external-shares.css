@@ -72,13 +72,6 @@ dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-
 .share-select-all input { margin: 0; }
 .share-auto-setting { border-top: 1px solid var(--rule); padding-top: 6px; }
 .share-auto-setting label { cursor: pointer; margin-bottom: 4px; }
-.share-auto-setting input[role=switch] {
-  appearance: none; width: 34px; height: 20px; border-radius: 16px; padding: 2px; margin: 0;
-  cursor: pointer; background: var(--wash); border: 1px solid var(--muted); flex: none;
-}
-.share-auto-setting input[role=switch]::before { content: ''; display: block; width: 14px; height: 14px; border-radius: 50%; background: var(--muted); }
-.share-auto-setting input[role=switch]:checked { background: var(--button); border-color: var(--button); }
-.share-auto-setting input[role=switch]:checked::before { background: var(--button-text); transform: translateX(14px); }
 .share-reset, .share-error { padding: 8px 10px; border-inline-start: 3px solid var(--tone); background: var(--accent); font-size: 13px; }
 .share-footer { flex: none; flex-wrap: wrap; justify-content: flex-end; padding: 8px 20px; border-top: 1px solid var(--rule); background: var(--panel); }
 .share-footer .share-revoke { margin-right: auto; padding-inline: 0; color: var(--muted); }

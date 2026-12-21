@@ -1,3 +1,4 @@
+import { switchState } from './switch.js'
 import { locale, t } from './i18n.js'
 import { api, button, dialog, element as e, form } from './dom.js'
 
@@ -17,7 +18,8 @@ export function historyList({ enabled, items, next }, { user, previous, load, ch
     confirm.addEventListener('close', () => signal.removeEventListener('abort', close))
   }
   const intro = e('div', { class: 'answer-history-controls' },
-    e('p', {}, t('历史记录默认关闭。开启后，Knovia 仅为你保存最近 50 次提问的问题、范围、回答选段编号和来源标识。重开时会核对原文，无需再调用模型。停止保存会保留已有记录。')),
+    e('p', {}, t('个人历史'), ' · ', e('strong', {}, switchState(enabled))),
+    e('p', {}, t('开启后，Knovia 仅为你保存最近 50 次提问的问题、范围、回答选段编号和来源标识。重开时会核对原文，无需再调用模型。停止保存会保留已有记录。')),
     e('p', {}, t('追问会一并保存带入的问题。重开记录时只显示核对后的原文，不保存 AI 生成的文字。')),
     toggle, items.length ? button(t('清空历史记录'), clearAll) : null)
   const list = e('ul', { class: 'answer-history-list' }, items.map(({ id, created }) => {

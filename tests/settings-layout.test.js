@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { enableSharing } from './space-access.js'
 import { testWorkspace } from './test-workspace.js'
 
 const sizes = [[1366, 768], [1024, 700], [701, 650], [390, 740], [320, 600], [820, 390]]
@@ -120,8 +121,11 @@ test('page actions fit without scrolling, including a short landscape viewport a
   const page = await context.newPage()
   page.setDefaultTimeout(4000)
   await page.goto('/?page=' + doc.id)
-  await page.locator('.mode-switch').click()
+  const mode = page.getByRole('switch', { name: '编辑模式' })
+  assert.equal(await mode.innerText(), '阅读模式')
+  await mode.click()
   await page.locator('.tiptap[contenteditable=true]').waitFor()
+  assert.equal(await mode.innerText(), '编辑模式')
   async function fits(menu, size) {
     await menu.waitFor()
     const bounds = await menu.evaluate(node => {
@@ -164,5 +168,30 @@ test('page actions fit without scrolling, including a short landscape viewport a
     await fits(tools, size)
     await tools.getByRole('button', { name: '移动页面', exact: true }).waitFor()
     await page.keyboard.press('Escape')
+  }
+})
+
+test('document mode, comments and sharing stay on one line on a narrow phone', async t => {
+  const { context, request, create } = await testWorkspace(t)
+  await enableSharing(request)
+  const doc = await create('/api/pages', { title: 'Notes', space: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await resize(page, [320, 640])
+  for (const [language, share, read, edit] of [
+    ['en', 'Share', 'Read mode', 'Edit mode'],
+    ['zh-TW', '分享', '閱讀模式', '編輯模式'],
+    ['zh-CN', '分享', '阅读模式', '编辑模式'],
+  ]) {
+    assert.ok((await request.put('/api/account/preferences', { data: { language, theme: 'dark' } })).ok())
+    await page.goto('/?page=' + doc.id)
+    const actions = page.locator('.page-actions')
+    const mode = actions.getByRole('switch')
+    const sharing = actions.getByRole('button', { name: share, exact: true })
+    for (const current of [read, edit]) {
+      await mode.filter({ hasText: current }).waitFor()
+      assert.equal((await mode.boundingBox()).y, (await sharing.boundingBox()).y, language + ' ' + current)
+      if (current === read) await mode.click()
+    }
   }
 })

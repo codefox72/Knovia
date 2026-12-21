@@ -1,3 +1,4 @@
+import { switchState } from './switch.js'
 import { api, button, element as e, field, form, input } from './dom.js'
 import { locale, t } from './i18n.js'
 import { select } from './select.js'
@@ -81,7 +82,7 @@ export async function loadBackupSettings(section, userId) {
     settings.addEventListener('input', dirty)
     settings.addEventListener('change', dirty)
     status.append(run, e('p', {}, t('请先保存目录。立即备份也会按保留份数清理该目录下的旧备份。')))
-    section.append(e('section', { class: 'settings-card' }, e('h2', {}, t('备份计划')), settings))
+    section.append(e('section', { class: 'settings-card' }, e('h2', {}, t('备份计划'), ' · ', data.paused ? t('已暂停') : switchState(data.enabled)), settings))
   }
 
   try {

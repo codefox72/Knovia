@@ -96,6 +96,9 @@ dialog.page-export-dialog > .dialog-content {
   .workspace-page .page-actions .has-icon .ui-icon { display: inline-block; }
   .mobile-reading-mode { display: inline-block; padding-inline: 9px; color: var(--muted); }
 }
+@media (max-width: 380px) {
+  :lang(en) .workspace-page .page-actions .has-icon .ui-icon { display: none; }
+}
 
 dialog.document-tool-sheet {
   position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none;

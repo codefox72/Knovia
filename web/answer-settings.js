@@ -1,3 +1,4 @@
+import { switchState } from './switch.js'
 import { api, button, element as e, field, form, input } from './dom.js'
 import { t } from './i18n.js'
 import { select } from './select.js'
@@ -184,7 +185,7 @@ async function workspaceApproval(host) {
       }
     })
     const address = (data.plainHTTP ? 'http://' : 'https://') + data.host
-    host.replaceChildren(e('h3', {}, t('工作区外发授权')), note(data.name === data.host ? address : data.name + ' · ' + address),
+    host.replaceChildren(e('h3', {}, t('工作区外发授权'), ' · ', switchState(data.workspaceAllowed)), note(data.name === data.host ? address : data.name + ' · ' + address),
       note(t('授权后，空间管理员可在空间设置中开启 AI 问答。停止工作区外发会同时关闭各空间的授权。')), toggle)
   } catch (error) {
     host.replaceChildren(e('p', { role: 'alert' }, error.message), button(t('重试'), () => workspaceApproval(host)))

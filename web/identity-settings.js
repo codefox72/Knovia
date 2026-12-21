@@ -77,7 +77,9 @@ export async function showIdentitySettings(host, user, admin) {
   }
 
   function provider(item) {
-    const status = !item.ready ? t('未设置密钥') : item.enabled ? t('已启用') : item.tested ? t('测试通过') : t('未启用')
+    const status = [item.enabled ? t('已启用') : t('未启用')]
+    if (!item.ready) status.push(t('未设置密钥'))
+    else if (!item.enabled && item.tested) status.push(t('测试通过'))
     const callback = e('code', { dir: 'ltr' }, item.callback)
     const copy = button(t('复制回调地址'), async () => {
       try {
@@ -98,7 +100,7 @@ export async function showIdentitySettings(host, user, admin) {
       e('p', {}, impact), t('将撤销此提供方的所有会话，保留绑定和本地登录。'),
     ]), { class: 'danger' })
     return e('section', { class: 'settings-card', 'aria-label': item.name },
-      e('h2', {}, item.name), e('p', {}, item.type === 'github' ? 'OAuth 2.0' : 'OIDC', ' · ', status),
+      e('h2', {}, item.name), e('p', {}, item.type === 'github' ? 'OAuth 2.0' : 'OIDC', ' · ', status.join(' · ')),
       e('dl', {}, e('dt', {}, t('实例标识')), e('dd', {}, item.key),
         e('dt', {}, t('客户端 ID')), e('dd', {}, item.clientId),
         item.issuer ? [e('dt', {}, t('发行者')), e('dd', {}, item.issuer)] : null,

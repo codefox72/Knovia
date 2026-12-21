@@ -56,7 +56,7 @@ export async function showWebhooks(host, route) {
       if (['mattermost', 'rocketchat'].includes(item.platform) && item.configVersion) {
         sources.set(item.key, { kind, platform: item.platform, version: item.configVersion, label: [name, item.host, item.key].join(' · ') })
       }
-      const caption = item.enabled ? t('已启用') : item.tested ? t('测试通过') : t('待测试')
+      const caption = item.enabled ? t('已启用') : t('未启用') + ' · ' + (item.tested ? t('测试通过') : t('待测试'))
       const body = e('details', { class: 'connection-details', open: expanded.has(item.key) || legacy === kind },
         e('summary', {}, t('测试与授权')), details)
       body.addEventListener('toggle', () => {

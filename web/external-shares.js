@@ -1,6 +1,7 @@
 import { t, locale } from './i18n.js'
 import { api, appPath, button, dialog, element as e, form, htmlView, iconButton, input, notice, popoverMenu, userName } from './dom.js'
 import { printDocument, renderBlocks } from './blocks.js'
+import { switchIndicator, switchState } from './switch.js'
 import { icon } from './icons.js'
 import { refreshShareBadge } from './page-share-badge.js'
 import { mountBlockLinks, sharedBlocks } from './block-links.js'
@@ -336,9 +337,13 @@ export async function managePageShare(page) {
     else help = record?.descendants && record.selectedOnly ? t('已选子页中，你创建或已获作者授权的页面仍可访问。') : t('你创建且可阅读的子页会随分享加入。其他成员的子页须由作者同意。')
     children.append(e('p', { class: 'share-help share-tree-help' }, help), picker)
     const auto = direct ? input('autoNewChildren', { type: 'checkbox', role: 'switch', checked: record?.autoNewChildren, 'aria-describedby': 'share-auto-help' }) : null
-    if (auto) children.append(e('div', { class: 'share-auto-setting' },
-      e('label', {}, t('自动加入新增子页面'), auto),
-      e('p', { class: 'share-help', id: 'share-auto-help' }, t('开启后，任何人在已分享页面下新建或复制的子页都会公开。关闭后，已加入的子页会保留。'))))
+    if (auto) {
+      const state = document.createTextNode(switchState(auto.checked))
+      auto.addEventListener('change', () => { state.data = switchState(auto.checked) })
+      children.append(e('div', { class: 'share-auto-setting' },
+        e('label', {}, t('自动加入新增子页面'), switchIndicator(state, auto)),
+        e('p', { class: 'share-help', id: 'share-auto-help' }, t('开启后，任何人在已分享页面下新建或复制的子页都会公开。关闭后，已加入的子页会保留。'))))
+    }
     const warning = e('p', { class: 'share-reset', role: 'status', hidden: true },
       t('保存后，这条链接将只分享当前页，现有子页面邀请和授权都会清除，已选择的子页也会移除。'))
     const errorBox = e('div', { class: 'share-error', role: 'alert', hidden: true })

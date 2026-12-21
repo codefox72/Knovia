@@ -316,7 +316,17 @@ func (s *Server) externalAnswerClient(r *http.Request, u User, scope answerRange
 	tr := client.Transport.(*http.Transport).Clone()
 	dial := tr.DialContext
 	check := func(conn net.Conn) (net.Conn, error) {
-		current, err := s.answerSourcesCurrent(r, u, scope, sources, nil)
+		current, err := s.answerSourcesCurrent(r, u, scope, sources, func(tx *sql.Tx) error {
+			// The call was already reserved. Recheck a new ban without rejecting the final permitted call.
+			var disabled bool
+			if err := tx.QueryRow("SELECT disabled FROM answer_member_meters WHERE space_id=? AND user_id=?", scope.Space, u.ID).Scan(&disabled); err != nil {
+				return err
+			}
+			if disabled {
+				return errMemberDisabled
+			}
+			return nil
+		})
 		if err != nil || !current || r.Context().Err() != nil {
 			conn.Close()
 			return nil, sql.ErrNoRows

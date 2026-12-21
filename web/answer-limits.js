@@ -49,7 +49,7 @@ function spaceUsage(item) {
       tokenLimit: item.tokens, supportsTokens: item.supportsTokens }))
 }
 
-export function spaceAISettings(space) {
+export function spaceAISettings(space, onChange) {
   const url = '/api/spaces/' + space + '/answers'
   let data
   const label = t('允许此空间使用 AI')
@@ -90,7 +90,7 @@ export function spaceAISettings(space) {
           note(t('关闭后，新的问答不再使用此空间的资料。已发送的内容无法撤回。')))
         if (!data.limit.supportsTokens) details.append(note(unsupported()))
       }
-      details.append(spaceUsage(data.limit), note(reset()))
+      if (body) onChange?.()
     } catch (error) {
       const hadFocus = document.activeElement === toggle
       toggle.hidden = true

@@ -1,3 +1,4 @@
+import { personalAI } from './answer-members.js'
 import { switchTrack } from './switch.js'
 import { t, locale, languages } from './i18n.js'
 import { accountNameField, brand, confirmPasswordMatch, newPasswordFields } from './auth.js'
@@ -1334,7 +1335,7 @@ function renderProfile(host) {
         await saveAvatar(data.get('photo'))
         pictureInput.value = ''
       }, [pictureInput], t('上传头像')), remove)),
-    storage,
+    storage, personalAI(),
     e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, t('账号操作')),
       e('div', { class: 'actions' }, password, button([icon('mail'), t('收到的分享邀请')],
         () => showNotifications(openNotification, { filter: 'invitations' }), { class: 'has-icon' }),

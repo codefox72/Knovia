@@ -348,8 +348,8 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 	slices.SortFunc(matches, compareAnswerSources)
 	const limit = maxAnswerSources * 2
 	var ranked []rankedAnswerSource
-	blocked := map[int64]bool{}
-	skipped := false
+	blocked := map[int64]error{}
+	var skipped error
 	trees := map[int64]map[int64]searchRights{}
 	for _, hit := range matches {
 		if len(ranked) == limit && compareAnswerSources(hit, ranked[limit-1].rank) >= 0 {
@@ -386,14 +386,16 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 			return nil, err
 		}
 		if _, ok := blocked[src.Space]; !ok {
-			limit, err := spaceAnswerLimit(tx, src.Space)
-			if err != nil {
+			err := answerBudget(tx, src.Space, u.ID)
+			if err != nil && budgetStatus(err) == "" {
 				return nil, err
 			}
-			blocked[src.Space] = limit.blocked()
+			blocked[src.Space] = err
 		}
-		if blocked[src.Space] {
-			skipped = true
+		if reason := blocked[src.Space]; reason != nil {
+			if skipped == nil {
+				skipped = reason
+			}
 			continue
 		}
 		hit.priority = 0
@@ -435,8 +437,8 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 			return sources[:maxAnswerSources], nil
 		}
 	}
-	if skipped && len(sources) == 0 {
-		return nil, errSpaceBudget
+	if skipped != nil && len(sources) == 0 {
+		return nil, skipped
 	}
 	return sources, nil
 }

@@ -13,6 +13,8 @@ import './local-answers.css'
 let historyWrite
 
 const localLabels = {
+  memberDisabled: t('空间管理员已禁用你在相关空间的 AI 问答。'),
+  memberBudget: t('你在相关空间的今日 AI 额度已用完。'),
   spaceBudget: t('相关空间的今日 AI 额度已用完。'),
   answer: t('根据以下原文回答'),
   conflict: t('资料存在分歧，请对照原文。'),

@@ -286,6 +286,28 @@ CREATE VIEW IF NOT EXISTS answer_space_meters AS
  LEFT JOIN answer_model_state m ON m.singleton=1
  LEFT JOIN answer_space_limits l ON l.space_id=s.id
  LEFT JOIN answer_space_usage u ON u.space_id=s.id AND u.day=date('now');
+-- A member's own limits and counters survive leaving and rejoining the space.
+CREATE TABLE IF NOT EXISTS answer_member_defaults(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ calls INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS answer_member_limits(
+ space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+ calls INTEGER NOT NULL, tokens INTEGER NOT NULL, disabled INTEGER NOT NULL, PRIMARY KEY(space_id,user_id)
+);
+CREATE TABLE IF NOT EXISTS answer_member_usage(
+ day TEXT NOT NULL, space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE, calls INTEGER NOT NULL DEFAULT 0,
+ tokens INTEGER NOT NULL DEFAULT 0, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,space_id,user_id)
+);
+CREATE VIEW IF NOT EXISTS answer_member_meters AS
+ SELECT m.space_id,m.user_id,l.user_id IS NULL AS inherited,coalesce(l.disabled,0) AS disabled,
+ coalesce(l.calls,d.calls,0) AS calls,coalesce(l.tokens,d.tokens,0) AS tokens,
+ coalesce(u.calls,0) AS used_calls,coalesce(u.tokens,0) AS used_tokens,coalesce(u.reported,0) AS reported
+ FROM space_memberships m
+ LEFT JOIN answer_member_defaults d ON d.space_id=m.space_id
+ LEFT JOIN answer_member_limits l ON l.space_id=m.space_id AND l.user_id=m.user_id
+ LEFT JOIN answer_member_usage u ON u.space_id=m.space_id AND u.user_id=m.user_id AND u.day=date('now');
 CREATE TABLE IF NOT EXISTS answer_token_usage(
  day TEXT NOT NULL,external INTEGER NOT NULL,calls INTEGER NOT NULL,
  reported INTEGER NOT NULL,detailed INTEGER NOT NULL,input INTEGER NOT NULL,

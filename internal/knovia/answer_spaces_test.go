@@ -294,6 +294,16 @@ func TestAnswerSpaceSharedQuestion(t *testing.T) {
 	for _, item := range d.Spaces {
 		got[item.Space] = item
 	}
+	var personal struct{ Spaces []answerLimit }
+	f.request(f.admin, "GET", myAnswersPath, 200, nil, &personal)
+	if len(personal.Spaces) != 2 {
+		t.Fatal(personal)
+	}
+	for _, row := range personal.Spaces {
+		if row.UsedCalls != got[row.Space].UsedCalls || row.UsedTokens != got[row.Space].UsedTokens || row.Reported != row.UsedCalls {
+			t.Fatalf("member and space splits disagree: %+v, %+v", row, got)
+		}
+	}
 	if got[1].UsedCalls != 1 || got[1].UsedTokens != 6 || got[space.ID].UsedCalls != 2 || got[space.ID].UsedTokens != 16 {
 		t.Fatalf("unexpected split: %+v", got)
 	}

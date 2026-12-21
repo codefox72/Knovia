@@ -49,16 +49,15 @@ func contributingSpaces(candidates []answerCitation) []int64 {
 	return slices.Compact(ids)
 }
 
-func reserveSpaceCalls(tx *sql.Tx, day string, spaces []int64) error {
+func reserveSpaceCalls(tx *sql.Tx, day string, user int64, spaces []int64) error {
 	for _, id := range spaces {
-		limit, err := spaceAnswerLimit(tx, id)
-		if err != nil {
+		if err := answerBudget(tx, id, user); err != nil {
 			return err
 		}
-		if limit.blocked() {
-			return errSpaceBudget
+		if _, err := tx.Exec("INSERT INTO answer_member_usage(day,space_id,user_id,calls) VALUES(?,?,?,1) ON CONFLICT(day,space_id,user_id) DO UPDATE SET calls=calls+1", day, id, user); err != nil {
+			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO answer_space_usage(day,space_id,calls) VALUES(?,?,1)
+		if _, err := tx.Exec(`INSERT INTO answer_space_usage(day,space_id,calls) VALUES(?,?,1)
    ON CONFLICT(day,space_id) DO UPDATE SET calls=calls+1`, day, id); err != nil {
 			return err
 		}

@@ -1,5 +1,6 @@
 import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, field, form, input, notice, personName } from './dom.js'
+import { aiSummary, editMemberAI, memberAIColumns } from './answer-members.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 
@@ -167,7 +168,7 @@ const pager = (offset, more, load) => !offset && !more ? null : e('div', { class
 
 export function spaceMemberSettings(space, { members, managers, pending, memberActions, filter }) {
   const endpoint = localPath(space)
-  const title = t('成员与存储')
+  const title = t('成员与用量')
   const section = e('section', { class: 'space-section member-quotas', 'aria-label': title },
     e('div', { class: 'member-heading' }, e('h2', {}, title), e('span', {}, t`${members.length} 位成员`)),
     managers.length === 1 ? e('p', { class: 'access-hint' }, t('目前只有一名管理员。建议邀请另一名成员共同管理。')) : null)
@@ -178,7 +179,7 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
     oninput: () => { filter.query = search.value; load(0) } })
   section.append(summary, e('div', { class: 'member-toolbar' },
     e('div', { class: 'workspace-settings-search' }, icon('search'), search),
-    e('p', { class: 'access-hint' }, t('成员配额仅约束本空间。个人总额仍由系统管理员设置。'))), list)
+    e('p', { class: 'access-hint' }, t('成员存储配额仅约束本空间。个人存储总额由工作区管理员设置。'))), list)
 
   function edit(report, item, offset) {
     const inherit = item ? t('跟随空间') : t('跟随系统')
@@ -214,22 +215,47 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
     }, [e('strong', {}, space.name, item ? [' · ', personName(item)] : ''), item ? usage(item, report.warning) : null,
       field(t('配额来源'), mode), value, error], t('保存')))
   }
+  const reload = () => load(filter.offset)
+  section.addEventListener('refresh-usage', reload)
+  const aiNote = e('p', { class: 'access-hint', hidden: true })
+  summary.after(aiNote)
   function renderTable(items, more, offset, report) {
-    const headings = [t('名称'), t('角色'), t('存储用量'), t('配额来源'), t('操作')]
+    const ai = report?.ai
+    const tokens = ai?.space.supportsTokens
+    const columns = [['storage', t('存储用量')]]
+    if (ai) columns.push(['calls', t('今日 AI 调用')])
+    if (tokens) columns.push(['tokens', t('今日 token')])
+    const sort = columns.some(([key]) => key === filter.sort) ? filter.sort : 'storage'
+    function order(key) {
+      filter.asc = key === sort && !filter.asc
+      filter.sort = key
+      return load(0)
+    }
+    const headings = columns.map(([key, label]) => {
+      const active = key === sort
+      return e('th', { scope: 'col', 'data-sort': key, 'aria-sort': active ? filter.asc ? 'ascending' : 'descending' : null },
+        button([label, e('span', { 'aria-hidden': 'true' }, active ? filter.asc ? '↑' : '↓' : '↕')], () => order(key)))
+    })
+    const short = { storage: t('存储'), calls: t('调用'), tokens: 'Token' }
+    const mobileSort = e('div', { class: 'member-mobile-sort' }, columns.map(([key, label]) =>
+      button(short[key] + (key === sort ? filter.asc ? ' ↑' : ' ↓' : ' ↕'), () => order(key),
+        { 'aria-label': label, 'aria-pressed': String(key === sort) })))
     const table = e('table', { class: 'space-members-table', 'aria-label': t('空间成员') },
-      e('thead', {}, e('tr', {}, headings.map(label => e('th', { scope: 'col' }, label)))),
+      e('thead', {}, e('tr', {}, e('th', { scope: 'col' }, t('成员')), headings, e('th', { scope: 'col' }, t('操作')))),
       e('tbody', {}, items.map(item => {
         const role = item.suspended ? t('已停用') : managers.includes(item.id) ? t('空间管理员') : t('空间成员')
-        const quota = report ? button(t('设置配额'), () => edit(report, item, offset),
-          { 'aria-label': t`设置 ${item.name} 的配额` }) : null
+        const actions = []
+        if (report) actions.push(button(t('设置存储配额'), () => edit(report, item, offset)))
+        if (ai) actions.push(button(t('设置 AI 配额'), () => editMemberAI(space, ai, item, reload)))
         return e('tr', { class: 'quota-member' },
-          e('th', { scope: 'row' }, personName(item)),
-          e('td', { class: 'member-role' }, role, pending(item.id) ? e('small', {}, t('管理员邀请待接受')) : null),
-          e('td', { class: 'member-usage' }, report ? usage(item, report.warning) : '—'),
-          e('td', { class: 'member-source' }, report ? sources[item.source] : '—'),
-          e('td', { class: 'member-controls' }, e('div', {}, quota, memberActions(item))))
+          e('th', { scope: 'row' }, e('span', {}, personName(item)), e('small', { class: 'member-role' }, role),
+            pending(item.id) ? e('small', {}, t('管理员邀请待接受')) : null),
+          e('td', { class: 'member-usage', 'data-label': t('存储用量') }, report ?
+            [usage(item, report.warning), e('small', { class: 'member-source' }, sources[item.source])] : '—'),
+          ai ? memberAIColumns(item.ai, tokens) : null,
+          e('td', { class: 'member-controls' }, e('div', {}, memberActions(item, actions))))
       })))
-    list.replaceChildren(items.length ? table : e('p', {}, t('没有匹配的结果')))
+    list.replaceChildren(mobileSort, items.length ? table : e('p', {}, t('没有匹配的结果')))
     const pages = pager(offset, more, load)
     if (pages) list.append(pages)
   }
@@ -238,14 +264,20 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
     filter.offset = offset
     const seq = ++request
     try {
-      const report = await api(endpoint + '?view=members&offset=' + offset + '&q=' + encodeURIComponent(search.value))
+      const params = new URLSearchParams({ view: 'members', offset, q: search.value, sort: filter.sort || 'storage', dir: filter.asc ? 'asc' : 'desc' })
+      const report = await api(endpoint + '?' + params)
       if (!section.isConnected || seq !== request) return
       if (!report.members?.length && offset) return load(0)
-      summary.replaceChildren(
-        e('div', {}, e('b', {}, t('空间总配额')), usage(report, report.warning)),
-        e('div', {}, e('b', {}, t('成员配额缺省')),
-          e('span', {}, report.custom ? t('单独设置') : t('跟随系统'), ' · ', cap(report.default)),
-          button(t('设置缺省'), () => edit(report, null, offset))))
+      const ai = report.ai
+      if (!ai || (!ai.space.supportsTokens && filter.sort === 'tokens')) filter.sort = 'storage'
+      const [totalAI, defaultAI] = ai ? aiSummary(ai, () => editMemberAI(space, ai, null, reload)) : []
+      const totals = e('div', {}, e('b', {}, t('空间存储用量')), usage(report, report.warning))
+      const defaults = e('div', {}, e('b', {}, t('成员默认存储配额')),
+        button(t('设置'), () => edit(report, null, offset), { 'aria-label': t('设置缺省') }),
+        e('span', {}, report.custom ? t('单独设置') : t('跟随系统'), ' · ', cap(report.default)))
+      summary.replaceChildren(...(ai ? [totals, totalAI, defaults, defaultAI] : [totals, defaults]))
+      aiNote.hidden = !ai
+      if (ai) aiNote.textContent = t('成员共用空间 AI 额度，任一上限用尽即暂停相应调用。') + ' ' + t('每天 UTC 00:00（北京时间 08:00）重置。')
       renderTable(report.members || [], report.more, offset, report)
     } catch (err) {
       if (!section.isConnected || seq !== request) return

@@ -35,11 +35,15 @@ Space administrators can remove one unused file or select **Clean up unused atta
 
 Space administrators can expand **Breakdown** or **By user** in the overview. The totals already include trash. Previous members retain their usage. Documents, history and files without a known owner appear under **Shared and unattributed**.
 
-Use **Space settings → Members and storage** to search for a member and check their role, usage and quota source. Select **Manage** in their row to invite them to co-manage, cancel that invitation, remove the member or block them from rejoining. Handle new members under **Requests and invitations**.
+Use **Space settings → Members and usage** to search for a member and check their role, usage and quota source. Select **Manage** in their row to invite them to co-manage, cancel that invitation, remove the member or block them from rejoining. Handle new members under **Requests and invitations**.
 
-Select **Set default** above the table to change the default member quota or **Set quota** in a member’s row to set an override. **Inherit from space** clears the override. **Unlimited in this space** lifts just the local limit. Review the affected quotas and projected overages before saving. Reducing a quota preserves existing data and prevents further growth while over quota.
+Select **Settings** on the **Default storage quota per member** card to change the default. To set an override, select **Manage → Set storage quota** in the member’s row. **Inherit from space** clears the override. **Unlimited in this space** lifts just the local limit. Review the affected quotas and projected overages before saving. Reducing a quota preserves existing data and prevents further growth while over quota.
 
-**Profile** shows both your overall personal quota and your current space allowance. Creating another space leaves your overall personal quota unchanged.
+After the workspace model passes its test, the table shows today's AI calls per member. A token column appears if the model reports usage. Select a column heading to sort by usage. A warning appears at 80% of a limit and changes to a limit reached message at 100%.
+
+Select **Settings** on the **Default AI quota per member** card to set daily limits for members who inherit the space default. Under **Manage → Set AI quota**, choose **Use space default**, **Custom**, **Unlimited** or **Disable AI**. Disabling AI excludes this space's content from that member's answers. Members can check their own usage and limits by space under **Profile → My AI usage**.
+
+**Profile** also shows your overall personal storage quota and your current space allowance. Creating another space leaves your overall personal quota unchanged.
 
 ## Members and permissions
 
@@ -110,7 +114,7 @@ Search for a title, text, alias or file. All terms must match. Use double quotes
 
 Once a workspace administrator opens **Settings → System → AI settings** and [configures a local model](deployment.en.md#local-knowledge-base-answers) or [an external provider](#allow-questions-to-an-external-model), signed-in members can use **Ask the knowledge base** in the sidebar or **Ask** in document search. Local questions default to accessible spaces with AI enabled and quota remaining. Use regular search for title and text matches.
 
-AI is off by default in every space. After a successful model test, space managers can check the destination, usage and limits under **Settings → Spaces → Space settings → AI answers**. Choose **Allow AI in this space**. External models also need workspace approval. Enabling AI does not upload the whole space. Questions send the question, included prior questions, matching excerpts, titles or file names and review status. Only extracted text from attachments is sent. Turning AI off excludes the space from future questions. Previously sent content cannot be recalled. Workspace administrators can [set daily limits](deployment.en.md#daily-ai-limits).
+AI is off by default in every space. After a successful model test, space managers can review the model and what data it receives under **Settings → Spaces → Space settings → AI answers**. Choose **Allow AI in this space**. External models also need workspace approval. Enabling AI does not upload the whole space. Questions send the question, included prior questions, matching excerpts, titles or file names and review status. Only extracted text from attachments is sent. Turning AI off excludes the space from future questions. Previously sent content cannot be recalled. Workspace administrators can [set daily limits](deployment.en.md#daily-ai-limits).
 
 1. Press Ctrl+K or open search and select **Ask**. Pick a space and optionally a folder. A single space and folder carry over from search. If the search covered multiple spaces or folders, choose a scope before submitting. In local mode, choosing all spaces searches the spaces you can access.
 2. Enter a question such as “What should I check before rolling back?” in the question field. In external mode, check the destination and select **Send this question externally** first. Press Enter or choose **Submit question**. The model runs only after submission. Use **Synthesize** to combine sources. Open the numbered citations to verify each point. Choose **Excerpts** to see selected passages directly. History is off by default.

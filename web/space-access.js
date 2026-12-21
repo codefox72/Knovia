@@ -78,8 +78,9 @@ export function localSettings(data, change, memberFilter, userId, application) {
       })) : row(memberName(r.user_id, r.name), t('邀请待接受'), button(t('撤销邀请'), () => act('cancel')))
   })
   if (application) return [panel(t('申请与邀请'), incoming.length ? incoming : e('p', { role: 'status' }, t('事项已处理或权限已变化。')))]
-  function memberActions(u) {
-    if (u.suspended || managers.includes(u.id)) return null
+  function memberActions(u, settings) {
+    const protectedMember = u.suspended || managers.includes(u.id)
+    if (protectedMember && !settings.length) return null
     const pending = waiting.get(u.id)
     const act = action => change({ action, user: u.id })
     const remove = action => {
@@ -88,11 +89,11 @@ export function localSettings(data, change, memberFilter, userId, application) {
         button(title, async () => { if (await act(action)) modal.close() }, { class: 'danger' })))
     }
     const label = t`管理 ${u.name}`
-    const manage = button([t('管理'), icon('chevron')], () => popoverMenu(manage, label, [
+    const manage = button([t('管理'), icon('chevron')], () => popoverMenu(manage, label, [settings, protectedMember ? null : [
       pending?.kind === 'manager' ? button(t('撤销邀请'), () => change({ action: 'cancel', request: pending.id })) : null,
       managers.length < 2 && !pending ? button(t('邀请共同管理'), () => act('manager')) : null,
       button(t('移除成员'), () => remove('remove')), button(t('移除并禁止再次加入'), () => remove('ban')),
-    ], 'end'), { class: 'has-icon', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+    ]], 'end'), { class: 'has-icon', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
     return manage
   }
   const members = spaceMemberSettings(space, {

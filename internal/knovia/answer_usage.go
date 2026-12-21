@@ -45,7 +45,7 @@ func reportedUsage(raw json.RawMessage) answerUsage {
 	return out
 }
 
-func (s *Server) recordAnswerUsage(day string, external bool, spaces []int64, usage answerUsage) error {
+func (s *Server) recordAnswerUsage(day string, external bool, user int64, spaces []int64, usage answerUsage) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
@@ -64,6 +64,9 @@ func (s *Server) recordAnswerUsage(day string, external bool, spaces []int64, us
 		tokens := usage.Total / n
 		if int64(i) < usage.Total%n {
 			tokens++
+		}
+		if _, err = tx.Exec("UPDATE answer_member_usage SET tokens=tokens+?,reported=reported+? WHERE day=? AND space_id=? AND user_id=?", tokens, usage.Reported, day, id, user); err != nil {
+			return err
 		}
 		if _, err = tx.Exec("UPDATE answer_space_usage SET tokens=tokens+?,reported=reported+? WHERE day=? AND space_id=?", tokens, usage.Reported, day, id); err != nil {
 			return err

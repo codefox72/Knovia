@@ -530,7 +530,8 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "POST /api/admin/answers/models", "GET /api/admin/answers/limits", "PUT /api/admin/answers/limits",
+	case "PUT /api/spaces/{id}/answers/members", "GET /api/account/answers/limits",
+		"POST /api/admin/answers/models", "GET /api/admin/answers/limits", "PUT /api/admin/answers/limits",
 		"GET /api/spaces/{id}/answers", "PUT /api/spaces/{id}/answers", "GET /api/admin/answers", "PUT /api/admin/answers", "POST /api/admin/answers/test",
 		"GET /api/search/ask/external", "PUT /api/search/ask/external", "POST /api/search/ask", "POST /api/search/ask/attachment", "POST /api/search/ask/current",
 		"GET /api/search/ask/history", "PUT /api/search/ask/history", "DELETE /api/search/ask/history",
@@ -850,6 +851,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/search", true, s.searchDocuments)
 	s.registerDocumentSearchRoutes()
 	s.route("GET /api/spaces/{id}/answers", true, s.spaceAnswers)
+	s.route("PUT /api/spaces/{id}/answers/members", true, s.setAnswerMemberLimit)
+	s.route("GET /api/account/answers/limits", true, s.myAnswerLimits)
 	s.route("PUT /api/spaces/{id}/answers", true, s.spaceAnswers)
 	s.route("GET /api/admin/answers", true, s.manageAnswers)
 	s.route("PUT /api/admin/answers", true, s.manageAnswers)

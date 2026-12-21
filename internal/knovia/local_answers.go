@@ -173,8 +173,8 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 		return err
 	}
 	candidates, err := s.answerSources(r, u, in)
-	if errors.Is(err, errSpaceBudget) {
-		out.Status = "spaceBudget"
+	if status := budgetStatus(err); status != "" {
+		out.Status = status
 	} else if errors.Is(err, context.DeadlineExceeded) {
 		out.Status = "timeout"
 	} else if err != nil {
@@ -182,10 +182,11 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 	} else {
 		choice := answerChoice{Status: "unknown", IDs: []int{}}
 		if len(candidates) != 0 {
-			day := time.Now().UTC().Format(time.DateOnly)
+			var day string
 			spaces := contributingSpaces(candidates)
 			reserve := func(tx *sql.Tx) error {
-				if err := reserveSpaceCalls(tx, day, spaces); err != nil {
+				day = time.Now().UTC().Format(time.DateOnly)
+				if err := reserveSpaceCalls(tx, day, u.ID, spaces); err != nil {
 					return err
 				}
 				if a.external != nil {
@@ -198,8 +199,8 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 			}
 			current, err := s.answerSourcesCurrent(r, u, in.answerRange, candidates, reserve)
 			switch {
-			case errors.Is(err, errSpaceBudget):
-				choice = answerChoice{Status: "spaceBudget"}
+			case budgetStatus(err) != "":
+				choice = answerChoice{Status: budgetStatus(err)}
 			case errors.Is(err, errAnswerBudget):
 				choice = answerChoice{Status: "budget"}
 			case err != nil:
@@ -219,7 +220,7 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 					client = s.externalAnswerClient(r.WithContext(ctx), u, in.answerRange, candidates)
 				}
 				choice, _ = a.choose(ctx, client, in, candidates)
-				if err := s.recordAnswerUsage(day, a.external != nil, spaces, choice.usage); err != nil {
+				if err := s.recordAnswerUsage(day, a.external != nil, u.ID, spaces, choice.usage); err != nil {
 					log.Print("answer usage counters unavailable")
 				}
 			}

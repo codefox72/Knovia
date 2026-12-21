@@ -123,7 +123,7 @@ test('custom dates use local calendar boundaries and search can browse filenames
   const hit = search.getByRole('button', { name: '日历.txt' })
   await hit.waitFor()
   assert.match(await hit.innerText(), /作者/)
-  await hit.click()
+  await search.getByRole('button', { name: '附件预览', exact: true }).click()
   await search.locator('pre').getByText('calendar').waitFor()
   await search.getByRole('button', { name: '打开所属页面' }).click()
   await tab.getByRole('button', { name: '返回搜索结果' }).click()

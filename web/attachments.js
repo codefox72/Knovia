@@ -9,7 +9,7 @@ import './attachments.css'
 
 const attachmentPath = /^\/files\/([a-f0-9]{64})$/
 
-function attachmentID(href) {
+export function attachmentID(href) {
   if (!href) return null
   let url
   try { url = new URL(href, document.baseURI) } catch { return null }
@@ -205,11 +205,13 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
       const controls = e('div', { class: 'inline-preview-tools' },
         iconButton('close', t('收起预览'), () => close(true)))
       const panel = e('div', { class: 'inline-attachment-preview', role: 'region', 'aria-label': t('附件预览') }, controls, stage)
-      // Enter can activate the first result while focus stays in the search box.
-      const returnTo = viewport && document.activeElement?.matches('input[type=search]') ? document.activeElement : trigger
+      // A keyboard shortcut can open the preview from the row's primary action.
+      const row = trigger.closest('li, .inventory-row')
+      const focused = document.activeElement
+      const returnTo = viewport && (focused.matches('input[type=search]') || row.contains(focused)) ? focused : trigger
       active = { trigger, request, panel, returnTo, scrollTop: viewport?.scrollTop }
       trigger.setAttribute('aria-expanded', 'true')
-      trigger.closest('li, .inventory-row').append(panel)
+      row.append(panel)
       onChange?.(true)
       const reveal = () => panel.parentElement?.scrollIntoView({ block: 'nearest' })
       try {
@@ -221,7 +223,7 @@ export function attachmentListPreview({ viewport, onChange, onUnavailable } = {}
         }
         if (textMatch) {
           info.textMatch = textMatch
-          stage.before(textMatch.note())
+          stage.before(textMatch.note(openPage))
         }
         if (openPage) {
           controls.prepend(downloadLink(info, true),

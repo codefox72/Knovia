@@ -29,7 +29,7 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
     const res = await request.put(path, { data: { ...page, html } })
     assert.equal(res.status(), 200)
   }
-  await save('<p>' + links.join(' ') + '</p>')
+  await save('<p>库存记录</p>'.repeat(40) + '<p>' + links.join(' ') + '</p>')
   const endpoint = '/api/admin/attachment-index'
   for (let i = 0; i < 100; i++) {
     const { success, skipped } = await (await request.get(endpoint)).json()
@@ -43,6 +43,7 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
   const search = tab.getByRole('dialog', { name: '搜索文档' })
   const term = search.getByRole('searchbox', { name: '搜索词' })
   const result = name => search.getByRole('button', { name, exact: true })
+  const expand = hit => hit.locator('..').getByRole('button', { name: '附件预览', exact: true })
   const preview = search.getByRole('region', { name: '附件预览' })
   await term.fill('库存')
   const manual = result('manual.txt')
@@ -52,6 +53,25 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
   assert.ok(await manual.locator('mark').evaluate(mark =>
     mark.getBoundingClientRect().bottom <= mark.parentElement.getBoundingClientRect().bottom + 1), 'hidden match on a narrow screen')
   await manual.click()
+  const back = tab.getByRole('button', { name: '返回搜索结果' })
+  async function checkLocation() {
+    await back.waitFor({ timeout: 2500 })
+    assert.equal(new URL(tab.url()).searchParams.get('page'), String(owner.id))
+    assert.match(await tab.getByRole('region', { name: '搜索定位' }).innerText(), /第 1 处 \/ 共 1 处/)
+    assert.ok(await tab.locator('.attachment-reference').first().evaluate(el => {
+      const rect = el.getBoundingClientRect()
+      const current = CSS.highlights?.get('search-current')?.values().next().value
+      return rect.top > 0 && rect.bottom <= innerHeight && (!CSS.highlights || current?.toString() === 'read')
+    }))
+    await back.click()
+    await manual.waitFor()
+    assert.equal(await term.inputValue(), '库存')
+  }
+  await checkLocation()
+  await expand(manual).click()
+  await preview.getByText('库存', { exact: true }).click()
+  await checkLocation()
+  await expand(manual).click()
   await preview.getByText('库存', { exact: true }).waitFor()
   assert.match(await preview.innerText(), /第 3 行/)
   await preview.getByRole('button', { name: '收起预览' }).click()
@@ -59,7 +79,7 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
     await term.fill('Fallback42')
     const pdf = result('guide.pdf')
     assert.match(await pdf.innerText(), /第 2 页/)
-    await pdf.click()
+    await expand(pdf).click()
     await preview.getByText('Fallback42', { exact: true }).waitFor()
     assert.match(await preview.innerText(), /第 2 页/)
     if (await tab.evaluate(() => navigator.pdfViewerEnabled !== false)) {
@@ -68,7 +88,7 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
     await term.fill('库存')
     await manual.waitFor()
   }
-  await manual.click()
+  await expand(manual).click()
   await preview.getByText('库存', { exact: true }).waitFor()
   await preview.getByRole('button', { name: '放大预览' }).click()
   const enlarged = tab.getByRole('dialog', { name: '附件预览' })

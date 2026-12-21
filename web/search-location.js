@@ -2,6 +2,20 @@ import { t } from './i18n.js'
 import { button, element as e, iconButton } from './dom.js'
 import { icon } from './icons.js'
 import { closeDrawerPane } from './page-drawer.js'
+import { attachmentID } from './attachments.js'
+
+// A file's display name can be edited independently of the original name.
+function matchAttachment(root, id) {
+  const ranges = []
+  for (const node of root.querySelectorAll('.attachment-reference > a:not(.attachment-download), .document-image > img')) {
+    if (attachmentID(node.getAttribute('href') || node.getAttribute('src')) !== id) continue
+    const range = new Range()
+    if (node.matches('img')) range.selectNode(node)
+    else range.selectNodeContents(node)
+    ranges.push(range)
+  }
+  return { text: ranges.map(range => range.toString()).join('\n'), ranges }
+}
 
 // Index rendered text, preserving offsets in the original text nodes. Block
 // boundaries and hard breaks act like spaces in a quoted search phrase.
@@ -84,6 +98,7 @@ export function showSearchLocation(editor, target, revision, reopen) {
     back, query, status, previous, next, iconButton('close', t('关闭搜索定位'), close))
   tools.append(bar)
   const highlights = typeof Highlight === 'function' ? CSS.highlights : null
+  const locate = target.attachmentID || (target.source === 'body' && target.pattern)
   let body
   let model = editor.state.doc
   let index = 0
@@ -99,7 +114,7 @@ export function showSearchLocation(editor, target, revision, reopen) {
   }
 
   function refresh() {
-    const current = matchBody(root, target.pattern)
+    const current = target.attachmentID ? matchAttachment(root, target.attachmentID) : matchBody(root, target.pattern)
     // Late link labels and formatting widgets also replace DOM text. Only a
     // document change should interrupt reading or announce a new version.
     const changed = body && model !== editor.state.doc && current.text !== body.text
@@ -115,7 +130,7 @@ export function showSearchLocation(editor, target, revision, reopen) {
     }
     previous.disabled = next.disabled = body.ranges.length < 2
     if (!body.ranges.length) {
-      count.textContent = t('正文中未找到匹配内容')
+      count.textContent = target.attachmentID ? t('正文中未找到附件引用') : t('正文中未找到匹配内容')
       return
     }
     index = Math.min(index, body.ranges.length - 1)
@@ -126,12 +141,12 @@ export function showSearchLocation(editor, target, revision, reopen) {
   // without changing the term. Remap on the next frame after DOM updates.
   const observer = new MutationObserver(() => {
     if (root.parentElement?.hidden) return close()
-    if (target.source !== 'body') return
+    if (!locate) return
     cancelAnimationFrame(frame)
     frame = requestAnimationFrame(refresh)
   })
   observer.observe(root.parentElement, { attributes: true, attributeFilter: ['hidden'] })
-  if (target.source === 'body' && target.pattern) {
+  if (locate) {
     // The automatic outline overlays the text only on narrow screens.
     const outline = root.closest('.workspace-main').querySelector('.outline-panel')
     if (outline && getComputedStyle(outline.closest('.side-panel')).position === 'fixed') closeDrawerPane(outline)

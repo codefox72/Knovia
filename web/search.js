@@ -265,7 +265,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     const pattern = searchPattern(keyword)
     const currentPages = new Map(knownPages)
     for (const hit of hits) currentPages.set(hit.id, hit)
-    rows = hits.map(hit => {
+    rows = []
+    const items = hits.map(hit => {
       const file = hit.attachment
       const title = file?.name || hit.title
       const path = [hit.path?.join(' › ') || resultPath(hit, currentPages, spaceNames), file && hit.title].filter(Boolean).join(' › ')
@@ -275,13 +276,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       const preview = excerpt(hit.body, pattern, location && viewport.clientWidth < 520 ? 6 : 32)
       const detail = location || (file && attachmentReason(file.reason))
       const detailID = detail ? `document-search-file-${key}` : null
-      const textMatch = location && {
-        page: hit.match.page,
-        note: () => e('div', { class: 'attachment-match' },
-          e('strong', {}, location), e('span', {}, highlight(hit.body, pattern)),
-          e('small', {}, t('如未自动定位，请在预览中查找高亮文字。'))),
-      }
       const updated = hit.updated ? new Date(hit.updated * 1000) : null
+      const time = updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null
       const alias = hit.match?.source === 'pageAlias' || hit.match?.source === 'attachmentAlias' ? hit.match.text : ''
       const aliasID = alias ? `document-search-alias-${key}` : null
       const descriptionIDs = [pathID, aliasID, detailID].filter(Boolean).join(' ')
@@ -289,39 +285,62 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
         e('span', { class: 'document-search-page-icon' }, icon(file ? 'clip' : 'file')),
         e('span', { class: 'document-search-copy' },
           path ? e('span', { class: 'document-search-path', id: pathID, title: path }, path) : null,
-          e('strong', { class: 'document-search-title', title }, highlight(title, pattern)),
+          e('strong', { class: 'document-search-title', title, id: file ? `document-search-title-${key}` : null }, highlight(title, pattern)),
           alias ? e('span', { class: 'document-search-excerpt', id: aliasID }, file ? t('附件别名 · ') : t('页面别名 · '), highlight(alias, pattern)) : null,
           detail ? e('span', { class: 'document-search-path', id: detailID, title: detail }, detail) : null,
           preview ? e('span', { class: 'document-search-excerpt' }, highlight(preview, state.titleOnly ? null : pattern)) : null,
           hit.verification ? e('span', { class: 'document-search-path' }, verificationLabel(hit.verification)) : null,
           file ? e('span', { class: 'document-search-path' }, t`上传者 · ${hit.creator || t('未记录')}`) : null),
-        e('span', { class: 'document-search-meta' },
+        file ? null : e('span', { class: 'document-search-meta' },
           hit.entry ? e('span', {}, visitTime(hit.entry)) : null,
-          updated ? e('time', { datetime: updated.toISOString() }, updatedDate.format(updated)) : null,
-          e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon(file ? 'chevron' : 'forward'))),
+          time, e('span', { class: 'document-search-open', 'aria-hidden': 'true' }, icon('forward'))),
       ]
       const attrs = { class: 'document-search-result', 'aria-label': title, 'aria-describedby': descriptionIDs || null }
       const visit = () => {
         const target = !hit.entry && (filtered || state.spaces.length || cursors.length) ? {
           query: term.value, filters: state, cursors, initialTag,
           scrollTop: viewport.scrollTop, focusID: document.activeElement === term ? null : key,
-          pattern, revision: hit.revision,
+          pattern, revision: hit.revision, attachmentID: file?.id,
           source: !state.titleOnly && !file && pattern?.test(hit.body || '') ? 'body' : hit.match?.source,
         } : null
         modal.close()
         return hit.entry ? continueReading(hit.id) : openPage(hit.id, target)
       }
-      return file ? attachments.fileButton(file, { label, attrs, openPage: visit, textMatch }) : button(label, visit, attrs)
-    })
-    results.replaceChildren(...rows.map((row, index) => {
-      const hit = hits[index]
+      const row = button(label, visit, attrs)
+      rows.push(row)
+      if (file) {
+        const textMatch = location && {
+          page: hit.match.page,
+          note: openPage => {
+            const heading = e('strong', {}, location)
+            const snippet = e('span', {}, highlight(hit.body, pattern))
+            if (openPage) return button([heading, snippet, icon('forward')], openPage,
+              { class: 'attachment-match', title: t('打开所属页面') })
+            return e('div', { class: 'attachment-match' }, heading, snippet,
+              e('small', {}, t('如未自动定位，请在预览中查找高亮文字。')))
+          },
+        }
+        const toggle = attachments.fileButton(file, {
+          label: [t('预览'), icon('chevron')], openPage: visit, textMatch,
+          attrs: { class: 'search-attachment-preview', title: t('附件预览'), 'aria-label': t('附件预览'),
+            'aria-describedby': `document-search-title-${key}` },
+        })
+        row.title = t('打开所属页面')
+        row.addEventListener('keydown', event => {
+          if (event.key !== 'ArrowRight' || event.isComposing) return
+          event.preventDefault()
+          toggle.click()
+        })
+        return e('li', { class: 'search-attachment' }, row, e('div', { class: 'document-search-meta' }, time, toggle))
+      }
       if (!hit.entry) return e('li', {}, row)
       const remove = iconButton('close', t`移除记录 ${hit.title}`, () => {
         recent.remove(hit.id)
         refreshHistory()
       })
       return e('li', { class: 'recent-page-row' }, row, remove)
-    }))
+    })
+    results.replaceChildren(...items)
     status.textContent = t`${hits.length} 项`
     previous.disabled = !cursors.length
     next.disabled = !nextCursor
@@ -371,7 +390,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     }
   })
   results.addEventListener('keydown', event => {
-    const index = rows.indexOf(event.target)
+    const index = rows.indexOf(event.target.matches('.search-attachment-preview')
+      ? event.target.closest('li').querySelector('.document-search-result') : event.target)
     if (index < 0 || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
     event.preventDefault()
     if (event.key === 'ArrowUp') (rows[index - 1] || term).focus()

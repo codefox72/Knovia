@@ -136,7 +136,7 @@ dialog.document-search-dialog[open] > .dialog-content {
   text-align: left;
 }
 
-.document-search-result:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--accent); }
+.document-search-result:is(:hover, :focus-visible) { background: var(--accent); }
 .document-search-result:focus-visible { outline-offset: -2px; }
 .document-search-page-icon {
   display: grid;
@@ -176,8 +176,29 @@ dialog.document-search-dialog[open] > .dialog-content {
 .document-search-meta { display: grid; justify-items: end; gap: 4px; align-self: start; }
 .document-search-meta time { color: var(--muted); font-size: 11px; white-space: nowrap; }
 .document-search-open { color: var(--tone); line-height: 1; visibility: hidden; }
-.document-search-result:is(:hover, :focus-visible, [aria-expanded]) .document-search-open { visibility: visible; }
-.document-search-result[aria-expanded=true] .document-search-open { transform: rotate(180deg); }
+.document-search-result:is(:hover, :focus-visible) .document-search-open { visibility: visible; }
+.search-attachment {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  column-gap: 4px;
+}
+.search-attachment > .document-search-result { grid-template-columns: auto minmax(0, 1fr); }
+.search-attachment > .document-search-meta { padding-top: 10px; }
+.search-attachment time { margin-inline-end: 11px; }
+.search-attachment-preview {
+  display: inline-flex; align-items: center; gap: 4px;
+  min-height: 34px; padding: 6px 8px; border-radius: 8px;
+  background: var(--panel); color: var(--tone); font-size: 13px;
+}
+.search-attachment-preview:is(:hover, :focus-visible, [aria-expanded=true]) { background: var(--accent); }
+.search-attachment-preview[aria-expanded=true] .ui-icon { transform: rotate(180deg); }
+.search-attachment button.attachment-match {
+  grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; text-align: start;
+}
+.search-attachment .attachment-match .ui-icon {
+  grid-column: 2; grid-row: 1 / 3; align-self: center; color: var(--tone);
+}
+.search-attachment .attachment-match:is(:hover, :focus-visible) { background: var(--accent); }
 .document-search-results .inline-preview-tools {
   flex-wrap: wrap; justify-content: flex-end; gap: 4px 10px;
 }

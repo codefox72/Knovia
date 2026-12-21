@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -34,6 +35,7 @@ func (s *Server) OnlineBackup(ctx context.Context, destination string) (err erro
 	}
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 	defer cancel()
+	ctx = context.WithValue(ctx, backupPaceKey{}, &backupPace{live: s})
 	go func() {
 		select {
 		case <-s.closed:
@@ -48,11 +50,14 @@ func (s *Server) OnlineBackup(ctx context.Context, destination string) (err erro
 	if err = s.diskRoom(0); err != nil {
 		return err
 	}
+	if err = backupCheckpoint(ctx); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp("", "knovia-online-")
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
+	defer func() { err = errors.Join(err, removeBackupStage(ctx, dir)) }()
 	snapshot := &Server{database: filepath.Join(dir, databaseName), documents: filepath.Join(dir, "documents"), uploads: filepath.Join(dir, "uploads"), basePath: s.basePath, version: s.version}
 	if err = s.stageBackup(ctx, snapshot, filepath.Dir(destination)); err != nil {
 		return err
@@ -62,6 +67,64 @@ func (s *Server) OnlineBackup(ctx context.Context, destination string) (err erro
 		return err
 	}
 	return snapshot.publishBackup(ctx, snapshot.database, destination, true)
+}
+
+// Only the serial online job carries this state through staging, compression
+// and verification. The receiver switches to the snapshot after staging, so
+// sample the original workspace, never the backup's own pool.
+type backupPaceKey struct{}
+
+type backupPace struct {
+	live *Server
+	next time.Time
+}
+
+func backupCheckpoint(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	pace, _ := ctx.Value(backupPaceKey{}).(*backupPace)
+	if pace == nil || time.Now().Before(pace.next) {
+		return nil
+	}
+	// Poll briefly to resume as soon as foreground work finishes. Give even
+	// a continuously busy workspace one small batch per wait, so long reads
+	// cannot starve a backup or keep reclamation suspended indefinitely.
+	s := pace.live
+	for range 3 {
+		if s.documentSyncs.Load() == 0 && s.db.Stats().InUse == 0 && s.readers.Stats().InUse == 0 {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Millisecond):
+		}
+	}
+	pace.next = time.Now().Add(2 * time.Millisecond)
+	return ctx.Err()
+}
+
+// Removing tens of thousands of staged files also competes with durable
+// saves. Yield between pages and uploads. Always finish cleanup, even after
+// cancellation or an error reading one of the staging directories.
+func removeBackupStage(ctx context.Context, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return os.RemoveAll(dir)
+	}
+cleanup:
+	for _, name := range []string{"documents", "uploads"} {
+		entries, _ := fs.ReadDir(root.FS(), name)
+		for _, entry := range entries {
+			if backupCheckpoint(ctx) != nil {
+				break cleanup
+			}
+			_ = root.RemoveAll(filepath.Join(name, entry.Name()))
+		}
+	}
+	root.Close()
+	return os.RemoveAll(dir)
 }
 
 func (s *Server) checkBackupDestination(destination string) (string, error) {
@@ -117,7 +180,7 @@ type backupWriter struct {
 }
 
 func (w *backupWriter) Write(p []byte) (int, error) {
-	if err := w.ctx.Err(); err != nil {
+	if err := backupCheckpoint(w.ctx); err != nil {
 		return 0, err
 	}
 	if w.remaining < int64(len(p)) {
@@ -281,7 +344,7 @@ func stageBackupFile(ctx context.Context, source *os.Root, dir, name string) (in
 	if err != nil {
 		return 0, err
 	}
-	size, err := copyArchiveData(ctx, out, in)
+	size, err := copyArchiveData(ctx, out, backupReader{ctx, in})
 	closeErr := out.Close()
 	if err != nil {
 		return 0, err

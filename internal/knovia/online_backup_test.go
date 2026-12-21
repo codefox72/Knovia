@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -525,5 +526,137 @@ func TestBackupReadingKeepsOnlyMetadata(t *testing.T) {
 	md, err := fs.ReadFile(z, fmt.Sprintf("reading/pages/%d.md", page.ID))
 	if err != nil || !strings.Contains(string(md), "text") {
 		t.Fatalf("reading content %q: %v", md, err)
+	}
+}
+
+// Keep a live reader busy outside the synthetic clock. A short deadline
+// during that load must stop the online job before it publishes anything.
+func TestOnlineBackupYieldsToForeground(t *testing.T) {
+	f := setupFixture(t)
+	f.page(1, 0, "foreground")
+	reader, err := f.app.readers.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "yield.zip")
+	synctest.Test(t, func(t *testing.T) {
+		// The shutdown watcher must select on channels in the same clock.
+		s := &Server{db: f.app.db, readers: f.app.readers, database: f.app.database,
+			uploads: f.app.uploads, documents: f.app.documents, closed: make(chan struct{})}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+		defer cancel()
+		if err := s.OnlineBackup(ctx, target); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("online backup did not yield to a busy workspace: %v", err)
+		}
+		if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+			t.Fatalf("unexpected publication after cancellation: %v, %v", files, err)
+		}
+		if !s.reclamation.begin() {
+			t.Fatal("cancelled backup still blocking file reclamation")
+		}
+		s.reclamation.end()
+	})
+}
+
+// Model the file-sync part of a save when neither pool is in use. A pause
+// at job startup alone cannot protect edits arriving after staging starts.
+func TestOnlineBackupYieldsDuringCopyAndPublication(t *testing.T) {
+	pool, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "sample"), []byte("sample"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	source, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer source.Close()
+	stage := t.TempDir()
+	file, err := os.CreateTemp(t.TempDir(), "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	for name, work := range map[string]func(context.Context) error{
+		"stage": func(ctx context.Context) error {
+			_, err := stageBackupFile(ctx, source, stage, "sample")
+			return err
+		},
+		"archive": func(ctx context.Context) error {
+			w := backupWriter{ctx: ctx, file: file}
+			_, err := w.Write([]byte("sample"))
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				live := &Server{db: pool, readers: pool}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Millisecond)
+				defer cancel()
+				ctx = context.WithValue(ctx, backupPaceKey{}, &backupPace{live: live})
+				live.documentSyncs.Add(1)
+				if err := work(ctx); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("backup ignored document sync: %v", err)
+				}
+			})
+		})
+	}
+}
+
+// A long-running query should not turn a short backup into a timeout.
+// Drive enough separate batches to expose cumulative delays.
+func TestOnlineBackupProgressUnderContinuousLoad(t *testing.T) {
+	pool, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	held, err := pool.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	file, err := os.CreateTemp(t.TempDir(), "archive")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer file.Close()
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		live := &Server{db: pool, readers: pool}
+		w := backupWriter{ctx: context.WithValue(ctx, backupPaceKey{}, &backupPace{live: live}), file: file}
+		for i := range 25 {
+			time.Sleep(4 * time.Millisecond) // time spent preparing the next output
+			if _, err := w.Write([]byte("data")); err != nil {
+				t.Fatalf("only %d batches written under continuous load: %v", i, err)
+			}
+		}
+	})
+}
+
+func TestOnlineBackupCleanupStaysInsideStage(t *testing.T) {
+	stage, other := t.TempDir(), t.TempDir()
+	kept := filepath.Join(other, "kept")
+	if err := os.WriteFile(kept, []byte("fixture"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(other, filepath.Join(stage, "uploads")); err != nil {
+		t.Fatal(err)
+	}
+	if err := removeBackupStage(t.Context(), stage); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(stage); !os.IsNotExist(err) {
+		t.Fatal("stage was not removed")
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("cleanup followed a link outside the stage: %v", err)
 	}
 }

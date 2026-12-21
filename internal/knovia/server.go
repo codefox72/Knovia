@@ -21,6 +21,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/microcosm-cc/bluemonday"
@@ -70,6 +71,7 @@ type Server struct {
 	uploads             string
 	documents           string
 	documentWrites      sync.RWMutex
+	documentSyncs       atomic.Int32
 	collab              collaborationHub
 	draftCollab         collaborationHub
 	closed              chan struct{}

@@ -90,6 +90,9 @@ func (s *Server) storeDocumentVersion(p Page) (string, error) {
 	if err = s.diskRoom(int64(len(markdown) + len(title) + len(record) + 5)); err != nil {
 		return "", err
 	}
+	// Saves sync files and directories outside either SQLite pool.
+	s.documentSyncs.Add(1)
+	defer s.documentSyncs.Add(-1)
 	pageDir := filepath.Join(s.documents, strconv.FormatInt(id, 10))
 	if err = os.MkdirAll(pageDir, 0700); err != nil {
 		return "", err

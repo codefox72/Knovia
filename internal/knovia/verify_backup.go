@@ -191,7 +191,7 @@ func readBackupJSON(ctx context.Context, f *zip.File, value any) error {
 		return err
 	}
 	defer r.Close()
-	data, err := io.ReadAll(io.LimitReader(verificationReader{ctx, r}, maxBackupJSON+1))
+	data, err := io.ReadAll(io.LimitReader(backupReader{ctx, r}, maxBackupJSON+1))
 	if err != nil || uint64(len(data)) != f.UncompressedSize64 {
 		return errors.New("record read failed")
 	}
@@ -218,7 +218,7 @@ func verifyBackupEntry(ctx context.Context, f *zip.File, target string, index ma
 		}
 		dst = io.MultiWriter(sum, out)
 	}
-	err = copyBackupEntry(dst, verificationReader{ctx, input}, f.UncompressedSize64)
+	err = copyBackupEntry(dst, backupReader{ctx, input}, f.UncompressedSize64)
 	if out != nil && out.Close() != nil {
 		return errBackupStaging
 	}
@@ -231,13 +231,13 @@ func verifyBackupEntry(ctx context.Context, f *zip.File, target string, index ma
 	return nil
 }
 
-type verificationReader struct {
+type backupReader struct {
 	ctx context.Context
 	r   io.Reader
 }
 
-func (v verificationReader) Read(p []byte) (int, error) {
-	if err := v.ctx.Err(); err != nil {
+func (v backupReader) Read(p []byte) (int, error) {
+	if err := backupCheckpoint(v.ctx); err != nil {
 		return 0, err
 	}
 	return v.r.Read(p)

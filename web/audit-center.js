@@ -64,6 +64,7 @@ const workspaceActions = {
   'backup.settings': t('修改备份计划'), 'backup.request': t('请求立即备份'), 'backup.run': t('执行备份'),
   'attachment.index.enable': t('启用全文检索'), 'attachment.index.disable': t('停用全文检索'),
   'attachment.index.clear': t('清空附件索引'), 'attachment.index.rebuild': t('重建附件索引'),
+  'attachment.index.exclude': t('修改附件索引排除规则'),
   'attachment.index.retry': t('重试附件提取'),
   'audit.retention': t('调整审计保留期'),
 }

@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 
+	"local/knovia/internal/attachmenttext"
+
 	"github.com/JohannesKaufmann/html-to-markdown/v2/converter"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/base"
 	"github.com/JohannesKaufmann/html-to-markdown/v2/plugin/commonmark"
@@ -198,11 +200,12 @@ func attachmentMIME(data []byte, name string) string {
 }
 
 type fileMetadata struct {
-	ID      string `json:"id"`
-	Name    string `json:"name"`
-	MIME    string `json:"mime"`
-	Size    int64  `json:"size"`
-	Preview string `json:"preview,omitempty"`
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MIME     string `json:"mime"`
+	Size     int64  `json:"size"`
+	Preview  string `json:"preview,omitempty"`
+	Encoding string `json:"encoding,omitempty"`
 }
 
 func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fileMetadata, error) {
@@ -218,7 +221,7 @@ func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fil
 		file.Close()
 		return nil, nil, fileMetadata{}, err
 	}
-	header := make([]byte, 512)
+	header := make([]byte, 8192)
 	n, err := file.ReadAt(header, 0)
 	if err != nil && !errors.Is(err, io.EOF) {
 		file.Close()
@@ -248,15 +251,16 @@ func (s *Server) openAttachment(metadata attachment) (*os.File, os.FileInfo, fil
 		result.Preview = "image"
 	case "application/pdf":
 		result.Preview = "pdf"
-	case "text/plain":
-		result.Preview = "text"
-	case "text/markdown":
-		result.Preview = "markdown"
 	default:
 		if strings.HasPrefix(kind, "audio/") {
 			result.Preview = "audio"
 		} else if strings.HasPrefix(kind, "video/") {
 			result.Preview = "video"
+		} else if _, charset, reason := attachmenttext.DetectText(header[:n], info.Size() > int64(n)); reason == "" && ext != ".pdf" {
+			result.Preview, result.MIME, result.Encoding = "text", "text/plain", charset
+			if ext == ".md" || ext == ".markdown" {
+				result.Preview, result.MIME = "markdown", "text/markdown"
+			}
 		} else if metadata.mime != "" {
 			result.MIME = metadata.mime
 		}

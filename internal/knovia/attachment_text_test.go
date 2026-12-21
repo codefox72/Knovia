@@ -166,7 +166,7 @@ func TestAttachmentTextAdminLifecycle(t *testing.T) {
 		{"ok.txt", []byte("可搜索正文")},
 		{"scan.pdf", manualPDF("q Q")},
 		{"invalid.docx", []byte("not a docx")},
-		{"other.bin", []byte("ignored")},
+		{"other.bin", []byte("GIF89aXyz")},
 		{"legacy.txt", []byte{0xff, 0x82}},
 		{"locked.pdf", bytes.Replace(manualPDF("BT ET"), []byte("/Root 1 0 R"), []byte("/Root 1 0 R /Encrypt 22 0 R"), 1)},
 		{"oversize.md", bytes.Repeat([]byte{'y'}, 1_000_001)},
@@ -439,6 +439,84 @@ func TestAttachmentTextSeparateLimitAndDraftIsolation(t *testing.T) {
 		f.request(f.admin, "GET", "/api/search?q="+query, 200, nil, &results)
 		if len(results) != n {
 			t.Fatalf("search %q returned %+v", query, results)
+		}
+	}
+}
+
+func TestAttachmentTextRulesAndUpgrade(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "Config")
+	var html string
+	ids := map[string]string{}
+	for name, content := range map[string]string{"project.JSON": "{\n\"testKey\":\"PlainNeedle\"\n}", ".env": "SecretNeedle", "a.KEy": "HiddenNeedle", "readme": "OverviewNeedle"} {
+		var file map[string]string
+		f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, name, []byte(content)), &file)
+		ids[name] = file["id"]
+		html += `<p><a href="` + file["url"] + `">see</a></p>`
+	}
+	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html}, &p)
+	status := awaitTextIndex(f, 4)
+	if status.Success != 2 || status.Skipped != 2 {
+		t.Fatal(status)
+	}
+	find := func(q string, n int) {
+		t.Helper()
+		var hits []textHit
+		f.request(f.admin, "GET", "/api/search?q="+q, 200, nil, &hits)
+		if len(hits) != n {
+			t.Fatalf("%s: %v", q, hits)
+		}
+	}
+	find("PlainNeedle", 1)
+	find("SecretNeedle", 0)
+	find("HiddenNeedle", 0)
+	find("OverviewNeedle", 1)
+	set := func(patterns string, code int) {
+		t.Helper()
+		f.request(f.admin, "POST", attachmentIndexEndpoint, code, map[string]any{"userId": 1, "revision": status.Revision, "action": "exclude", "exclusions": patterns}, nil)
+	}
+	set("../*.json", 400)
+	set(".env\n*.key\n*.json", 200)
+	set("", 409)
+	find("PlainNeedle", 0)
+	f.request(f.admin, "GET", "/files/"+ids["project.JSON"]+"?currentText=1", 404, nil, nil)
+	f.request(f.admin, "GET", "/files/"+ids["project.JSON"]+"?download=1", 200, nil, nil)
+	status = awaitTextIndex(f, 4)
+	if status.Skipped != 3 {
+		t.Fatal(status)
+	}
+	var leaked int
+	if err := f.app.db.QueryRow(`SELECT count(*) FROM attachment_text_jobs WHERE reason='excluded' AND
+ (bytes<>0 OR body<>'' OR marks<>'' OR id IN (SELECT rowid FROM attachment_text_fts WHERE attachment_text_fts MATCH 'pla'))`).Scan(&leaked); err != nil || leaked != 0 {
+		t.Fatal(err, leaked)
+	}
+	set(".env\n*.key", 200)
+	status = awaitTextIndex(f, 4)
+	find("PlainNeedle", 1)
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "knovia.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.Exec(`DELETE FROM attachment_text_fts WHERE rowid IN(SELECT id FROM attachment_text_jobs WHERE file_id=?1);
+ UPDATE attachment_text_jobs SET reason='unsupported',status='skipped',body='',marks='',bytes=0 WHERE file_id=?1;
+ UPDATE attachment_text_jobs SET parser=1`, ids["project.JSON"]); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.start()
+	status = awaitTextIndex(f, 4)
+	if status.Success != 2 {
+		t.Fatal(status)
+	}
+	find("PlainNeedle", 1)
+	for _, job := range status.Jobs {
+		if job.Name == "readme" && job.Attempts != 1 {
+			t.Fatal("unchanged index was rebuilt")
 		}
 	}
 }

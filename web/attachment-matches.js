@@ -1,6 +1,7 @@
 import { t } from './i18n.js'
 
 const reasons = {
+  excluded: t('文件名符合排除规则'),
   empty: t('未提取到文字'),
   invalid: t('文件损坏或格式无效'),
   unsupported: t('不支持此格式'),

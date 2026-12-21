@@ -27,8 +27,7 @@ function renderMarkdown(text) {
   return e('article', { class: 'prose readonly' }, fragment)
 }
 
-function decodeText(bytes, partial) {
-  let encoding = 'utf-8'
+function decodeText(bytes, partial, encoding = 'utf-8') {
   if (bytes[0] === 0xff && bytes[1] === 0xfe) encoding = 'utf-16le'
   if (bytes[0] === 0xfe && bytes[1] === 0xff) encoding = 'utf-16be'
   // Streaming a partial range leaves an incomplete final character out of the preview.
@@ -43,16 +42,45 @@ function decodeText(bytes, partial) {
   }
 }
 
+// Keep line numbers relative to the original file, including blank lines.
+// Render Markdown source for matches because rendered blocks lose lines.
+function locatedSource(text, match, limit) {
+  let start = 0
+  for (let n = 1; n < match.line; n++) {
+    start = text.indexOf('\n', start) + 1
+    if (!start) return null
+  }
+  const newline = text.indexOf('\n', start)
+  const end = newline < 0 ? text.length : newline
+  const line = text.slice(start, end)
+  const hit = match.pattern?.exec(line)
+  const offset = hit ? hit.index : match.quote ? line.indexOf(match.quote) : 0
+  const center = start + Math.max(0, offset)
+  const from = Math.max(0, Math.min(center - limit / 2, text.length - limit))
+  const to = from + limit
+  // A minified JSON document may be a single screen-spanning line.
+  // Anchor the preview to the actual word when the line wraps many times.
+  const left = line.length > 160 ? center : start
+  const right = line.length > 160 ? Math.min(end, left + (hit?.[0].length || match.quote?.length || 64)) : end
+  const target = e('mark', { class: 'preview-line-match', 'data-line': match.line }, text.slice(left, right))
+  return e('pre', { class: 'preview-plain-text' },
+    from ? '…\n' : '', text.slice(from, left), target, text.slice(right, to), to < text.length ? '\n…' : '')
+}
+
 export async function textAttachmentPreview(file, signal) {
   const limit = previewKiB * 1024
-  const partial = file.size > limit
+  // An authorized line match may be beyond the regular 256 KiB preview.
+  const match = file.textMatch?.line > 0 && file.size <= 20 * 1024 * 1024 ? file.textMatch : null
+  const partial = !match && file.size > limit
   const response = await fetchAttachment(`/files/${file.id}?preview=1${file.textMatch ? '&currentText=1' : ''}`, {
     signal, headers: partial ? { Range: `bytes=0-${limit - 1}` } : {},
   })
-  const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, limit)
-  const text = decodeText(bytes, partial)
+  const bytes = new Uint8Array(await response.arrayBuffer()).subarray(0, match ? file.size : limit)
+  const text = decodeText(bytes, partial, file.encoding).replace(/\r\n?/g, '\n')
   if (!text) return e('p', { class: 'preview-status' }, t('文件内容为空。'))
-  const content = file.preview === 'markdown' ? renderMarkdown(text) : e('pre', { class: 'preview-plain-text' }, text)
+  const located = match && locatedSource(text, match, limit)
+  const content = located || (file.preview === 'markdown' ? renderMarkdown(text.slice(0, limit)) :
+    e('pre', { class: 'preview-plain-text' }, text.slice(0, limit)))
   return e('div', { class: 'preview-text-scroll', tabindex: 0, 'aria-label': t('附件正文'), role: 'region' },
     partial ? e('p', { class: 'preview-text-limit' }, t`仅预览前 ${previewKiB} KiB，下载原文件可查看全文。`) : null, content)
 }

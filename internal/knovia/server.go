@@ -317,7 +317,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("open read pool: %w", err)
 	}
-	if _, err = db.Exec(attachmentTextSchema); err != nil {
+	if err = initAttachmentText(db); err != nil {
 		s.readers.Close()
 		db.Close()
 		return nil, fmt.Errorf("initialize attachment search: %w", err)

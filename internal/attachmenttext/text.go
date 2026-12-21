@@ -7,7 +7,6 @@ import (
 	"io"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -55,23 +54,21 @@ func parse(data []byte, ext string) (res Result) {
 	}
 	var d document
 	switch ext {
-	case ".txt", ".md", ".markdown":
-		if !utf8.Valid(data) || bytes.ContainsFunc(data, func(r rune) bool { return unicode.IsControl(r) && !unicode.IsSpace(r) }) {
-			return Result{Reason: "encoding"}
+	case ".docx":
+		d.word(data)
+	case ".pdf":
+		d.pdf(data)
+	default:
+		raw, _, reason := DetectText(data, false)
+		if reason != "" {
+			return Result{Reason: reason}
 		}
-		raw := strings.TrimPrefix(string(data), "\ufeff")
 		raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
 		n := 0
 		for line := range strings.SplitSeq(raw, "\n") {
 			n++
 			d.add(Mark{Line: n}, line)
 		}
-	case ".docx":
-		d.word(data)
-	case ".pdf":
-		d.pdf(data)
-	default:
-		return Result{Reason: "unsupported"}
 	}
 	if d.chars == 0 {
 		return Result{Reason: "empty"}

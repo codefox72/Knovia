@@ -21,7 +21,7 @@ import (
 //go:embed attachment_text.sql
 var attachmentTextSchema string
 
-const textParserVersion = 1
+const textParserVersion = 2
 
 func (s *Server) runAttachmentText(ctx context.Context) {
 	defer close(s.attachmentTextDone)
@@ -63,14 +63,18 @@ func (s *Server) attachmentTextStep(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		var id int64
-		var file, name string
-		err = s.readers.QueryRowContext(ctx, `SELECT j.id,j.file_id,f.name
+		var file, name, exclusions string
+		err = s.readers.QueryRowContext(ctx, `SELECT j.id,j.file_id,f.name,(SELECT exclusions FROM attachment_text_policy)
            FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id
            WHERE status='pending' AND lease<=unixepoch() AND parser=?
            AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=j.file_id)
-           ORDER BY lease,j.id LIMIT 1`, textParserVersion).Scan(&id, &file, &name)
+           ORDER BY lease,j.id LIMIT 1`, textParserVersion).Scan(&id, &file, &name, &exclusions)
 		if err == nil {
-			return s.extractAttachment(ctx, id, file, name, maxMiB, revision)
+			rules, err := parseTextExclusions(exclusions)
+			if err != nil {
+				return false, err
+			}
+			return s.extractAttachment(ctx, id, file, name, maxMiB, revision, rules.excludes(name))
 		}
 		if err != sql.ErrNoRows {
 			return false, err
@@ -136,7 +140,7 @@ func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision i
 	return true, err
 }
 
-func (s *Server) extractAttachment(ctx context.Context, id int64, file, name string, maxMiB, revision int) (bool, error) {
+func (s *Server) extractAttachment(ctx context.Context, id int64, file, name string, maxMiB, revision int, excluded bool) (bool, error) {
 	var attempt int
 	err := s.db.QueryRowContext(ctx, `UPDATE attachment_text_jobs SET lease=unixepoch()+60,attempts=attempts+1
   WHERE id=? AND status='pending' AND lease<=unixepoch()
@@ -145,7 +149,10 @@ func (s *Server) extractAttachment(ctx context.Context, id int64, file, name str
 		return false, err
 	}
 	// No SQL transaction or publication lock while reading or parsing a file.
-	content, digest := s.readAttachmentText(ctx, file, name, maxMiB)
+	content, digest := attachmenttext.Result{Reason: "excluded"}, ""
+	if !excluded {
+		content, digest = s.readAttachmentText(ctx, file, name, maxMiB)
+	}
 	status := "skipped"
 	marks := ""
 	switch content.Reason {

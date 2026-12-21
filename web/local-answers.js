@@ -320,7 +320,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       return open(source)
     }
     const textMatch = file && {
-      page: source.match.page,
+      page: source.match.page, line: source.match.line, quote: source.quote,
       async recheck(signal) {
         if (!await current.check()) return false
         const body = { ...range, page: source.id, file: file.id, version: source.version, reference: source.reference }

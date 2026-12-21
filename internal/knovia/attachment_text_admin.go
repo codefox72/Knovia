@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"net/http"
 	"strconv"
+	"strings"
 )
 
 type textJobRow struct {
@@ -14,17 +15,18 @@ type textJobRow struct {
 	Attempts int    `json:"attempts"`
 }
 type textIndexStatus struct {
-	UserID   int64        `json:"userId"`
-	Enabled  bool         `json:"enabled"`
-	MaxMiB   int          `json:"maxMiB"`
-	Revision int64        `json:"revision"`
-	Bytes    int64        `json:"bytes"`
-	Pending  int          `json:"pending"`
-	Success  int          `json:"success"`
-	Failed   int          `json:"failed"`
-	Skipped  int          `json:"skipped"`
-	Jobs     []textJobRow `json:"jobs"`
-	More     bool         `json:"more"`
+	Exclusions string       `json:"exclusions"`
+	UserID     int64        `json:"userId"`
+	Enabled    bool         `json:"enabled"`
+	MaxMiB     int          `json:"maxMiB"`
+	Revision   int64        `json:"revision"`
+	Bytes      int64        `json:"bytes"`
+	Pending    int          `json:"pending"`
+	Success    int          `json:"success"`
+	Failed     int          `json:"failed"`
+	Skipped    int          `json:"skipped"`
+	Jobs       []textJobRow `json:"jobs"`
+	More       bool         `json:"more"`
 }
 
 func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u User) error {
@@ -49,7 +51,7 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	out := textIndexStatus{UserID: u.ID, Jobs: []textJobRow{}}
-	if err = tx.QueryRow("SELECT enabled,max_mib,revision FROM attachment_text_settings").Scan(&out.Enabled, &out.MaxMiB, &out.Revision); err != nil {
+	if err = tx.QueryRow("SELECT enabled,max_mib,revision,exclusions FROM attachment_text_settings CROSS JOIN attachment_text_policy").Scan(&out.Enabled, &out.MaxMiB, &out.Revision, &out.Exclusions); err != nil {
 		return err
 	}
 	rows, err := tx.Query(`SELECT file_id,f.name,j.status,j.reason,j.attempts,j.bytes FROM attachment_text_jobs j JOIN files f ON j.file_id=f.id
@@ -104,16 +106,17 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 
 func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u User) error {
 	var in struct {
-		UserID   int64  `json:"userId"`
-		Revision *int64 `json:"revision"`
-		MaxMiB   *int   `json:"maxMiB"`
-		Action   string `json:"action"`
-		ID       string `json:"id"`
+		UserID     int64   `json:"userId"`
+		Revision   *int64  `json:"revision"`
+		MaxMiB     *int    `json:"maxMiB"`
+		Action     string  `json:"action"`
+		Exclusions *string `json:"exclusions"`
+		ID         string  `json:"id"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
-	if in.Action != "retry" && in.ID != "" || in.MaxMiB != nil && (in.Action != "rebuild" || *in.MaxMiB < 1 || *in.MaxMiB > 20) {
+	if (in.Action == "exclude") != (in.Exclusions != nil) || in.Action != "retry" && in.ID != "" || in.MaxMiB != nil && (in.Action != "rebuild" || *in.MaxMiB < 1 || *in.MaxMiB > 20) {
 		return problem{400, "请求格式无效"}
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -149,6 +152,17 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 		if _, err = tx.Exec("DELETE FROM attachment_text_links; DELETE FROM attachment_text_jobs; DELETE FROM attachment_text_fts"); err != nil {
 			return err
 		}
+	case "exclude":
+		rules, err := parseTextExclusions(*in.Exclusions)
+		if err != nil {
+			return err
+		}
+		if err = rules.apply(tx); err != nil {
+			return err
+		}
+		if _, err = tx.Exec("UPDATE attachment_text_policy SET exclusions=?", strings.Join(rules, "\n")); err != nil {
+			return err
+		}
 	case "retry":
 		visible, err := s.canReadAttachmentText(tx, u, in.ID)
 		if err != nil {
@@ -161,7 +175,7 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 			return staleTask
 		}
 		result, err := tx.Exec(`UPDATE attachment_text_jobs SET status='pending',reason='',lease=0
-    WHERE file_id=? AND status IN ('failed','skipped')`, in.ID)
+    WHERE file_id=? AND status IN ('failed','skipped') AND reason<>'excluded'`, in.ID)
 		if err != nil {
 			return err
 		}

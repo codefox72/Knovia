@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, field, form, input } from './dom.js'
+import { api, button, dialog, element as e, field, form, input, notice } from './dom.js'
 import { attachmentReason } from './attachment-matches.js'
 
 const endpoint = '/api/admin/attachment-index'
@@ -25,9 +25,26 @@ export async function loadAttachmentIndex(section, userId) {
     if (limit.value === String(settings.maxMiB)) editRevision = undefined
     else editRevision ??= settings.revision
   })
+  let ruleRevision
+  const patterns = e('textarea', { name: 'exclusions', rows: 4, spellcheck: 'false', autocapitalize: 'off',
+    placeholder: '.env\n.env.*\n*.key\n*.pem' })
+  const ruleError = e('p', { role: 'alert', hidden: true })
+  patterns.addEventListener('input', () => {
+    ruleError.hidden = true
+    if (patterns.value === settings.exclusions) ruleRevision = undefined
+    else ruleRevision ??= settings.revision
+  })
+  const policy = e('section', { class: 'settings-card attachment-index-policy' },
+    e('h2', {}, t('排除规则')),
+    e('p', {}, t('符合规则的附件不参与全文检索和 AI 问答。保存后会移除对应的正文索引，仍可按文件名和别名搜索。')),
+    form(() => change('exclude', { exclusions: patterns.value }, ruleRevision ?? settings.revision), [
+      field(t('排除的文件名'), patterns),
+      e('small', {}, t('每行一个文件名，不区分大小写。* 匹配任意数量的字符，? 匹配一个字符。留空表示不排除。')),
+      ruleError,
+    ], t('保存排除规则')))
   const controls = e('section', { class: 'settings-card' },
     title,
-    e('p', {}, t('提取正式页面中 PDF、DOCX、TXT 和 Markdown 附件的文字。停用后保留索引，仍可按文件名或别名搜索。')),
+    e('p', {}, t('提取正式页面中的 PDF、DOCX 和可读文本，包括 JSON、日志、源代码等。停用后保留索引，仍可按文件名或别名搜索。')),
     e('div', { class: 'attachment-index-actions' }, toggle, button(t('清空索引'), () => confirm(false))),
     form(() => confirm(true), [
       field(t('单个附件上限（MiB）'), limit),
@@ -64,6 +81,9 @@ export async function loadAttachmentIndex(section, userId) {
     confirmation?.close()
     section.removeAttribute('aria-busy')
     settings = undefined
+    patterns.value = ''
+    ruleRevision = undefined
+    ruleError.hidden = true
     editRevision = undefined
     report = null
     limit.value = ''
@@ -84,16 +104,26 @@ export async function loadAttachmentIndex(section, userId) {
       if (body?.action === 'rebuild' && data.userId === userId && limit.value === String(body.maxMiB)) {
         editRevision = undefined
       }
+      if (body?.action === 'exclude' && data.userId === userId) {
+        if (patterns.value === body.exclusions) ruleRevision = undefined
+        ruleError.hidden = true
+        notice(t('排除规则已保存'))
+      }
       if (current !== generation) return
       if (data.userId !== userId) return clearPanel(t('账号已切换，请刷新页面'))
       show(data, followup)
     } catch (error) {
-      if (current === generation && section.isConnected) clearPanel(error.message)
+      if (current !== generation || !section.isConnected) return
+      if (body?.action === 'exclude' && error.status === 400) {
+        ruleError.textContent = error.message
+        ruleError.hidden = false
+        for (const button of section.querySelectorAll('button')) button.disabled = false
+      } else clearPanel(error.message)
     } finally {
       if (body) writing = false
       if (current === generation && !writing) {
         section.removeAttribute('aria-busy')
-        for (const button of controls.querySelectorAll('button')) button.disabled = false
+        for (const button of [...controls.querySelectorAll('button'), ...policy.querySelectorAll('button')]) button.disabled = false
       } else if (body && controls.isConnected) {
         // A focus check overtook a mutation. Read once after it settles,
         // without replaying the write or showing its older report.
@@ -103,19 +133,20 @@ export async function loadAttachmentIndex(section, userId) {
   }
 
   function show(data, followup) {
-    const { enabled, revision, jobs, maxMiB } = data
-    settings = { enabled, revision, maxMiB }
+    const { enabled, revision, jobs, maxMiB, exclusions = '' } = data
+    settings = { enabled, revision, maxMiB, exclusions }
+    if (ruleRevision === undefined && patterns.value !== exclusions) patterns.value = exclusions
     title.textContent = enabled ? t('已启用') : t('已停用')
     toggle.textContent = enabled ? t('停用全文检索') : t('启用全文检索')
     if (editRevision === undefined && limit.value !== String(maxMiB)) limit.value = maxMiB
-    if (!controls.isConnected) section.replaceChildren(controls)
+    if (!controls.isConnected) section.replaceChildren(controls, policy)
     report?.remove()
     const rows = jobs.map(job => {
       const reason = attachmentReason(job.reason)
       return e('li', {},
         e('div', {}, e('strong', {}, job.name),
           e('small', {}, [states[job.status], reason, t`尝试 ${job.attempts} 次`].filter(Boolean).join(' · '))),
-        enabled && ['failed', 'skipped'].includes(job.status)
+        enabled && job.reason !== 'excluded' && ['failed', 'skipped'].includes(job.status)
           ? button(t('重试'), () => change('retry', { id: job.id })) : null)
     })
     report = e('section', { class: 'settings-card' },

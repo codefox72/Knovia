@@ -141,6 +141,11 @@ async function renderAttachment(file, stage, signal, modal) {
     if (signal.aborted) return
     stage.dataset.kind = kind
     stage.replaceChildren(content)
+    const target = content.querySelector('.preview-line-match')
+    if (target) {
+      const y = target.getBoundingClientRect().top - content.getBoundingClientRect().top
+      content.scrollTop = Math.max(0, y - content.clientHeight / 3)
+    }
     return
   }
   let media

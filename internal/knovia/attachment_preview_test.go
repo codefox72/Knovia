@@ -29,7 +29,13 @@ func TestAttachmentMetadataAndInlinePreviewCheckCurrentAccess(t *testing.T) {
 		{"旧笔记.Markdown", "\xff\xfe#\x00 \x00", "markdown", "text/markdown"},
 		{"中文.txt", "\xd6\xd0\xce\xc4", "text", "text/plain"},
 		{"二进制.txt", "\x00\x01\x02\x03", "", "application/octet-stream"},
-		{"其他.log", "some text", "", "text/plain; charset=utf-8"},
+		{"其他.log", "some text", "text", "text/plain"},
+		{"config.json", "{\"key\":true}", "text", "text/plain"},
+		{"no-extension", "plain words", "text", "text/plain"},
+		{"script.js", "alert('xss')", "text", "text/plain"},
+		{"report.html", "<html><script>alert(1)</script></html>", "text", "text/plain"},
+		{"raw.xml", "<?xml version=\"1.0\"?><test/>", "text", "text/plain"},
+		{"中文.csv", "\xff\xfe\x2d\x4e\x87\x65", "text", "text/plain"},
 	} {
 		var file map[string]string
 		f.request(f.admin, "POST", page.api()+"/files", 201, uploadBody(t, sample.name, []byte(sample.content)), &file)

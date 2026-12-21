@@ -300,3 +300,8 @@
 .attachment-index-actions button, .attachment-index-jobs button {
   border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; font-size: 13px;
 }
+
+.attachment-index-policy textarea {
+  width: 100%; min-height: 7.5em; resize: vertical; line-height: 1.5; font-family: ui-monospace, monospace;
+}
+.attachment-index-policy [role=alert] { color: var(--danger); }

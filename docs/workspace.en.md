@@ -158,7 +158,9 @@ Press `Ctrl+K` or `⌘K` and enter a phrase from the manual, such as “failover
 | --- | --- |
 | PDF with a text layer | Page number. Font mappings and layout can affect extraction. Knovia does not run OCR on scanned images |
 | DOCX | Paragraph and recognized headings. Lists and table text are searchable. Page numbers vary with layout |
-| UTF-8 TXT and Markdown | Original line number, counting blank lines |
+| Readable text, including JSON, logs, source code and Markdown | The original line number includes blank lines. Expand the preview to highlight the matching line. |
+
+Content detection works even without a filename extension. It recognizes UTF-8, UTF-16 with a byte order mark, some unmarked UTF-16 and recognizable GB18030 text. HTML and scripts display as plain text. The ordinary preview shows the first 256 KiB. Search results and AI citations can take you to a later matching line.
 
 Indexing begins after a published page links directly to the file. Allow time for processing. References only in drafts, history, trash or archives do not qualify. You need read and download access to both the file’s owner page and at least one active referring page.
 

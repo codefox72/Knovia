@@ -145,3 +145,8 @@ dialog.attachment-panel:not(.side-panel)[open] {
   border-inline-start: 3px solid var(--tone); background: var(--layer);
 }
 .attachment-match small { color: var(--muted); }
+
+.preview-line-match {
+  background: #ffe596; color: #392900; border-radius: 3px;
+  padding-block: 2px; -webkit-box-decoration-break: clone; box-decoration-break: clone;
+}

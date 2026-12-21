@@ -563,6 +563,10 @@ Older installations may use `wiki.db`. Knovia recognizes the existing database a
 
 Manage indexing for the workspace under **Settings → System → Attachment full-text search**. It is enabled by default. A published page must link to each file. Existing files are processed in the background without another upload. See the [settings example](images/file-settings.png) in Chinese.
 
+After an upgrade, the indexer retries files previously skipped for format or encoding and keeps existing successful extractions. Alongside dedicated PDF and DOCX readers, content detection recognizes text regardless of extension. JSON, configuration files, logs and source code may contain credentials. Spaces with AI enabled can send matching excerpts to the model.
+
+Under **Exclusion rules**, enter one filename pattern per line. The defaults are `.env`, `.env.*`, `*.key` and `*.pem`. Matching ignores case. Use `*` for zero or more characters and `?` for one character. You can save up to 64 patterns of up to 128 characters each. Saving a blank list removes all exclusions. Saving removes newly excluded text from full-text search and AI answers immediately. Filenames, aliases, downloads and access rights remain unchanged. When indexing is enabled, previously excluded files are processed in the background after you remove a rule. This cannot recall excerpts already sent to a model or remove existing backups.
+
 - Check pending, successful, skipped and failed files. Names, counts and extracted data size reflect what the current administrator can access. Database structures, search tables and logs take additional space. Retry individual failures as needed.
 - Disabling keeps the index and limits attachment search to names and aliases. Clearing disables indexing and removes the current index entries. Originals and existing backups are unaffected. The database file may retain its size.
 - Rebuilding clears and enables indexing. Choose a per-file limit from 1 to 20 MiB, with a default of 20 MiB. Upload and preview limits stay independent. Text results may be incomplete during a rebuild.

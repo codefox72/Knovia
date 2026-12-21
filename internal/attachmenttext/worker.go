@@ -77,10 +77,11 @@ func Extract(ctx context.Context, ext string, data []byte) Result {
 	if len(data) > MaxInput {
 		return Result{Reason: "limit"}
 	}
-	switch ext {
-	case ".txt", ".md", ".markdown", ".pdf", ".docx":
-	default:
-		return Result{Reason: "unsupported"}
+	// Pass only a fixed parser identifier, never an arbitrary filename suffix.
+	if bytes.HasPrefix(data, []byte("%PDF-")) {
+		ext = ".pdf"
+	} else if ext != ".pdf" && ext != ".docx" {
+		ext = "text"
 	}
 	binary, err := os.Executable()
 	if err != nil {

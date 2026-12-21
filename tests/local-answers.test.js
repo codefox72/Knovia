@@ -62,7 +62,7 @@ test('local questions preserve keyword search, clear stale results and locate au
   const doc = await create('/notes/api/pages', { title: '回滚清单', parent: root.id, space: 1 })
   const other = await create('/notes/api/pages', { title: '回滚规定', space: 1 })
   const file = await request.post('/notes/api/pages/' + doc.id + '/files', { multipart: {
-    file: { name: '仓库手册.txt', mimeType: 'text/plain', buffer: Buffer.from('第一行\n\n库存需要清点。') },
+    file: { name: '仓库手册.json', mimeType: 'application/json', buffer: Buffer.from('{\n\n"流程":"库存需要清点。"\n}') },
   } })
   const quote = '回滚前要确认备份完成，并在值班记录登记编号。'
   const lead = '<p>说明</p>'.repeat(38)
@@ -123,6 +123,7 @@ test('local questions preserve keyword search, clear stale results and locate au
   await citation.click()
   const preview = modal.getByRole('region', { name: '附件预览' })
   await preview.waitFor()
+  assert.match(await preview.locator('.preview-line-match[data-line="3"]').innerText(), /库存需要清点/)
   await tab.keyboard.press('Escape')
   await preview.waitFor({ state: 'detached' })
   await send('延时回滚')

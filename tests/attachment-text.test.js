@@ -227,3 +227,76 @@ test('attachment index revalidates visible jobs without replacing the administra
   assert.equal(await limit.count(), 0)
   await panel.getByRole('alert').waitFor()
 })
+
+test('readable JSON beyond the preview prefix links to the original line and obeys workspace exclusions', { timeout: 60000 }, async t => {
+  const { context, request, create } = await testWorkspace(t)
+  const page = await create('/api/pages', { space: 1, title: '项目配置' })
+  const path = '/api/pages/' + page.id
+  const data = '[\r\n' + ('"' + 'a'.repeat(72) + '",\r\n').repeat(3600) + '\r\n"配置核验 <img src=x onerror=alert(1)>",\r\n' +
+    JSON.stringify({ value: 'x'.repeat(12000) + '长行定位' + 'x'.repeat(5000) }) + '\r\n]'
+  const uploaded = await request.post(path + '/files', { multipart: {
+    file: { name: 'plan.JSON', mimeType: 'application/octet-stream', buffer: Buffer.from(data) },
+  } })
+  const file = await uploaded.json()
+  const original = await (await request.get(path)).json()
+  assert.ok((await request.put(path, { data: { ...original, html: '<a href="' + file.url + '">版本信息</a>' } })).ok())
+  const endpoint = '/api/admin/attachment-index'
+  async function until(reason) {
+    for (let i = 0; i < 100; i++) {
+      const job = (await (await request.get(endpoint)).json()).jobs[0]
+      if (reason ? job?.reason === reason : job?.status === 'success') return
+      await delay(100)
+    }
+    assert.fail('index job not updated')
+  }
+  await until()
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(8000)
+  await tab.setViewportSize({ width: 390, height: 800 })
+  await tab.goto('/?space=1')
+  await tab.getByRole('button', { name: '导航', exact: true }).waitFor()
+  await tab.keyboard.press('Control+k')
+  const search = tab.getByRole('dialog', { name: '搜索文档' })
+  await search.getByRole('searchbox', { name: '搜索词' }).fill('配置核验')
+  const row = search.getByRole('button', { name: 'plan.JSON', exact: true })
+  assert.match(await row.innerText(), /第 3603 行/)
+  await row.locator('..').getByRole('button', { name: '附件预览', exact: true }).click()
+  const hit = search.locator('.preview-line-match[data-line="3603"]')
+  assert.match(await hit.innerText(), /配置核验 <img/)
+  assert.equal(await hit.locator('img').count(), 0)
+  assert.ok(await hit.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const container = el.closest('.preview-text-scroll').getBoundingClientRect()
+    return rect.top >= container.top && rect.top < container.bottom
+  }))
+  await search.getByRole('searchbox', { name: '搜索词' }).fill('长行定位')
+  await row.getByText('长行定位', { exact: true }).waitFor()
+  await row.locator('..').getByRole('button', { name: '附件预览', exact: true }).click()
+  const longHit = search.locator('.preview-line-match[data-line="3604"]')
+  assert.equal(await longHit.innerText(), '长行定位')
+  assert.ok(await longHit.evaluate(el => {
+    const rect = el.getBoundingClientRect()
+    const container = el.closest('.preview-text-scroll').getBoundingClientRect()
+    return rect.top >= container.top && rect.bottom <= container.bottom
+  }))
+  await tab.goto('/?settings=attachment-index')
+  const panel = tab.getByRole('region', { name: '附件全文检索', exact: true })
+  const editor = panel.getByLabel('排除的文件名')
+  const defaults = await editor.inputValue()
+  assert.match(defaults, /\.env/)
+  const save = panel.getByRole('button', { name: '保存排除规则' })
+  await editor.fill('test/*.json')
+  await save.click()
+  await panel.getByText(/排除规则最多/).waitFor()
+  await editor.fill(defaults + '\n*.json')
+  await save.click()
+  await panel.getByText(/文件名符合排除规则/).waitFor()
+  await until('excluded')
+  assert.equal(await panel.getByRole('button', { name: '重试' }).count(), 0)
+  assert.equal((await request.get(file.url + '?preview=1&currentText=1')).status(), 404)
+  assert.equal((await request.get(file.url + '?download=1')).status(), 200)
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  await editor.fill(defaults)
+  await save.click()
+  await until()
+})

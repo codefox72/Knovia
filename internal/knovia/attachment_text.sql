@@ -7,6 +7,15 @@ CREATE TABLE IF NOT EXISTS attachment_text_settings (
 );
 INSERT OR IGNORE INTO attachment_text_settings(id) VALUES(1);
 
+CREATE TABLE IF NOT EXISTS attachment_text_policy (
+ id INTEGER PRIMARY KEY CHECK(id=1), exclusions TEXT NOT NULL
+);
+INSERT OR IGNORE INTO attachment_text_policy(id,exclusions)
+ VALUES(1,'.env
+.env.*
+*.key
+*.pem');
+
 -- The retention index also tracks literal strings and remote URLs. Only
 -- direct local links in the immutable current document qualify for search.
 CREATE TABLE IF NOT EXISTS attachment_text_links (

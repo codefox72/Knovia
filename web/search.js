@@ -310,7 +310,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
       rows.push(row)
       if (file) {
         const textMatch = location && {
-          page: hit.match.page,
+          page: hit.match.page, line: hit.match.line, pattern,
           note: openPage => {
             const heading = e('strong', {}, location)
             const snippet = e('span', {}, highlight(hit.body, pattern))

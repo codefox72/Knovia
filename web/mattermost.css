@@ -14,7 +14,7 @@
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 3px 16px;
   max-height: 24rem; overflow: auto;
 }
-.mattermost-settings .mm-all { color: var(--tone); padding: 2px 0 7px; }
+.mattermost-settings .mm-all { color: var(--tone); padding: 4px 0 8px; margin-block: 2px 4px; }
 .mattermost-settings .mm-option { display: flex; align-items: center; gap: 9px; min-height: 36px; cursor: pointer; }
 .mattermost-settings .mm-option input { flex: none; width: 17px; height: 17px; margin: 2px; }
 .mattermost-settings .mm-scope > button { justify-self: start; min-width: 116px; }

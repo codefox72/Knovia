@@ -65,8 +65,8 @@
 .directory-row button.primary { color: var(--button-text, white); }
 .space-storage { min-width: 0; background: var(--layer); padding: 15px 16px; border-radius: 11px; font-size: 13px; }
 .space-storage header { flex-wrap: wrap; gap: 4px; }
-.storage-switches { gap: 5px; }
-.storage-switches .has-icon { gap: 3px; padding: 3px; color: var(--tone); font-size: 12px; }
+.storage-switches { gap: var(--control-gap); }
+.storage-switches .has-icon { gap: var(--control-gap); padding: 3px; color: var(--tone); font-size: 12px; }
 .storage-switches [aria-expanded=true] { background: var(--accent); }
 .storage-switches [aria-expanded=true] .ui-icon { transform: rotate(180deg); }
 .space-metrics { margin-top: 12px; display: grid; gap: 8px; font-variant-numeric: tabular-nums; min-height: 63px; }
@@ -104,7 +104,7 @@
 .quota-member th { font-size: 14px; }
 .quota-member .member-role, .quota-member .member-source { color: var(--muted); }
 .quota-member small { display: block; }
-.quota-member .member-controls > div { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: 5px; }
+.quota-member .member-controls > div { display: flex; align-items: center; justify-content: end; flex-wrap: wrap; gap: var(--control-gap); }
 .quota-member .member-controls button { gap: 4px; font-size: 13px; padding: 5px 8px; }
 .member-controls .ui-icon { width: 13px; height: 13px; }
 @container (max-width: 715px) {
@@ -124,7 +124,7 @@
 @container home (max-width: 660px) {
   .home-overview { grid-template-columns: minmax(0, 1fr); padding: 16px; gap: 14px; }
   .home-head h1 { font-size: 21px; }
-  .home-title .compact-actions { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; }
+  .home-title .compact-actions { display: inline-flex; flex-shrink: 0; align-items: center; gap: var(--control-gap); }
   .quick-actions { display: none; }
   .home-grid { grid-template-columns: minmax(0, 1fr); gap: 22px; margin-top: 20px; }
   .space-strip { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }

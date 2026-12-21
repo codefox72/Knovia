@@ -25,3 +25,5 @@
 .hook-cards .settings-card { min-width: 0; margin: 0; }
 .hook-cards .form { width: 100%; }
 .hook-cards small { display: block; color: var(--muted); margin-block: 8px; }
+.group-settings > .field + button { margin-top: 12px; }
+.group-settings details[open] > summary { margin-bottom: 10px; }

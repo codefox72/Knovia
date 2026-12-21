@@ -97,7 +97,7 @@
 .workspace-settings-grant-role { margin-bottom: 10px; width: min(100%, 10rem); }
 .workspace-settings-history-form { width: min(100%, 18rem); }
 .workspace-settings-system + .workspace-settings-system { margin-top: 16px; }
-.workspace-settings-check { min-height: 38px; display: inline-flex; align-items: center; width: fit-content; gap: 5px; font-size: 13px; cursor: pointer; }
+.workspace-settings-check { min-height: 38px; display: inline-flex; align-items: center; width: fit-content; gap: var(--control-gap); font-size: 13px; cursor: pointer; }
 .workspace-settings-check input { flex: 0 0 auto; margin: 0; }
 .workspace-settings-smtp-form { padding: 12px; border: 1px solid var(--rule); border-radius: 8px; }
 .workspace-settings-admin-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; font-size: 13px; overflow-wrap: anywhere; }
@@ -187,8 +187,8 @@
   .space-role { column-gap: 10px; }
   .space-role-info { gap: 8px; }
   .space-role-info > .ui-icon { width: 30px; height: 30px; padding: 6px; }
-  .space-sections .actions { margin-left: auto; gap: 6px; }
-  .space-requests header { gap: 5px; }
+  .space-sections .actions { margin-left: auto; gap: var(--control-gap); }
+  .space-requests header { gap: var(--control-gap); }
 }
 
 .workspace-settings-deletions { margin-top: 15px; padding: 10px 12px; border: 1px solid var(--rule); border-radius: 8px; }
@@ -200,12 +200,12 @@
 .workspace-settings-deletions li + li { border-top: 1px solid var(--rule); }
 .workspace-settings-deletions li > div:first-child { min-width: 0; overflow-wrap: anywhere; }
 .workspace-settings-deletions small { display: block; }
-.workspace-settings-smtp-form { margin-top: 8px; gap: 8px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+.workspace-settings-smtp-form { margin-top: 12px; gap: 14px; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 .workspace-settings-smtp-form > :is(.workspace-settings-span, .workspace-settings-error, .workspace-settings-saved, .workspace-settings-smtp-footer) { grid-column: 1 / -1; }
-.workspace-settings-smtp-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.workspace-settings-smtp-footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--control-gap); }
 .workspace-settings-smtp-footer button:disabled { opacity: .65; cursor: default; }
 .workspace-settings-smtp-form[data-busy] button { opacity: .65; pointer-events: none; }
-.workspace-settings-smtp-form small { display: block; margin-top: 3px; }
+.workspace-settings-smtp-form small { display: block; margin-top: 8px; }
 
 @media (max-width: 700px) {
   .space-trash-link { margin-right: 0; min-height: 44px; }
@@ -253,7 +253,7 @@
   .space-context .select-trigger { padding-inline: 8px; gap: 4px; }
 }
 
-.invite-groups { display: grid; gap: 6px; margin: 0; border: 1px solid var(--rule); border-radius: 8px; }
+.invite-groups { display: grid; gap: var(--control-gap); margin: 0; border: 1px solid var(--rule); border-radius: 8px; }
 .invitation-list { margin: 0; padding: 0; list-style: none; }
 .invitation-list > li {
   display: flex;

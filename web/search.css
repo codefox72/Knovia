@@ -78,7 +78,7 @@ dialog.document-search-dialog[open] > .dialog-content {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 7px;
+  gap: 10px;
   padding: 0 3px 0 9px;
   border: 1px solid var(--rule);
   border-radius: 8px;
@@ -218,7 +218,7 @@ dialog.document-search-dialog[open] > .dialog-content {
 }
 
 .document-search-summary:has(.search-history-tabs:not([hidden])) { flex-wrap: wrap; }
-.search-history-tabs:not([hidden]), .search-history-controls:not([hidden]) { display: flex; gap: 4px; }
+.search-history-tabs:not([hidden]), .search-history-controls:not([hidden]) { display: flex; gap: var(--control-gap); }
 .search-history-tabs button, .search-history-controls button { padding: 6px 8px; color: var(--muted); }
 .search-history-tabs button[aria-pressed=true] { color: var(--tone); background: var(--accent); font-weight: 650; }
 .recent-page-row { display: flex; align-items: center; }
@@ -265,7 +265,7 @@ dialog.document-search-dialog[open] > .dialog-content {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: var(--control-gap);
   font-size: 13px;
   color: var(--tone);
 }
@@ -285,7 +285,7 @@ dialog.document-search-dialog[open] > .dialog-content {
 .search-filter-groups details { padding: 0 12px; }
 .search-filter-groups summary { padding: 9px 0; cursor: pointer; font-size: 14px; }
 .search-filter-groups small { float: right; color: var(--muted); }
-.search-filter-groups .actions { font-size: 13px; }
+.search-filter-groups .actions { margin-block: 4px 6px; font-size: 13px; }
 .search-filter-groups .actions input { flex: 1; }
 .search-filter-options { max-height: min(32dvh, 200px); overflow: auto; padding-block: 6px; color: var(--muted); font-size: 13px; }
 .search-filter-options label { padding: 5px; border-radius: 6px; color: var(--ink); }
@@ -294,7 +294,7 @@ dialog.document-search-dialog[open] > .dialog-content {
 @media (max-width: 540px) {
   .search-filter-trigger > span:first-of-type { display: none; }
   .search-filter-trigger { padding: 6px; }
-  .document-search-filter { gap: 3px; padding-left: 5px; }
+  .document-search-filter { gap: var(--control-gap); padding-left: 8px; }
   .document-search-filter .select-trigger { gap: 3px; padding-inline: 3px; }
 }
 @media (max-height: 480px) {

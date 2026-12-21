@@ -158,7 +158,7 @@
 }
 [data-verification=expired], [data-verification=handover] { color: var(--danger, #aa3d3a); background: #fceee9; }
 .page-verification dd, .verification-actions button { overflow-wrap: anywhere; }
-.verification-actions { display: grid; gap: 6px; margin-top: 10px; font-size: 13px; }
+.verification-actions { display: grid; gap: var(--control-gap); margin-top: 10px; font-size: 13px; }
 .verification-actions button { padding: 7px; white-space: normal; }
 .verification-actions small, .verification-dialog small { color: var(--muted); }
 .verification-dialog .field[hidden] { display: none; }

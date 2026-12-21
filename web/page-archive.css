@@ -15,7 +15,7 @@
 .archive-dialog p { line-height: 1.55; margin: 0 0 12px; }
 .archive-dialog fieldset { min-width: 0; display: flex; flex-wrap: wrap; column-gap: 18px; border: 0; padding: 0; margin: 0; }
 .archive-dialog legend, .archive-dialog [role=status] { padding: 0; font-weight: 600; }
-.archive-dialog fieldset + p { font-size: .9em; color: var(--muted); }
+.archive-dialog :is(fieldset, .field) + p { margin-top: 8px; font-size: .9em; color: var(--muted); }
 .archive-dialog label { display: flex; align-items: baseline; gap: 8px; padding: 10px 0; cursor: pointer; }
 .archive-dialog input { flex: none; width: 16px; height: 16px; margin: 0; }
 .archive-dialog ul { margin: 4px 0 12px; padding-inline-start: 20px; }

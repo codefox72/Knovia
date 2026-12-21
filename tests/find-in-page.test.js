@@ -26,6 +26,29 @@ test('document find and replace', { timeout: 60000 }, async t => {
     return { page, panel, body, find, button, path }
   }
 
+  await t.test('focused search, count and replacement controls have room at desktop and phone widths', async t => {
+    const { page, panel, find } = await open(t, '<p>' + 'match '.repeat(120) + '</p>')
+    await find('missing')
+    for (const width of [1280, 375, 320]) {
+      await page.setViewportSize({ width, height: 640 })
+      for (const [text, value] of [['none', '0 / 0'], ['match', '1 / 120']]) {
+        await panel.getByLabel('查找内容').fill(text)
+        await panel.getByText(value, { exact: true }).waitFor()
+        const rects = await panel.evaluate(node => {
+          const rect = s => node.querySelector(s).getBoundingClientRect().toJSON()
+          return { box: node.getBoundingClientRect().toJSON(), input: rect('[name=find]'), count: rect('[role=status]'),
+            replace: rect('[name=replacement]'), close: rect('.icon-button'), next: rect('.find-row button') }
+        })
+        const { box, input, count, replace, close, next } = rects
+        assert.ok(count.left - input.right >= 12, 'focus ring needs room before the count')
+        assert.ok(Math.max(next.left - count.right, next.top - count.bottom) >= 8)
+        assert.ok(input.width >= 100 && replace.width >= 100)
+        assert.ok(input.left - box.left >= 12 && box.right - close.right >= 12)
+        assert.ok(box.left >= 0 && box.right <= width)
+      }
+    }
+  })
+
   await t.test('read mode finds literal text without exposing replacement or editing the document', async t => {
     const { page, panel, body, find, button } = await open(t, '<p>a+b A+B</p><p>甲</p>'.repeat(2), false)
     const before = await body.innerHTML()

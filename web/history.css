@@ -44,7 +44,7 @@ dialog.history-dialog {
 .history-modes[hidden] { display: none; }
 .history-modes button { white-space: nowrap; }
 .history-modes button[aria-pressed="true"] { background: var(--accent); font-weight: 600; }
-.history-change-nav { display: flex; align-items: center; gap: 4px; }
+.history-change-nav { display: flex; align-items: center; gap: var(--control-gap); }
 .history-change-nav[hidden] { display: none; }
 .history-change-position { margin-inline-end: 3px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
 .history-change-nav button { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; border-color: var(--rule); }
@@ -104,7 +104,7 @@ dialog.history-dialog {
   .history-index li + li { margin-top: 0; }
   .history-index button { padding: 5px 8px; }
   .history-toolbar, .history-view, .history-footer { padding: 10px 12px; }
-  .history-footer { gap: 3px; }
+  .history-footer { gap: var(--control-gap); }
   .history-footer button, .history-footer button.primary { font-size: 13px; padding: 6px; }
   .history-footer small:empty { display: none; }
   .history-format-view { display: block; overflow: auto; }

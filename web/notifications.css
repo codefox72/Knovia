@@ -7,7 +7,7 @@ dialog.inbox-dialog[open] {
 .inbox-dialog .dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .inbox-dialog .inbox-filters {
   display: flex;
-  gap: 4px;
+  gap: var(--control-gap);
   border-bottom: 1px solid var(--rule);
   padding-bottom: 10px;
 }
@@ -24,7 +24,7 @@ dialog.inbox-dialog[open] {
 .inbox-footer { display: flex; justify-content: flex-end; padding-top: 10px; border-top: 1px solid var(--rule); }
 .inbox-footer:empty { display: none; }
 
-.inbox-read-status:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-block: 5px; }
+.inbox-read-status:not(:empty) { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); margin-block: 5px; }
 .inbox-read-status [role=alert] { overflow-wrap: anywhere; }
 .inbox-read-status button { color: var(--tone); }
 

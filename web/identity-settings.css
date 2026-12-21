@@ -2,7 +2,7 @@
 .identity-settings :is(p, dd) { color: var(--muted); }
 .identity-settings dl { display: grid; gap: 8px 18px; grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
 .identity-settings dd { margin: 0; }
-.identity-settings dd button { color: var(--tone); }
+.identity-settings dd button { margin: 4px 0 4px 8px; color: var(--tone); }
 .identity-settings button { white-space: normal; }
 .identity-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .identity-actions button { border-color: var(--rule); min-height: 38px; }

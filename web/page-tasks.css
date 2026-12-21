@@ -18,7 +18,7 @@
 }
 .my-tasks article { border-top: 1px solid var(--rule); padding-block: 10px; }
 .my-tasks article > button { display: grid; flex: 1; min-width: 0; gap: 4px; text-align: start; }
-.task-status { display: grid; text-align: end; gap: 4px; }
+.task-status { display: grid; text-align: end; gap: var(--control-gap); }
 .task-status button, .task-count button { color: var(--tone); font-size: 14px; }
 .task-late, .task-settings [role=alert] { color: var(--danger, #ac3b37); }
 @media (max-width: 500px) {

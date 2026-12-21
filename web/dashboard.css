@@ -11,7 +11,7 @@ dialog.personal-dashboard[open] {
   gap: 12px;
 }
 .personal-dashboard [hidden] { display: none; }
-.dashboard-controls, .personal-dashboard nav { display: flex; gap: 6px; }
+.dashboard-controls, .personal-dashboard nav { display: flex; gap: var(--control-gap); }
 .dashboard-controls select {
   flex: 1;
   min-width: 0;

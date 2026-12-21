@@ -1,5 +1,8 @@
 :root {
   color-scheme: light;
+  --field-gap: 8px;
+  --control-gap: 8px;
+  --form-gap: 14px;
   --paper: #fcfcf8;
   --panel: #f1f2ea;
   --layer: #fff;
@@ -84,10 +87,10 @@ p { margin: 0 0 1em; }
 .account-setting .ui-icon { color: var(--muted); }
 .account-setting.account-signout { color: var(--muted); }
 .account-form-error { margin: 0; color: var(--danger, #aa3d3a); font-size: 13px; }
-.form { display: grid; gap: 12px; }
+.form { display: grid; gap: var(--form-gap); }
 .form > .primary { justify-self: start; margin-top: 4px; }
 .form[data-busy] > button { opacity: 0.65; pointer-events: none; }
-.field { display: grid; gap: 4px; }
+.field { display: grid; gap: var(--field-gap); min-width: 0; }
 .field span { color: var(--muted); font-size: 13px; }
 .workspace { display: grid; grid-template-columns: 258px minmax(0, 1fr); min-height: 100vh; }
 .sidebar { position: sticky; top: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--panel); border-right: 1px solid var(--rule); padding: 20px 16px 12px; }
@@ -107,7 +110,7 @@ p { margin: 0 0 1em; }
 .sidebar-footer button { text-align: left; }
 .sidebar-footer .account { border-top: 1px solid var(--rule); padding-top: 12px; margin-top: 5px; }
 .topbar { min-height: 61px; padding: 9px 22px; border-bottom: 1px solid var(--rule); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; }
-.breadcrumbs, .page-actions, .actions { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; }
+.breadcrumbs, .page-actions, .actions { display: flex; align-items: center; gap: var(--control-gap); flex-wrap: wrap; }
 .breadcrumbs button, .save-status, .presence { color: var(--muted); font-size: 13px; }
 .save-status, .presence { margin-right: 8px; }
 .document, .public-document { margin-inline: auto; width: min(100% - 46px, 870px); padding-block: 65px 100px; overflow-wrap: anywhere; }
@@ -289,6 +292,7 @@ body:has(.side-panel[open]) > .toast { z-index: 11; }
   gap: 0;
   padding: 5px;
 }
+.action-popover .menu-group [role=menuitem] + [role=menuitem] { margin-block-start: 3px; }
 .menu-group + .menu-group {
   margin-top: 4px;
   padding-top: 4px;
@@ -296,7 +300,7 @@ body:has(.side-panel[open]) > .toast { z-index: 11; }
 }
 .menu-group-label {
   display: block;
-  padding: 5px 8px 3px;
+  padding: 6px 8px;
   color: var(--muted);
   font-size: 11px;
   font-weight: 650;
@@ -426,9 +430,9 @@ dialog > header {
 dialog > header h2 { font-size: 16px; font-weight: 700; }
 dialog > header > .icon-button { min-width: 29px; min-height: 29px; }
 dialog:not(.side-panel, .drawing-dialog, .history-dialog, .review-dialog) > .dialog-content { padding: 16px 18px; }
-dialog .form { gap: 10px; }
+dialog .form { gap: var(--form-gap); }
 dialog .field span { color: var(--muted); font-size: 12px; }
-.end-actions { justify-content: flex-end; gap: 7px; }
+.end-actions { justify-content: flex-end; gap: var(--control-gap); }
 button.danger { background: #a83031; color: white; }
 button.danger:hover { background: #8c2329; }
 button.danger:disabled { opacity: .65; }
@@ -458,7 +462,7 @@ button.danger:disabled { opacity: .65; }
 .overview-empty { padding-top: 18px; }
 .trash-list { grid-column: 1 / -1; }
 .trash-page { flex: 1; min-width: 0; }
-.trash-list .trash-page button { max-width: 100%; padding-bottom: 0; }
+.trash-list .trash-page button { max-width: 100%; padding-bottom: 5px; }
 .trash-page small { display: block; padding: 2px 10px 6px 34px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .trash-list .icon-button { flex: 0 0 auto; }
 @media (max-width: 620px) {
@@ -546,14 +550,14 @@ dialog.page-permission-dialog {
 .permission-table .permission-actions { text-align: center; }
 .permission-actions button { color: var(--muted); }
 .permission-table .permission-empty td { padding: 24px 12px; color: var(--muted); text-align: center; }
-.page-permission-dialog .form { gap: 8px; }
+.page-permission-dialog .form { gap: 12px; }
 .page-permission-dialog .form > .primary { justify-self: end; }
 @media (max-width: 480px) {
   .permission-table th, .permission-table td { padding-inline: 8px; }
 }
 .permission-hint { color: var(--muted); font-size: 13px; margin: 0; }
 .permission-toolbar input { flex: 1 1 180px; min-width: 0; }
-.permission-pagination { display: flex; align-items: center; justify-content: end; gap: 6px; color: var(--muted); font-size: 12px; }
+.permission-pagination { display: flex; align-items: center; justify-content: end; gap: 10px; color: var(--muted); font-size: 12px; }
 .permission-pagination button, .permission-actions button { padding: 4px 8px; }
 .permission-picker-dialog { width: min(94vw, 510px); }
 .permission-picker-dialog .dialog-content { display: grid; gap: 10px; }

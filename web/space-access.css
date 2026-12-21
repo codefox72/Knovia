@@ -3,7 +3,7 @@
 .access-hint { color: var(--muted); font-size: 13px; line-height: 1.6; margin: 4px 0; overflow-wrap: anywhere; }
 .access-row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid var(--rule); }
 .access-row > div:first-child { flex: 1 1 220px; min-width: 0; overflow-wrap: anywhere; }
-.access-row .actions { flex-wrap: wrap; gap: 6px; }
+.access-row .actions { flex-wrap: wrap; gap: var(--control-gap); }
 .access-check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
 .access-check input[type="checkbox"] { width: 17px; height: 17px; min-height: 0; margin: 0; }
 .space-section summary { cursor: pointer; font-weight: 600; }
@@ -129,7 +129,7 @@ dialog.permission-set-editor[open] > .dialog-content,
   .set-group { grid-template-columns: minmax(0, 1fr); gap: 2px; padding-block: 9px; }
   .set-options { gap: 0 6px; }
   .set-option { min-height: 42px; padding-inline: 0; gap: 7px; }
-  .set-footer { padding-block: 12px; gap: 6px; }
+  .set-footer { padding-block: 12px; gap: var(--control-gap); }
   .set-feedback { display: contents; }
   .set-feedback [aria-live]:not(:empty) { grid-row: 1; grid-column: 1 / -1; }
   .set-feedback [aria-live]:empty { display: none; }

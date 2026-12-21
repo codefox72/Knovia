@@ -24,10 +24,10 @@ dialog.page-sharing-dialog > header { flex: none; padding: 10px 20px; align-item
 dialog.page-sharing-dialog[open] > .dialog-content { padding: 0; overflow: hidden; }
 dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-form { display: flex; flex-direction: column; flex: 1; min-height: 0; }
 .page-share-settings > .share-form-body { overflow-y: auto; }
-.share-form-body { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 6px; padding: 10px 20px; overflow: auto; overscroll-behavior: contain; }
+.share-form-body { display: flex; flex: 1; flex-direction: column; min-height: 0; gap: 10px; padding: 10px 20px; overflow: auto; overscroll-behavior: contain; }
 .share-form-body > * { flex: none; }
 .share-mobile-back { display: none; }
-.share-expiry { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 14px; min-width: 0; }
+.share-expiry { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; font-size: 14px; min-width: 0; }
 .share-expiry .custom-select { min-width: 9em; }
 .share-expiry input { min-width: 0; max-width: 100%; }
 .share-expiry .share-help { overflow-wrap: anywhere; }
@@ -70,7 +70,7 @@ dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-
 .share-auto-setting { margin-top: auto; }
 .share-section-heading, .share-auto-setting label { justify-content: space-between; }
 .share-section-heading { flex: none; margin-bottom: 3px; }
-.share-tree-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px 10px; }
+.share-tree-tools { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px 10px; }
 .share-select-all { cursor: pointer; font-size: 12px; color: var(--muted); }
 .share-select-all input { margin: 0; }
 .share-auto-setting { border-top: 1px solid var(--rule); padding-top: 6px; }
@@ -131,7 +131,7 @@ label.share-page-choice { cursor: pointer; }
   body:has(.page-sharing-dialog[open]) { overflow: hidden; }
   dialog.page-sharing-dialog[open] { inset: 0; margin: 0; width: 100%; max-width: none; height: 100dvh; border: 0; border-radius: 0; }
   dialog.page-sharing-dialog > header { justify-content: flex-start; padding-top: max(10px, env(safe-area-inset-top)); }
-  dialog.page-sharing-dialog > header:has(.share-link-section) { flex-wrap: wrap; gap: 4px 10px; }
+  dialog.page-sharing-dialog > header:has(.share-link-section) { flex-wrap: wrap; gap: 10px 12px; }
   .page-sharing-dialog > header .share-link-section { flex-basis: 100%; max-width: none; }
   .page-sharing-dialog > header .share-link-section h3 { position: absolute; clip-path: inset(50%); }
   .page-sharing-dialog > header > button { order: -1; width: auto; min-width: 44px; height: 44px; }
@@ -150,7 +150,7 @@ label.share-page-choice { cursor: pointer; }
   .share-picker-tree { flex: none; max-height: none; height: auto; overflow: visible; }
 }
 .share-invitation .share-page-list li { align-items: flex-start; flex-direction: column; }
-.share-decision { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.share-decision { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .share-decision label { display: inline-flex; align-items: center; gap: 5px; padding-block: 4px; cursor: pointer; }
 .share-decision input { margin: 0; accent-color: var(--tone); }
 .page-share-settings .primary:disabled, .share-invitation .primary:disabled { opacity: .55; cursor: default; }
@@ -201,7 +201,7 @@ label.share-page-choice { cursor: pointer; }
 .share-nav-drawer [role=tabpanel]:not([hidden]) { display: flex; flex-direction: column; min-height: 0; }
 body:has(.share-nav-drawer[open]) { overflow: hidden; }
 .share-up { display: inline-block; margin-top: 1.25em; }
-.share-credits { display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
+.share-credits { margin-block-end: 14px; display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; }
 .share-print { margin-left: auto; font-size: .9rem; color: var(--tone); }
 @media(max-width: 700px) {
   .public-reading:has(> .share-chapters) { display: block; }

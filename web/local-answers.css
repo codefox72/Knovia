@@ -6,10 +6,15 @@
   font-size: 17px;
 }
 
-.local-answers .dialog-content { overflow: auto; }
+dialog.local-answers[open] { display: block; overflow: auto; }
+dialog.local-answers[open] > .dialog-content { display: block; overflow: visible; }
+.local-answers .document-search-viewport { overflow: visible; }
+.local-answers .document-search-viewport:has(> [role=status]:empty) { display: none; }
 .answer-options { display: grid; gap: 10px; padding: 0 16px 12px; font-size: 13px; }
 .answer-options > small { font-size: 12px; line-height: 1.6; color: var(--muted); }
-.answer-scope, .answer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.answer-scope, .answer-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.answer-scope .custom-select[hidden] { display: none; }
+.answer-scope:has(> [hidden]) { grid-template-columns: minmax(0, 1fr); }
 .answer-scope .custom-select, .answer-actions input { min-width: 0; }
 .answer-actions { grid-template-columns: minmax(0, 1fr) auto; }
 .answer-actions button:disabled { opacity: .6; }
@@ -65,3 +70,22 @@
 @media (max-width: 540px) {
   .answer-options:has(.answer-external) { gap: var(--control-gap); padding-inline: 12px; }
 }
+
+.answer-settings, .answer-mode, .answer-context:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 14px;
+}
+.answer-mode { gap: 4px; padding: 3px; border-radius: 9px; background: var(--wash); }
+.answer-mode button { padding: 6px 10px; font-size: 13px; color: var(--muted); }
+.answer-mode [aria-pressed=true] { background: var(--layer); color: var(--tone); box-shadow: 0 1px 3px #0002; }
+.answer-context details { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.answer-context summary { cursor: pointer; color: var(--tone); }
+.answer-context ol { padding-inline-start: 20px; line-height: 1.6; }
+.answer-synthesis { display: grid; gap: 10px; padding: 4px 16px 8px; font-size: 15px; line-height: 1.75; overflow-wrap: anywhere; }
+.answer-synthesis p { margin: 0; }
+.answer-synthesis button { margin-inline: 2px; padding: 2px 6px; color: var(--tone); background: var(--accent); font-size: 13px; }
+.answer-caution { display: block; color: var(--muted); font-size: 12px; margin: 0 16px; }
+.answer-follow { margin: 12px 16px 16px; color: var(--tone); background: var(--wash); }

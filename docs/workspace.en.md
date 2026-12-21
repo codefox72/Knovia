@@ -108,24 +108,27 @@ Search for a title, text, alias or file. All terms must match. Use double quotes
 
 ### Find answers in published sources
 
-Once the operator [configures a local model](deployment.en.md#local-knowledge-base-answers) or [an external provider](#allow-questions-to-an-external-model), signed-in members can choose **Ask** in document search. Use regular search for title and text matches.
+Once a workspace administrator opens **Settings → System → AI settings** and [configures a local model](deployment.en.md#local-knowledge-base-answers) or [an external provider](#allow-questions-to-an-external-model), signed-in members can use **Ask the knowledge base** in the sidebar or **Ask** in document search. The sidebar defaults to all accessible spaces for a local model. Use regular search for title and text matches.
 
 1. Press Ctrl+K or open search and select **Ask**. Pick a space and optionally a folder. A single space and folder carry over from search. If the search covered multiple spaces or folders, choose a scope before submitting. In local mode, choosing all spaces searches the spaces you can access.
-2. Enter a question such as “What should I check before rolling back?” in the question field. In external mode, check the destination and select **Send this question externally** first. Press Enter or choose **Submit question**. The model runs only after submission. It selects excerpts from current published sources. History is off by default.
+2. Enter a question such as “What should I check before rolling back?” in the question field. In external mode, check the destination and select **Send this question externally** first. Press Enter or choose **Submit question**. The model runs only after submission. Use **Synthesize** to combine sources. Open the numbered citations to verify each point. Choose **Excerpts** to see selected passages directly. History is off by default.
 3. [Check the excerpts and their sources](images/local-answers.png). Move between results with the arrow keys and press Enter to open one. Each document citation identifies the space, page and revision and opens the matching paragraph when available. File citations include the file name and available location. Opening or enlarging a preview checks the original citing page again. If that citation is stale, submit again even if you can still open the file elsewhere.
-4. Verified material takes priority. Expired sources are excluded by default. To check an older rule, select **Include expired sources** and resubmit. Look for the expiry warning.
+4. Choose **Ask a follow-up**. Expand the list to check which earlier questions will be included (up to three). Each request retrieves evidence again using current permissions. Prior model output and passages are discarded. Choose **New question** or change the scope to clear the context.
+5. Verified material takes priority. Expired sources are excluded by default. To check an older rule, select **Include expired sources** and resubmit. Look for the expiry warning.
+
+Knovia matches keywords in titles, aliases, text and indexed attachments. It selects up to 12 passages per request. No vector index is needed. Broad questions and synonyms may miss evidence. Include the project name and specific terms used in the documents.
 
 If [sources disagree](images/local-answers-conflict.png), open each one and check its scope and dates. If the sources cannot confirm an answer or the model is unavailable, check the related sources or choose **Back to search**. Returning to the tab or changing the question or scope clears old results. If a source or permission changes while you wait, submit again.
 
 ### Allow questions to an external model
 
-After the operator [configures an external provider](deployment.en.md#external-model-answers), open **Ask** from document search and select a space. Check the provider and address. A workspace administrator chooses **Allow workspace sharing**, then a space manager chooses **Allow this space**. The [administrator view](images/external-manage.png) lets each administrator stop sharing at their level. Stopping workspace sharing also revokes approvals in every space.
+After a workspace administrator [configures an external provider](deployment.en.md#external-model-answers), open **Ask** from document search and select a space. Check the provider and address. A workspace administrator chooses **Allow workspace sharing** in AI settings or in the question view, then a space manager chooses **Allow this space**. The [administrator view](images/external-manage.png) lets each administrator stop sharing at their level. Stopping workspace sharing also revokes approvals in every space.
 
 If the manager who approved sharing steps down, the space loses that approval. It needs a fresh approval even if the same person returns.
 
 For example, to check rollback steps, select the operations manual space and the relevant folder. Type the question and [review the destination and scope](images/external-confirm.png). Select **Send this question externally** and submit. Each question needs separate confirmation. Confirm again if you pick a different folder or include expired sources. The illustrations show a local test service.
 
-The provider receives your question and eligible excerpts with titles or file names, verification status and expiry flags. Published sources require both read and export access. Files also require download access. Personal history controls storage in Knovia only. Check the provider’s retention policy. Revoking access cannot recall data already transmitted.
+The provider receives your question, the listed previous questions and eligible excerpts with titles or file names, verification status and expiry flags. Published sources require both read and export access. Files also require download access. Personal history controls storage in Knovia only. Check the provider’s retention policy. Revoking access cannot recall data already transmitted.
 
 Even with personal history off, a space manager can see your account ID and the time of an external call reservation in [Space audit](deployment.en.md#checking-audit-events). The event excludes questions, answers and citations. A reservation alone cannot confirm receipt by the provider.
 
@@ -135,7 +138,7 @@ Knovia discards an answer if permissions or source versions change while you wai
 
 To revisit rollback instructions on your next shift, open [My history](images/local-history.png) in the question dialog. Review what will be saved, choose **Enable history**, then **Back to question**. Earlier questions stay out of history. Only you can open your entries through the app, even if other members manage the workspace.
 
-Knovia keeps the latest 50 entries and lists 10 at a time by date, time and number. Open an entry to see [the question, excerpts and citations](images/local-history-open.png). Reopening an entry makes no model call. Knovia checks the original sources, including related documents and files. If the material has changed, expired, been archived or become inaccessible, the previous answer may be hidden. Ask again using your current scope.
+Knovia keeps the latest 50 entries and lists 10 at a time by date, time and number. Open an entry to see [the question, excerpts and citations](images/local-history-open.png). Follow-up entries include the submitted previous questions. History omits generated text. Reopening shows rechecked excerpts without calling the model. Knovia checks the original sources, including related documents and files. If the material has changed, expired, been archived or become inaccessible, the previous answer may be hidden. Ask again using your current scope.
 
 - **Stop saving** keeps existing entries. A question still awaiting a response when you stop will stay out of history.
 - **Delete entry** removes a single record, even when its original sources are unavailable.

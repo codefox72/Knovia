@@ -1,0 +1,13 @@
+.ai-settings { display: grid; gap: 16px; overflow-wrap: anywhere; }
+.ai-settings :is(h2, h3, p) { margin: 0; }
+.ai-settings .form { width: 100%; min-width: 0; }
+.ai-fields { display: grid; gap: 14px 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); }
+.ai-fields:empty, .ai-settings > div:empty { display: none; }
+.ai-fields > :is(p, :has([name=endpoint])) { grid-column: 1 / -1; }
+.ai-fields input { width: 100%; min-width: 0; }
+.ai-settings .ai-note { color: var(--muted); line-height: 1.65; font-size: 13px; }
+.ai-settings .form > .field { max-width: 360px; }
+.ai-settings > div:not(:empty, [hidden]) { display: grid; gap: 10px; justify-items: start; border-top: 1px solid var(--rule); padding-top: 18px; }
+.ai-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.ai-actions p { flex-basis: 100%; }
+.ai-actions button:not(.primary), .ai-settings > div > button { border: 1px solid var(--rule); }

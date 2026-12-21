@@ -40,7 +40,10 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
+	answersMu           sync.RWMutex
 	answers             *answerModel
+	defaultAnswers      *answerModel
+	answerConnection    connectionConfig
 	connectionMu        sync.RWMutex
 	hookContext         context.Context
 	hookStops           map[string]context.CancelFunc
@@ -234,10 +237,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, err
 	}
 	s := &Server{
-		answers:    answers,
-		visitorKey: []byte(rand.Text()),
-		apiLimits:  authLimits{sources: make(map[string]bucket)},
-		auth:       auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
+		defaultAnswers: answers,
+		visitorKey:     []byte(rand.Text()),
+		apiLimits:      authLimits{sources: make(map[string]bucket)},
+		auth:           auth, localSetupOnly: options.LocalSetupOnly, offlineDrill: options.offlineDrill,
 		database: path, db: db, dataLock: lock, documents: documents, uploads: uploads,
 		transfers: make(chan struct{}, 8), imports: make(chan struct{}, 2),
 		searchSlots:   make(chan struct{}, maxConcurrentSearches),
@@ -257,7 +260,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, err
 	}
-	if err = s.syncExternalAnswers(); err != nil {
+	if err = s.loadAnswerSettings(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -524,7 +527,8 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 		return true
 	}
 	switch pattern {
-	case "GET /api/search/ask/external", "PUT /api/search/ask/external", "POST /api/search/ask", "POST /api/search/ask/attachment", "POST /api/search/ask/current",
+	case "GET /api/admin/answers", "PUT /api/admin/answers", "POST /api/admin/answers/test",
+		"GET /api/search/ask/external", "PUT /api/search/ask/external", "POST /api/search/ask", "POST /api/search/ask/attachment", "POST /api/search/ask/current",
 		"GET /api/search/ask/history", "PUT /api/search/ask/history", "DELETE /api/search/ask/history",
 		"GET /api/search/ask/history/{id}", "DELETE /api/search/ask/history/{id}":
 		return false
@@ -841,20 +845,19 @@ func (s *Server) routes(assets fs.FS) {
 	s.registerExternalShareRoutes()
 	s.route("GET /api/search", true, s.searchDocuments)
 	s.registerDocumentSearchRoutes()
-	if s.answers != nil {
-		if s.answers.external != nil {
-			s.route("GET /api/search/ask/external", true, s.previewExternalAnswers)
-			s.route("PUT /api/search/ask/external", true, s.updateExternalAnswers)
-		}
-		s.route("POST /api/search/ask", true, s.askDocuments)
-		s.route("POST /api/search/ask/attachment", true, s.checkAnswerAttachment)
-		s.route("POST /api/search/ask/current", true, s.checkDisplayedAnswer)
-		s.route("GET /api/search/ask/history", true, s.listAnswerHistory)
-		s.route("PUT /api/search/ask/history", true, s.changeAnswerHistory)
-		s.route("DELETE /api/search/ask/history", true, s.changeAnswerHistory)
-		s.route("GET /api/search/ask/history/{id}", true, s.openAnswerHistory)
-		s.route("DELETE /api/search/ask/history/{id}", true, s.changeAnswerHistory)
-	}
+	s.route("GET /api/admin/answers", true, s.manageAnswers)
+	s.route("PUT /api/admin/answers", true, s.manageAnswers)
+	s.route("POST /api/admin/answers/test", true, s.manageAnswers)
+	s.answerRoute("GET /api/search/ask/external", s.previewExternalAnswers)
+	s.answerRoute("PUT /api/search/ask/external", s.updateExternalAnswers)
+	s.answerRoute("POST /api/search/ask", s.askDocuments)
+	s.answerRoute("POST /api/search/ask/attachment", s.checkAnswerAttachment)
+	s.answerRoute("POST /api/search/ask/current", s.checkDisplayedAnswer)
+	s.answerRoute("GET /api/search/ask/history", s.listAnswerHistory)
+	s.answerRoute("PUT /api/search/ask/history", s.changeAnswerHistory)
+	s.answerRoute("DELETE /api/search/ask/history", s.changeAnswerHistory)
+	s.answerRoute("GET /api/search/ask/history/{id}", s.openAnswerHistory)
+	s.answerRoute("DELETE /api/search/ask/history/{id}", s.changeAnswerHistory)
 	s.registerPageWatchRoutes()
 	s.registerPageReviewRoutes()
 	s.route("GET /api/pages/{id}/review/records", true, s.reviewRecords)
@@ -944,6 +947,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	if u.ID != 0 {
 		session["pageSaveGzip"] = true
+		s.answersMu.RLock()
 		if s.answers != nil {
 			if s.answers.external != nil {
 				session["externalAnswers"] = true
@@ -951,6 +955,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 				session["localAnswers"] = true
 			}
 		}
+		s.answersMu.RUnlock()
 	}
 	if u.ID == 0 && exists && s.hasProviders() {
 		rows, err := s.readers.QueryContext(r.Context(), "SELECT instance,name FROM identity_providers WHERE enabled=1 ORDER BY id")

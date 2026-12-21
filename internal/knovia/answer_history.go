@@ -222,7 +222,7 @@ func (s *Server) openAnswerHistory(w http.ResponseWriter, r *http.Request, u Use
 		return err
 	}
 	scope := record.Request.answerRange
-	sources, current, err := s.resolveAnswer(r, u, scope, item.ID, record.Sources, record.Request.Question)
+	sources, current, err := s.resolveAnswer(r, u, scope, item.ID, record.Sources, record.Request.searchText())
 	if err != nil {
 		return err
 	}
@@ -235,7 +235,11 @@ func (s *Server) openAnswerHistory(w http.ResponseWriter, r *http.Request, u Use
 	}
 	out := answerResult{HistoryID: item.ID, Citations: []answerCitation{}, Related: []answerCitation{}}
 	out.populate(choice, sources)
-	write(w, 200, map[string]any{"id": item.ID, "created": item.Created, "question": record.Request.Question, "scope": scope, "result": out})
+	entry := map[string]any{"id": item.ID, "created": item.Created, "question": record.Request.Question, "scope": scope, "result": out}
+	if len(record.Request.PreviousQuestions) > 0 {
+		entry["previousQuestions"] = record.Request.PreviousQuestions
+	}
+	write(w, 200, entry)
 	return nil
 }
 

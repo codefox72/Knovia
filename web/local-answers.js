@@ -64,13 +64,21 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   const viewport = e('section', { class: 'document-search-viewport' }, status, output)
   const preview = attachmentListPreview({ viewport, onUnavailable: invalidate })
   const saving = e('small')
+  let synthesize = true
+  let previousQuestions = []
+  const context = e('div', { class: 'answer-context', hidden: true })
+  const synthesis = button(t('综合回答'), () => setMode(true), { 'aria-pressed': 'true' })
+  const excerpts = button(t('原文摘录'), () => setMode(false), { 'aria-pressed': 'false' })
   const selection = () => ({ user, space: Number(scope.value), directory: directoryID, includeExpired: expired.checked })
-  const delivery = external ? externalDisclosure({ selection, updateSubmit, clear }) : null
+  const delivery = external ? externalDisclosure({ selection, updateSubmit, clear() { resetContext(); clear() } }) : null
   const options = e('div', { class: 'answer-options' },
-    e('small', {}, external ? t('将问题、可导出的正式资料标题、片段和复核状态发送给外部模型。附件另需下载权限。') : t('仅将问题与可访问的正式资料片段交给本机模型。'), ' ', saving),
+    e('small', {}, external ? t('将本次和所列的先前问题、可导出的正式资料标题、片段和复核状态发送给外部模型。附件另需下载权限。') : t('仅将问题与可访问的正式资料片段交给本机模型。'), ' ', saving),
     e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
-    e('label', { class: 'check-line' }, expired, t('纳入已过期的资料')),
+    e('div', { class: 'answer-settings' },
+      e('div', { class: 'answer-mode' }, synthesis, excerpts),
+      e('label', { class: 'check-line' }, expired, t('纳入已过期的资料'))),
     delivery?.panel,
+    context,
     e('div', { class: 'answer-actions' }, question, run))
   const history = button(t('个人历史'), () => loadHistory())
   const ask = button(t('返回提问'), () => {
@@ -88,6 +96,45 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   let directoryID = initialDirectory
   const events = new AbortController()
   const { signal } = events
+
+  function resetContext() {
+    previousQuestions = []
+    context.hidden = true
+    context.replaceChildren()
+    question.placeholder = t('向知识库提问')
+  }
+
+  function setMode(enabled) {
+    if (synthesize === enabled) return
+    synthesize = enabled
+    synthesis.setAttribute('aria-pressed', String(enabled))
+    excerpts.setAttribute('aria-pressed', String(!enabled))
+    resetContext()
+    clear()
+    void delivery?.load()
+  }
+
+  function thread(questions) {
+    return e('details', {}, e('summary', {}, t`本次带入 ${questions.length} 个先前问题`),
+      e('ol', {}, questions.map(text => e('li', {}, text))))
+  }
+
+  function followUp() {
+    previousQuestions = [...previousQuestions, question.value.trim()].slice(-3)
+    question.value = ''
+    question.placeholder = t('继续追问')
+    clear()
+    context.hidden = false
+    context.replaceChildren(thread(previousQuestions), button(t('新问题'), () => {
+      resetContext()
+      question.value = ''
+      clear()
+      void delivery?.load()
+      question.focus()
+    }))
+    void delivery?.load()
+    question.focus()
+  }
 
   function clear() {
     pending?.abort()
@@ -109,12 +156,14 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
 
   function invalidate(checkPolicy = true) {
     const hadResults = Boolean(pending || status.textContent)
+    resetContext()
     clear()
     if (hadResults) status.textContent = labels.stale
     if (view === 'ask' && checkPolicy) void delivery?.load()
   }
 
   function changeView(next) {
+    resetContext()
     clear()
     checking?.abort()
     loading?.abort()
@@ -217,6 +266,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       const ok = await displayed.check()
       if (!modal.open || document.hidden || signal.aborted) return
       if (!ok) return invalidate()
+      if (entry.previousQuestions?.length) output.append(thread(entry.previousQuestions))
       output.append(e('h3', { class: 'answer-history-question' }, entry.question))
       render(entry.result, entry.scope)
     } catch (error) {
@@ -231,6 +281,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     directory.setChoices([])
     void delivery?.load()
     const id = Number(scope.value)
+    directory.hidden = !id
     if (!id || document.hidden) return
     const request = loading = new AbortController()
     try {
@@ -246,13 +297,13 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     }
   }
 
-  function sourceRow(source, primary, range) {
+  function sourceRow(source, primary, range, number) {
     const file = source.attachment
     const location = matchLocation(source.match)
     const label = [
       e('span', { class: 'answer-quote' }, source.quote),
       e('span', { class: 'answer-reference' },
-        [names.get(source.space), source.title, t`版本 ${source.revision}`, file?.name, location].filter(Boolean).join(' · ')),
+        number ? `[${number}] ` : '', [names.get(source.space), source.title, t`版本 ${source.revision}`, file?.name, location].filter(Boolean).join(' · ')),
       source.expired ? e('strong', {}, t('复核已过期，请谨慎使用。'))
         : source.verification !== 'off' ? e('small', {}, verificationLabel({ status: source.verification })) : null,
     ]
@@ -281,8 +332,26 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
 
   function render(result, range) {
     status.textContent = labels[result.status]
-    if (result.citations.length) output.append(e('ol', { class: 'document-search-results' },
-      result.citations.map(source => sourceRow(source, true, range))))
+    const generated = result.points?.length > 0
+    const rows = result.citations.map((source, index) => sourceRow(source, true, range, generated ? index + 1 : null))
+    if (generated) {
+      if (result.status === 'answer') status.textContent = t('AI 综合回答')
+      const answer = e('div', { class: 'answer-synthesis' })
+      for (const point of result.points) {
+        const links = point.ids.map(id => {
+          const source = result.citations[id - 1]
+          return button(`[${id}]`, () => rows[id - 1].querySelector('.answer-citation').click(),
+            { title: source.attachment?.name || source.title, 'aria-label': t`查看出处 ${id}` })
+        })
+        answer.append(e('p', {}, point.text, ' ', links))
+      }
+      output.append(answer, e('small', { class: 'answer-caution' }, t('AI 生成的内容可能有误，请对照原文。')))
+    }
+    if (view === 'ask' && synthesize && rows.length) {
+      output.append(button(t('继续追问'), followUp, { class: 'answer-follow' }))
+    }
+    if (generated) output.append(e('h3', {}, t('原文出处')))
+    if (rows.length) output.append(e('ol', { class: 'document-search-results' }, rows))
     if (result.related.length) output.append(e('h3', {}, t('相关资料')),
       e('ul', { class: 'document-search-results' }, result.related.map(source => sourceRow(source, false, range))))
     displayed.schedule()
@@ -297,6 +366,8 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     const range = selection()
     if (delivery) range.disclosure = delivery.consume()
     const body = { ...range, question: question.value.trim() }
+    if (synthesize) body.synthesize = true
+    if (previousQuestions.length) body.previousQuestions = previousQuestions
     const active = () => modal.open && !document.hidden && !request.signal.aborted
     try {
       const result = await api('/api/search/ask', { method: 'POST', body, signal: request.signal })
@@ -322,16 +393,19 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
 
   question.addEventListener('input', clear)
   scope.addEventListener('change', () => {
+    resetContext()
     directoryID = Number(scope.value) && initialDirectory === null ? null : 0
     clear()
     void directories()
   })
   directory.addEventListener('change', () => {
+    resetContext()
     directoryID = directory.value === '' ? null : Number(directory.value)
     clear()
     void delivery?.load()
   })
   expired.addEventListener('change', () => {
+    resetContext()
     clear()
     void delivery?.load()
   })

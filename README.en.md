@@ -62,7 +62,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 | [Audit log](docs/deployment.en.md#checking-audit-events) | Trace permission changes, shares and exports by scope, filter events and manage retention |
 | [Third-party sign-in](docs/deployment.en.md#third-party-sign-in) | Configuration examples, callback URLs, tests, activation, account linking and deactivation |
 | [API access](docs/api.en.md) | Read published content and optionally create or update plain-text pages, submit drafts and upload files |
-| [Knowledge base answers](docs/workspace.en.md#find-answers-in-published-sources) | Find cited excerpts in a space or folder with optional local or explicitly authorized external inference |
+| [Knowledge base answers](docs/workspace.en.md#find-answers-in-published-sources) | Configure a model in AI settings, ask across documents, follow citations and ask follow-ups. External models require explicit approvals |
 | [Migration from Docmost](docs/docmost-migration.en.md) | Backup conversion, permission checks and cutover |
 | [Storage and collaboration](docs/architecture.en.md) | Version files, concurrency, synchronization and search |
 | [Development and testing](docs/development.en.md) | Source tree, builds, browser tests and dependency inventory |

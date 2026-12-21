@@ -20,7 +20,7 @@ test('search has no inference entry or model downloads by default', { timeout: 6
   assert.ok(!requests.some(url => /local-answers|search\/ask/.test(url)))
 })
 
-async function answerWorkspace(t) {
+async function answerWorkspace(t, respond) {
   const prompts = []
   const server = createServer(async (req, res) => {
     let data = ''
@@ -32,7 +32,7 @@ async function answerWorkspace(t) {
       : prompt.question.includes('失效') ? { status: 'answer', ids: [1234] }
         : { status: 'answer', ids: [1] }
     res.setHeader('Content-Type', 'application/json')
-    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(selected) } }] }))
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(respond ? respond(prompt) : selected) } }] }))
   })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   t.after(() => server.close())
@@ -542,4 +542,54 @@ test('history keeps a submitted deletion after closing the dialog', { timeout: 6
   await modal.waitFor({ state: 'detached' })
   await finishDelete()
   assert.deepEqual((await (await request.get(url + '/history')).json()).items, [])
+})
+
+test('knowledge answers synthesize across permitted spaces with checked sources and scoped follow-ups', { timeout: 60000 }, async t => {
+  const { context, request, create, prompts } = await answerWorkspace(t, prompt => ({
+    status: 'answer', points: [{ text: '核对备份并登记版本。<img src=x>', ids: prompt.sources.map(s => s.id).reverse() }],
+  }))
+  const second = await create('/notes/api/spaces', { name: '第二空间' })
+  const first = await create('/notes/api/pages', { title: '准备手册', space: 1 })
+  const other = await create('/notes/api/pages', { title: '登记手册', space: second.id })
+  for (const [page, text] of [[first, '星河发布前核对备份。'], [other, '星河发布后登记版本。']]) {
+    assert.ok((await request.put('/notes/api/pages/' + page.id, { data: { ...page, html: '<p>' + text + '</p>', body: text } })).ok())
+  }
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(4000)
+  await tab.goto('/notes/?space=1')
+  await tab.getByRole('button', { name: '知识库问答', exact: true }).click()
+  const ask = tab.getByRole('dialog', { name: '知识库问答' })
+  const input = ask.getByRole('searchbox')
+  const click = name => ask.getByRole('button', { name, exact: true }).click()
+  const scope = ask.getByRole('combobox', { name: '空间', exact: true })
+  assert.equal(await scope.textContent(), '全部空间')
+  assert.equal(await ask.getByRole('combobox', { name: '限定目录' }).count(), 0)
+  const send = async text => {
+    await input.fill(text)
+    await input.press('Enter')
+    await ask.locator('.answer-synthesis').waitFor()
+  }
+  await send('星河发布怎么做？')
+  assert.equal(prompts[0].sources.length, 2)
+  assert.equal(await ask.locator('.answer-synthesis img').count(), 0)
+  assert.equal(await ask.locator('.answer-synthesis button').count(), 2)
+  await click('继续追问')
+  await send('按时间排序')
+  assert.deepEqual(prompts[1].previousQuestions, ['星河发布怎么做？'])
+  assert.equal(prompts[1].sources.length, 2)
+  assert.ok(!JSON.stringify(prompts[1]).includes('<img'))
+  await tab.setViewportSize({ width: 320, height: 600 })
+  await click('继续追问')
+  await send('再精简一点')
+  assert.deepEqual(prompts[2].previousQuestions, ['星河发布怎么做？', '按时间排序'])
+  assert.ok(await ask.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  await click('继续追问')
+  await chooseOption(scope, second.id)
+  await send('星河发布')
+  assert.equal(prompts.at(-1).previousQuestions, undefined)
+  assert.equal(prompts.at(-1).sources.length, 1)
+  await chooseOption(scope, 0)
+  await send('星河发布')
+  await ask.locator('.answer-synthesis button').first().click()
+  await tab.waitForURL(url => url.searchParams.get('page') === String(first.id))
 })

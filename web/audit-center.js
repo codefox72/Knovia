@@ -49,6 +49,7 @@ const workspaceActions = {
   'mattermost.save': t('保存私信设置'),
   'mattermost.retry': t('重试私信'),
   'mattermost.unbind': t('解绑私信账号'),
+  'answers.settings': t('更新 AI 设置'),
   'answers.destination.configure': t('配置外部问答模型'), 'answers.destination.remove': t('移除外部问答模型'),
   'answers.allow': t('允许工作区外发'), 'answers.revoke': t('停止工作区外发'),
   'templateSubmission.approve': t('通过模板副本'), 'templateSubmission.reject': t('拒绝模板副本'),

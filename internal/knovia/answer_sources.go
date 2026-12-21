@@ -282,7 +282,7 @@ func compareAnswerSources(a, b answerRank) int {
 // only the active attachment index. Rank after authorization. Unlike keyword
 // search a question can contain words absent from the matching paragraph.
 func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]answerCitation, error) {
-	terms := answerTerms(in.Question)
+	terms := answerTerms(in.searchText())
 	if len(terms) == 0 {
 		return nil, nil
 	}

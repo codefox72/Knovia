@@ -45,13 +45,19 @@ func configureExternalAnswers(options Options) (*answerModel, error) {
 	if cfg.TimeoutSeconds == 0 {
 		cfg.TimeoutSeconds = 8
 	}
-	if options.LocalAnswers != nil || !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) ||
-		strings.TrimSpace(cfg.Model) == "" || len(cfg.Model) > 256 || strings.ContainsFunc(cfg.Model, unicode.IsControl) ||
-		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || cfg.DailyCalls < 1 || cfg.DailyCalls > 1_000_000 || cfg.CostMicros < 0 ||
-		!secretReference.MatchString(cfg.URLEnv) || !secretReference.MatchString(cfg.SecretEnv) || cfg.URLEnv == cfg.SecretEnv {
+	if options.LocalAnswers != nil || !secretReference.MatchString(cfg.URLEnv) || !secretReference.MatchString(cfg.SecretEnv) || cfg.URLEnv == cfg.SecretEnv {
 		return nil, invalid
 	}
-	address, secret := os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv)
+	return buildExternalAnswers(cfg, os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv))
+}
+
+func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string) (*answerModel, error) {
+	invalid := errors.New("invalid external_answers configuration")
+	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) ||
+		strings.TrimSpace(cfg.Model) == "" || len(cfg.Model) > 256 || strings.ContainsFunc(cfg.Model, unicode.IsControl) ||
+		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || cfg.DailyCalls < 1 || cfg.DailyCalls > 1_000_000 || cfg.CostMicros < 0 {
+		return nil, invalid
+	}
 	if len(address) > 2048 || secret == "" || len(secret) > 4096 || strings.ContainsFunc(secret, func(r rune) bool { return r < '!' || r > '~' }) {
 		return nil, invalid
 	}
@@ -75,16 +81,12 @@ const resetExternalAnswerSpaces = `UPDATE external_answer_spaces SET authorizer=
 
 // Never carry approvals across replacement, removal, or reconfiguration.
 // A fresh random revision also invalidates old previews on an A/B/A switch.
-func (s *Server) syncExternalAnswers() error {
+func syncExternalAnswers(tx *sql.Tx, model *answerModel) error {
 	var next, previous string
-	if s.answers != nil && s.answers.external != nil {
-		next = s.answers.external.fingerprint
+	if model != nil && model.external != nil {
+		next = model.external.fingerprint
 	}
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	var err error
 	if err = tx.QueryRow("SELECT coalesce((SELECT fingerprint FROM external_answer_policy),'')").Scan(&previous); err != nil || previous == next {
 		return err
 	}
@@ -102,7 +104,7 @@ func (s *Server) syncExternalAnswers() error {
  VALUES(?,0,0,'server','workspace',1,?,'success',?,'destination')`, rand.Text(), action, rand.Text()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }
 
 type externalAnswerPolicy struct {

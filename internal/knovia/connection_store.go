@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS managed_connections(
 );`
 
 type connectionConfig struct {
+	Answers                                                     *answerSettings `json:",omitempty"`
 	Kind, Key, Platform, Name                                   string
 	URL, Secret                                                 string
 	Site, ClientID, Issuer, AuthorizationURL, TokenURL, JWKSURL string
@@ -56,7 +57,7 @@ func (s *Server) readConnection(kind, key, ref string) (connectionConfig, error)
 }
 
 func (s *Server) loadConnections() ([]connectionConfig, error) {
-	rows, err := s.db.Query("SELECT kind,key,ref FROM managed_connections")
+	rows, err := s.db.Query("SELECT kind,key,ref FROM managed_connections WHERE kind<>'answers'")
 	if err != nil {
 		return nil, err
 	}

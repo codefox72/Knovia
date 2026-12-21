@@ -1,4 +1,6 @@
 {
+  "请检查模型名称、服务地址、密钥和调用限制": {"en":"Check the model name, endpoint, API key and limits.","zh-TW":"請檢查模型名稱、服務位址、金鑰和呼叫限制"},
+  "模型测试失败，请检查连接、密钥、超时和响应格式": {"en":"Model test failed. Check the connection, API key, timeout and response format.","zh-TW":"模型測試失敗，請檢查連線、金鑰、逾時和回應格式"},
   "请输入个人 Slack 成员 ID": {"en":"Enter your Slack member ID.","zh-TW":"請輸入個人 Slack 成員 ID"},
   "请输入个人 Rocket.Chat 用户名": {"en":"Enter your Rocket.Chat username.","zh-TW":"請輸入個人 Rocket.Chat 使用者名稱"},
   "请勿跨平台使用已有连接的地址或令牌": {"en":"Use separate URLs and tokens for different platforms.","zh-TW":"請勿跨平台使用現有連線的位址或權杖"},

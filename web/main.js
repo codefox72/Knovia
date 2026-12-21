@@ -654,7 +654,8 @@ function renderWorkspace() {
     { class: 'sidebar-item has-icon' })
   const dashboard = button([icon('list'), t('我的工作台')], () => openDashboard(),
     { class: 'sidebar-item has-icon', 'data-dashboard': true, 'aria-haspopup': 'dialog' })
-  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, dashboard, space ? search : null, settingsButton)
+  const answers = state.answerMode ? answerButton() : null
+  const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, dashboard, space ? search : null, answers, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
     { class: 'icon-button space-menu-trigger', 'aria-haspopup': 'menu', 'aria-expanded': 'false' }) : null
   const reuse = state.page && !state.page.deleted && previousTree?.dataset.scope === `${state.space}:${state.trash}`
@@ -1222,6 +1223,7 @@ async function refreshSession() {
     if (!view.isConnected) return
     if (sessionScope(session) !== workspaceScope) return location.reload()
     if (!session.language || session.language === locale) void refreshSpaceAccess()
+    setAnswerMode(session.externalAnswers ? 'external' : session.localAnswers ? 'local' : null)
     setSpaceCreation(session.canCreateSpace ?? true)
     if (session.defaultLanguage !== state.defaultLanguage) {
       state.defaultLanguage = session.defaultLanguage
@@ -2284,23 +2286,39 @@ function importDialog(spaceID) {
   }, [field(t('Markdown、HTML 或 ZIP'), input('file', { type: 'file', multiple: true, required: true, accept: '.md,.markdown,.html,.htm,.zip' }))], t('导入')))
 }
 
+function answerButton() {
+  return button([icon('comment'), t('知识库问答')], () => showAnswers({
+    query: '', space: state.answerMode === 'local' ? 0 : state.space || state.spaces[0]?.id || null, directory: 0,
+  }), { class: 'sidebar-item has-icon workspace-answers', 'aria-haspopup': 'dialog' })
+}
+
+function setAnswerMode(mode) {
+  if (state.answerMode === mode) return
+  state.answerMode = mode
+  $('.local-answers[open]')?.close()
+  $('.workspace-answers')?.remove()
+  if (mode) $('.sidebar-primary')?.lastElementChild?.before(answerButton())
+}
+
+async function showAnswers(options, initialTag = '', showRecent = false) {
+  const route = state.route
+  const { showLocalAnswers } = await import('./local-answers.js')
+  if (!state.answerMode || route !== state.route || (options.modal && !options.modal.open) || $('.local-answers[open]')) return
+  options.modal?.close()
+  showLocalAnswers({
+    ...options, user: state.user.id, spaces: state.spaces, external: state.answerMode === 'external',
+    async open(source) {
+      if (!await visit(source.id) || state.page?.id !== source.id || !state.controller) return
+      if (state.page.revision !== source.revision || state.page.archivedAt || state.page.deleted) return notice(t('内容已更新'))
+      if (source.block) state.controller.blockLinks.follow(new URLSearchParams({ block: source.block }))
+    },
+    back: () => showSearch(options.query, initialTag, showRecent, options.restore),
+  })
+}
+
 function showSearch(query, initialTag = '', showRecent = false, restore) {
   const activeSpace = restore?.space ?? (initialTag ? 0 : state.space)
-  const route = state.route
-  const ask = state.answerMode && (async options => {
-    const { showLocalAnswers } = await import('./local-answers.js')
-    if (route !== state.route || !options.modal.open) return
-    options.modal.close()
-    showLocalAnswers({
-      ...options, user: state.user.id, spaces: state.spaces, external: state.answerMode === 'external',
-      async open(source) {
-        if (!await visit(source.id) || state.page?.id !== source.id || !state.controller) return
-        if (state.page.revision !== source.revision || state.page.archivedAt || state.page.deleted) return notice(t('内容已更新'))
-        if (source.block) state.controller.blockLinks.follow(new URLSearchParams({ block: source.block }))
-      },
-      back: () => showSearch(options.query, initialTag, showRecent, options.restore),
-    })
-  })
+  const ask = state.answerMode && (options => showAnswers(options, initialTag, showRecent))
   return showDocumentSearch({ query, initialTag, activeSpace, ask, spaces: state.spaces, pages: state.pages.filter(page => !page.archivedAt),
     openPage: openSearchResult, recent: state.recent, user: state.user.id, continueReading, updateContinueReading, showRecent, restore })
 }
@@ -2435,7 +2453,7 @@ async function renderSettings(key, focus = false) {
   const templates = ['templates', t('模板管理'), 'file']
   if (state.user.admin) {
     groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder'], templates]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['webhooks', 'Webhook', 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail'], ['attachment-index', t('附件全文检索'), 'search'], ['api-access', t('开放 API'), 'code']]])
+      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['ai', t('AI 设置'), 'comment'], ['webhooks', 'Webhook', 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail'], ['attachment-index', t('附件全文检索'), 'search'], ['api-access', t('开放 API'), 'code']]])
   }
   if (managedSpaces.length) {
     groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ...(state.user.admin ? [] : [templates]), ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])
@@ -2479,6 +2497,10 @@ async function renderSettings(key, focus = false) {
   else if (section === 'templates') {
     const { showTemplateSettings } = await import('./template-settings.js')
     if (view.isConnected) showTemplateSettings(view, state.user, managedSpaces, state.space)
+  }
+  else if (section === 'ai') {
+    const { showAnswerSettings } = await import('./answer-settings.js')
+    if (view.isConnected) await showAnswerSettings(view, setAnswerMode)
   }
   else if (section === 'webhooks') {
     const { showWebhooks } = await import('./webhooks.js')

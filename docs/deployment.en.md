@@ -73,16 +73,22 @@ Pass a [JSON configuration file](../deploy/knovia.json) with `-config`. Explicit
 | `trusted_proxies` | `-trusted-proxies` | Comma-separated CIDRs for immediate proxies that overwrite `X-Real-IP`. Empty by default. |
 | `secure_cookie` | `-secure-cookie` | Enable for HTTPS access, including TLS termination at a proxy. |
 | `backup_directories` | JSON only | Authorized aliases and absolute paths for online backups. Empty by default. |
-| `local_answers` | JSON only | [Local knowledge base answers](#local-knowledge-base-answers), off by default |
-| `external_answers` | JSON only | [External model answers](#external-model-answers), off by default |
+| `local_answers` | UI or JSON | [Local knowledge base answers](#local-knowledge-base-answers), off by default |
+| `external_answers` | UI or JSON | [External model answers](#external-model-answers), off by default |
 
 Configure SMTP and registration in the workspace. See [Registration and notifications](notifications.en.md).
 
 ### Local knowledge base answers
 
-[Ask the knowledge base](workspace.en.md#find-answers-in-published-sources) is off by default. Enabling it lets all signed-in members ask questions. Knovia retrieves published content using the current permissions of the member asking. The model selects excerpts. The server checks them and shows the original text and sources. An empty candidate list skips inference. Keyword search works independently.
+[Ask the knowledge base](workspace.en.md#find-answers-in-published-sources) is off by default. Enabling it lets all signed-in members ask questions. Knovia retrieves published content using the current permissions of the member asking. Members can request a synthesis with inline citations or just excerpts. Knovia checks source IDs and permissions. Readers should check that the sources support each claim. An empty candidate list skips inference. Keyword search works independently.
 
-Run a trusted model service on the same host. Check its outbound network access, request logging, storage location and deletion policy. A local address can still forward or store inputs. Do not point it at a gateway to an external service. Knovia does not include a model. Add the top-level `local_answers` property to your existing configuration, preserving `data` and other fields. Replace the port, path and model name, then restart Knovia.
+Run a trusted model service on the same host. Check its outbound network access, request logging, storage location and deletion policy. A local address can still forward or store inputs. Do not point it at a gateway to an external service. Knovia does not include a model.
+
+As a workspace administrator, open **Settings → System → AI settings**. Choose **Local model**. Enter the full endpoint (for example `http://127.0.0.1:11434/v1/chat/completions`), model name and timeout. Enter your current Knovia password. Choose **Test connection**, then **Save AI settings**. The test uses a fixed sample and sends no workspace documents. An external provider may charge for the test. Saved changes take effect immediately. Keyword retrieval requires no vector index and can miss differently worded passages.
+
+UI settings override startup defaults. Connections are stored in protected files under `connections/` in the data directory. Only references enter the database. Reconfigure these connections after an online backup restore. Choosing **Off** and saving clears the UI connection and its key. Choose **Use server configuration** to return to the model loaded at startup if one was supplied.
+
+For file configuration, add the top-level `local_answers` property to your existing configuration, preserving `data` and other fields. Replace the port, path and model name, then restart Knovia.
 
 ```json
 {
@@ -95,19 +101,21 @@ Run a trusted model service on the same host. Check its outbound network access,
 ```
 
 - The address must use HTTP, a loopback IP and an explicit port. For IPv6 use `[::1]`. Hostnames, credentials, query strings and fragments are unsupported. The client bypasses system proxies, declines redirects and sends no login credentials.
-- Serve a non-streaming Chat Completions endpoint. It receives the question (up to 512 characters) and up to 12 excerpts. Each has a temporary number, a title or file name, up to 480 characters of text, review status and an expiry flag. Files also require download access and [an eligible attachment index entry](workspace.en.md#searching-inside-attachments).
-- Return exactly one choice. Its `choices[0].message.content` string must contain JSON. Use `{"status":"answer","ids":[1]}` to select one passage, `{"status":"conflict","ids":[1,2]}` for conflicting accounts and `{"status":"unknown","ids":[]}` for insufficient evidence. Use at most six distinct numbers from this request. The model has no tools to write, share or execute actions. The whole response is limited to 16 KiB.
+- Serve a non-streaming Chat Completions endpoint. It receives the question (up to 512 characters), up to three previous questions for follow-ups and up to 12 freshly retrieved excerpts. Each has a temporary number, a title or file name, up to 480 characters of text, review status and an expiry flag. Files also require download access and [an eligible attachment index entry](workspace.en.md#searching-inside-attachments).
+- Return exactly one choice. Its `choices[0].message.content` string must contain JSON. For synthesis, return a response such as `{"status":"answer","points":[{"text":"Check backups first.","ids":[1]}]}`. Return up to eight points of 800 characters each with citations for every point. Use `conflict` and cite both sides for disagreements or `{"status":"unknown","points":[]}` for insufficient evidence. For excerpts, use `{"status":"answer","ids":[1]}` to select one passage, `{"status":"conflict","ids":[1,2]}` for conflicting accounts and `{"status":"unknown","ids":[]}` for insufficient evidence. Use at most six distinct numbers from this request. The model has no tools to write, share or execute actions. The whole response is limited to 16 KiB.
 - Knovia processes one question at a time per instance. Each account can submit a burst of 12 questions, replenished by one every five seconds. Inference times out after eight seconds by default. Set a whole number from 1 to 30 seconds. If a response times out, is malformed or fails, only still-authorized related sources are shown. Knovia does not retry automatically or switch providers.
-- History is off by default. When a member enables [personal history](workspace.en.md#manage-personal-answer-history), the database keeps up to 50 entries for that member, including questions, scope, passage numbers and information for verifying sources. Workspace backups include the preference and saved entries. Clearing current history leaves earlier backups intact. Disabling answers hides the history controls. Existing preferences apply again if answers are re-enabled.
+- History is off by default. When a member enables [personal history](workspace.en.md#manage-personal-answer-history), the database keeps up to 50 entries for that member, including questions, previous questions included in follow-ups, scope, passage numbers and information for verifying sources. Generated text stays out of history. Workspace backups include the preference and saved entries. Clearing current history leaves earlier backups intact. Disabling answers hides the history controls. Existing preferences apply again if answers are re-enabled.
 - The `local_answers` log entries report call count, elapsed time and status. The field `cost=0` denotes no external model fee. Check proxy, host and inference logs separately. Questions and answers do not trigger inbox, email or group notifications.
 
-Test with two accounts with different permissions. Include documents with the same title, expired content, attachments, insufficient evidence and conflicting accounts. Revoke read or download access or edit the source during inference and check that the response is discarded. Open each citation and verify that it supports the answer. Remove `local_answers` and restart Knovia to disable the entry point and API.
+Test with two accounts with different permissions. Include documents with the same title, expired content, attachments, insufficient evidence and conflicting accounts. Revoke read or download access or edit the source during inference and check that the response is discarded. Open each citation and verify that it supports the answer. To disable answers, select **Off** in AI settings and save.
 
 ### External model answers
 
 With both model settings absent, Knovia offers ordinary search. A server can configure one external provider. Configure either `external_answers` or `local_answers`. External calls require workspace approval, space approval and confirmation from the person asking each question. An unavailable local service never triggers a switch to an external one.
 
-Use non-streaming Chat Completions with the [same excerpt selection protocol](#local-knowledge-base-answers). Check storage, forwarding, retention and deletion with the provider using separate test material first. Replace the example values with approved ones. Keep existing settings and add the top-level `external_answers` property.
+In **Settings → System → AI settings**, choose **External model**. Enter the full public HTTPS URL, model name, service name and API key without a Bearer prefix. Set the daily limit, estimated cost and timeout. Enter your current password, test and save. Changing the URL requires re-entering the key. Choose **Allow workspace sharing** before space managers authorize their spaces in the question view. Connection tests use fixed samples outside the daily question quota. For private HTTPS endpoints, use the file configuration below with an explicit IP pin.
+
+Use non-streaming Chat Completions with the [same answer protocol](#local-knowledge-base-answers). Check storage, forwarding, retention and deletion with the provider using separate test material first. Replace the example values with approved ones. Keep existing settings and add the top-level `external_answers` property.
 
 ```json
 {
@@ -129,7 +137,7 @@ Use non-streaming Chat Completions with the [same excerpt selection protocol](#l
 2. Set the required `daily_calls` between 1 and 1,000,000 for the workspace. The count follows UTC days. Reserved requests count even if they fail or time out. A restart preserves the count. The timeout ranges from 1 to 30 seconds with a default of 8. The optional `cost_micros` estimates the cost per attempt in millionths of a US dollar. Here 100 attempts have an estimated cost of USD 0.10. Knovia limits attempts. Check actual charges with the provider.
 3. After restarting, open **Ask** from document search. A workspace administrator allows external sharing first. Each space manager then [authorizes the selected space](workspace.en.md#allow-questions-to-an-external-model). The audit trail covers approvals, revocations and destination changes. The `external_answers` log reports attempts, duration, estimated cost and outcome. Questions and answers do not trigger inbox, email or group notifications.
 4. Test with two accounts with different permissions. Include duplicate page titles, multiple spaces, missing evidence, conflicting statements and expired material. Open each citation and check that it supports the answer. Revoke read, export and attachment download rights separately and verify that excluded content stays out of requests. Test a revocation during inference, a timeout and a depleted allowance. Stale answers should disappear and ordinary search should remain available. Stop sharing if any unauthorized data appears.
-5. Provider configuration, URL or credential changes and recovery from a backup require new approvals. **Stop workspace sharing** also revokes approvals in all spaces. Remove `external_answers` and restart Knovia to disable this service. Data already sent is subject to the provider’s retention policy.
+5. Provider configuration, URL or credential changes and recovery from a backup require new approvals. **Stop workspace sharing** also revokes approvals in all spaces. Disable the service in AI settings. Data already sent is subject to the provider’s retention policy.
 
 ## Reverse proxy
 

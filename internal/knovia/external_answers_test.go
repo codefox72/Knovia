@@ -179,12 +179,15 @@ func TestExternalAnswersPolicy(t *testing.T) {
 	in["disclosure"] = previewExternal(f, member.client, space.ID, root.ID, false).Disclosure
 	old := previewExternal(f, f.admin, space.ID, 0, false)
 	changeExternal(f, space.ID, false)
+	expectExternalRevocations(f, space.ID, 0) // The manual revoke is recorded as a web action.
 	stale(nil)
 	changeExternal(f, space.ID, true)
 	stale(nil)
 	f.request(f.admin, "PUT", externalURL, 409, map[string]any{"space": space.ID, "revision": old.Revision, "allowed": false}, nil)
 	changeExternal(f, 0, false)
+	expectExternalRevocations(f, space.ID, 1)
 	changeExternal(f, 0, true)
+	expectExternalRevocations(f, space.ID, 1)
 	if previewExternal(f, member.client, space.ID, 0, false).SpaceAllowed {
 		t.Fatal("workspace re-enable restored a prior space approval")
 	}
@@ -196,8 +199,10 @@ func TestExternalAnswersPolicy(t *testing.T) {
 		t.Fatal("provider change reused approvals")
 	}
 	stale(nil)
+	expectExternalRevocations(f, space.ID, 2)
+	expectExternalRevocations(f, 1, 0)
 	var count int
-	if err := f.app.db.QueryRow(`SELECT count(*) FROM audit_events WHERE action LIKE 'answers.%' AND result='success' AND fields NOT LIKE '%127.%' AND fields NOT LIKE '%token%'`).Scan(&count); err != nil || count != 9 {
+	if err := f.app.db.QueryRow(`SELECT count(*) FROM audit_events WHERE action LIKE 'answers.%' AND result='success' AND fields NOT LIKE '%127.%' AND fields NOT LIKE '%token%'`).Scan(&count); err != nil || count != 11 {
 		t.Fatalf("policy and destination changes not audited: %d, %v", count, err)
 	}
 }
@@ -420,6 +425,10 @@ func TestExternalAnswersRestored(t *testing.T) {
 	changeExternal(f, 0, true)
 	changeExternal(f, 1, true)
 	old := previewExternal(f, f.admin, 1, 0, false)
+	var original string
+	if err := f.app.db.QueryRow("SELECT event_id FROM audit_events WHERE action='answers.allow' AND space_id=1").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
 	archive := filepath.Join(t.TempDir(), "snapshot.zip")
 	if err := f.app.Backup(archive); err != nil {
 		t.Fatal(err)
@@ -428,8 +437,14 @@ func TestExternalAnswersRestored(t *testing.T) {
 	if _, err := RestoreBackupContext(t.Context(), archive, target, "dev"); err != nil {
 		t.Fatal(err)
 	}
+	expectExternalRevocations(f, 1, 0)
 	f.dir = filepath.Join(target, "data")
 	restartExternal(f, model, cfg)
+	expectExternalRevocations(f, 1, 1)
+	var retained string
+	if err := f.app.db.QueryRow("SELECT event_id FROM audit_events WHERE action='answers.allow' AND space_id=1 AND actor_id=1 AND source='web'").Scan(&retained); err != nil || retained != original {
+		t.Fatalf("restore changed the original consent event: %v", err)
+	}
 	f.request(f.admin, "POST", "/api/login", 200, map[string]string{"email": "admin@example.test", "password": "admin secret"}, nil)
 	var session struct{ WorkspaceGeneration string }
 	f.request(f.admin, "GET", "/api/session", 200, nil, &session)
@@ -447,6 +462,17 @@ func TestExternalAnswersRestored(t *testing.T) {
 	}
 }
 
+func expectExternalRevocations(f *fixture, space int64, want int) {
+	f.t.Helper()
+	var total, valid int
+	err := f.app.db.QueryRow(`SELECT count(*), count(*) FILTER (WHERE object_type='space' AND object_id=space_id
+ AND actor_id=0 AND result='success' AND fields='externalAnswers' AND request_id<>'')
+ FROM audit_events WHERE action='answers.revoke' AND source='server' AND space_id=?`, space).Scan(&total, &valid)
+	if err != nil || total != want || valid != want {
+		f.t.Errorf("space %d has %d server revocations (%d valid), want %d: %v", space, total, valid, want, err)
+	}
+}
+
 func TestExternalAnswersManagerRevocationIsPermanent(t *testing.T) {
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "view")
@@ -456,7 +482,7 @@ func TestExternalAnswersManagerRevocationIsPermanent(t *testing.T) {
 	}
 	withExternal(f, 10, func(w http.ResponseWriter, p answerPrompt) { t.Error("unexpected inference") })
 	changeExternal(f, 0, true)
-	for _, tc := range []struct{ remove, restore string }{
+	for i, tc := range []struct{ remove, restore string }{
 		{"INSERT INTO suspended_users(user_id) VALUES(?2)", "DELETE FROM suspended_users WHERE user_id=?2"},
 		{"INSERT INTO space_bans(space_id,user_id) VALUES(?1,?2)", "DELETE FROM space_bans WHERE space_id=?1 AND user_id=?2"},
 		{"DELETE FROM space_memberships WHERE space_id=?1 AND user_id=?2", "INSERT INTO space_memberships VALUES(?1,?2)"},
@@ -471,10 +497,12 @@ func TestExternalAnswersManagerRevocationIsPermanent(t *testing.T) {
 		if !previewExternal(f, f.admin, space.ID, 0, false).SpaceAllowed {
 			t.Fatal("manager approval did not take effect")
 		}
+		expectExternalRevocations(f, space.ID, i)
 		for _, query := range []string{tc.remove, tc.restore} {
 			if _, err := f.app.db.Exec(query, space.ID, manager.id); err != nil {
 				t.Fatal(err)
 			}
+			expectExternalRevocations(f, space.ID, i+1)
 		}
 		if current := previewExternal(f, f.admin, space.ID, 0, false); current.SpaceAllowed || current.Disclosure != "" {
 			t.Errorf("old consent survived %s", tc.remove)

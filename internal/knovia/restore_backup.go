@@ -182,7 +182,7 @@ func quarantineRestore(ctx context.Context, s *Server, restore *restorePlan) err
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM external_answer_spaces;
+	if _, err = tx.ExecContext(ctx, resetExternalAnswerSpaces+`
  DELETE FROM external_answer_policy;
  DELETE FROM group_hooks;
  DELETE FROM mattermost_connections;

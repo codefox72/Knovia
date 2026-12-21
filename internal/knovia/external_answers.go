@@ -68,6 +68,11 @@ func configureExternalAnswers(options Options) (*answerModel, error) {
 	return &answerModel{external: provider, endpoint: address, model: cfg.Model, client: *h.client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}, nil
 }
 
+// Clear active approvals through the same audited transition as a manager
+// losing access. Manual space changes record their own web event instead.
+const resetExternalAnswerSpaces = `UPDATE external_answer_spaces SET authorizer=NULL WHERE authorizer IS NOT NULL;
+ DELETE FROM external_answer_spaces;`
+
 // Never carry approvals across replacement, removal, or reconfiguration.
 // A fresh random revision also invalidates old previews on an A/B/A switch.
 func (s *Server) syncExternalAnswers() error {
@@ -83,7 +88,7 @@ func (s *Server) syncExternalAnswers() error {
 	if err = tx.QueryRow("SELECT coalesce((SELECT fingerprint FROM external_answer_policy),'')").Scan(&previous); err != nil || previous == next {
 		return err
 	}
-	if _, err = tx.Exec("DELETE FROM external_answer_spaces; DELETE FROM external_answer_policy"); err != nil {
+	if _, err = tx.Exec(resetExternalAnswerSpaces + " DELETE FROM external_answer_policy"); err != nil {
 		return err
 	}
 	action := "answers.destination.remove"
@@ -226,7 +231,7 @@ func (s *Server) updateExternalAnswers(w http.ResponseWriter, r *http.Request, u
 	}
 	if current != allow {
 		if space == 0 {
-			if _, err = tx.Exec("DELETE FROM external_answer_spaces"); err == nil {
+			if _, err = tx.Exec(resetExternalAnswerSpaces); err == nil {
 				_, err = tx.Exec("UPDATE external_answer_policy SET allowed=?,revision=?", allow, rand.Text())
 			}
 		} else {

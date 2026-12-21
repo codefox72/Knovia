@@ -25,6 +25,13 @@ CREATE TABLE IF NOT EXISTS audit_retention(
     revision INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO audit_retention(id) VALUES(1);
+-- Automatic revocations are visible in the affected space, exactly once
+-- even when several membership changes invalidate the same authorization.
+CREATE TRIGGER IF NOT EXISTS external_answer_revoked AFTER UPDATE OF authorizer ON external_answer_spaces
+ WHEN old.authorizer IS NOT NULL AND new.authorizer IS NULL BEGIN
+ INSERT INTO audit_events(event_id,space_id,actor_id,source,object_type,object_id,action,result,request_id,fields)
+ VALUES(lower(hex(randomblob(16))),old.space_id,0,'server','space',old.space_id,'answers.revoke','success',lower(hex(randomblob(16))),'externalAnswers');
+END;
 `
 
 // One shortcut revision is one request and one event, even when reordering

@@ -308,7 +308,7 @@ func (b *bulkBatch) publishTo(r *http.Request, u User, d *bulkDestination, histo
 			}
 		}
 	}
-	if len(b.s.groupHooks) > 0 {
+	if b.s.hasGroupHooks() {
 		for _, p := range b.pages {
 			if err = b.s.queueGroupEvent(tx, p.ID, "published"); err != nil {
 				return err

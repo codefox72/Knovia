@@ -185,11 +185,13 @@ Visitor verification sets two cookies separate from the member session. Their pa
 
 ## Third-party sign-in
 
-Local sign-in is the default. The operator registers allowed providers in the configuration file. Workspace administrators test, enable and disable each provider. Members can link only their own accounts. Local email and password sign-in stays available during provider outages.
+Sign in locally as a workspace administrator. Go to **Settings → System → Identity and sign-in → Add provider**. Choose GitHub OAuth 2.0 or OpenID Connect. Enter an instance key, site URL including the deployment path, client ID and client secret. For OIDC, also enter the issuer, authorization, token and JWKS URLs. Confirm with your current password. Copy the callback URL to the provider, then test and enable sign-in. Keep a local administrator account available.
 
-### Register a provider
+Use the configured HTTPS origin when testing and enable `secure_cookie` behind TLS termination. An HTTP demo can save a configuration but cannot complete third-party sign-in. Disable the provider before editing or deleting. Links to local accounts survive removal. Use a new key when changing identity sources. See [credential storage and recovery](#webhook).
 
-Merge these options into the JSON file read by `-config`. Keep either provider or both. Register the exact HTTPS callback with each provider and supply its client secret through the Knovia process environment. Set `secret_env` to the variable name. Keep secrets out of examples, browser settings and command arguments.
+### Optional server configuration
+
+Merge these options into the JSON file read by `-config`. Keep either provider or both. Register the exact HTTPS callback with each provider and supply its client secret through the Knovia process environment. Set `secret_env` to the variable name. Keep server-managed secrets out of examples and command arguments.
 
 ```json
 {
@@ -237,36 +239,22 @@ Merge these options into the JSON file read by `-config`. Keep either provider o
 
 If you cancel authorization, the provider is unavailable or the identity has no local link, Knovia preserves the validated internal destination. Sign in locally to continue. Page permissions still apply. See [account notices and verified mailboxes](notifications.en.md) for delivery rules.
 
+## Webhook
+
+Open **Settings → System → Webhook → Add webhook** as a workspace administrator. The same list manages outgoing messages to generic HTTPS receivers, Feishu and Mattermost. Choose the platform and enter a name and HTTPS destination. Leave the key blank to generate it. Generic webhooks require a signing secret of at least 32 bytes. Feishu signing is optional. Mattermost supports group delivery and direct messages. Use separate URLs for these two purposes.
+
+Save with your current password. Saving sends nothing. Expand **Test and authorize** to send a sample event or verify a direct message code. After testing, approve the scope and enable the connection. [Space managers](#space-webhooks) subscribe to events. Members opt in under **Account → Direct message notifications**. Changing a credential or URL clears the old approval, bindings, subscriptions and queued messages. A name-only change preserves them. Deleting a connection removes its delivery configuration.
+
+Both identity and webhook editors store credentials in the server data directory under `connections/` (directory mode 0700, file mode 0600). The files contain the original credentials. Protect the entire directory. Credentials cannot be read back through the UI. The database stores opaque references and fingerprints. Knovia backup archives omit the credential files, and restoration clears the references. Reconfigure, test and authorize destinations before resuming delivery. For an existing identity binding, a server operator can restore the original provider with its original key and issuer.
+
+Public HTTPS destinations can be configured in the UI. For internal networks use the server configuration with a pinned `private_ip` for webhooks. Server-managed entries are labeled and remain editable in the server configuration only. Restart after changing that file. Existing `group_webhooks` and `mattermost_webhooks` lists remain supported. Use each key and URL only once.
+
 ## Mattermost direct messages
 
-An operator can provision multiple connections. A workspace administrator approves who can use them and which spaces and events they cover. Each member verifies a recipient and opts into one connection. The default configuration leaves forwarding off.
-
 1. Create an incoming webhook using a dedicated service account. [Mattermost documents](https://docs.mattermost.com/developer/webhooks-incoming) how a `channel` of `@username` delivers a direct message between the webhook creator and the recipient. Restrict access to the service account. Use a separate account for verification. If the site enforces a fixed channel, leave the policy in place and keep this connection disabled.
-2. Supply the complete HTTPS addresses through `KNOVIA_MM_HQ` and `KNOVIA_MM_DELIVERY` in the service environment. Merge the following array into the JSON configuration, replacing the example hosts. Use a unique `key` per connection and only the environment variable name in `url_env`. Keep the credential-bearing URLs out of source control, pages and logs.
-
-```json
-{
-  "mattermost_webhooks": [
-    {
-      "key": "hq",
-      "name": "HQ Mattermost",
-      "host": "chat.example.org",
-      "url_env": "KNOVIA_MM_HQ"
-    },
-    {
-      "key": "delivery",
-      "name": "Delivery Mattermost",
-      "host": "chat.delivery.example.org",
-      "url_env": "KNOVIA_MM_DELIVERY",
-      "private_ip": "10.40.0.12"
-    }
-  ]
-}
-```
-
-3. Match the URL host and any explicit port in `host`. Use HTTPS with the Mattermost `/hooks/…` path under the optional site prefix. For an internal service, pin the destination with `private_ip` on the host. The certificate must still match the hostname. A missing referenced environment variable or an invalid destination prevents startup.
-4. Restart Knovia. In **Settings → System → Direct message integrations**, test each connection with your own username and confirm the code arrived in the expected direct message. Select members, groups, spaces and notification types. Personal quota alerts require separate permission because they have no space. Enable the connection and select **Preview access**. Review the number of eligible members and deliveries to be cancelled before confirming.
-5. Have two test members [verify their accounts and opt in](notifications.en.md#mattermost-direct-messages). Reply to just one member in an allowed space. Check both inboxes and recipients. Test an unselected event, an excluded space, pause and revocation. Verify actual delivery on your Mattermost instance before general use.
+2. In Webhook settings, choose Mattermost and **Direct messages**. For an internal server, see the `direct` entry in the [server example](#register-destinations-on-the-host).
+3. Expand **Test and authorize**. Test each connection with your own username and confirm the code arrived in the expected direct message. Select members, groups, spaces and notification types. Personal quota alerts require separate permission because they have no space. Enable the connection and select **Preview access**. Review the number of eligible members and deliveries to be cancelled before confirming.
+4. Have two test members [verify their accounts and opt in](notifications.en.md#mattermost-direct-messages). Reply to just one member in an allowed space. Check both inboxes and recipients. Test an unselected event, an excluded space, pause and revocation. Verify actual delivery on your Mattermost instance before general use.
 
 Changing a credential or destination invalidates the previous approval. Queued messages stay off the new target. Review and reauthorize connections and member bindings after restoring a backup. Direct messages contain a generic alert. If the mail settings contain a site origin, Knovia adds `base_path` and a link to the authenticated inbox. Without an origin, delivery still works with text alone.
 
@@ -276,14 +264,15 @@ A space can send events to several Feishu groups, Mattermost channels and intern
 
 ### Register destinations on the host
 
-Set the full HTTPS URLs and any signing keys in the service environment. Merge the following `group_webhooks` array into the configuration, keeping only the entries you need. Use distinct keys, URLs and credentials. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
+Set the full HTTPS URLs and any signing keys in the service environment. Use `group` for channel posts and `direct` for direct messages. Merge the following `webhooks` array into the configuration, keeping only the entries you need. Use distinct keys, URLs and credentials. The configuration file contains environment variable names. Keep real URLs, keys and payloads out of logs.
 
 ```json
 {
-  "group_webhooks": [
+  "webhooks": [
     {
       "key": "engineering",
       "name": "Engineering",
+      "purpose": "group",
       "platform": "feishu",
       "host": "open.feishu.cn",
       "url_env": "KNOVIA_FEISHU_DEV_URL",
@@ -292,6 +281,7 @@ Set the full HTTPS URLs and any signing keys in the service environment. Merge t
     {
       "key": "delivery",
       "name": "Delivery",
+      "purpose": "group",
       "platform": "feishu",
       "host": "open.feishu.cn",
       "url_env": "KNOVIA_FEISHU_DELIVERY_URL"
@@ -299,6 +289,7 @@ Set the full HTTPS URLs and any signing keys in the service environment. Merge t
     {
       "key": "operations",
       "name": "Operations",
+      "purpose": "group",
       "platform": "mattermost",
       "host": "chat.example.org",
       "url_env": "KNOVIA_MM_OPERATIONS_URL"
@@ -306,10 +297,20 @@ Set the full HTTPS URLs and any signing keys in the service environment. Merge t
     {
       "key": "issues",
       "name": "Internal issues",
+      "purpose": "group",
       "platform": "generic",
       "host": "events.example.org",
       "url_env": "KNOVIA_ISSUES_URL",
       "secret_env": "KNOVIA_ISSUES_KEY"
+    },
+    {
+      "key": "staff-inbox",
+      "name": "Staff inbox",
+      "purpose": "direct",
+      "platform": "mattermost",
+      "host": "chat.example.org",
+      "url_env": "KNOVIA_MM_INBOX",
+      "private_ip": "10.40.0.12"
     }
   ]
 }
@@ -325,7 +326,7 @@ Set `host` to match the hostname and port in the URL. For an internal receiver, 
 
 ### Route one space to four destinations
 
-1. As a workspace administrator, open **Settings → System → Group delivery approvals**. Send a synthetic test to each destination. After confirming receipt, choose spaces and events, enable the destination and save. [Approval example in Chinese](images/webhook-approval.png)
+1. As a workspace administrator, open **Settings → System → Webhook → Group delivery → Test and authorize**. Send a synthetic test to each destination. After confirming receipt, choose spaces and events, enable the destination and save. [Approval example in Chinese](images/webhook-connections.png)
 2. As a space manager, open **Settings → Space → Space group delivery**. Choose the space and an approved destination. Enter a name and select a current space manager to authorize delivery. Choose up to 100 branch roots. **An empty selection subscribes the entire space.** Overlapping branches yield one delivery per subscription. When there are more than 100 options, search by name or `#ID`. Results come in pages of 50. Selections persist across searches.
 3. Choose events, language, template and retry policy. Review the outgoing fields before enabling delivery. When copying a subscription, check the new destination and authorizing manager. Copies start disabled. [Mobile example in Chinese](images/webhook-subscription.png)
 
@@ -344,7 +345,7 @@ For example, publishing **Delivery manual → Installation guide → Checklist**
 - Select zero to three retries at intervals of 1, 5 and 30 minutes. Rate limits apply per destination. Each publication gets its own event ID. All destinations and retries use that ID. Autosaves of directly edited pages can trigger publication events. Subscribe only to review outcomes and named versions to reduce traffic.
 - The delivery log shows and exports the latest 50 attempts with event ID, type, time, outcome, duration and attempt count. Workspace tests and each space have separate histories capped at 100 records each. Check the receiver's log before manually retrying exhausted deliveries.
 - Explicit rejection of a live delivery pauses that destination in the affected spaces. Retest and resume separately in each space. New approvals also require a successful retest. Affected space managers receive an [inbox alert](notifications.en.md) for a failed subscription. Rejection of a workspace test on a live destination suspends approval and alerts the workspace administrators who can restore it.
-- Losing the authorizing manager, pausing or deleting a subscription cancels its queue. Changing the receiver URL or signing key on the host or restoring a backup requires a fresh test and authorization. Earlier events cannot transfer to a new destination.
+- Losing the authorizing manager, pausing or deleting a subscription cancels its queue. Changing the receiver URL or signing key or restoring a backup requires a fresh test and authorization. Earlier events cannot transfer to a new destination.
 
 ### Verify generic deliveries
 

@@ -58,7 +58,7 @@ func (s *Server) groupSettings(w http.ResponseWriter, r *http.Request, user User
 	if r.Method == http.MethodGet {
 		return s.listGroupHooks(w, r, user, tx, space)
 	}
-	h := s.groupHooks[key]
+	h := s.groupHook(key)
 	if h == nil {
 		return sql.ErrNoRows
 	}
@@ -216,11 +216,11 @@ func saveGroupSubscription(tx *sql.Tx, key string, space int64, in groupChange, 
 }
 
 func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user User, tx *sql.Tx, space int64) error {
-	q := settingsQuery{statement: `SELECT key,revision,enabled,tested,kinds,result,updated,cooldown,
+	q := settingsQuery{statement: `SELECT key,fingerprint,revision,enabled,tested,kinds,result,updated,cooldown,
  (SELECT json_group_array(space_id) FROM group_subscriptions c WHERE c.key=h.key) AS spaces
  FROM group_hooks h ORDER BY key`}
 	queries := map[string]settingsQuery{}
-	available := len(s.groupHooks) > 0
+	available := s.hasGroupHooks()
 	if space != 0 && available {
 		if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM group_subscriptions JOIN group_hooks USING(key)
  WHERE space_id=? AND group_hooks.enabled AND tested)`, space).Scan(&available); err != nil {
@@ -243,7 +243,7 @@ func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user Use
 		}
 	}
 	if space != 0 {
-		q = settingsQuery{`SELECT c.key,c.revision,c.enabled,c.retest=0 AS tested,c.kinds,h.kinds AS approved,c.result,c.updated,h.cooldown,
+		q = settingsQuery{`SELECT c.key,h.fingerprint,c.revision,c.enabled,c.retest=0 AS tested,c.kinds,h.kinds AS approved,c.result,c.updated,h.cooldown,
  c.name,c.roots,c.authorizer,c.language,c.template,c.retries,
  (SELECT count(*) FROM group_outbox WHERE subscription=c.id AND failed=0) AS pending,
  (SELECT count(*) FROM group_outbox WHERE subscription=c.id AND failed=1) AS failed
@@ -271,9 +271,14 @@ func (s *Server) listGroupHooks(w http.ResponseWriter, r *http.Request, user Use
 	}
 	for _, item := range data["connections"] {
 		key := item["key"].(string)
-		h := s.groupHooks[key]
+		h := s.groupHook(key)
+		if h == nil || item["fingerprint"] != h.fingerprint {
+			return changedGroup
+		}
+		delete(item, "fingerprint")
 		item["destination"], item["platform"] = h.name, h.platform
 		if space == 0 {
+			item["configVersion"] = h.configVersion
 			item["name"] = h.name
 		}
 		item["host"] = h.host[:1] + "•••" + h.host[len(h.host)-1:]
@@ -308,7 +313,7 @@ func groupLogs(tx *sql.Tx, key string, space int64) ([]map[string]any, error) {
 }
 
 func (s *Server) testGroupHook(w http.ResponseWriter, r *http.Request, tx *sql.Tx, user User, space int64, key string, revision, approval int64, lang language) error {
-	h := s.groupHooks[key]
+	h := s.groupHook(key)
 	if !h.delivery.TryLock() {
 		return problem{429, "请求过于频繁，请稍后重试"}
 	}

@@ -1,4 +1,12 @@
 {
+  "请检查连接名称、标识、HTTPS 地址和凭据": {"en":"Check the connection name, identifier, HTTPS URLs and credentials.","zh-TW":"請檢查連線名稱、識別碼、HTTPS 位址和憑證"},
+  "连接已变化或由服务器管理，请刷新后重试": {"en":"The connection changed or is managed by the server. Refresh and try again.","zh-TW":"連線已變更或由伺服器管理，請重新整理後再試"},
+  "更改接收地址或客户端后，请重新填写密钥": {"en":"Enter a new secret when changing the destination or client.","zh-TW":"變更接收位址或用戶端後，請重新填寫密鑰"},
+  "连接重复、凭据被其他用途占用或连接数已达上限": {"en":"Duplicate connection, credential already in use, or connection limit reached.","zh-TW":"連線重複、憑證已用於其他用途或連線數已達上限"},
+  "请先停用此提供方再修改配置": {"en":"Disable this provider before editing.","zh-TW":"請先停用此提供方再修改設定"},
+  "该实例标识已使用，请选择新的标识": {"en":"This identifier has already been used. Choose a new one.","zh-TW":"該識別碼已使用，請選擇新的識別碼"},
+  "更换身份源或已绑定的客户端请使用新的实例标识": {"en":"Use a new identifier when changing identity sources or linked clients.","zh-TW":"更換身分來源或已綁定的用戶端請使用新的識別碼"},
+  "请从配置的 HTTPS 站点访问并启用安全 Cookie": {"en":"Access the configured HTTPS site and enable secure cookies.","zh-TW":"請從設定的 HTTPS 網站存取並啟用安全 Cookie"},
   "问答外发设置已变化，请重新确认": {"en":"External answer settings changed. Review them again.","zh-TW":"問答外發設定已變更，請重新確認"},
   "请先移除姓名、空间名称、链接和私有标记，再提交副本": {"en":"Before submitting a copy, remove names, space names, links and private references.","zh-TW":"請先移除姓名、空間名稱、連結和私人標記，再提交副本"},
   "副本或审核状态已变化，请重新检查": {"en":"The copy or review status changed. Review it again.","zh-TW":"副本或審核狀態已變更，請重新檢查"},

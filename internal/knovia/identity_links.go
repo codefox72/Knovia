@@ -65,7 +65,7 @@ func (s *Server) changeLoginMethod(w http.ResponseWriter, r *http.Request, user 
 		return err
 	}
 	key := r.PathValue("key")
-	p := s.providers[key]
+	p := s.provider(key)
 	switch in.Action {
 	case "link":
 		if !identityOrigin(r, p) {
@@ -162,7 +162,7 @@ func (f identityFlow) confirm(r *http.Request, db *sql.DB) error {
 }
 
 func (s *Server) providerLogin(w http.ResponseWriter, r *http.Request, user User) error {
-	p := s.providers[r.PathValue("key")]
+	p := s.provider(r.PathValue("key"))
 	if !identityOrigin(r, p) || user.ID != 0 {
 		return sql.ErrNoRows
 	}

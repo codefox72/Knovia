@@ -12,7 +12,15 @@ import (
 	"local/knovia/internal/knovia"
 )
 
+// Both delivery modes use the same protected destination format. Keep
+// accepting the two original lists without changing their identifiers.
+type webhookConfig struct {
+	knovia.GroupWebhook
+	Purpose string `json:"purpose"`
+}
+
 type runtimeOptions struct {
+	Webhooks           []webhookConfig               `json:"webhooks"`
 	ExternalAnswers    *knovia.ExternalAnswersConfig `json:"external_answers"`
 	LocalAnswers       *knovia.LocalAnswersConfig    `json:"local_answers"`
 	GroupWebhooks      []knovia.GroupWebhook         `json:"group_webhooks"`
@@ -135,6 +143,19 @@ func readRuntimeConfig(path string, options *runtimeOptions) error {
 			return err
 		}
 		return errors.New("expected a single JSON object")
+	}
+	for _, h := range options.Webhooks {
+		switch h.Purpose {
+		case "group":
+			options.GroupWebhooks = append(options.GroupWebhooks, h.GroupWebhook)
+		case "direct":
+			if h.Platform != "mattermost" || h.SecretEnv != "" {
+				return errors.New("direct webhooks require a dedicated Mattermost URL")
+			}
+			options.MattermostWebhooks = append(options.MattermostWebhooks, knovia.MattermostWebhook{Key: h.Key, Name: h.Name, Host: h.Host, URLEnv: h.URLEnv, PrivateIP: h.PrivateIP})
+		default:
+			return errors.New("webhook purpose must be group or direct")
+		}
 	}
 	return nil
 }

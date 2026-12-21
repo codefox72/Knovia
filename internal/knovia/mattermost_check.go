@@ -34,7 +34,7 @@ func (s *Server) checkMattermost(w http.ResponseWriter, r *http.Request, tx *sql
 	if in.Action == "verify" {
 		return s.verifyMattermost(w, r, tx, u, admin, in)
 	}
-	hook := s.mattermost[in.Key]
+	hook := s.directHook(in.Key)
 	// The worker takes the alias lock before opening its transaction. Never
 	// wait for the lock here while holding the workspace writer.
 	if !hook.delivery.TryLock() {
@@ -188,7 +188,7 @@ func (s *Server) verifyMattermost(w http.ResponseWriter, r *http.Request, tx *sq
 			return err
 		}
 	}
-	if err = s.mattermost[in.Key].audit(in.Key, u.ID, 0, "mattermost.verify", field).record(tx, "success"); err != nil {
+	if err = s.directHook(in.Key).audit(in.Key, u.ID, 0, "mattermost.verify", field).record(tx, "success"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

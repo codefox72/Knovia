@@ -41,6 +41,9 @@ const maxConcurrentSearches = 2
 
 type Server struct {
 	answers             *answerModel
+	connectionMu        sync.RWMutex
+	hookContext         context.Context
+	hookStops           map[string]context.CancelFunc
 	groupHooks          map[string]*groupHook
 	mattermost          map[string]*webhook
 	mattermostWorkers   sync.WaitGroup
@@ -112,6 +115,7 @@ type Options struct {
 	MattermostWebhooks []MattermostWebhook
 	IdentitySite       string
 	IdentityProviders  []IdentityProvider
+	managed            []connectionConfig
 	BackupDirectories  map[string]string
 	offlineDrill       bool
 	BackupOnly         bool
@@ -188,7 +192,7 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		err = upgradeSignupApproval(db)
 	}
 	if err == nil {
-		_, err = db.Exec(identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + treeTemplateSchema + templateSubmissionSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive + apiSchema)
+		_, err = db.Exec(connectionSchema + identitySchema + activitySchema + deliverySchema + identityNoticeSchema + storageSchema + spaceShortcutSchema + auditSchema + historyLabelSchema + fixedShareSchema + tagSchema + templateSchema + pageTemplateSchema + treeTemplateSchema + templateSubmissionSchema + backupScheduleSchema + verificationSchema + feedbackSchema + pageAccessSchema + handoverSchema + shareReminderSchema + mattermostSchema + groupSchema + groupActive + apiSchema)
 	}
 	if err == nil {
 		err = upgradePageArchive(db)
@@ -254,6 +258,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		return nil, err
 	}
 	if err = s.syncExternalAnswers(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	if options.managed, err = s.loadConnections(); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -336,11 +344,13 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	go s.runVerificationReminders(ctx)
 	s.mailDone = make(chan struct{})
 	go s.runNotificationMail(ctx)
+	s.hookContext = ctx
+	s.hookStops = make(map[string]context.CancelFunc)
 	for key := range s.groupHooks {
-		s.mattermostWorkers.Go(func() { s.runGroupHook(ctx, key) })
+		s.startHook(key, true)
 	}
 	for key := range s.mattermost {
-		s.mattermostWorkers.Go(func() { s.runMattermost(ctx, key) })
+		s.startHook(key, false)
 	}
 	go s.runHistory(ctx)
 	opened = true
@@ -358,7 +368,9 @@ func (s *Server) Close() error {
 			err = errors.Join(s.db.Close(), s.dataLock.Close())
 			return
 		}
+		s.connectionMu.Lock()
 		s.stopHistory()
+		s.connectionMu.Unlock()
 		if s.backups.done != nil {
 			<-s.backups.done
 		}
@@ -665,6 +677,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("POST /api/login/{key}", false, s.providerLogin)
 	s.route("GET /api/account/identities", true, s.loginMethods)
 	s.route("POST /api/account/identities/{key}", true, s.changeLoginMethod)
+	s.route("PUT /api/admin/connections", true, s.changeConnection)
 	s.route("GET /api/admin/providers", true, s.adminProviders)
 	s.route("POST /api/admin/providers/{key}", true, s.changeProvider)
 	s.mux.HandleFunc("GET /auth/callback/{key}", s.identityCallback)
@@ -939,7 +952,7 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 			}
 		}
 	}
-	if u.ID == 0 && exists && len(s.providers) > 0 {
+	if u.ID == 0 && exists && s.hasProviders() {
 		rows, err := s.readers.QueryContext(r.Context(), "SELECT instance,name FROM identity_providers WHERE enabled=1 ORDER BY id")
 		if err != nil {
 			return err

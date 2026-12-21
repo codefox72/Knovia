@@ -138,7 +138,7 @@ function identityDetail(item) {
 const notificationActions = {
   apiCreated: t('API 凭证'), apiRotated: t('API 凭证'), apiRevoked: t('API 凭证'), apiFailure: t('API 凭证'),
   identityLinked: t('登录方式'), identityUnlinked: t('登录方式'), providerDisabled: t('登录方式'), providerFailure: t('身份与登录'),
-  groupHookFailure: t('空间群推送'), mattermostFailure: t('私信集成'), backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
+  groupHookFailure: t('空间群推送'), mattermostFailure: 'Webhook', backupFailure: t('自动备份'), personalQuota: t('个人资料'), memberQuota: t('个人资料'), spaceQuota: t('首页'),
   signupApproval: t('查看注册申请'), spaceUpdate: t('首页'), spaceMember: t('打开空间'), draftMember: t('打开页面'),
   commentReply: t('查看评论'), commentResolved: t('查看评论'), commentReopened: t('查看评论'),
   pageAccessRequest: t('访问申请'), pageAccessResult: t('访问申请'),

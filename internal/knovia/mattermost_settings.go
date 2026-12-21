@@ -79,7 +79,7 @@ func (s *Server) adminMattermost(w http.ResponseWriter, r *http.Request, user Us
 	if r.Method != http.MethodPost {
 		return s.listMattermost(w, tx, user, true)
 	}
-	hook := s.mattermost[in.Key]
+	hook := s.directHook(in.Key)
 	if hook == nil {
 		return sql.ErrNoRows
 	}
@@ -248,7 +248,7 @@ func (s *Server) accountMattermost(w http.ResponseWriter, r *http.Request, user 
 			return badMattermost
 		}
 	}
-	if err = s.mattermost[in.Key].audit(in.Key, user.ID, 0, "mattermost."+in.Action, "account").record(tx, "success"); err != nil {
+	if err = s.directHook(in.Key).audit(in.Key, user.ID, 0, "mattermost."+in.Action, "account").record(tx, "success"); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -275,10 +275,14 @@ func (s *Server) listMattermost(w http.ResponseWriter, tx *sql.Tx, u User, admin
 	}
 	result := map[string]any{"connections": data["connections"], "kinds": []string{}}
 	for _, c := range data["connections"] {
-		h := s.mattermost[c["key"].(string)]
+		h := s.directHook(c["key"].(string))
+		if h == nil {
+			return changedMattermost
+		}
 		c["name"] = h.name
 		c["kinds"] = json.RawMessage(c["kinds"].(string))
 		if admin {
+			c["configVersion"] = h.configVersion
 			host := h.host
 			c["host"] = host[:1] + "•••" + host[len(host)-1:]
 			for _, k := range []string{"members", "groups", "spaces"} {

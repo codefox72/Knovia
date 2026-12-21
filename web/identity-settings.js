@@ -1,5 +1,6 @@
 import { api, button, dialog, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
 import { t } from './i18n.js'
+import { configurationActions, editConnection } from './connection-editor.js'
 import './identity-settings.css'
 
 const accountURL = '/api/account/identities'
@@ -20,9 +21,10 @@ export async function showIdentitySettings(host, user, admin) {
   const error = e('p', { class: 'account-form-error', role: 'alert' })
   const entries = e('div')
   const panel = e('section', { class: 'settings-panel identity-settings', 'aria-label': title, 'data-admin': admin },
-    e('h1', {}, title), error,
+    e('div', { class: 'workspace-settings-heading' }, e('h1', {}, title),
+      admin ? button(t('新增提供方'), () => editConnection('identity', load), { class: 'primary' }) : null), error,
     admin
-      ? e('p', {}, t('在服务器配置中登记提供方，密钥仅从环境变量读取。复制回调地址并在提供方登记，通过测试后即可启用。'))
+      ? e('p', {}, t('添加 GitHub 或 OpenID Connect，复制回调地址并在提供方登记。通过测试后即可启用。'))
       : e('section', { class: 'settings-card' }, e('h2', {}, t('邮箱和密码')), e('strong', {}, user.email),
         e('p', {}, t('第三方登录不可用时，仍可使用本地账号登录。'))),
     entries)
@@ -34,7 +36,7 @@ export async function showIdentitySettings(host, user, admin) {
       if (!panel.isConnected) return
       error.textContent = ''
       entries.replaceChildren(...list.map(admin ? provider : method))
-      if (!list.length) entries.append(e('p', {}, admin ? t('服务器尚未配置身份提供方。') : t('暂无可用的第三方登录方式。')))
+      if (!list.length) entries.append(e('p', {}, admin ? t('尚未添加身份提供方。') : t('暂无可用的第三方登录方式。')))
     } catch (failure) {
       if ([401, 403, 404].includes(failure.status)) return location.reload()
       error.textContent = failure.message
@@ -102,7 +104,7 @@ export async function showIdentitySettings(host, user, admin) {
         item.issuer ? [e('dt', {}, t('发行者')), e('dd', {}, item.issuer)] : null,
         e('dt', {}, t('回调地址')), e('dd', {}, callback, copy),
         item.enabled ? [e('dt', {}, t('停用影响')), e('dd', {}, impact)] : null),
-      e('div', { class: 'identity-actions' }, test, item.enabled ? disable : enable))
+      e('div', { class: 'identity-actions' }, test, item.enabled ? disable : enable, configurationActions('identity', item, load)))
   }
 
   function method(item) {

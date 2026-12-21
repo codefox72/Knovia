@@ -1,0 +1,103 @@
+import { api, basePath, button, dialog, element as e, field, form, input, notice } from './dom.js'
+import { select } from './select.js'
+import { t } from './i18n.js'
+import './connections.css'
+
+export const webhookPlatforms = { generic: t('通用 HTTPS'), feishu: t('飞书'), mattermost: 'Mattermost' }
+const providers = { github: 'GitHub OAuth 2.0', oidc: 'OpenID Connect' }
+const uses = { group: t('群推送'), direct: t('个人私信') }
+
+export function configurationActions(kind, item, refresh) {
+  if (!item.configVersion) return e('span', { class: 'connection-source' }, t('由服务器管理'))
+  const blocked = kind === 'identity' && item.enabled
+  return [
+    button(t('编辑配置'), () => editConnection(kind, refresh, item), { disabled: blocked }),
+    button(kind === 'identity' ? t('删除提供方') : t('删除连接'), () => editConnection(kind, refresh, item, true), { class: 'danger', disabled: blocked }),
+    blocked ? e('span', { class: 'connection-source' }, t('停用登录后可修改配置。')) : null,
+  ]
+}
+
+export function editConnection(kind, refresh, item, remove = false) {
+  const identity = kind === 'identity'
+  const title = remove ? (identity ? t('删除提供方') : t('删除连接')) : item ? t('编辑配置') : identity ? t('新增提供方') : t('新增 Webhook')
+  const error = e('p', { class: 'account-form-error', role: 'alert' })
+  const fields = e('div', { class: 'connection-fields' })
+  const password = input('password', { type: 'password', required: true, autocomplete: 'current-password' })
+  const platforms = identity ? providers : webhookPlatforms
+  const platform = select('platform', Object.entries(platforms), { 'aria-label': t('平台') })
+  const purpose = select('kind', Object.entries(uses), { 'aria-label': t('用途') })
+  if (kind === 'direct') {
+    platform.value = 'mattermost'
+    purpose.value = 'direct'
+  }
+  const control = (key, label, attrs = {}) => field(label, input(key, { required: true, autocomplete: 'off', value: item?.[key] || '', ...attrs }))
+  const sensitive = { type: 'password', autocomplete: 'new-password', required: !item, maxlength: 4096 }
+  const name = control('name', t('连接名称'), { maxlength: 128, autofocus: true })
+  const key = control('key', t('实例标识'), { maxlength: 64, readonly: !!item, required: identity, placeholder: identity ? 'example-team' : t('留空自动生成'), pattern: '[a-z][a-z0-9_\\-]{0,63}', dir: 'ltr' })
+  function update() {
+    const type = item?.platform || item?.type || platform.value
+    const options = []
+    if (identity) {
+      options.push(control('site', t('站点地址'), { type: 'url', value: item?.site || 'https://' + location.host + basePath }),
+        control('clientId', t('客户端 ID'), { maxlength: 512 }), control('secret', t('客户端密钥'), sensitive))
+      if (type === 'oidc') {
+        for (const [key, label] of [['issuer', t('发行者')], ['authorizationUrl', t('授权地址')], ['tokenUrl', t('令牌地址')], ['jwksUrl', t('公钥地址（JWKS）')]]) {
+          options.push(control(key, label, { type: 'url', maxlength: 2048, placeholder: 'https://', readonly: !!item && (key === 'issuer' || item.members > 0) }))
+        }
+      }
+      options.push(e('p', {}, t('站点地址需包含部署路径。保存后复制回调地址，在提供方登记后再测试。')))
+    } else {
+      const direct = type === 'mattermost' && (item ? kind : purpose.value) === 'direct'
+      if (type === 'mattermost' && !item) options.push(field(t('用途'), purpose))
+      const example = { generic: 'https://example.org/events', mattermost: 'https://chat.example.org/hooks/…', feishu: 'https://open.feishu.cn/open-apis/bot/v2/hook/…' }
+      options.push(control('url', t('Webhook 地址'), { ...sensitive, maxlength: 2048, placeholder: item ? '' : example[type] }))
+      if (type === 'generic') options.push(control('secret', t('签名密钥'), { ...sensitive, placeholder: t('至少 32 字节') }))
+      if (type === 'feishu') options.push(control('secret', t('签名密钥（可选）'), { ...sensitive, required: false }))
+      options.push(e('p', {}, direct ? t('请使用专用于私信的地址。测试时将向本人发送验证码。') : t('测试只发送虚构事件。通过后再授权空间和事件。')))
+    }
+    if (item) options.push(e('p', {}, identity
+      ? t('密钥留空保留原值。修改配置后需要重新测试。')
+      : t('地址和密钥留空保留原值。更换凭据将清除授权、订阅、绑定和待发任务。')))
+    fields.replaceChildren(...options)
+  }
+  platform.addEventListener('change', () => { purpose.value = 'group'; update() })
+  purpose.addEventListener('change', () => {
+    // Changing the purpose must not silently reuse a private URL.
+    update()
+  })
+  const content = remove ? [e('strong', {}, item.name), e('p', {}, identity
+    ? t('将移除登录配置，保留账号绑定和本地登录。此实例标识不能重复使用。')
+    : t('将删除连接及其授权、订阅、绑定和待发任务。此操作无法撤销。'))] : [
+    item ? e('strong', {}, platforms[item.type || item.platform], identity ? '' : ' · ' + uses[kind]) : field(t('平台'), platform),
+    name, key, item ? null : e('p', {}, t('以小写字母开头，可含小写字母、数字、下划线和短横线。')),
+    fields, e('p', {}, t('凭据仅保存到服务器，保存后无法查看原值。')),
+  ]
+  if (!remove) update()
+  const editor = form(async values => {
+    password.value = ''
+    error.textContent = ''
+    const body = { ...values, action: remove ? 'delete' : item ? 'update' : 'create', kind: values.kind || (item || identity ? kind : 'group') }
+    if (!identity && !item && !body.key) {
+      const bytes = crypto.getRandomValues(new Uint8Array(8))
+      body.key = 'hook-' + Array.from(bytes, n => n.toString(16).padStart(2, '0')).join('')
+    }
+    if (item) Object.assign(body, { key: item.key, platform: item.type || item.platform, configVersion: item.configVersion })
+    try {
+      await api('/api/admin/connections', { method: 'PUT', body })
+    } catch (failure) {
+      if ([401, 403].includes(failure.status)) return location.reload()
+      error.textContent = failure.message
+      password.focus()
+      return
+    }
+    modal.close()
+    await refresh(body.kind, body.key)
+    notice(remove ? t('已删除') : t('设置已保存'))
+  }, [...content, field(t('当前密码'), password), error], remove ? t('确认删除') : t('保存配置'))
+  const submit = editor.querySelector('button[type=submit]')
+  submit.remove()
+  const scroll = e('div', { class: 'connection-scroll' }, [...editor.children])
+  editor.append(scroll, e('div', { class: 'connection-footer' }, submit))
+  const modal = dialog(title, editor)
+  modal.classList.add('connection-dialog')
+}

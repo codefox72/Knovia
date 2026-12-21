@@ -22,7 +22,7 @@ Administrators can review names, addresses and submission times in **Notificatio
 
 For example, an administrator allows the Engineering group to use the HQ connection for mentions and comment replies in the Product Manual space. Lin verifies `@lin.lan` and selects mentions only. A mention in Product Manual now reaches both Lin’s inbox and Mattermost. A comment reply or a mention in another space follows the usual inbox rules without a direct message.
 
-1. Open **Settings → Account → Mattermost direct messages**. If no connection is available, ask a workspace administrator to [configure and authorize one](deployment.en.md#mattermost-direct-messages).
+1. Open **Settings → Account → Direct message notifications**. If no connection is available, ask a workspace administrator to [configure and authorize one](deployment.en.md#mattermost-direct-messages).
 2. Choose a connection and enter your username on that server. Request a test direct message and return its six-digit code in the same login session within five minutes. Select **Verify account**. Tests are limited to one per minute per user and per destination. Never share the code.
 3. Check **Also send to Mattermost**, choose your notification types and save. **Select all allowed types** includes only the current choices. A new type is never enabled automatically.
 4. To pause forwarding, clear the checkbox and save. Resuming forwards only new events. Unbind to remove the recipient. Confirming a change of account or connection stops delivery and cancels queued messages to the previous target. Verify the new target before enabling it. Verification lasts 90 days. Usernames may be reassigned, so unbind before changing an account or leaving an organization.

@@ -9,7 +9,7 @@ import (
 // Keep each publication even if one receiver is still waiting to send a
 // prior one. All receivers must see the same sequence of event IDs.
 func (s *Server) queueGroupEvent(tx *sql.Tx, page int64, kind string) error {
-	if len(s.groupHooks) == 0 {
+	if !s.hasGroupHooks() {
 		return nil
 	}
 	_, err := tx.Exec(`INSERT INTO group_outbox(key,subscription,revision,event,kind,page_id)

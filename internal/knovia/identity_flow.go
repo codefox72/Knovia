@@ -152,7 +152,10 @@ func (s *Server) identityPassword(w http.ResponseWriter, r *http.Request, user U
 var identityChanged = problem{409, "登录方式已变化，请重新检查"}
 
 func (s *Server) changeProvider(w http.ResponseWriter, r *http.Request, user User) error {
-	p := s.providers[r.PathValue("key")]
+	p := s.provider(r.PathValue("key"))
+	if p != nil && p.configVersion != "" && (r.TLS == nil && !s.secureCookie || !p.matchesHost(r.Host)) {
+		return problem{400, "请从配置的 HTTPS 站点访问并启用安全 Cookie"}
+	}
 	if !identityOrigin(r, p) {
 		return sql.ErrNoRows
 	}

@@ -45,9 +45,15 @@ func (s *Server) deliverGroup(ctx context.Context, key string) error {
 	if err != nil {
 		return err
 	}
-	h := s.groupHooks[key]
+	h := s.groupHook(key)
+	if h == nil {
+		return sql.ErrNoRows
+	}
 	h.delivery.Lock()
 	defer h.delivery.Unlock()
+	if h != s.groupHook(key) {
+		return sql.ErrNoRows
+	}
 	ok, err := a.claim(ctx, s, key)
 	if err != nil || !ok {
 		return err
@@ -108,7 +114,7 @@ func (a *groupAttempt) claim(ctx context.Context, s *Server, key string) (bool, 
 	if err != nil {
 		return false, err
 	}
-	a.audit = s.groupHooks[key].audit(key, 0, a.space, "groupHook.delivery", "connection")
+	a.audit = s.groupHook(key).audit(key, 0, a.space, "groupHook.delivery", "connection")
 	if err = a.audit.record(tx, "attempted"); err != nil {
 		return false, err
 	}

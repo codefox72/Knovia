@@ -2,8 +2,10 @@ package knovia
 
 import (
 	"database/sql"
+	"maps"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,15 +34,17 @@ func newGroupHook(cfg GroupWebhook) (*groupHook, error) {
 		!secretReference.MatchString(cfg.URLEnv) || (cfg.SecretEnv != "" && !secretReference.MatchString(cfg.SecretEnv)) {
 		return nil, invalidWebhook
 	}
-	address, secret := os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv)
+	return buildGroupHook(cfg, os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv))
+}
+func buildGroupHook(cfg GroupWebhook, address, secret string) (*groupHook, error) {
 	h, err := newWebhook(cfg.Host, cfg.PrivateIP, address)
-	if err != nil || len(address) > 2048 || (cfg.SecretEnv != "" && (secret == "" || len(secret) > 4096)) {
+	if err != nil || len(address) > 2048 || (cfg.SecretEnv != "" && secret == "") || len(secret) > 4096 {
 		return nil, invalidWebhook
 	}
 	path := strings.TrimPrefix(address, "https://"+cfg.Host)
 	switch cfg.Platform {
 	case "mattermost":
-		if cfg.SecretEnv != "" || !mattermostPath.MatchString(path) {
+		if secret != "" || !mattermostPath.MatchString(path) {
 			return nil, invalidWebhook
 		}
 	case "generic":
@@ -59,54 +63,85 @@ func newGroupHook(cfg GroupWebhook) (*groupHook, error) {
 	return &groupHook{h, cfg.Platform, secret}, nil
 }
 
-func configureGroupHooks(tx *sql.Tx, options Options) (map[string]*groupHook, error) {
-	if len(options.GroupWebhooks) > 32 {
-		return nil, invalidWebhook
-	}
-	// A different host spelling, reverse proxy prefix, or alias must not
-	// allow a Mattermost token to serve both purposes.
-	tokens, aliases := map[string]bool{}, map[string]bool{}
-	privateEnv, privateURLs := map[string]bool{}, map[string]bool{}
-	token := func(url string) string { return url[strings.LastIndex(url, "/")+1:] }
+func operatorGroups(options Options) (map[string]*groupHook, error) {
+	privateEnv := map[string]bool{}
 	for _, dm := range options.MattermostWebhooks {
-		address := os.Getenv(dm.URLEnv)
 		privateEnv[dm.URLEnv] = true
-		privateURLs[address] = true
-		tokens[token(address)] = true
-		aliases[dm.Key] = true
 	}
 	hooks := map[string]*groupHook{}
-	keys := []string{}
 	for _, cfg := range options.GroupWebhooks {
-		if privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] {
+		if privateEnv[cfg.URLEnv] || privateEnv[cfg.SecretEnv] || hooks[cfg.Key] != nil {
 			return nil, invalidWebhook
 		}
 		h, err := newGroupHook(cfg)
-		if err != nil || aliases[cfg.Key] || tokens[token(h.address)] || (h.secret != "" && (tokens[h.secret] || privateURLs[h.secret])) {
-			return nil, invalidWebhook
-		}
-		aliases[cfg.Key] = true
-		if h.platform == "mattermost" {
-			tokens[token(h.address)] = true
-		}
-		for _, other := range hooks {
-			if strings.EqualFold(h.address, other.address) {
-				return nil, invalidWebhook
-			}
+		if err != nil {
+			return nil, err
 		}
 		hooks[cfg.Key] = h
-		keys = append(keys, cfg.Key)
-	}
-	if _, err := tx.Exec("DELETE FROM group_hooks WHERE key NOT IN (SELECT value FROM json_each(?))", mmJSON(keys)); err != nil {
-		return nil, err
-	}
-	for key, h := range hooks {
-		if _, err := tx.Exec("DELETE FROM group_hooks WHERE key=? AND fingerprint<>?", key, h.fingerprint); err != nil {
-			return nil, err
-		}
-		if _, err := tx.Exec("INSERT OR IGNORE INTO group_hooks(key,fingerprint) VALUES(?,?)", key, h.fingerprint); err != nil {
-			return nil, err
-		}
 	}
 	return hooks, nil
+}
+
+// A different hostname, proxy prefix or alias must not turn a private
+// credential into a channel destination, including across config sources.
+func validateHooks(groups map[string]*groupHook, direct map[string]*webhook) error {
+	if len(groups) > 32 || len(direct) > 32 {
+		return invalidWebhook
+	}
+	tokens, privateURLs, addresses := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	token := func(url string) string { return url[strings.LastIndex(url, "/")+1:] }
+	for key, h := range direct {
+		if groups[key] != nil || tokens[token(h.address)] {
+			return invalidWebhook
+		}
+		tokens[token(h.address)] = true
+		privateURLs[h.address] = true
+	}
+	for _, h := range groups {
+		if h.platform == "mattermost" {
+			if tokens[token(h.address)] {
+				return invalidWebhook
+			}
+			tokens[token(h.address)] = true
+		}
+	}
+	for _, h := range groups {
+		address := strings.ToLower(h.address)
+		if addresses[address] || h.platform != "mattermost" && tokens[token(h.address)] || privateURLs[h.secret] || tokens[h.secret] {
+			return invalidWebhook
+		}
+		addresses[address] = true
+	}
+	return nil
+}
+
+// A new fingerprint gets a fresh revision. Cascading deletes revoke old
+// subscriptions, verification challenges and deliveries before publication.
+func syncHooks(tx *sql.Tx, groups map[string]*groupHook, direct map[string]*webhook) error {
+	if err := validateHooks(groups, direct); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM group_hooks WHERE key NOT IN (SELECT value FROM json_each(?))", mmJSON(slices.Collect(maps.Keys(groups)))); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM mattermost_connections WHERE key NOT IN (SELECT value FROM json_each(?))", mmJSON(slices.Collect(maps.Keys(direct)))); err != nil {
+		return err
+	}
+	for key, h := range groups {
+		if _, err := tx.Exec("DELETE FROM group_hooks WHERE key=? AND fingerprint<>?", key, h.fingerprint); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO group_hooks(key,fingerprint) VALUES(?,?)", key, h.fingerprint); err != nil {
+			return err
+		}
+	}
+	for key, h := range direct {
+		if _, err := tx.Exec("DELETE FROM mattermost_connections WHERE key=? AND fingerprint<>?", key, h.fingerprint); err != nil {
+			return err
+		}
+		if _, err := tx.Exec("INSERT OR IGNORE INTO mattermost_connections(key,fingerprint,revision) VALUES(?,?,abs(random()%4503599627370496)+1)", key, h.fingerprint); err != nil {
+			return err
+		}
+	}
+	return nil
 }

@@ -58,15 +58,14 @@ function confirmAction(title, text, action) {
   }, [e('p', {}, text), error], t('确认保存')))
 }
 
-export async function showMattermost(host, admin) {
+export async function showMattermost(host, admin, manager) {
   const path = admin ? '/api/admin/mattermost' : '/api/account/mattermost'
-  const title = admin ? t('私信集成') : t('Mattermost 私信')
+  const title = t('私信通知')
   const entries = e('div')
   const error = e('p', { class: 'account-form-error', role: 'alert' })
-  const panel = e('section', { class: 'settings-panel mattermost-settings', 'aria-label': title, 'data-admin': admin },
+  const panel = admin ? e('div', { class: 'mattermost-settings', 'data-admin': true }, error, entries) : e('section', { class: 'settings-panel mattermost-settings', 'aria-label': title },
     e('h1', {}, title),
-    e('p', {}, admin ? t('仅可授权服务器预设的 Mattermost 私信连接。请先用本人账号确认验证码到达私信。')
-      : t('站内通知会保留，邮件设置独立生效。开启后仅转发新通知。')),
+    e('p', {}, t('站内通知会保留，邮件设置独立生效。开启后仅转发新通知。')),
     e('p', {}, t('只向已验证的用户名发送通用提醒和已配置的通知中心入口，不包含页面内容。')),
     error, entries)
   host.append(panel)
@@ -79,12 +78,17 @@ export async function showMattermost(host, admin) {
       error.textContent = ''
       entries.replaceChildren()
       if (admin) {
-        for (const item of data.connections) entries.append(adminEntry(item, data.kinds, directory))
-        if (!data.connections.length) entries.append(e('p', {}, t('服务器尚未配置 Mattermost 连接。')))
+        for (const item of data.connections) {
+          const status = [lastResult(item), e('p', {}, t`待发送 ${item.pending}，失败 ${item.failed}`)]
+          entries.append(manager.card('direct', { ...item, platform: 'mattermost' }, adminEntry(item, data.kinds, directory), status))
+        }
       } else entries.append(memberEntry(data))
     } catch (failure) {
       if ([401, 403].includes(failure.status)) return location.reload()
+      entries.replaceChildren()
       error.textContent = failure.message
+    } finally {
+      manager?.update()
     }
   }
 
@@ -130,10 +134,7 @@ export async function showMattermost(host, admin) {
   }
 
   function adminEntry(item, allowed, directory) {
-    const card = e('section', { class: 'settings-card', 'aria-label': item.name },
-      e('h2', {}, item.name),
-      e('p', {}, item.host, ' · ', item.enabled ? t('已启用') : t('未启用'), ' · ', t`待发送 ${item.pending}，失败 ${item.failed}`),
-      lastResult(item), challenge(item))
+    const card = e('div', {}, e('p', {}, t('请先用本人账号确认验证码到达私信。')), challenge(item))
     if (item.failed && item.enabled) card.append(button(t('重试失败的投递'), () => submit(item, { action: 'retry' })))
     if (!item.tested) return card
     const scope = (label, name, rows) => choices(label, rows.map(row =>

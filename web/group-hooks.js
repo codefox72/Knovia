@@ -69,20 +69,20 @@ function logs(item, submit) {
     ] : e('p', {}, t('暂无投递记录')))
 }
 
-export async function showGroupHooks(host, spaces, current) {
+export async function showGroupHooks(host, spaces, current, manager) {
   const admin = !spaces
   const title = admin ? t('群推送授权') : t('空间群推送')
   const list = e('div', { class: 'hook-cards' })
-  const panel = e('section', { class: 'settings-panel group-settings', 'aria-label': title, 'data-admin': admin },
-    e('h1', {}, title), e('p', {}, admin ? t('仅可批准服务器预设的群目标。测试通过后，选择允许的空间和事件。')
-      : t('每个目标独立订阅。测试使用虚构事件，启用后仅推送新事件。')), e('p', {}, disclosure))
+  const panel = admin ? e('div', { class: 'group-settings', 'data-admin': true }) : e('section', { class: 'settings-panel group-settings', 'aria-label': title },
+    e('h1', {}, title), e('p', {}, t('每个目标独立订阅。测试使用虚构事件，启用后仅推送新事件。')), e('p', {}, disclosure))
   const space = spaces && picker('space', spaces.map(row => [row.id, row.name]), current)
   if (space) {
     space.addEventListener('change', load)
     panel.append(field(t('空间'), space))
   }
   host.append(panel)
-  panel.append(button(t('刷新'), load), list)
+  if (!admin) panel.append(button(t('刷新'), load))
+  panel.append(list)
 
   let request = 0
   async function load() {
@@ -95,20 +95,24 @@ export async function showGroupHooks(host, spaces, current) {
       if (token !== request || !panel.isConnected) return
       const rows = admin ? data.spaces : data.pages
       data.byID = new Map([...(rows || []), ...(data.selectedPages || [])].map(row => [row.id, row]))
-      if (!data.connections.length) list.append(e('p', {}, admin ? t('服务器尚未配置群推送目标。') : t('本空间暂无获批的群推送目标。')))
+      if (!admin && !data.connections.length) list.append(e('p', {}, t('本空间暂无获批的群推送目标。')))
       for (const item of data.connections) list.append(card(item, data, path, token))
     } catch (error) {
       if (token === request) list.replaceChildren(e('p', { role: 'alert' }, error.message))
+    } finally {
+      manager?.update()
     }
   }
 
   function card(item, data, path, token) {
-    const section = e('section', { class: 'settings-card', 'aria-label': item.destination },
+    const status = [
+      results[item.result] ? e('p', {}, results[item.result], ' · ', when(item.updated)) : null,
+      item.cooldown * 1000 > Date.now() ? e('p', {}, t`已限流，最早可在 ${when(item.cooldown)} 重试。`) : null,
+    ]
+    const section = admin ? e('div', {}, e('p', {}, disclosure)) : e('section', { class: 'settings-card', 'aria-label': item.destination },
       e('h2', {}, item.destination),
       e('p', {}, [platforms[item.platform], item.host, item.enabled ? t('已启用') : t('未启用')].join(' · ')),
-      !admin ? e('p', {}, t`待发送 ${item.pending || 0}，失败 ${item.failed || 0}`) : null,
-      results[item.result] ? e('p', {}, results[item.result], ' · ', when(item.updated)) : null,
-      item.cooldown * 1000 > Date.now() ? e('p', {}, t`已限流，最早可在 ${when(item.cooldown)} 重试。`) : null)
+      e('p', {}, t`待发送 ${item.pending || 0}，失败 ${item.failed || 0}`), status)
     async function submit(action, values = {}) {
       if (!section.isConnected || token !== request) return
       try {
@@ -173,7 +177,7 @@ export async function showGroupHooks(host, spaces, current) {
       }
     }
     edit(item)
-    return section
+    return admin ? manager.card('group', item, section, status) : section
   }
   await load()
 }

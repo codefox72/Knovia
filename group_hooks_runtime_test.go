@@ -24,3 +24,30 @@ func TestGroupWebhookRuntime(t *testing.T) {
 		}
 	}
 }
+
+func TestWebhookUnifiedRuntime(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "site.json")
+	read := func(data string) (runtimeOptions, error) {
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		var opts runtimeOptions
+		return opts, readRuntimeConfig(path, &opts)
+	}
+	opts, err := read(`{"webhooks":[
+ {"key":"inbox","name":"Inbox","platform":"mattermost","purpose":"direct","host":"chat.example.test","url_env":"INBOX","private_ip":"10.0.0.7"},
+ {"key":"team","name":"Team","platform":"mattermost","purpose":"group","host":"chat.example.test","url_env":"TEAM"},
+ {"key":"sync","name":"Sync","platform":"generic","purpose":"group","host":"events.example.test","url_env":"SYNC","secret_env":"SIGN"}
+ ]}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(opts.GroupWebhooks) != 2 || opts.GroupWebhooks[0].Platform != "mattermost" || opts.GroupWebhooks[1].SecretEnv != "SIGN" || len(opts.MattermostWebhooks) != 1 || opts.MattermostWebhooks[0].PrivateIP != "10.0.0.7" {
+		t.Fatal("lost platform, credential or purpose")
+	}
+	for _, bad := range []string{`{"platform":"generic","purpose":"direct"}`, `{"platform":"mattermost"}`, `{"platform":"mattermost","purpose":"direct","secret_env":"WRONG"}`, `{"platform":"generic","purpose":"group","url":"https://example.test/events"}`} {
+		if _, err := read(`{"webhooks":[` + bad + `]}`); err == nil {
+			t.Fatal("ambiguous or unprotected hook accepted")
+		}
+	}
+}

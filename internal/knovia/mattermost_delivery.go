@@ -43,9 +43,15 @@ type mattermostBatch struct {
 }
 
 func (s *Server) deliverNextMattermost(ctx context.Context, key string) error {
-	hook := s.mattermost[key]
+	hook := s.directHook(key)
+	if hook == nil {
+		return sql.ErrNoRows
+	}
 	hook.delivery.Lock()
 	defer hook.delivery.Unlock()
+	if hook != s.directHook(key) {
+		return sql.ErrNoRows
+	}
 	var b mattermostBatch
 	err := s.readers.QueryRowContext(ctx, `SELECT id,user_id,kind,alert_id,attempts,revision,version FROM mattermost_outbox
  WHERE key=?1 AND failed=0 AND due<=unixepoch()
@@ -194,7 +200,7 @@ func (b *mattermostBatch) prepare(ctx context.Context, s *Server, key string) er
  WHERE id IN (SELECT value FROM json_each(?2))`, b.retryDelay(), mmJSON(b.ids)); err != nil {
 			return err
 		}
-		b.audit = s.mattermost[key].audit(key, 0, 0, "mattermost.delivery", "connection")
+		b.audit = s.directHook(key).audit(key, 0, 0, "mattermost.delivery", "connection")
 		if err = b.audit.record(tx, "attempted"); err != nil {
 			return err
 		}

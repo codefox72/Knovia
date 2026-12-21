@@ -21,7 +21,7 @@ test('Mattermost inbox link survives sign-in and unconfigured forwarding stays o
   await page.getByText(/暂无获授权的连接/).waitFor()
   assert.equal(await page.getByRole('button', { name: '发送测试私信' }).count(), 0)
   await page.goto('/?settings=integrations')
-  await page.getByText('服务器尚未配置 Mattermost 连接。').waitFor()
+  await page.getByText('此分类暂无连接。').waitFor()
 })
 
 test('admin approval and member verification require separate explicit choices', async t => {

@@ -28,9 +28,9 @@ type MattermostWebhook struct {
 }
 
 type webhook struct {
-	delivery                         sync.Mutex
-	name, host, address, fingerprint string
-	client                           *http.Client
+	delivery                                        sync.Mutex
+	name, host, address, fingerprint, configVersion string
+	client                                          *http.Client
 }
 
 var invalidWebhook = errors.New("invalid webhook configuration")
@@ -131,7 +131,7 @@ func (s *Server) configureWebhooks(options Options) error {
 		return err
 	}
 	defer tx.Rollback()
-	groups, err := configureGroupHooks(tx, options)
+	groups, err := operatorGroups(options)
 	if err != nil {
 		return err
 	}
@@ -149,21 +149,16 @@ func (s *Server) configureWebhooks(options Options) error {
 		}
 		h.name = cfg.Name
 		hooks[cfg.Key] = h
-		if _, err = tx.Exec("DELETE FROM mattermost_connections WHERE key=? AND fingerprint<>?", cfg.Key, h.fingerprint); err != nil {
-			return err
+	}
+	for _, c := range options.managed {
+		if c.Kind == "identity" {
+			continue
 		}
-		// Seed each new destination like group_hooks, including on databases
-		// where the column still defaults to 1. Leave room for JS-safe increments.
-		if _, err = tx.Exec("INSERT OR IGNORE INTO mattermost_connections(key,fingerprint,revision) VALUES(?,?,abs(random()%4503599627370496)+1)", cfg.Key, h.fingerprint); err != nil {
+		if err = c.addHook(groups, hooks); err != nil {
 			return err
 		}
 	}
-	keys := make([]string, 0, len(hooks))
-	for k := range hooks {
-		keys = append(keys, k)
-	}
-	data, _ := json.Marshal(keys)
-	if _, err = tx.Exec("DELETE FROM mattermost_connections WHERE key NOT IN (SELECT value FROM json_each(?))", string(data)); err != nil {
+	if err = syncHooks(tx, groups, hooks); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {

@@ -56,6 +56,7 @@ const workspaceActions = {
   'api.enable': t('启用开放 API'), 'api.disable': t('停用开放 API'), 'api.create': t('创建凭证'), 'api.rotate': t('轮换凭证'), 'api.revoke': t('撤销凭证'),
   ...apiActions,
   ...groupActions, 'groupHook.save': t('保存群推送授权'), 'groupHook.delete': t('删除群推送授权'),
+  'connection.create': t('新增连接配置'), 'connection.update': t('修改连接配置'), 'connection.delete': t('删除连接配置'),
   'identity.test': t('测试连接'), 'identity.enable': t('启用登录'), 'identity.disable': t('停用登录'),
   'identity.login': t('第三方登录'), 'identity.link': t('绑定账号'), 'identity.unlink': t('解除绑定'),
   'backup.restore': t('恢复工作区备份'), 'backup.mail.resume': t('继续投递恢复前的邮件'), 'backup.mail.discard': t('丢弃恢复前的邮件'),

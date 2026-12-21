@@ -76,10 +76,10 @@ END;
 
 type identityProvider struct {
 	IdentityProvider
-	client         oauth2.Config
-	httpClient     *http.Client
-	verifier       *oidc.IDTokenVerifier
-	realm, version string
+	client                        oauth2.Config
+	httpClient                    *http.Client
+	verifier                      *oidc.IDTokenVerifier
+	realm, version, configVersion string
 }
 
 var providerKey = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
@@ -91,12 +91,18 @@ func identityHTTPS(raw string) bool {
 }
 
 func newIdentityProvider(site string, cfg IdentityProvider) (*identityProvider, error) {
+	if !secretReference.MatchString(cfg.SecretEnv) {
+		return nil, errors.New("invalid identity provider configuration")
+	}
+	return buildIdentityProvider(site, cfg, os.Getenv(cfg.SecretEnv), http.DefaultTransport)
+}
+func buildIdentityProvider(site string, cfg IdentityProvider, secret string, transport http.RoundTripper) (*identityProvider, error) {
 	invalid := errors.New("invalid identity provider configuration")
-	if !providerKey.MatchString(cfg.Key) || !secretReference.MatchString(cfg.SecretEnv) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.TrimSpace(cfg.ClientID) == "" {
+	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.TrimSpace(cfg.ClientID) == "" {
 		return nil, invalid
 	}
 	p := &identityProvider{IdentityProvider: cfg}
-	p.client = oauth2.Config{ClientID: cfg.ClientID, ClientSecret: os.Getenv(cfg.SecretEnv), RedirectURL: site + "/auth/callback/" + cfg.Key}
+	p.client = oauth2.Config{ClientID: cfg.ClientID, ClientSecret: secret, RedirectURL: site + "/auth/callback/" + cfg.Key}
 	switch cfg.Type {
 	case "github":
 		if cfg.Issuer != "" || cfg.AuthorizationURL != "" || cfg.TokenURL != "" || cfg.JWKSURL != "" {
@@ -121,7 +127,7 @@ func newIdentityProvider(site string, cfg IdentityProvider) (*identityProvider, 
 		}
 		p.version = digest(site + "\x00" + string(data) + "\x00" + p.client.ClientSecret)
 	}
-	p.initProtocol(http.DefaultTransport)
+	p.initProtocol(transport)
 	return p, nil
 }
 
@@ -137,17 +143,33 @@ func (s *Server) configureIdentity(options Options) error {
 		}
 		s.secureCookie = true
 	}
-	s.providers = make(map[string]*identityProvider)
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
+	// Insert new instances in configuration order. The public sign-in list
+	// and impact previews use the stable ID assigned on first registration.
+	var providers []*identityProvider
 	for _, cfg := range options.IdentityProviders {
 		p, err := newIdentityProvider(site, cfg)
 		if err != nil {
 			return err
 		}
+		providers = append(providers, p)
+	}
+	for _, c := range options.managed {
+		if c.Kind != "identity" {
+			continue
+		}
+		p, err := c.provider(s.basePath)
+		if err != nil {
+			return err
+		}
+		providers = append(providers, p)
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	s.providers = make(map[string]*identityProvider)
+	for _, p := range providers {
 		if s.providers[p.Key] != nil {
 			return errors.New("duplicate identity provider key")
 		}
@@ -196,17 +218,22 @@ func (s *Server) configureIdentity(options Options) error {
 }
 
 type providerEntry struct {
-	Key      string `json:"key"`
-	Name     string `json:"name"`
-	Type     string `json:"type"`
-	Callback string `json:"callback"`
-	ClientID string `json:"clientId"`
-	Issuer   string `json:"issuer,omitempty"`
-	Ready    bool   `json:"ready"`
-	Tested   bool   `json:"tested"`
-	Enabled  bool   `json:"enabled"`
-	Members  int    `json:"members"`
-	Sessions int    `json:"sessions"`
+	ConfigVersion    string `json:"configVersion,omitempty"`
+	Site             string `json:"site,omitempty"`
+	AuthorizationURL string `json:"authorizationUrl,omitempty"`
+	TokenURL         string `json:"tokenUrl,omitempty"`
+	JWKSURL          string `json:"jwksUrl,omitempty"`
+	Key              string `json:"key"`
+	Name             string `json:"name"`
+	Type             string `json:"type"`
+	Callback         string `json:"callback"`
+	ClientID         string `json:"clientId"`
+	Issuer           string `json:"issuer,omitempty"`
+	Ready            bool   `json:"ready"`
+	Tested           bool   `json:"tested"`
+	Enabled          bool   `json:"enabled"`
+	Members          int    `json:"members"`
+	Sessions         int    `json:"sessions"`
 }
 
 func (s *Server) adminProviders(w http.ResponseWriter, r *http.Request, user User) error {
@@ -229,7 +256,12 @@ func (s *Server) adminProviders(w http.ResponseWriter, r *http.Request, user Use
 		if err = rows.Scan(&entry.Key, &entry.Tested, &entry.Enabled, &entry.Members, &entry.Sessions); err != nil {
 			return err
 		}
-		if p := s.providers[entry.Key]; p != nil {
+		if p := s.provider(entry.Key); p != nil {
+			if p.configVersion != "" {
+				entry.ConfigVersion = p.configVersion
+				entry.Site = strings.TrimSuffix(p.client.RedirectURL, "/auth/callback/"+p.Key)
+				entry.AuthorizationURL, entry.TokenURL, entry.JWKSURL = p.AuthorizationURL, p.TokenURL, p.JWKSURL
+			}
 			entry.Name, entry.Type, entry.ClientID, entry.Issuer = p.Name, p.Type, p.ClientID, p.Issuer
 			entry.Callback, entry.Ready = p.client.RedirectURL, p.version != ""
 			list = append(list, entry)

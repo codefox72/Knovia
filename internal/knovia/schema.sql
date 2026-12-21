@@ -231,6 +231,10 @@ CREATE TABLE IF NOT EXISTS trash_batches(page_id INTEGER PRIMARY KEY REFERENCES 
 
 -- The host supplies one destination. Only its fingerprint and policy
 -- revisions survive a restart. Budgets span destination and policy changes.
+CREATE TABLE IF NOT EXISTS answer_model_state(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint TEXT NOT NULL,
+ revision TEXT NOT NULL, tested INTEGER NOT NULL DEFAULT 0, supports_tokens INTEGER NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS external_answer_policy(
  singleton INTEGER PRIMARY KEY CHECK(singleton=1), fingerprint TEXT NOT NULL,
  revision TEXT NOT NULL, allowed INTEGER NOT NULL DEFAULT 0
@@ -239,6 +243,12 @@ CREATE TABLE IF NOT EXISTS external_answer_spaces(
  space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
  revision TEXT NOT NULL, authorizer INTEGER REFERENCES users ON DELETE SET NULL
 );
+-- One active model (local or external), one explicit grant per space.
+CREATE VIEW IF NOT EXISTS enabled_answer_spaces AS
+ SELECT a.space_id,a.revision FROM external_answer_spaces a
+ JOIN active_managers m ON m.space_id=a.space_id AND m.user_id=a.authorizer
+ JOIN answer_model_state s ON s.singleton=1 AND s.tested=1
+ WHERE NOT EXISTS(SELECT 1 FROM external_answer_policy WHERE allowed=0);
 CREATE TRIGGER IF NOT EXISTS external_answer_trash AFTER INSERT ON space_trash BEGIN
  UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=new.space_id;
 END;
@@ -254,6 +264,33 @@ END;
 CREATE TRIGGER IF NOT EXISTS external_answer_ban AFTER INSERT ON space_bans BEGIN
  UPDATE external_answer_spaces SET authorizer=NULL,revision=lower(hex(randomblob(16))) WHERE space_id=new.space_id AND authorizer=new.user_id;
 END;
+CREATE TABLE IF NOT EXISTS answer_default_limits(
+ singleton INTEGER PRIMARY KEY CHECK(singleton=1), calls INTEGER NOT NULL DEFAULT 0,
+ tokens INTEGER NOT NULL DEFAULT 0, revision TEXT NOT NULL
+);
+INSERT OR IGNORE INTO answer_default_limits(singleton,revision) VALUES(1,lower(hex(randomblob(16))));
+CREATE TABLE IF NOT EXISTS answer_space_limits(
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ calls INTEGER NOT NULL, tokens INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS answer_space_usage(
+ day TEXT NOT NULL, space_id INTEGER NOT NULL REFERENCES spaces ON DELETE CASCADE,
+ calls INTEGER NOT NULL DEFAULT 0, tokens INTEGER NOT NULL DEFAULT 0,
+ reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(day,space_id)
+);
+CREATE VIEW IF NOT EXISTS answer_space_meters AS
+ SELECT s.id AS space_id,s.name,l.space_id IS NULL AS inherited,coalesce(l.calls,d.calls) AS calls,
+ coalesce(l.tokens,d.tokens) AS tokens,coalesce(u.calls,0) AS used_calls,coalesce(u.tokens,0) AS used_tokens,
+ coalesce(u.reported,0) AS reported,coalesce(m.supports_tokens,0) AS supports_tokens
+ FROM active_spaces s CROSS JOIN answer_default_limits d
+ LEFT JOIN answer_model_state m ON m.singleton=1
+ LEFT JOIN answer_space_limits l ON l.space_id=s.id
+ LEFT JOIN answer_space_usage u ON u.space_id=s.id AND u.day=date('now');
+CREATE TABLE IF NOT EXISTS answer_token_usage(
+ day TEXT NOT NULL,external INTEGER NOT NULL,calls INTEGER NOT NULL,
+ reported INTEGER NOT NULL,detailed INTEGER NOT NULL,input INTEGER NOT NULL,
+ output INTEGER NOT NULL,total INTEGER NOT NULL,PRIMARY KEY(day,external)
+);
 CREATE TABLE IF NOT EXISTS external_answer_usage(
  day TEXT PRIMARY KEY, calls INTEGER NOT NULL
 );

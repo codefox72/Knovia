@@ -63,6 +63,7 @@ func withLocalAnswers(f *fixture, reply func(answerPrompt) string) {
 		f.t.Fatal(err)
 	}
 	f.app = app
+	enableFixtureAnswers(f, true)
 }
 
 func answerPage(f *fixture, p Page, text string) Page {
@@ -388,6 +389,7 @@ func TestLocalAnswersRedirectAndThrottle(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app = app
+	enableFixtureAnswers(f, true)
 	var out answerOutput
 	in := map[string]any{"user": 1, "question": "rollback"}
 	f.request(f.admin, "POST", askEndpoint, 200, in, &out)

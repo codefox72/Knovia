@@ -37,6 +37,7 @@ type answerSource struct {
 	answerPageStamp
 	owner              answerPageStamp
 	file, name, digest string
+	grantRevision      string
 	job, settings      int64
 }
 
@@ -138,6 +139,9 @@ func readAnswerSource(tx *sql.Tx, u User, in answerRange, page int64, file strin
 	if err != nil {
 		return src, err
 	}
+	if err = tx.QueryRow("SELECT revision FROM enabled_answer_spaces WHERE space_id=?", p.Space).Scan(&src.grantRevision); err != nil {
+		return src, err
+	}
 	if in.Space != 0 && p.Space != in.Space || in.Disclosure != "" && !allowed(tx, u, page, p.Space, "export") {
 		return src, sql.ErrNoRows
 	}
@@ -232,7 +236,7 @@ func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerRange, s
 		if s.answers.external == nil {
 			return false, nil
 		}
-		p, err := s.answers.external.policy(tx, u, in.answerScope)
+		p, err := s.answers.policy(tx, u, in.answerScope)
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, nil
 		}
@@ -305,13 +309,13 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 	rows, err := tx.QueryContext(ctx, `
  SELECT p.id,p.space_id,p.id,'',p.title,p.body,coalesce(a.aliases,'[]'),
  EXISTS(SELECT 1 FROM page_owners WHERE page_id=p.id AND enabled=1)
- FROM pages p JOIN space_memberships m ON m.space_id=p.space_id AND m.user_id=?1
+ FROM pages p JOIN enabled_answer_spaces ea ON ea.space_id=p.space_id JOIN space_memberships m ON m.space_id=p.space_id AND m.user_id=?1
  LEFT JOIN page_search_aliases a ON a.page_id=p.id
  WHERE p.deleted=0 AND p.id NOT IN (SELECT page_id FROM page_archives) AND (?2=0 OR p.space_id=?2)
  UNION ALL
  SELECT c.source,c.space_id,c.owner,c.file_id,f.name,j.body,coalesce(a.aliases,'[]'),
  EXISTS(SELECT 1 FROM page_owners WHERE page_id=c.source AND enabled=1)
- FROM current_attachment_text c JOIN space_memberships m ON m.space_id=c.space_id AND m.user_id=?1
+ FROM current_attachment_text c JOIN enabled_answer_spaces ea ON ea.space_id=c.space_id JOIN space_memberships m ON m.space_id=c.space_id AND m.user_id=?1
  JOIN files f ON f.id=c.file_id JOIN attachment_text_jobs j ON j.file_id=c.file_id
  LEFT JOIN file_search_aliases a ON a.file_id=c.file_id
  WHERE j.status='success' AND j.parser=?3 AND (SELECT enabled FROM attachment_text_settings) AND (?2=0 OR c.space_id=?2)`, u.ID, in.Space, textParserVersion)
@@ -344,6 +348,8 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 	slices.SortFunc(matches, compareAnswerSources)
 	const limit = maxAnswerSources * 2
 	var ranked []rankedAnswerSource
+	blocked := map[int64]bool{}
+	skipped := false
 	trees := map[int64]map[int64]searchRights{}
 	for _, hit := range matches {
 		if len(ranked) == limit && compareAnswerSources(hit, ranked[limit-1].rank) >= 0 {
@@ -378,6 +384,17 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		}
 		if err != nil {
 			return nil, err
+		}
+		if _, ok := blocked[src.Space]; !ok {
+			limit, err := spaceAnswerLimit(tx, src.Space)
+			if err != nil {
+				return nil, err
+			}
+			blocked[src.Space] = limit.blocked()
+		}
+		if blocked[src.Space] {
+			skipped = true
+			continue
 		}
 		hit.priority = 0
 		if src.Expired {
@@ -417,6 +434,9 @@ func (s *Server) answerSources(r *http.Request, u User, in answerRequest) ([]ans
 		if len(sources) >= maxAnswerSources {
 			return sources[:maxAnswerSources], nil
 		}
+	}
+	if skipped && len(sources) == 0 {
+		return nil, errSpaceBudget
 	}
 	return sources, nil
 }

@@ -22,21 +22,22 @@ import (
 // ExternalAnswersConfig allowlists a single host and provider. Only the
 // name, public key and exact host (including any port) are disclosed.
 type ExternalAnswersConfig struct {
-	Key            string `json:"key"`
-	Name           string `json:"name"`
-	Host           string `json:"host"`
-	PrivateIP      string `json:"private_ip"`
-	URLEnv         string `json:"url_env"`
-	SecretEnv      string `json:"secret_env"`
-	Model          string `json:"model"`
-	TimeoutSeconds int    `json:"timeout_seconds"`
-	DailyCalls     int    `json:"daily_calls"`
-	CostMicros     int64  `json:"cost_micros"`
+	Key              string `json:"key"`
+	Name             string `json:"name"`
+	Host             string `json:"host"`
+	PrivateIP        string `json:"private_ip"`
+	URLEnv           string `json:"url_env"`
+	SecretEnv        string `json:"secret_env"`
+	Model            string `json:"model"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
+	DailyCalls       int    `json:"daily_calls"`
+	LegacyCostMicros int64  `json:"cost_micros,omitempty"`
 }
 
 type externalAnswers struct {
 	ExternalAnswersConfig
 	secret, fingerprint string
+	plainHTTP           bool
 }
 
 func configureExternalAnswers(options Options) (*answerModel, error) {
@@ -59,7 +60,7 @@ func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string) (*a
 	invalid := errors.New("invalid external_answers configuration")
 	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) ||
 		strings.TrimSpace(cfg.Model) == "" || len(cfg.Model) > 256 || strings.ContainsFunc(cfg.Model, unicode.IsControl) ||
-		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || cfg.DailyCalls < 1 || cfg.DailyCalls > 1_000_000 || cfg.CostMicros < 0 {
+		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || cfg.DailyCalls < 0 || cfg.DailyCalls > 1_000_000 {
 		return nil, invalid
 	}
 	if len(address) > 2048 || !validAnswerSecret(secret) {
@@ -72,10 +73,17 @@ func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string) (*a
 	if err != nil || !groupPath.MatchString(path) || !strings.HasSuffix(path, "/chat/completions") {
 		return nil, invalid
 	}
-	h.client.Timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
-	data, _ := json.Marshal(cfg)
-	provider := &externalAnswers{ExternalAnswersConfig: cfg, secret: secret, fingerprint: digest(string(data) + "\x00" + h.fingerprint + "\x00" + secret)}
-	return &answerModel{external: provider, endpoint: address, model: cfg.Model, client: *h.client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}, nil
+	return newExternalAnswerModel(cfg, address, secret, *h.client, h.fingerprint), nil
+}
+
+func newExternalAnswerModel(cfg ExternalAnswersConfig, address, secret string, client http.Client, destination string) *answerModel {
+	client.Timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
+	cfg.LegacyCostMicros = 0 // Accepted in old server configuration files only.
+	identity := cfg
+	identity.DailyCalls = 0 // A quota edit does not change who receives documents.
+	data, _ := json.Marshal(identity)
+	provider := &externalAnswers{ExternalAnswersConfig: cfg, secret: secret, plainHTTP: strings.HasPrefix(address, "http://"), fingerprint: digest(string(data) + "\x00" + destination + "\x00" + secret)}
+	return &answerModel{external: provider, endpoint: address, model: cfg.Model, client: client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}
 }
 
 // Clear active approvals through the same audited transition as a manager
@@ -112,6 +120,9 @@ func syncExternalAnswers(tx *sql.Tx, model *answerModel) error {
 }
 
 type externalAnswerPolicy struct {
+	Mode               string `json:"mode"`
+	Tested             bool   `json:"tested"`
+	PlainHTTP          bool   `json:"plainHTTP,omitempty"`
 	Key                string `json:"key"`
 	Name               string `json:"name"`
 	Host               string `json:"host"`
@@ -128,11 +139,19 @@ type externalAnswerPolicy struct {
 
 // A preview is a comparison key, never a grant. Always recompute from the
 // active session, current scope labels, destination and both policy revisions.
-func (a *externalAnswers) policy(tx *sql.Tx, u User, scope answerScope) (externalAnswerPolicy, error) {
-	p := externalAnswerPolicy{Key: a.Key, Name: a.Name, Host: a.Host, CanManageWorkspace: u.Admin}
+func (model *answerModel) policy(tx *sql.Tx, u User, scope answerScope) (externalAnswerPolicy, error) {
+	p := externalAnswerPolicy{Mode: "local", Name: model.model}
 	var workspace, space string
-	if err := tx.QueryRow("SELECT allowed,revision FROM external_answer_policy WHERE fingerprint=?", a.fingerprint).Scan(&p.WorkspaceAllowed, &workspace); err != nil {
+	if err := tx.QueryRow("SELECT tested,revision FROM answer_model_state WHERE fingerprint=?", model.identity()).Scan(&p.Tested, &workspace); err != nil {
 		return p, err
+	}
+	p.WorkspaceAllowed = p.Tested
+	if a := model.external; a != nil {
+		p.Mode, p.Key, p.Name, p.Host, p.PlainHTTP, p.CanManageWorkspace = "external", a.Key, a.Name, a.Host, a.plainHTTP, u.Admin
+		if err := tx.QueryRow("SELECT allowed,revision FROM external_answer_policy WHERE fingerprint=?", a.fingerprint).Scan(&p.WorkspaceAllowed, &workspace); err != nil {
+			return p, err
+		}
+		p.WorkspaceAllowed = p.WorkspaceAllowed && p.Tested
 	}
 	p.WorkspaceRevision = digest(fmt.Sprintf("%s/%d", workspace, u.ID))
 	p.Revision = p.WorkspaceRevision
@@ -161,7 +180,7 @@ func (a *externalAnswers) policy(tx *sql.Tx, u User, scope answerScope) (externa
 		}
 		p.DirectoryName = page.Title
 	}
-	if p.SpaceAllowed {
+	if p.SpaceAllowed && model.external != nil {
 		p.Disclosure = digest(fmt.Sprintf("%s/%s/%#v/%q", workspace, p.Revision, scope, p.DirectoryName))
 	}
 	return p, nil
@@ -192,7 +211,7 @@ func (s *Server) previewExternalAnswers(w http.ResponseWriter, r *http.Request, 
 	if err = verifyAccountSession(tx, r, u.ID, u.Admin); err != nil {
 		return err
 	}
-	p, err := s.answers.external.policy(tx, u, scope)
+	p, err := s.answers.policy(tx, u, scope)
 	if err != nil {
 		return err
 	}
@@ -213,6 +232,9 @@ func (s *Server) updateExternalAnswers(w http.ResponseWriter, r *http.Request, u
 		return problem{400, "请求格式无效"}
 	}
 	space, allow := *in.Space, *in.Allowed
+	if id := r.PathValue("id"); id != "" && (space == 0 || strconv.FormatInt(space, 10) != id) {
+		return sql.ErrNoRows
+	}
 	if space == 0 && !u.Admin {
 		return sql.ErrNoRows
 	}
@@ -224,11 +246,11 @@ func (s *Server) updateExternalAnswers(w http.ResponseWriter, r *http.Request, u
 	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
 	}
-	p, err := s.answers.external.policy(tx, u, answerScope{User: u.ID, Space: space})
+	p, err := s.answers.policy(tx, u, answerScope{User: u.ID, Space: space})
 	if err != nil {
 		return err
 	}
-	if p.Revision != in.Revision || space != 0 && allow && !p.WorkspaceAllowed {
+	if p.Revision != in.Revision || allow && (!p.Tested || space != 0 && !p.WorkspaceAllowed) {
 		return problem{409, "问答外发设置已变化，请重新确认"}
 	}
 	current := p.WorkspaceAllowed
@@ -254,7 +276,11 @@ func (s *Server) updateExternalAnswers(w http.ResponseWriter, r *http.Request, u
 		if allow {
 			action = "answers.allow"
 		}
-		if err = recordAuditAction(tx, u.ID, space, action, "externalAnswers"); err != nil {
+		fields := "externalAnswers"
+		if s.answers.external == nil {
+			fields = "localAnswers"
+		}
+		if err = recordAuditAction(tx, u.ID, space, action, fields); err != nil {
 			return err
 		}
 	}
@@ -269,9 +295,9 @@ var errAnswerBudget = errors.New("external answer call budget exhausted")
 
 // Reserve once, before I/O. A timeout may still be billable, so failed
 // attempts also consume budget. Neither a restart nor a policy edit resets it.
-func (a *externalAnswers) reserveCall(tx *sql.Tx) error {
-	result, err := tx.Exec(`INSERT INTO external_answer_usage(day,calls) VALUES(date('now'),1)
- ON CONFLICT(day) DO UPDATE SET calls=calls+1 WHERE calls<?`, a.DailyCalls)
+func (a *externalAnswers) reserveCall(tx *sql.Tx, day string) error {
+	result, err := tx.Exec(`INSERT INTO external_answer_usage(day,calls) VALUES(?,1)
+ ON CONFLICT(day) DO UPDATE SET calls=calls+1 WHERE ?=0 OR calls<?`, day, a.DailyCalls, a.DailyCalls)
 	if err != nil {
 		return err
 	}
@@ -288,34 +314,48 @@ func (a *externalAnswers) reserveCall(tx *sql.Tx) error {
 func (s *Server) externalAnswerClient(r *http.Request, u User, scope answerRange, sources []answerCitation) *http.Client {
 	client := s.answers.client
 	tr := client.Transport.(*http.Transport).Clone()
-	tr.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-		// Transport can detach its dial context. Honor the original request's
-		// cancellation and provider deadline throughout the last check.
-		ctx := r.Context()
-		raw, err := tr.DialContext(ctx, network, addr)
-		if err != nil {
-			return nil, err
-		}
-		cfg := tr.TLSClientConfig.Clone()
-		if cfg == nil {
-			cfg = &tls.Config{}
-		}
-		cfg.ServerName, _, err = net.SplitHostPort(addr)
-		if err != nil {
-			raw.Close()
-			return nil, err
-		}
-		conn := tls.Client(raw, cfg)
-		if err = conn.HandshakeContext(ctx); err != nil {
-			raw.Close()
-			return nil, err
-		}
+	dial := tr.DialContext
+	check := func(conn net.Conn) (net.Conn, error) {
 		current, err := s.answerSourcesCurrent(r, u, scope, sources, nil)
-		if err != nil || !current || ctx.Err() != nil {
+		if err != nil || !current || r.Context().Err() != nil {
 			conn.Close()
 			return nil, sql.ErrNoRows
 		}
 		return conn, nil
+	}
+	if s.answers.external.plainHTTP {
+		tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			conn, err := dial(r.Context(), network, addr)
+			if err != nil {
+				return nil, err
+			}
+			return check(conn)
+		}
+	} else {
+		tr.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
+			// Transport can detach its dial context. Honor the original request's
+			// cancellation and provider deadline throughout the last check.
+			ctx := r.Context()
+			raw, err := dial(ctx, network, addr)
+			if err != nil {
+				return nil, err
+			}
+			cfg := tr.TLSClientConfig.Clone()
+			if cfg == nil {
+				cfg = &tls.Config{}
+			}
+			cfg.ServerName, _, err = net.SplitHostPort(addr)
+			if err != nil {
+				raw.Close()
+				return nil, err
+			}
+			conn := tls.Client(raw, cfg)
+			if err = conn.HandshakeContext(ctx); err != nil {
+				raw.Close()
+				return nil, err
+			}
+			return check(conn)
+		}
 	}
 	client.Transport = tr
 	return &client

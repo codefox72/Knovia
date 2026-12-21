@@ -7,6 +7,7 @@ import { settingsLink, settingsPanel } from './settings.js'
 import { saveWithPermissionPreview } from './permission-ui.js'
 import { loadStorage } from './storage.js'
 import { localSettings, roleOptions, summary } from './space-access.js'
+import { spaceAISettings } from './answer-limits.js'
 import './admin-settings.css'
 
 const personColumns = [[t('姓名')], [t('邮箱'), 'email']]
@@ -519,6 +520,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       settings.classList.add('space-form')
       sections.append(spaceSection(t('基本设置'), settings,
         e('p', { class: 'access-hint' }, t('此权限决定成员能否创建顶层页面。子页面继承父页权限，个人和用户组请在页面上授权。'))),
+        spaceSection(t('AI 问答'), spaceAISettings(space.id)),
         ...localSettings(data, change, memberFilter, currentUserID))
       if (retentionPolicy) {
         const request = requests.find(entry => entry.space_id === space.id)

@@ -81,9 +81,16 @@ func TestAnswerSettingsExternalCredentialsAndConsent(t *testing.T) {
 	f.request(f.admin, "GET", answerSettingsAPI, 200, nil, &current)
 	in := map[string]any{"revision": current.Revision, "password": "admin secret", "mode": "external", "name": "AI", "secret": externalToken, "model": "reader", "timeoutSeconds": 15, "dailyCalls": 100, "endpoint": "https://127.0.0.1/v1/chat/completions"}
 	f.request(f.admin, "PUT", answerSettingsAPI, 400, in, nil)
-	in["endpoint"] = "https://model.example.org/v1/"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+externalToken {
+			t.Error("missing key")
+		}
+		externalReply(w)
+	}))
+	defer srv.Close()
+	in["endpoint"] = srv.URL + "/v1/"
 	raw := f.request(f.admin, "PUT", answerSettingsAPI, 200, in, &current)
-	if !current.HasSecret || strings.Contains(string(raw), externalToken) || !strings.Contains(string(raw), "https://model.example.org/v1/chat/completions") {
+	if !current.HasSecret || strings.Contains(string(raw), externalToken) || !strings.Contains(string(raw), srv.URL+"/v1/chat/completions") {
 		t.Fatal("token disclosure")
 	}
 	if err := f.app.Close(); err != nil {
@@ -92,7 +99,7 @@ func TestAnswerSettingsExternalCredentialsAndConsent(t *testing.T) {
 	f.start()
 	var policy externalPreview
 	f.request(f.admin, "GET", externalURL+"?space=0&directory=0&includeExpired=false", 200, nil, &policy)
-	if policy.Host != "model.example.org" || policy.WorkspaceAllowed {
+	if policy.Host != srv.Listener.Addr().String() || policy.WorkspaceAllowed {
 		t.Fatal(policy)
 	}
 	f.request(f.admin, "PUT", externalURL, 200, map[string]any{"revision": policy.Revision, "space": 0, "allowed": true}, nil)
@@ -101,7 +108,7 @@ func TestAnswerSettingsExternalCredentialsAndConsent(t *testing.T) {
 	in["endpoint"] = "https://other.example.org/v1/chat/completions"
 	f.request(f.admin, "PUT", answerSettingsAPI, 400, in, nil)
 	f.request(f.admin, "POST", answerSettingsAPI+"/test", 400, in, nil)
-	in["endpoint"] = "https://model.example.org/v1/chat/completions"
+	in["endpoint"] = srv.URL + "/v1/chat/completions"
 	in["model"] = "reader-v2"
 	f.request(f.admin, "PUT", answerSettingsAPI, 200, in, nil)
 	f.request(f.admin, "GET", externalURL+"?space=0&directory=0&includeExpired=false", 200, nil, &policy)
@@ -142,6 +149,7 @@ func TestAnswerSettingsCanDisableAndRestoreServerModel(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.app = app
+	app.defaultAnswers.client.Transport.(*http.Transport).TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
 	f.request(f.admin, "POST", askEndpoint, 404, nil, nil)
 	f.request(f.admin, "PUT", answerSettingsAPI, 200, change("default"), &view)
 	if view.Mode != "default" || previewExternal(f, f.admin, 1, 0, false).WorkspaceAllowed {
@@ -161,14 +169,13 @@ func TestAnswerSettingsActionableErrors(t *testing.T) {
 		hint  string
 	}{
 		{"endpoint", "https://model.example.org/v1/responses", "/chat/completions"},
-		{"endpoint", "http://model.example.org/v1", "HTTPS"},
+		{"endpoint", "ftp://model.example.org/v1", "HTTPS"},
 		{"endpoint", "https://model.example.org/v1?key=" + externalToken, "查询参数"},
 		{"secret", "Bearer " + externalToken, "Bearer"},
 		{"model", "   ", "模型名称"},
 		{"name", "   ", "服务名称"},
 		{"timeoutSeconds", 31, "超时"},
-		{"dailyCalls", 0, "每日调用"},
-		{"costMicros", -1, "费用"},
+		{"dailyCalls", -1, "每日调用"},
 	} {
 		old := in[tc.field]
 		in[tc.field] = tc.value
@@ -234,7 +241,7 @@ func TestAnswerSettingsExternalBaseURLProbe(t *testing.T) {
 		tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 		}
-		if err := testAnswerModel(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), model, "zh-CN"); err != nil {
+		if _, err := testAnswerModel(httptest.NewRequest("POST", "/", nil), model, "zh-CN"); err != nil {
 			t.Errorf("%q: %v", path, err)
 		}
 	}

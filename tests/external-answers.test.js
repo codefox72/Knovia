@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:net'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { chooseOption } from './select-controls.js'
 import { testWorkspace } from './test-workspace.js'
@@ -15,16 +15,24 @@ const languages = [
 
 for (const [language, ask, workspace, space, consent, submit, back, stopSpace, stopWorkspace, failure, budget, unknown, stale, reload] of languages) {
   test('external questions require two approvals and per-request scope confirmation on desktop and mobile · ' + language, { timeout: 90000 }, async t => {
-    // A real loopback listener refuses TLS. No trust-store changes or network dependencies.
+    // The connection check succeeds. Subsequent questions simulate an outage.
     let connections = 0
-    const server = createServer(socket => { connections++; socket.destroy() })
+    const server = createServer((req, res) => {
+      if (req.headers.authorization !== 'Bearer synthetic-fixture-token') return res.writeHead(401).end()
+      if (connections++ === 0) {
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ status: 'answer', ids: [1] }) } }] }))
+      } else res.destroy()
+    })
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     t.after(() => server.close())
     const host = '127.0.0.1:' + server.address().port
-    const { context, request, create } = await testWorkspace(t, { basePath: '/notes', externalAnswers: {
-      config: { key: 'fixture', name: 'Reader Fixture', host, private_ip: '127.0.0.1', url_env: 'ANSWER_URL', secret_env: 'ANSWER_KEY', model: 'reader', timeout_seconds: 2, daily_calls: 1 },
-      env: { ANSWER_URL: 'https://' + host + '/v1/chat/completions', ANSWER_KEY: 'synthetic-fixture-token' },
-    } })
+    const { context, request, create } = await testWorkspace(t, { basePath: '/notes' })
+    const settings = '/notes/api/admin/answers'
+    const { revision } = await (await request.get(settings)).json()
+    const data = { revision, password: 'navigation test password', mode: 'external', endpoint: 'http://' + host,
+      name: 'Reader Fixture', model: 'reader', dailyCalls: 1, timeoutSeconds: 2, secret: 'synthetic-fixture-token' }
+    assert.ok((await request.put(settings, { data })).ok())
+    assert.equal(connections, 1)
     assert.ok((await request.put('/notes/api/account/preferences', { data: { language, theme: 'light' } })).ok())
     const root = await create('/notes/api/pages', { title: 'Operations', space: 1 })
     const doc = await create('/notes/api/pages', { title: 'Release checklist', space: 1, parent: root.id })
@@ -78,14 +86,14 @@ for (const [language, ask, workspace, space, consent, submit, back, stopSpace, s
       await checkbox.check()
       await question.press('Enter')
       await modal.getByText(unknown).waitFor()
-      assert.equal(connections, width === 320 ? 1 : 0)
+      assert.equal(connections, width === 320 ? 2 : 1)
       assert.ok(!(await checkbox.isChecked()))
       await question.fill('Deploy')
       await checkbox.check()
       await action(submit).click()
       await modal.getByText(width === 320 ? budget : failure).waitFor()
       await modal.locator('.answer-related').getByText(quote).waitFor()
-      assert.equal(connections, 1)
+      assert.equal(connections, 2)
       assert.equal(submissions.length, 2)
       assert.equal(submissions[1].space, 1)
       assert.equal(submissions[1].directory, root.id)

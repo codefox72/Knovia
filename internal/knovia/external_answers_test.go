@@ -63,6 +63,7 @@ func restartExternal(f *fixture, model *httptest.Server, config map[string]any) 
 		f.t.Fatal(err)
 	}
 	f.app = app
+	enableFixtureAnswers(f, false)
 	if app.answers == nil {
 		f.t.Fatal("external provider is not configured")
 	}
@@ -106,7 +107,7 @@ func TestExternalAnswersConfiguration(t *testing.T) {
 	t.Setenv("KNOVIA_QUERY_URL", "https://127.0.0.1:9000/v1/chat/completions?key=private")
 	t.Setenv("KNOVIA_BAD_KEY", "bad\nheader")
 	cfg := map[string]any{"key": "reader", "name": "Fixture", "host": "127.0.0.1:9000", "private_ip": "127.0.0.1", "url_env": "KNOVIA_FIXTURE_URL", "secret_env": "KNOVIA_FIXTURE_KEY", "model": "extractive", "daily_calls": 10}
-	for _, change := range []map[string]any{{"host": "127.0.0.1:9001"}, {"private_ip": ""}, {"private_ip": "127.0.0.2"}, {"url_env": "KNOVIA_INSECURE_URL"}, {"url_env": "KNOVIA_QUERY_URL"}, {"secret_env": "KNOVIA_BAD_KEY"}, {"secret_env": ""}, {"model": ""}, {"key": "invalid key"}, {"daily_calls": 0}, {"cost_micros": -1}, {"timeout_seconds": 31}, nil} {
+	for _, change := range []map[string]any{{"host": "127.0.0.1:9001"}, {"private_ip": ""}, {"private_ip": "127.0.0.2"}, {"url_env": "KNOVIA_INSECURE_URL"}, {"url_env": "KNOVIA_QUERY_URL"}, {"secret_env": "KNOVIA_BAD_KEY"}, {"secret_env": ""}, {"model": ""}, {"key": "invalid key"}, {"daily_calls": -1}, {"timeout_seconds": 31}, nil} {
 		c := maps.Clone(cfg)
 		maps.Copy(c, change)
 		opts := externalOptions(t, c)
@@ -249,8 +250,8 @@ func TestExternalAnswersBudgetAndFailure(t *testing.T) {
 		}
 	}
 	log.SetOutput(previous)
-	if strings.Count(logs.String(), "external_answers calls=1 elapsed_ms=") != 4 || !strings.Contains(logs.String(), "estimated_usd_micros=500 status=timeout") || !strings.Contains(logs.String(), "estimated_usd_micros=0 status=budget") {
-		t.Fatal("missing call count, latency, cost or category")
+	if strings.Count(logs.String(), "external_answers calls=1 elapsed_ms=") != 4 || !strings.Contains(logs.String(), " status=timeout") || !strings.Contains(logs.String(), " status=budget") || strings.Contains(logs.String(), "estimated_usd") {
+		t.Fatal("missing call count, latency or category")
 	}
 	for _, private := range []string{externalToken, p.Disclosure, "Deploy", "Runbook", p.Host} {
 		if strings.Contains(logs.String(), private) {

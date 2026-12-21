@@ -50,7 +50,13 @@ export function externalDisclosure({ selection, updateSubmit, clear }) {
     try {
       const data = await api(path + '?' + query, { signal: request.signal })
       if (request.signal.aborted || !panel.isConnected || document.hidden) return
-      panel.append(e('strong', {}, t`外部模型 · ${data.name} · ${data.host}`))
+      const address = data.plainHTTP ? 'http://' + data.host : data.host
+      panel.append(e('strong', {}, data.name === data.host ? t('外部模型') + ' · ' + address : t`外部模型 · ${data.name} · ${address}`))
+      if (data.plainHTTP) panel.append(e('strong', {}, t('HTTP 明文传输，本次问题和文档片段未加密。')))
+      if (!data.tested) {
+        panel.append(t('默认关闭。请先由工作区管理员配置模型并通过连接测试。'))
+        return
+      }
       if (space && directory !== null) {
         const folder = data.directoryName ? t`${data.directoryName} 及子页` : t('全部目录')
         panel.append(e('span', {}, data.spaceName, ' › ', folder))
@@ -61,6 +67,7 @@ export function externalDisclosure({ selection, updateSubmit, clear }) {
           () => change(0, !data.workspaceAllowed, data.workspaceRevision)))
       }
       if (data.workspaceAllowed && space && data.canManageSpace) {
+        if (!data.spaceAllowed) panel.append(t('开启时不会上传整个空间。提问时只发送匹配的文字，不会上传附件原文件。服务方可能留存收到的内容。'))
         controls.append(button(data.spaceAllowed ? t('停止此空间外发') : t('允许此空间外发'),
           () => change(space, !data.spaceAllowed, data.revision)))
       }

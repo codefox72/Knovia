@@ -81,7 +81,16 @@ func TestAnswerHistoryPrivateOptInAndRestart(t *testing.T) {
 	}
 	in["question"] = "Deploy failure"
 	f.request(reader.client, "POST", askEndpoint, 200, in, nil)
-	withLocalAnswers(f, reply)
+	// Restart with the same model URL. A different provider revokes the space grant.
+	opts := Options{LocalAnswers: &LocalAnswersConfig{Endpoint: f.app.answers.endpoint, Model: "reader", TimeoutSeconds: 1}}
+	if err := f.app.Close(); err != nil {
+		t.Fatal(err)
+	}
+	app, err := OpenWithOptions(filepath.Join(f.dir, "knovia.db"), nil, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.app = app
 	l := listAnswers(f, reader.client, "")
 	if !l.Enabled || len(l.Items) != 1 || l.Items[0].Created <= 0 || l.Items[0].ID <= 0 {
 		t.Fatal(l)

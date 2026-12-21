@@ -26,6 +26,10 @@ async function answerWorkspace(t, respond) {
     let data = ''
     for await (const chunk of req) data += chunk
     const prompt = JSON.parse(JSON.parse(data).messages[1].content)
+    if (prompt.sources[0]?.title === 'Connection test') {
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ status: 'answer', ids: [1] }) } }] }))
+      return
+    }
     prompts.push(prompt)
     if (prompt.question.includes('延时')) await delay(350)
     const selected = prompt.question.includes('冲突') ? { status: 'conflict', ids: [1, 2] }
@@ -39,7 +43,17 @@ async function answerWorkspace(t, respond) {
   const basePath = '/notes'
   const workspace = await testWorkspace(t, { basePath,
     localAnswers: { endpoint: 'http://127.0.0.1:' + server.address().port + '/v1/chat/completions', model: 'demo' } })
-  return { ...workspace, prompts }
+  const { request } = workspace
+  const path = basePath + '/api/admin/answers'
+  const { revision } = await (await request.get(path)).json()
+  assert.ok((await request.post(path + '/test', { data: { mode: 'default', revision, password: 'navigation test password' } })).ok())
+  async function grant(space) {
+    const endpoint = basePath + '/api/spaces/' + space + '/answers'
+    const { revision } = await (await request.get(endpoint)).json()
+    assert.ok((await request.put(endpoint, { data: { space, revision, allowed: true } })).ok())
+  }
+  await grant(1)
+  return { ...workspace, prompts, grant }
 }
 
 test('local questions preserve keyword search, clear stale results and locate authorized paragraphs and attachment lines', { timeout: 90000 }, async t => {
@@ -545,10 +559,11 @@ test('history keeps a submitted deletion after closing the dialog', { timeout: 6
 })
 
 test('knowledge answers synthesize across permitted spaces with checked sources and scoped follow-ups', { timeout: 60000 }, async t => {
-  const { context, request, create, prompts } = await answerWorkspace(t, prompt => ({
+  const { context, request, create, prompts, grant } = await answerWorkspace(t, prompt => ({
     status: 'answer', points: [{ text: '核对备份并登记版本。<img src=x>', ids: prompt.sources.map(s => s.id).reverse() }],
   }))
   const second = await create('/notes/api/spaces', { name: '第二空间' })
+  await grant(second.id)
   const first = await create('/notes/api/pages', { title: '准备手册', space: 1 })
   const other = await create('/notes/api/pages', { title: '登记手册', space: second.id })
   for (const [page, text] of [[first, '星河发布前核对备份。'], [other, '星河发布后登记版本。']]) {

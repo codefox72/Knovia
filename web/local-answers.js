@@ -13,6 +13,7 @@ import './local-answers.css'
 let historyWrite
 
 const localLabels = {
+  spaceBudget: t('相关空间的今日 AI 额度已用完。'),
   answer: t('根据以下原文回答'),
   conflict: t('资料存在分歧，请对照原文。'),
   unknown: t('现有资料无法确认。'),
@@ -72,7 +73,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   const selection = () => ({ user, space: Number(scope.value), directory: directoryID, includeExpired: expired.checked })
   const delivery = external ? externalDisclosure({ selection, updateSubmit, clear() { resetContext(); clear() } }) : null
   const options = e('div', { class: 'answer-options' },
-    e('small', {}, external ? t('将本次和所列的先前问题、可导出的正式资料标题、片段和复核状态发送给外部模型。附件另需下载权限。') : t('仅将问题与可访问的正式资料片段交给本机模型。'), ' ', saving),
+    e('small', {}, external ? t('将本次和所列的先前问题、可导出的正式资料标题、片段和复核状态发送给外部模型。附件另需下载权限。') : t('仅检索已允许 AI 的空间，将问题和可访问的正式资料片段交给本机模型。'), ' ', saving),
     e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
     e('div', { class: 'answer-settings' },
       e('div', { class: 'answer-mode' }, synthesis, excerpts),

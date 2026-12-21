@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -22,8 +23,7 @@ type answerSettings struct {
 	Model          string `json:"model,omitempty"`
 	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
 	Name           string `json:"name,omitempty"`
-	DailyCalls     int    `json:"dailyCalls,omitempty"`
-	CostMicros     int64  `json:"costMicros,omitempty"`
+	DailyCalls     int    `json:"dailyCalls"`
 }
 
 var invalidAnswerSettings = problem{400, "问答模式与提交的配置不匹配，请重新选择模式"}
@@ -69,7 +69,7 @@ func (cfg answerSettings) build(secret string) (*answerModel, error) {
 	}
 	switch cfg.Mode {
 	case "local":
-		if secret != "" || cfg.Name != "" || cfg.DailyCalls != 0 || cfg.CostMicros != 0 {
+		if secret != "" || cfg.Name != "" || cfg.DailyCalls != 0 {
 			return nil, invalidAnswerSettings
 		}
 		m, err := configureAnswers(Options{LocalAnswers: &LocalAnswersConfig{Endpoint: cfg.Endpoint, Model: cfg.Model, TimeoutSeconds: cfg.TimeoutSeconds}})
@@ -78,23 +78,31 @@ func (cfg answerSettings) build(secret string) (*answerModel, error) {
 		}
 		return m, nil
 	case "external":
-		if !publicEndpoint(cfg.Endpoint) {
-			return nil, problem{400, "外部模型需要公网 HTTPS 地址，请检查协议、域名和端口"}
+		u, err := url.Parse(cfg.Endpoint)
+		if err != nil || !validSignupOrigin(u.Scheme+"://"+u.Host) || (u.Scheme != "http" && !publicEndpoint(cfg.Endpoint)) {
+			return nil, problem{400, "请填写有效的 HTTP 或 HTTPS 服务地址，检查域名和端口"}
+		}
+		if cfg.Name == "" {
+			cfg.Name = u.Host
 		}
 		if strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) {
 			return nil, problem{400, "请填写服务名称，最多 128 字节，不能含控制字符"}
 		}
-		if cfg.DailyCalls < 1 || cfg.DailyCalls > 1_000_000 {
-			return nil, problem{400, "每日调用上限应为 1 至 1000000 的整数"}
+		if cfg.DailyCalls < 0 || cfg.DailyCalls > 1_000_000 {
+			return nil, problem{400, "每日调用上限应为 0 至 1000000 的整数"}
 		}
-		if cfg.CostMicros < 0 || cfg.CostMicros > 1_000_000_000 {
-			return nil, problem{400, "每次估算费用应为 0 至 1000000000 的整数"}
-		}
-		if !validAnswerSecret(secret) {
+		if (u.Scheme != "http" || secret != "") && !validAnswerSecret(secret) {
 			return nil, problem{400, "请只填写 API 密钥，不要加 Bearer 前缀、空格或换行"}
 		}
-		u, _ := url.Parse(cfg.Endpoint)
-		m, err := buildExternalAnswers(ExternalAnswersConfig{Key: "workspace", Name: cfg.Name, Host: u.Host, Model: cfg.Model, TimeoutSeconds: cfg.TimeoutSeconds, DailyCalls: cfg.DailyCalls, CostMicros: cfg.CostMicros}, cfg.Endpoint, secret)
+		provider := ExternalAnswersConfig{Key: "workspace", Name: cfg.Name, Host: u.Host, Model: cfg.Model, TimeoutSeconds: cfg.TimeoutSeconds, DailyCalls: cfg.DailyCalls}
+		if u.Scheme == "http" {
+			client := http.Client{
+				Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10},
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			}
+			return newExternalAnswerModel(provider, cfg.Endpoint, secret, client, digest(cfg.Endpoint)), nil
+		}
+		m, err := buildExternalAnswers(provider, cfg.Endpoint, secret)
 		if err != nil {
 			return nil, invalidAnswerPath
 		}
@@ -124,7 +132,7 @@ func (s *Server) loadAnswerSettings() error {
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	if err = syncExternalAnswers(tx, s.answers); err != nil {
+	if err = syncAnswerModel(tx, s.answers, false, false); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -145,6 +153,9 @@ func (s *Server) answerRoute(pattern string, handle endpoint) {
 }
 
 type answerSettingsView struct {
+	SupportsTokens bool        `json:"supportsTokens"`
+	Usage          answerUsage `json:"usage"`
+	Tested         bool        `json:"tested"`
 	answerSettings
 	Revision   string `json:"revision"`
 	HasSecret  bool   `json:"hasSecret"`
@@ -176,14 +187,15 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 	if r.Method == "GET" {
 		s.answersMu.RLock()
 		defer s.answersMu.RUnlock()
-		write(w, 200, s.answerSettingsView())
-		return nil
+		return s.writeAnswerSettings(w)
 	}
 	var in struct {
 		answerSettings
-		Revision string `json:"revision"`
-		Password string `json:"password"`
-		Secret   string `json:"secret"`
+		Revision    string `json:"revision"`
+		Password    string `json:"password"`
+		Secret      string `json:"secret"`
+		LegacyCost  int64  `json:"costMicros"`
+		ClearSecret bool   `json:"clearSecret"`
 	}
 	if err := readMattermost(w, r, &in); err != nil {
 		return err
@@ -192,8 +204,71 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback()
+	// Do not hold the SQLite writer during model discovery or a sample request.
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	list := strings.HasSuffix(r.URL.Path, "/models")
 	test := r.Method == "POST"
+	// Snapshot the saved destination before network I/O and compare its
+	// revision again before applying changes. Slow tests must not block
+	// session reads or revocation of existing authorizations.
+	s.answersMu.RLock()
+	revision := s.answerSettingsView().Revision
+	old := s.answerConnection
+	s.answersMu.RUnlock()
+	if in.Revision != revision {
+		return changedConnection
+	}
+	if list {
+		if in.Mode != "local" && in.Mode != "external" {
+			return invalidAnswerSettings
+		}
+		// Discovery needs only the destination and credential.
+		in.Model = "discovery"
+		in.TimeoutSeconds = 10
+		in.Name = ""
+		if in.Mode == "external" {
+			in.DailyCalls = 1
+		}
+	}
+	model := s.defaultAnswers
+	if in.Mode == "default" {
+		if model == nil || in.answerSettings != (answerSettings{Mode: "default"}) || in.Secret != "" {
+			return invalidAnswerSettings
+		}
+	} else {
+		if err = in.normalizeEndpoint(); err != nil {
+			return err
+		}
+		plain := in.Mode == "external" && strings.HasPrefix(in.Endpoint, "http://")
+		if in.ClearSecret && (!plain || in.Secret != "") {
+			return invalidAnswerSettings
+		}
+		if in.Mode == "external" && in.Secret == "" && old.Secret != "" && !in.ClearSecret {
+			if in.Endpoint == old.Answers.Endpoint {
+				in.Secret = old.Secret
+			} else if !plain {
+				return problem{400, "更改接收地址或客户端后，请重新填写密钥"}
+			}
+		}
+		model, err = in.build(in.Secret)
+		if err != nil {
+			return err
+		}
+	}
+	if list {
+		return listAnswerModels(w, r, model)
+	}
+	var result answerProbe
+	if model != nil {
+		result, err = testAnswerModel(r, model, user.lang)
+		if err != nil {
+			return err
+		}
+	} else if test {
+		return invalidAnswerSettings
+	}
 	if test {
 		s.answersMu.RLock()
 		defer s.answersMu.RUnlock()
@@ -206,37 +281,28 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 	if in.Revision != s.answerSettingsView().Revision {
 		return changedConnection
 	}
-	old := s.answerConnection
-	model := s.defaultAnswers
-	if in.Mode == "default" {
-		if model == nil || in.answerSettings != (answerSettings{Mode: "default"}) || in.Secret != "" {
-			return invalidAnswerSettings
-		}
-	} else {
-		if err = in.normalizeEndpoint(); err != nil {
-			return err
-		}
-		if in.Mode == "external" && in.Secret == "" && old.Secret != "" {
-			if in.Endpoint != old.Answers.Endpoint {
-				return problem{400, "更改接收地址或客户端后，请重新填写密钥"}
-			}
-			in.Secret = old.Secret
-		}
-		model, err = in.build(in.Secret)
-		if err != nil {
-			return err
-		}
+	tx, err = s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = verifyAccountSession(tx, r, user.ID, true); err != nil {
+		return err
 	}
 	if test {
-		if model == nil {
-			return invalidAnswerSettings
+		result.Active = s.answers.identity() == model.identity()
+		if result.Active {
+			if _, err = tx.Exec("UPDATE answer_model_state SET tested=1,supports_tokens=? WHERE fingerprint=?", result.SupportsTokens, model.identity()); err != nil {
+				return err
+			}
 		}
 		if err = tx.Commit(); err != nil {
 			return err
 		}
-		return testAnswerModel(w, r, model, user.lang)
+		write(w, 200, result)
+		return nil
 	}
-	if err = syncExternalAnswers(tx, model); err != nil {
+	if err = syncAnswerModel(tx, model, true, result.SupportsTokens); err != nil {
 		return err
 	}
 	if err = recordAuditAction(tx, user.ID, 0, "answers.settings", in.Mode); err != nil {
@@ -266,28 +332,33 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 	if old.ref != "" {
 		_ = os.Remove(filepath.Join(s.connectionDir(), old.ref))
 	}
-	write(w, 200, s.answerSettingsView())
-	return nil
+	return s.writeAnswerSettings(w)
 }
 
-func testAnswerModel(w http.ResponseWriter, r *http.Request, model *answerModel, lang language) error {
+type answerProbe struct {
+	Synthesis      bool `json:"synthesis"`
+	Active         bool `json:"active"`
+	SupportsTokens bool `json:"supportsTokens"`
+}
+
+func testAnswerModel(r *http.Request, model *answerModel, lang language) (answerProbe, error) {
 	select {
 	case model.slot <- struct{}{}:
 		defer func() { <-model.slot }()
 	default:
-		return retryAuth(w, time.Second)
+		return answerProbe{}, problem{429, "请求过于频繁，请稍后重试"}
 	}
 	result, status := model.choose(r.Context(), &model.client, answerRequest{Question: "What is the sample code?", Synthesize: true},
 		[]answerCitation{{Title: "Connection test", Quote: "The sample code is OK.", Verification: "valid"}})
 	if result.Status == "timeout" {
-		return problem{400, "模型响应超时，请检查服务状态或增加超时秒数"}
+		return answerProbe{}, problem{400, "模型响应超时，请检查服务状态或增加超时秒数"}
 	}
 	switch status {
 	case 0:
-		return problem{400, "无法连接模型服务，请检查服务地址、网络和证书"}
+		return answerProbe{}, problem{400, "无法连接模型服务，请检查服务地址、网络和证书"}
 	case http.StatusOK:
 		if result.Status != "answer" {
-			return problem{400, "已连接模型服务，但样例未返回有效引用，请检查 Chat Completions 响应格式"}
+			return answerProbe{}, problem{400, "已连接模型服务，但样例未返回有效引用，请检查 Chat Completions 响应格式"}
 		}
 	default:
 		hint := "模型服务返回错误，请检查服务状态"
@@ -301,8 +372,7 @@ func testAnswerModel(w http.ResponseWriter, r *http.Request, model *answerModel,
 		case 429:
 			hint = "模型服务限制了请求，请检查服务商额度或稍后重试"
 		}
-		return problem{400, fmt.Sprintf("HTTP %d · %s", status, lang.text(hint))}
+		return answerProbe{}, problem{400, fmt.Sprintf("HTTP %d · %s", status, lang.text(hint))}
 	}
-	write(w, 200, map[string]bool{"synthesis": len(result.points) > 0})
-	return nil
+	return answerProbe{Synthesis: len(result.points) > 0, SupportsTokens: result.usage.Reported > 0}, nil
 }

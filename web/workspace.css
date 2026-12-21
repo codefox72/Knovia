@@ -257,7 +257,7 @@ button.tree-toggle .ui-icon { width: 22px; height: 22px; }
 .permission-impact-dialog { width: min(94vw, 560px); }
 .permission-impact-details { margin-block: 10px 16px; }
 .permission-impact-details summary { color: var(--muted); cursor: pointer; }
-.permission-impact-details ul { max-height: 32dvh; padding-inline-start: 24px; overflow: auto; }
+.permission-impact-details ul { padding-inline-start: 24px; overflow-wrap: anywhere; }
 .permission-impact-details li + li { margin-block-start: 6px; }
 .permission-inspection { display: grid; gap: 5px; font-size: 14px; }
 .permission-inspection :is(span, ul) { color: var(--muted); }

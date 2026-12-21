@@ -160,7 +160,7 @@ function notificationAction(alert) {
 export function showNotifications(openAlert, { filter = 'all', space, initialAlert, dashboard = false } = {}) {
   const filters = e('nav', { class: 'inbox-filters', 'aria-label': t('筛选通知') })
   const body = e('div', { class: 'inbox-body' })
-  const footer = e('div', { class: 'inbox-footer' })
+  const footer = e('footer', { class: 'inbox-footer' })
   const modal = dialog(t('通知'), [filters, body, footer])
   modal.classList.add('inbox-dialog')
   const title = modal.querySelector('header h2')
@@ -275,8 +275,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
         await openAlert(alert)
       }, { class: 'primary' }))
     }
-    body.scrollTop = 0
-    back.focus({ preventScroll: true })
+    back.focus()
     if (alert && !alert.Seen) {
       void markRead(current, status, () => api(`/api/notifications/${alert.Kind}/${alert.ID}/read`, { method: 'POST' }),
         () => { alert.Seen = true }, t('重试标为已读'))

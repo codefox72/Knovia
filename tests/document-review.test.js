@@ -806,6 +806,15 @@ test('enabling review explains both durations and defaults to closing after this
   await chooseOption(duration, 'once')
   const box = await enable.boundingBox()
   assert.deepEqual([box.width, box.height].map(Math.round), [640, 520])
+  const desktop = admin.viewportSize()
+  await admin.setViewportSize({ width: 320, height: 600 })
+  const lines = await enable.locator('.review-settings-footer > *').evaluateAll(items => items.map(item => {
+    const text = document.createRange()
+    text.selectNodeContents(item)
+    return text.getClientRects().length
+  }))
+  assert.deepEqual(lines, [1, 1])
+  await admin.setViewportSize(desktop)
   await settingsTab(enable, '成员')
   await enable.getByRole('button', { name: '加入我' }).click()
   await enable.getByRole('button', { name: '启用审阅发布' }).click()

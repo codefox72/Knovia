@@ -192,7 +192,33 @@ export function dialog(title, content) {
   decorateMenu(node.querySelectorAll('.menu > :is(button,a)'))
   document.body.append(node)
   node.showModal()
+  fitDialog(node)
   return node
+}
+
+// Long forms and lists use a full page with document scrolling. Keep the
+// original modal, focus trap and form controls when its content grows.
+function fitDialog(node) {
+  const observer = new ResizeObserver(() => {
+    if (!node.open) return
+    const style = getComputedStyle(node)
+    const wide = node.scrollWidth > node.clientWidth + 1 && style.overflowX === 'auto'
+    const tall = node.scrollHeight > node.clientHeight + 1 && style.overflowY === 'auto'
+    if (!wide && !tall) return
+    observer.disconnect()
+    const top = window.scrollY
+    const url = location.href
+    node.classList.add('dialog-page')
+    window.scrollTo(0, 0)
+    if (node.contains(document.activeElement)) document.activeElement.scrollIntoView({ block: 'nearest' })
+    node.addEventListener('close', () => {
+      if (url === location.href) window.scrollTo(0, top)
+    }, { once: true })
+  })
+  observer.observe(node)
+  observer.observe(node.querySelector('header'))
+  observer.observe(node.querySelector('.dialog-content'))
+  node.addEventListener('close', () => observer.disconnect(), { once: true })
 }
 
 export function htmlView(html, { scopedURLs = false } = {}) {

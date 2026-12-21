@@ -181,7 +181,16 @@ function editPermissionSet(change, item = {}) {
   const identity = e('div', { class: 'set-identity' },
     field(t('名称'), input('name', { required: true, maxlength: 64, autofocus: true, value: item.name || '', placeholder: t('例如，内容校对') })),
     field(t('说明'), input('description', { maxlength: 300, value: item.description || '', placeholder: t('选填，简述适用场景') })))
-  const body = e('div', { class: 'set-body' }, identity,
+  const categories = e('div', { class: 'set-categories' }, permissionGroups.map(([glyph, label], index) =>
+    button([icon(glyph), label], () => selectCategory(index), { class: 'has-icon' })))
+  function selectCategory(index) {
+    groups.forEach((group, i) => {
+      group.toggleAttribute('data-selected', i === index)
+      categories.children[i].setAttribute('aria-pressed', String(i === index))
+    })
+  }
+  selectCategory(0)
+  const body = e('div', { class: 'set-body' }, identity, categories,
     e('div', { class: 'set-groups', onchange: adjust }, groups))
   const fields = form(async ({ name, description }) => {
     if (await change({ action: 'set', set: item.id, name, description, abilities: selected() }, editor)) editor.close()

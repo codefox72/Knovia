@@ -1,10 +1,10 @@
 .tag-manager { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; margin-top: 12px; overflow-wrap: anywhere; }
 .tag-manager input { width: 100%; min-width: 0; }
 .tag-manager .actions { display: flex; gap: 6px; flex-wrap: wrap; }
-.tag-manager ul { list-style: none; margin: 0; padding: 0; max-height: 45dvh; overflow: auto; }
+.tag-manager ul { list-style: none; margin: 0; padding: 0; }
 .tag-manager li + li { border-top: 1px solid var(--rule); }
 .tag-manager li button { display: flex; align-items: center; justify-content: space-between; gap: 12px; text-align: start; width: 100%; padding: 10px 6px; white-space: normal; border: none; }
 .tag-manager small { color: var(--muted); flex: none; }
 .tag-manager .tag-preview li { padding: 6px 0; }
-.tag-manager .tag-preview ul { max-height: 25dvh; margin-bottom: 10px; }
+.tag-manager .tag-preview ul { margin-bottom: 10px; }
 .tag-manager + [role=alert] { color: var(--danger); }

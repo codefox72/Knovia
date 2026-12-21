@@ -432,6 +432,30 @@ dialog > header > .icon-button { min-width: 29px; min-height: 29px; }
 dialog:not(.side-panel, .drawing-dialog, .history-dialog, .review-dialog) > .dialog-content { padding: 16px 18px; }
 dialog .form { gap: var(--form-gap); }
 dialog .field span { color: var(--muted); font-size: 12px; }
+body:has(> dialog.dialog-page[open]) > #app {
+  position: fixed;
+  inset: 0;
+  visibility: hidden;
+  overflow: clip;
+}
+body > dialog.dialog-page[open] {
+  position: absolute;
+  inset: 0 0 auto;
+  margin: 0;
+  width: 100%;
+  max-width: none;
+  height: auto;
+  min-height: 100dvh;
+  max-height: none;
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow-wrap: anywhere;
+}
+.dialog-page > :is(header, .dialog-content) { width: min(100%, 760px); margin-inline: auto; }
+.dialog-page :is(input, button, textarea, select, [tabindex]) { scroll-margin-block: 74px 90px; }
+.dialog-page footer { position: sticky; bottom: 0; z-index: 1; background: var(--layer); }
 .end-actions { justify-content: flex-end; gap: var(--control-gap); }
 button.danger { background: #a83031; color: white; }
 button.danger:hover { background: #8c2329; }

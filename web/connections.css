@@ -1,6 +1,25 @@
 .connection-dialog, .webhook-settings { overflow-wrap: anywhere; }
-.connection-dialog { width: min(490px, calc(100% - 24px)); }
-.connection-scroll, .connection-fields { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+dialog.connection-editor[open] { width: min(740px, calc(100% - 24px)); }
+dialog.connection-dialog[open] > .dialog-content { padding: 0; }
+.connection-dialog .form { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.connection-body, .connection-application, .connection-fields, .connection-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px 18px;
+}
+.connection-body { padding: 16px 20px; }
+.connection-body [hidden] { display: none; }
+.connection-sections { display: flex; gap: 8px; border-bottom: 1px solid var(--rule); }
+.connection-sections button { min-height: 38px; border-radius: 0; font-size: 14px; }
+.connection-sections button[aria-pressed=true] { font-weight: 600; color: var(--tone); box-shadow: inset 0 -2px var(--tone); }
+.connection-row { grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); align-items: end; }
+.connection-format { padding-inline-start: calc(50% + 9px); }
+.connection-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.connection-fields > :is(p, .field:has([name=site], [name=reuseVersion]), .connection-address),
+.connection-fields > .field:only-of-type { grid-column: 1 / -1; }
+.connection-address { min-width: 0; }
+.connection-body > .connection-row:last-child { align-items: center; padding-top: 12px; border-top: 1px solid var(--rule); }
+.connection-dialog .connection-row:last-child p { padding-top: 18px; }
 .connection-dialog .field, .connection-dialog input { min-width: 0; }
 .connection-dialog p:not([role=alert]), .connection-source { color: var(--muted); font-size: 13px; line-height: 1.55; margin: 0; }
 .connection-dialog input[readonly] { color: var(--muted); background: var(--panel); }
@@ -26,12 +45,32 @@
 .webhook-settings .hook-cards:not(:empty) { margin-bottom: 16px; }
 .connection-actions button.danger { background: transparent; color: var(--danger); }
 .connection-actions button.danger:hover { border-color: currentColor; }
-dialog.connection-dialog[open] { display: flex; flex-direction: column; max-height: 92dvh; }
-dialog.connection-dialog[open] > .dialog-content { min-height: 0; display: flex; padding: 0; }
-.connection-dialog .form { width: 100%; grid-template-rows: minmax(0, 1fr) auto; gap: 0; min-width: 0; }
-.connection-scroll { padding: 16px 18px; overflow-y: auto; overscroll-behavior: contain; }
-.connection-footer { padding: 12px 18px; border-top: 1px solid var(--rule); }
-.connection-footer button { min-height: 40px; }
+.connection-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px 18px;
+  padding: 12px 20px;
+  background: var(--panel);
+  border-top: 1px solid var(--rule);
+}
+.connection-footer button { flex: none; min-height: 40px; }
+.connection-footer .account-form-error { margin-inline-end: auto; }
 @media (max-width: 540px) {
+  .connection-body, .connection-footer { padding: 12px 14px; }
+  .connection-body, .connection-application, .connection-row, .connection-fields { gap: 10px 12px; }
+  .connection-format { display: none; padding-inline-start: 0; }
+  .connection-row:has([name=key]:is(:focus, :user-invalid)) + .connection-format { display: block; }
+  .connection-fields:not(:has([name=clientId])) { grid-template-columns: minmax(0, 1fr); }
+  .connection-body > .connection-row:last-child { grid-auto-flow: row; }
+  .connection-dialog .connection-row:last-child p { padding-top: 0; }
+  .connection-dialog .select-trigger { padding-inline: 8px; gap: 4px; }
+  .connection-footer { flex-direction: column; }
   .connection-footer button { width: 100%; }
+}
+@media (max-width: 540px) and (max-height: 690px) {
+  .connection-row > .field:only-child, .connection-fields > .field:has([name=site]) {
+    grid-template-columns: 6em minmax(0, 1fr);
+    align-items: center;
+  }
 }

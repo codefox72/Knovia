@@ -287,7 +287,7 @@ dialog.document-search-dialog[open] > .dialog-content {
 .search-filter-groups small { float: right; color: var(--muted); }
 .search-filter-groups .actions { margin-block: 4px 6px; font-size: 13px; }
 .search-filter-groups .actions input { flex: 1; }
-.search-filter-options { max-height: min(32dvh, 200px); overflow: auto; padding-block: 6px; color: var(--muted); font-size: 13px; }
+.search-filter-options { padding-block: 6px; color: var(--muted); font-size: 13px; }
 .search-filter-options label { padding: 5px; border-radius: 6px; color: var(--ink); }
 .search-filter-options label:hover { background: var(--wash); }
 .search-filters-dialog footer { position: sticky; bottom: 0; padding-block: 6px; background: var(--layer); }

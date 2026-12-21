@@ -128,7 +128,7 @@ export function insertPageLink(editor, bookmark = pageLinkBookmark(editor)) {
   const label = input('page-label', { value: bookmark.quote, placeholder: t('使用当前页面标题') })
   const results = element('div', { id: 'page-link-results', class: 'page-link-results', role: 'listbox', 'aria-label': t('可引用的页面') })
   const status = element('p', { class: 'muted', role: 'status' })
-  const modal = dialog(t('插入页面链接'), [field(t('搜索页面标题'), query), results, status, field(t('显示文字（可选）'), label)])
+  const modal = dialog(t('插入页面链接'), [field(t('搜索页面标题'), query), field(t('显示文字（可选）'), label), results, status])
   modal.classList.add('page-link-picker')
   let request, pages = [], active = 0
   function choose(page) {

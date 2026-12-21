@@ -312,7 +312,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
           e('div', { class: 'actions' }, settingsLink(`approve-${item.id}`, t('审批通过'), () => approveInvitation(item)),
             settingsLink(`revoke-${item.id}`, t('撤销邀请'), () => revokeInvitation(item)))))) : e('p', { class: 'workspace-settings-muted' }, t('暂无待接受邀请')))
     }
-    content.replaceChildren(heading(t('成员'), settingsLink('invite', [icon('plus'), t('邀请成员')], inviteMember, { class: 'primary' })), signups, list.node, pending)
+    content.replaceChildren(heading(t('成员'), settingsLink('invite', [icon('plus'), t('邀请成员')], inviteMember, { class: 'primary has-icon' })), signups, list.node, pending)
     refresh = () => {
       list.update(data.users)
       renderSignups()
@@ -425,9 +425,9 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       return data.groups.map(entry => ({ ...entry, count: counts.get(entry.id) || 0 }))
     }
     const list = directory({
-      label: t('工作区用户组'), search: t('搜索用户组'), columns: [[t('组名')], [t('成员数'), 'short'], [t('操作'), 'action']],
+      label: t('工作区用户组'), search: t('搜索用户组'), columns: [[t('组名')], [t('成员数'), 'members'], [t('操作'), 'action']],
       entries: withCounts(), filterState: groupFilter, empty: t('暂无用户组'), noMatches: t('没有匹配的用户组'),
-      row: entry => e('tr', {}, nameCell(entry), e('td', {}, t`${entry.count} 位成员`), e('td', {},
+      row: entry => e('tr', {}, nameCell(entry), e('td', { class: 'workspace-settings-members' }, t`${entry.count} 位成员`), e('td', {},
         settingsLink(`group-${entry.id}`, t('管理成员'), () => renderGroup(entry), {
           'aria-label': t`管理 ${entry.name} 成员`, class: 'workspace-settings-row-button',
         }))),
@@ -436,7 +436,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       const editor = subpage(t('创建用户组'), form(async values => {
         if (await change({ action: 'group', ...values }, editor)) editor.close()
       }, [field(t('组名'), input('name', { required: true, autofocus: true }))], t('创建组')))
-    }, { class: 'primary' })), list.node)
+    }, { class: 'primary has-icon' })), list.node)
     refresh = () => list.update(withCounts())
   }
 
@@ -486,7 +486,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     if (scoped) {
       const space = data.spaces[0]
       if (application) {
-        header.append(e('div', { class: 'space-context' }, t('当前空间'), e('strong', {}, space.name)))
+        header.append(e('div', { class: 'space-context' }, e('span', {}, t('当前空间')), e('strong', {}, space.name)))
         sections.append(...localSettings(data, change, memberFilter, currentUserID, application))
         const target = sections.querySelector('.access-row, [role=status]')
         target.tabIndex = -1
@@ -511,7 +511,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
           picker.value = space.id
         } finally { picker.inert = sections.inert = false }
       })
-      header.append(e('div', { class: 'space-context' }, t('当前空间'), managedSpaces.length > 1 ? picker : e('strong', {}, space.name)))
+      header.append(e('div', { class: 'space-context' }, e('span', {}, t('当前空间')), managedSpaces.length > 1 ? picker : e('strong', {}, space.name)))
       const permission = select('defaultRole', roleOptions(data.sets))
       permission.value = space.defaultRole
       const settings = form(values => change({ action: 'space', space: space.id, ...values }),

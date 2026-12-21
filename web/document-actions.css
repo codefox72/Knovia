@@ -50,23 +50,21 @@ dialog.short-dialog { width: min(calc(100vw - 28px), 400px); }
 
 dialog.page-export-dialog {
   width: min(calc(100vw - 28px), 480px);
-  height: min(400px, calc(100dvh - 28px));
+  min-height: min(400px, calc(100dvh - 36px));
 }
 dialog.page-export-dialog[open], .page-export-dialog .form {
   display: flex;
   flex-direction: column;
 }
 dialog.page-export-dialog > .dialog-content {
-  flex: 1;
-  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1 0 auto;
   padding: 0;
 }
-.page-export-dialog .form { height: 100%; gap: 0; }
+.page-export-dialog .form { flex: 1; gap: 0; }
 .export-options {
   flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   display: grid;
   align-content: start;
   gap: 6px;
@@ -101,7 +99,7 @@ dialog.page-export-dialog > .dialog-content {
 
 dialog.document-tool-sheet {
   position: fixed; inset: auto 0 0; margin: 0; width: 100%; max-width: none;
-  height: min(360px, 80dvh); max-height: 100dvh;
+  min-height: min(396px, 90dvh); max-height: 100dvh;
   padding-bottom: env(safe-area-inset-bottom, 0px);
   border-radius: 15px 15px 0 0; border-width: 1px 0 0;
 }
@@ -110,7 +108,7 @@ dialog.document-tool-sheet[open] { display: flex; flex-direction: column; }
 .document-tool-sheet header h2 { flex: 1; }
 .document-tool-sheet header .icon-button { min-width: 44px; min-height: 44px; }
 .document-tool-sheet header [hidden] { display: none; }
-dialog.document-tool-sheet .dialog-content { min-height: 0; padding: 5px 12px; overflow-y: auto; overscroll-behavior: contain; }
+dialog.document-tool-sheet .dialog-content { flex: none; padding: 5px 12px; }
 .document-tool-list { display: grid; }
 .document-tool-list button { display: flex; align-items: center; gap: 10px; text-align: start; min-height: 46px; padding-inline: 12px; }
 .document-tool-list button:disabled { color: var(--muted); opacity: .65; }

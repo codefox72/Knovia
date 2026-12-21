@@ -498,6 +498,7 @@ test('a discoverable space requires approval and a second manager must accept be
   await choice('创建及移除本人页面').uncheck()
   assert.ok(!await choice('导入文件').isChecked())
   await manager.setViewportSize({ width: 375, height: 640 })
+  await button(editor, '协作与分享').click()
   await choice('评论').check()
   assert.ok(await editor.evaluate(node => node.scrollWidth === node.clientWidth))
   const save = await button(editor, '保存集合').boundingBox()

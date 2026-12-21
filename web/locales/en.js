@@ -28,6 +28,8 @@ export default {
   "删除提供方": "Remove provider",
   "测试只发送虚构事件。通过后再授权空间和事件。": "Tests send a sample event. After a successful test, authorize spaces and events.",
   "站点地址": "Site URL",
+  "应用信息": "Application",
+  "服务端点": "Endpoints",
   "授权地址": "Authorization URL",
   "由服务器管理": "Managed by the server",
   "删除连接": "Delete connection",

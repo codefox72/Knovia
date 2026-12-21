@@ -15,7 +15,7 @@
 .shortcut-editor { display: grid; gap: 12px; font-size: 14px; }
 .shortcut-editor p { color: var(--muted); margin: 0; }
 .shortcut-editor [role=alert]:empty { display: none; }
-.shortcut-editor ol { max-height: 45dvh; overflow: auto; padding: 3px; }
+.shortcut-editor ol { padding: 3px; }
 .shortcut-editor li {
   display: flex; gap: 3px; padding: 5px; align-items: center; background: var(--panel); border-radius: 7px; cursor: grab;
 }

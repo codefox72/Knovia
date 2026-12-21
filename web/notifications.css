@@ -2,9 +2,9 @@ dialog.inbox-dialog[open] {
   display: flex;
   flex-direction: column;
   width: min(540px, calc(100% - 24px));
-  height: min(510px, 86dvh);
+  min-height: min(510px, 86dvh);
 }
-.inbox-dialog .dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
+.inbox-dialog .dialog-content { display: flex; flex: 1 0 auto; flex-direction: column; }
 .inbox-dialog .inbox-filters {
   display: flex;
   gap: var(--control-gap);
@@ -13,7 +13,7 @@ dialog.inbox-dialog[open] {
 }
 .inbox-dialog .inbox-filters[hidden] { display: none; }
 .inbox-filters button[aria-pressed=true] { color: var(--tone); background: var(--accent); font-weight: 650; }
-.inbox-body { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 2px; }
+.inbox-body { flex: 1; padding: 12px 2px; }
 .inbox-space, .inbox-empty, .notification-list small, .inbox-detail p { color: var(--muted); }
 .inbox-space, .notification-list small { font-size: 12px; }
 .notification-list button { min-height: 42px; }
@@ -32,7 +32,7 @@ dialog.inbox-dialog[open] {
 .settings-card.email-options .form { width: 100%; }
 .email-groups { display: grid; gap: 14px 36px; }
 .email-group { display: grid; align-content: start; gap: 8px; padding: 0; border: 0; min-width: 0; margin: 0; }
-.email-group legend { display: block; width: 100%; padding: 0 0 8px; font-weight: 650; font-size: 15px; }
+.email-group legend { display: block; float: left; padding: 0 0 8px; font-weight: 650; font-size: 15px; }
 .email-group + .email-group legend { border-top: 1px solid var(--rule); padding-top: 14px; }
 .email-group .check-line { min-height: 28px; line-height: 1.5; }
 .email-group .check-line input { margin: 0; flex: 0 0 auto; }

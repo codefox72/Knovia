@@ -416,6 +416,8 @@ Use 1 to 48 letters, digits, underscores or hyphens per alias and absolute paths
 2. Enable scheduled backups and choose a daily or weekly time in Beijing time (UTC+8). Save and check the next run. The defaults are 02:00 daily and seven copies. Keep between 1 and 365. Missed runs during downtime are combined into one catch-up run.
 3. Manual and scheduled runs share retention rules. The running service snapshots the database, defers file reclamation while staging independent copies, then verifies the ZIP before publishing. Only then will it rotate older copies registered by this deployment in that destination. A file metadata mismatch stops cleanup. Workspace administrators receive in-app warnings on initial and repeated failures and can retry manually.
 
+Online backups check for foreground activity between batches. A busy service may briefly delay the next batch and take longer to complete the backup. Schedule runs for quieter periods and reserve space for staged copies. Each run has a two-hour deadline. If timeouts persist, check system load and free disk space, then retry off peak or arrange a stopped-service backup.
+
 Schedules depend on the local activation file `.backup-host` in the data directory, the alias and the path. The archive excludes this file. After restoring into a new directory or changing the destination configuration, select a destination again, check retention and save the schedule. Keep activation files local to their original deployments. If online backups fail, keep the last good copy and arrange a stopped-service backup.
 
 ### Stopped-service backup and independent verification

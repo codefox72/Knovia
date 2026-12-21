@@ -45,13 +45,33 @@ export function prepareSettingsHistory(section) {
 
 let traversal
 function back(steps) {
-  if (!traversal) {
-    traversal = new Promise(resolve => {
-      window.addEventListener('popstate', () => { traversal = null; resolve() }, { once: true })
-    })
-    history.go(-steps)
-  }
+  if (traversal) return traversal
+  // Browsers can evict the original entry. An out-of-range history.go()
+  // silently does nothing, and history.length also includes forward entries.
+  const index = window.navigation?.currentEntry?.index
+  if (steps >= history.length || (index >= 0 && steps > index)) return false
+  const start = location.href
+  const position = history.state?.position
+  traversal = new Promise(resolve => {
+    const moved = () => finish(true)
+    const timer = setTimeout(() => finish(false), 650)
+    function finish(success) {
+      clearTimeout(timer)
+      window.removeEventListener('popstate', moved, true)
+      traversal = null
+      resolve(success || location.href !== start || history.state?.position !== position)
+    }
+    window.addEventListener('popstate', moved, { capture: true })
+    try { history.go(-steps) } catch { queueMicrotask(() => finish(false)) }
+  })
   return traversal
+}
+
+async function backToSection(steps, url, details = []) {
+  if (await back(steps)) return true
+  const home = url.searchParams.get('settings') === 'home' ? 0 : null
+  write('replaceState', url, { workspace: null, home, details })
+  return false
 }
 
 export function navigateSettings(section, request) {
@@ -59,9 +79,9 @@ export function navigateSettings(section, request) {
   const url = settingsURL(section)
   if (request) url.searchParams.set(section === 'members' ? 'signupRequest' : 'deletionRequest', request)
   const current = route()
-  if (section === 'home' && current.home > 0) return back(current.home)
+  if (section === 'home' && current.home > 0) return backToSection(current.home, url)
   if (existing === section && url.href === location.href) {
-    return current.details.length ? back(current.details.length) : null
+    return current.details.length ? backToSection(current.details.length, url) : null
   }
   const workspace = existing ? advance(current.workspace) : 1
   const home = section === 'home' ? 0 : existing ? advance(current.home) : null
@@ -70,14 +90,22 @@ export function navigateSettings(section, request) {
   return null
 }
 
-export function leaveSettingsHistory() {
-  if (route().workspace > 0) return back(route().workspace)
+export async function leaveSettingsHistory() {
+  const { workspace } = route()
+  if (workspace > 0 && await back(workspace)) return true
   const url = new URL(location.href)
   url.searchParams.delete('settings')
   url.searchParams.delete('deletionRequest')
   url.searchParams.delete('signupRequest')
-  history.replaceState({ position: history.state?.position ?? 0 }, '', url)
-  return null
+  const entry = { ...history.state }
+  delete entry.settingsNavigation
+  history.replaceState(entry, '', url)
+  return false
+}
+
+async function closePanels(view, steps) {
+  const url = settingsURL(view.closest('.settings-layout').dataset.active)
+  if (!await backToSection(steps, url, route().details.slice(0, -steps))) restoreSettingsPanels(view)
 }
 
 let opener
@@ -117,7 +145,7 @@ export function settingsPanel(host, title, content, options = {}) {
     }
     write('pushState', target, { workspace: advance(entry.workspace), home: advance(entry.home), details: [...entry.details, key] })
   }
-  panel.close = () => panel.isConnected && !panel.hidden ? back(1) : null
+  panel.close = () => panel.isConnected && !panel.hidden ? closePanels(host, 1) : null
   panel.dismiss = () => {
     panel.remove()
     if (previous) previous.hidden = false
@@ -150,7 +178,7 @@ export function restoreSettingsPanels(view) {
       const link = view.lastElementChild?.querySelector(`[data-settings-link="${CSS.escape(key)}"]`)
       if (!link?.openSettings || link.disabled || !link.getClientRects().length) {
         // A one-time result or an object that is no longer available.
-        back(entry.details.length - common)
+        closePanels(view, entry.details.length - common)
         break
       }
       link.openSettings()

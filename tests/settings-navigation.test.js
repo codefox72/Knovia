@@ -2,6 +2,32 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { testWorkspace } from './test-workspace.js'
 
+test('returning to a document survives lost or ignored settings history entries', async t => {
+  const { context, create } = await testWorkspace(t, { basePath: '/lab' })
+  const doc = await create('/lab/api/pages', { space: 1, title: '返回原文档' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(3500)
+  await page.goto('/lab/?page=' + doc.id)
+  const settings = page.locator('.sidebar-primary button').filter({ hasText: '设置' })
+  for (const scenario of ['evicted', 'ignored', 'normal']) {
+    await settings.click()
+    await page.locator('.settings-nav [data-section="groups"]').click()
+    await page.evaluate(scenario => {
+      if (scenario === 'evicted') {
+        const entry = history.state
+        entry.settingsNavigation.workspace = history.length + 1
+        history.replaceState(entry, '')
+      }
+      if (scenario === 'ignored') history.go = () => {}
+    }, scenario)
+    await page.locator('.settings-return').click()
+    await settings.waitFor()
+    assert.equal(new URL(page.url()).search, '?page=' + doc.id)
+    assert.equal(await page.evaluate(() => history.state.settingsNavigation), undefined)
+    await page.evaluate(() => { delete history.go })
+  }
+})
+
 test('desktop settings keep the sidebar position when opening a section and going back', async t => {
   const { context } = await testWorkspace(t)
   const page = await context.newPage()

@@ -2366,16 +2366,15 @@ async function showSettings(section, request = 0) {
     settingsHomePosition = compactSettings() ? { section, top: window.scrollY } : null
   }
   const returning = navigateSettings(section, request)
-  if (returning) return returning
+  if (returning && (await returning || navigation !== state.navigation)) return
   closeFloatingPanel()
   window.scrollTo(0, 0)
   await renderSettings(section, true)
 }
 
-function returnToWorkspace() {
-  ++state.navigation
-  const returning = leaveSettingsHistory()
-  if (returning) return returning
+async function returnToWorkspace() {
+  const navigation = ++state.navigation
+  if (await leaveSettingsHistory() || navigation !== state.navigation) return
   return loadWorkspaceURL(new URL(location.href), true)
 }
 

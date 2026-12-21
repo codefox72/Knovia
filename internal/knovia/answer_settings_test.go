@@ -1,8 +1,10 @@
 package knovia
 
 import (
+	"context"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -41,8 +43,11 @@ func TestAnswerSettingsLocalLifecycle(t *testing.T) {
 		in["endpoint"] = addr
 		f.request(f.admin, "POST", answerSettingsAPI+"/test", 400, in, nil)
 	}
-	in["endpoint"] = path
-	f.request(f.admin, "POST", answerSettingsAPI+"/test", 200, in, nil)
+	for _, addr := range []string{server.URL, server.URL + "/v1/", path + "/", path} {
+		in["endpoint"] = addr
+		f.request(f.admin, "POST", answerSettingsAPI+"/test", 200, in, nil)
+	}
+	in["endpoint"] = server.URL + "/v1"
 	f.request(f.admin, "POST", askEndpoint, 404, nil, nil)
 	f.request(f.admin, "PUT", answerSettingsAPI, 200, in, &current)
 	f.request(f.admin, "PUT", answerSettingsAPI, 409, in, nil)
@@ -76,9 +81,9 @@ func TestAnswerSettingsExternalCredentialsAndConsent(t *testing.T) {
 	f.request(f.admin, "GET", answerSettingsAPI, 200, nil, &current)
 	in := map[string]any{"revision": current.Revision, "password": "admin secret", "mode": "external", "name": "AI", "secret": externalToken, "model": "reader", "timeoutSeconds": 15, "dailyCalls": 100, "endpoint": "https://127.0.0.1/v1/chat/completions"}
 	f.request(f.admin, "PUT", answerSettingsAPI, 400, in, nil)
-	in["endpoint"] = "https://model.example.org/v1/chat/completions"
+	in["endpoint"] = "https://model.example.org/v1/"
 	raw := f.request(f.admin, "PUT", answerSettingsAPI, 200, in, &current)
-	if !current.HasSecret || strings.Contains(string(raw), externalToken) {
+	if !current.HasSecret || strings.Contains(string(raw), externalToken) || !strings.Contains(string(raw), "https://model.example.org/v1/chat/completions") {
 		t.Fatal("token disclosure")
 	}
 	if err := f.app.Close(); err != nil {
@@ -143,4 +148,94 @@ func TestAnswerSettingsCanDisableAndRestoreServerModel(t *testing.T) {
 		t.Fatal("restored provider kept old approvals")
 	}
 	f.assertOperationRows("external_answer_spaces", 0)
+}
+
+func TestAnswerSettingsActionableErrors(t *testing.T) {
+	f := setupFixture(t)
+	var current struct{ Revision string }
+	f.request(f.admin, "GET", answerSettingsAPI, 200, nil, &current)
+	in := map[string]any{"revision": current.Revision, "password": "admin secret", "mode": "external", "name": "Test", "secret": externalToken, "model": "reader", "timeoutSeconds": 15, "dailyCalls": 100, "endpoint": "https://model.example.org/v1/chat/completions"}
+	for _, tc := range []struct {
+		field string
+		value any
+		hint  string
+	}{
+		{"endpoint", "https://model.example.org/v1/responses", "/chat/completions"},
+		{"endpoint", "http://model.example.org/v1", "HTTPS"},
+		{"endpoint", "https://model.example.org/v1?key=" + externalToken, "查询参数"},
+		{"secret", "Bearer " + externalToken, "Bearer"},
+		{"model", "   ", "模型名称"},
+		{"name", "   ", "服务名称"},
+		{"timeoutSeconds", 31, "超时"},
+		{"dailyCalls", 0, "每日调用"},
+		{"costMicros", -1, "费用"},
+	} {
+		old := in[tc.field]
+		in[tc.field] = tc.value
+		raw := string(f.request(f.admin, "POST", answerSettingsAPI+"/test", 400, in, nil))
+		if !strings.Contains(raw, tc.hint) || strings.Contains(raw, externalToken) || strings.Contains(raw, "admin secret") || strings.Contains(raw, "请检查模型名称、服务地址、密钥和调用限制") {
+			t.Errorf("%s: expected specific guidance on %s, got %s", tc.field, tc.hint, raw)
+		}
+		in[tc.field] = old
+	}
+}
+
+func TestAnswerSettingsProbeExplainsProviderErrors(t *testing.T) {
+	f := setupFixture(t)
+	var current struct{ Revision string }
+	f.request(f.admin, "GET", answerSettingsAPI, 200, nil, &current)
+	replies := make(chan int, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/chat/completions" {
+			t.Errorf("unexpected request path %q", r.URL.Path)
+		}
+		w.WriteHeader(<-replies)
+		fmt.Fprint(w, externalToken)
+	}))
+	defer server.Close()
+	in := map[string]any{"revision": current.Revision, "password": "admin secret", "mode": "local", "endpoint": server.URL + "/api/v1/", "model": "reader", "timeoutSeconds": 5}
+	for _, tc := range []struct {
+		code int
+		hint string
+	}{{401, "401"}, {403, "403"}, {404, "404"}, {429, "429"}, {500, "500"}, {200, "响应格式"}} {
+		replies <- tc.code
+		raw := string(f.request(f.admin, "POST", answerSettingsAPI+"/test", 400, in, nil))
+		if !strings.Contains(raw, tc.hint) || strings.Contains(raw, externalToken) {
+			t.Errorf("expected a safe diagnostic for %d, got %s", tc.code, raw)
+		}
+	}
+	server.Close()
+	raw := string(f.request(f.admin, "POST", answerSettingsAPI+"/test", 400, in, nil))
+	if !strings.Contains(raw, "无法连接") {
+		t.Error(raw)
+	}
+}
+
+func TestAnswerSettingsExternalBaseURLProbe(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Host != "example.com" || r.RequestURI != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+externalToken {
+			t.Error("incorrect model destination or credentials")
+		}
+		externalReply(w)
+	}))
+	defer server.Close()
+	for _, path := range []string{"", "/", "/v1", "/v1/", "/v1/chat/completions", "/v1/chat/completions/"} {
+		cfg := answerSettings{Mode: "external", Endpoint: "https://example.com" + path, Name: "test", Model: "reader", TimeoutSeconds: 2, DailyCalls: 10}
+		if err := cfg.normalizeEndpoint(); err != nil {
+			t.Fatal(err)
+		}
+		model, err := cfg.build(externalToken)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Keep TLS certificate validation and direct every test request to the fixture.
+		tr := model.client.Transport.(*http.Transport)
+		tr.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+		tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
+		}
+		if err := testAnswerModel(httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil), model, "zh-CN"); err != nil {
+			t.Errorf("%q: %v", path, err)
+		}
+	}
 }

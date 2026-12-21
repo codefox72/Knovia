@@ -62,13 +62,13 @@ export async function showAnswerSettings(host, onMode) {
         value: draft.endpoint || '', placeholder: external ? 'https://api.example.com/v1/chat/completions' : 'http://127.0.0.1:11434/v1/chat/completions' })
       fields.append(note(external
         ? t('使用公网 HTTPS 地址。更换模型或连接参数后，工作区和空间需要重新授权。每次提问前还需本人确认。')
-        : t('使用 Knovia 服务器上的 HTTP 回环地址，填写端口及完整的 Chat Completions 路径。请确认服务不会转发资料。')),
+        : t('使用 Knovia 服务器上的 HTTP 回环 IP 和端口。请确认服务不会转发资料。')),
         field(t('服务地址'), endpoint),
+        note(t('只填根地址或以 /v1 结尾的地址时，会自动补全为 /v1/chat/completions。也可填写完整接口地址。')),
         field(t('模型名称'), input('model', { required: true, value: draft.model || '', autocomplete: 'off', maxlength: 256 })))
       if (external) {
         const secret = input('secret', { type: 'password', autocomplete: 'new-password', required: !draft.hasSecret, maxlength: 4096,
           placeholder: draft.hasSecret ? t('留空保留原密钥') : '' })
-        endpoint.addEventListener('input', () => { secret.required = !draft.hasSecret || endpoint.value.trim() !== draft.endpoint })
         fields.append(field(t('服务名称'), input('name', { required: true, value: draft.name || '', maxlength: 128 })),
           field(t('API 密钥'), secret), note(t('更换服务地址后请重新填写密钥。')),
           field(t('每日调用上限'), number('dailyCalls', draft.dailyCalls || 100, 1, 1000000)),

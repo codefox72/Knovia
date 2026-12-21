@@ -51,6 +51,10 @@ func configureExternalAnswers(options Options) (*answerModel, error) {
 	return buildExternalAnswers(cfg, os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv))
 }
 
+func validAnswerSecret(secret string) bool {
+	return secret != "" && len(secret) <= 4096 && !strings.ContainsFunc(secret, func(r rune) bool { return r < '!' || r > '~' })
+}
+
 func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string) (*answerModel, error) {
 	invalid := errors.New("invalid external_answers configuration")
 	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) ||
@@ -58,7 +62,7 @@ func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string) (*a
 		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || cfg.DailyCalls < 1 || cfg.DailyCalls > 1_000_000 || cfg.CostMicros < 0 {
 		return nil, invalid
 	}
-	if len(address) > 2048 || secret == "" || len(secret) > 4096 || strings.ContainsFunc(secret, func(r rune) bool { return r < '!' || r > '~' }) {
+	if len(address) > 2048 || !validAnswerSecret(secret) {
 		return nil, invalid
 	}
 	// Same exact-host HTTPS policy as webhook delivery. Private addresses

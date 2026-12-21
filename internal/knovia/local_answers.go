@@ -211,7 +211,7 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 					defer cancel()
 					client = s.externalAnswerClient(r.WithContext(ctx), u, in.answerRange, candidates)
 				}
-				choice = a.choose(ctx, client, in, candidates)
+				choice, _ = a.choose(ctx, client, in, candidates)
 			}
 		}
 		// Recheck every source (even on model failure) and consent together.
@@ -256,7 +256,9 @@ type answerChoice struct {
 	points []answerPoint // transient, excluded from personal history
 }
 
-func (a *answerModel) choose(ctx context.Context, client *http.Client, in answerRequest, sources []answerCitation) answerChoice {
+// The HTTP status is only used for the administrator's connection test.
+// Keep provider bodies and transport errors out of user-visible diagnostics.
+func (a *answerModel) choose(ctx context.Context, client *http.Client, in answerRequest, sources []answerCitation) (answerChoice, int) {
 	unavailable := answerChoice{Status: "unavailable"}
 	data := make([]map[string]any, 0, len(sources))
 	for i, src := range sources {
@@ -279,7 +281,7 @@ func (a *answerModel) choose(ctx context.Context, client *http.Client, in answer
 		"messages": []map[string]string{{"role": "system", "content": instructions}, {"role": "user", "content": string(prompt)}}})
 	req, err := http.NewRequestWithContext(ctx, "POST", a.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return unavailable
+		return unavailable, 0
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if a.external != nil {
@@ -288,18 +290,18 @@ func (a *answerModel) choose(ctx context.Context, client *http.Client, in answer
 	res, err := client.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return answerChoice{Status: "timeout"}
+			return answerChoice{Status: "timeout"}, 0
 		}
-		return unavailable
+		return unavailable, 0
 	}
 	defer res.Body.Close()
 	if res.StatusCode != 200 {
-		return unavailable
+		return unavailable, res.StatusCode
 	}
 	const limit = 16 << 10
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if errors.Is(err, context.DeadlineExceeded) {
-		return answerChoice{Status: "timeout"}
+		return answerChoice{Status: "timeout"}, res.StatusCode
 	}
 	var reply struct {
 		Choices []struct {
@@ -308,16 +310,16 @@ func (a *answerModel) choose(ctx context.Context, client *http.Client, in answer
 		}
 	}
 	if err != nil || len(raw) > limit || json.Unmarshal(raw, &reply) != nil || len(reply.Choices) != 1 {
-		return unavailable
+		return unavailable, res.StatusCode
 	}
 	item := reply.Choices[0]
 	if item.Finish != "" && item.Finish != "stop" {
-		return unavailable
+		return unavailable, res.StatusCode
 	}
 	if in.Synthesize {
-		return parseSynthesis(item.Message.Content, len(sources))
+		return parseSynthesis(item.Message.Content, len(sources)), res.StatusCode
 	}
-	return parseAnswerChoice(item.Message.Content, len(sources))
+	return parseAnswerChoice(item.Message.Content, len(sources)), res.StatusCode
 }
 
 // The model can select only enumerated IDs. Reject duplicate keys as well

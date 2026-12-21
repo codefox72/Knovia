@@ -452,10 +452,11 @@ type copyFile struct {
 	attachment
 }
 type copyManifest struct {
-	target Page
-	site   pageLinkSite
-	pages  []Page
-	files  []copyFile
+	target   Page
+	site     pageLinkSite
+	pages    []Page
+	files    []copyFile
+	excluded []string // IDs for detecting concurrent upload changes only
 }
 
 const liveCopyTree = `WITH RECURSIVE tree(id) AS (
@@ -511,19 +512,25 @@ func (s *Server) copyManifest(tx *sql.Tx, r *http.Request, u User, root int64, d
 	rows.Close()
 	// Only managers can enumerate all owned uploads. For other copies the
 	// reference and the owner must both be inside this live, copyable branch.
-	files, err := tx.Query(liveCopyTree+`SELECT f.page_id,f.id,f.name,f.mime FROM files f JOIN tree ON tree.id=f.page_id
-	WHERE ? OR EXISTS(SELECT 1 FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
-	  WHERE r.file_id=f.id AND r.page_id IN (SELECT id FROM tree)) ORDER BY f.id`, root, src.ManagePermissions)
+	files, err := tx.Query(liveCopyTree+`SELECT f.page_id,f.id,f.name,f.mime,
+	  ? OR EXISTS(SELECT 1 FROM document_attachment_refs r JOIN page_documents d USING(page_id,version)
+	    WHERE r.file_id=f.id AND r.page_id IN (SELECT id FROM tree))
+	FROM files f JOIN tree ON tree.id=f.page_id ORDER BY f.id`, root, src.ManagePermissions)
 	if err != nil {
 		return m, err
 	}
 	defer files.Close()
 	for files.Next() {
 		var f copyFile
-		if err := files.Scan(&f.owner, &f.id, &f.name, &f.mime); err != nil {
+		var include bool
+		if err := files.Scan(&f.owner, &f.id, &f.name, &f.mime, &include); err != nil {
 			return m, err
 		}
-		m.files = append(m.files, f)
+		if include {
+			m.files = append(m.files, f)
+		} else {
+			m.excluded = append(m.excluded, f.id)
+		}
 	}
 	if err = files.Err(); err != nil {
 		return m, err
@@ -660,7 +667,8 @@ func (s *Server) publishCopy(r *http.Request, u User, d bulkDestination, write b
 		if err != nil {
 			return err
 		}
-		if !reflect.DeepEqual(before.target, after.target) || before.site != after.site || !reflect.DeepEqual(before.pages, after.pages) || !slices.Equal(before.files, after.files) {
+		if !reflect.DeepEqual(before.target, after.target) || before.site != after.site || !reflect.DeepEqual(before.pages, after.pages) ||
+			!slices.Equal(before.files, after.files) || !slices.Equal(before.excluded, after.excluded) {
 			return errBulkChanged
 		}
 		return nil

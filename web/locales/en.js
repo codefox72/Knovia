@@ -84,6 +84,7 @@ export default {
   "历史记录默认关闭。开启后，Knovia 仅为你保存最近 50 次提问的问题、范围、回答选段编号和来源标识。重开时会核对原文，无需再调用模型。停止保存会保留已有记录。": "History is off by default. Knovia can save your last 50 questions, their scope, and IDs for the selected passages and sources. Only you can open them. Knovia checks the sources again without contacting the model. Stopping keeps existing entries.",
   "正在保存个人问答记录。": "Your history is on.",
   "未开启个人问答记录。": "Your history is off.",
+  "无法确认历史记录是否已更改，请核对设置和记录后重试。": "Could not confirm the history change. Check your settings and entries before trying again.",
   "暂时无法确认历史记录设置。": "Your history setting is temporarily unavailable.",
   "纳入已过期的资料": "Include expired sources",
   "根据以下原文回答": "Answer excerpts",

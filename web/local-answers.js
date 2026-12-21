@@ -1,11 +1,15 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, input, sessionScope, workspaceScope } from './dom.js'
+import { api, button, dialog, element as e, input, notice, sessionScope, workspaceScope } from './dom.js'
 import { select } from './select.js'
 import { attachmentListPreview } from './attachments.js'
 import { matchLocation } from './attachment-matches.js'
 import { verificationLabel } from './page-verification.js'
 import { displayedAnswer, historyList, historyPath } from './answer-history.js'
 import './local-answers.css'
+
+// A submitted preference change or deletion outlives the dialog. A newly
+// opened question in this tab must also wait for that write to settle.
+let historyWrite
 
 const labels = {
   answer: t('根据以下原文回答'),
@@ -64,7 +68,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   const footer = e('footer', {}, goBack, history)
   const modal = dialog(t('知识库问答'), [options, viewport, footer])
   modal.classList.add('document-search-dialog', 'local-answers')
-  let pending, loading, checking, displayed
+  let pending, loading, checking, displayed, writeError
   let view = 'ask'
   const cursors = []
   let directoryID = initialDirectory
@@ -74,7 +78,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   function clear() {
     pending?.abort()
     pending = null
-    ask.disabled = false
+    ask.disabled = Boolean(historyWrite)
     displayed?.close()
     displayed = null
     preview.close()
@@ -82,7 +86,11 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     status.textContent = ''
     viewport.scrollTop = 0
     rangeHint.hidden = Boolean(scope.value) && directoryID !== null
-    run.disabled = !rangeHint.hidden || !question.value.trim()
+    updateSubmit()
+  }
+
+  function updateSubmit() {
+    run.disabled = Boolean(historyWrite) || !rangeHint.hidden || !question.value.trim()
   }
 
   function invalidate() {
@@ -116,15 +124,34 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     if (document.hidden || view !== 'ask') return
     const request = checking = new AbortController()
     try {
+      if (historyWrite) await historyWrite
+      if (request.signal.aborted || !modal.open || document.hidden) return
       const data = await api(historyPath, { signal: request.signal })
       if (request.signal.aborted || !modal.open) return
       showSaving(data.enabled)
     } catch {
       if (!request.signal.aborted) saving.textContent = t('暂时无法确认历史记录设置。')
+    } finally {
+      if (!request.signal.aborted && !pending) updateSubmit()
     }
   }
 
-  async function loadHistory({ method, id, body, next, previous } = {}) {
+  function changeHistory({ method, id, body }) {
+    if (historyWrite) return
+    writeError = ''
+    historyWrite = api(historyPath + (id ? '/' + id : ''), { method, body })
+      .then(() => {
+        if (method === 'DELETE' && !id) cursors.length = 0
+      })
+      .catch(() => {
+        writeError = t('无法确认历史记录是否已更改，请核对设置和记录后重试。')
+        if (!modal.open) notice(writeError)
+      })
+      .finally(() => { historyWrite = null })
+    return loadHistory()
+  }
+
+  async function loadHistory({ next, previous } = {}) {
     if (!modal.open || document.hidden) return
     if (view !== 'history') changeView('history')
     pending?.abort()
@@ -134,24 +161,23 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     if (next) cursors.push(next)
     if (previous) cursors.pop()
     for (const button of output.querySelectorAll('button')) button.disabled = true
-    ask.disabled = Boolean(method)
+    ask.disabled = Boolean(historyWrite)
     try {
-      if (method) {
-        await api(historyPath + (id ? '/' + id : ''), { method, body, signal })
-        if (method === 'DELETE' && !id) cursors.length = 0
-      }
-      if (signal.aborted) return
+      if (historyWrite) await historyWrite
+      if (!modal.open || signal.aborted || document.hidden) return
       const before = cursors.at(-1)
       const data = await api(historyPath + (before ? '?before=' + before : ''), { signal })
       if (!modal.open || signal.aborted || document.hidden) return
       if (before && !data.items.length) return loadHistory({ previous: true })
       showSaving(data.enabled)
-      output.replaceChildren(historyList(data, { user, previous: Boolean(before), load: loadHistory, open: openEntry, signal }))
+      const list = historyList(data, { user, previous: Boolean(before), load: loadHistory, change: changeHistory, open: openEntry, signal })
+      if (writeError) list.prepend(e('p', { role: 'alert' }, writeError))
+      output.replaceChildren(list)
       viewport.scrollTop = 0
     } catch (error) {
       if (signal.aborted || !modal.open) return
       if (error.status === 401) return modal.close()
-      output.replaceChildren(e('p', { role: 'alert' }, t('暂时无法完成操作，请稍后重试。')),
+      output.replaceChildren(e('p', { role: 'alert' }, writeError || t('暂时无法完成操作，请稍后重试。')),
         button(t('重新加载'), () => loadHistory()))
     } finally {
       if (!signal.aborted) ask.disabled = false
@@ -246,7 +272,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   }
 
   async function submit() {
-    if (view !== 'ask' || pending || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
+    if (view !== 'ask' || pending || historyWrite || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
     clear()
     const request = pending = new AbortController()
     run.disabled = true
@@ -306,7 +332,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   function refresh() {
     if (view === 'history') {
       if (document.hidden) clear()
-      else if (!ask.disabled) void loadHistory()
+      else void loadHistory()
       return
     }
     invalidate()

@@ -423,6 +423,39 @@ test('open history and attachment preview disappear when an uncited related page
   assert.equal(prompts.length, 1)
 })
 
+// Hold a submitted mutation before the browser receives its AbortSignal.
+// Once released, the original fetch still exercises the real SQLite route.
+async function holdHistoryWrite(tab, method) {
+  await tab.evaluate(method => {
+    const fetch = window.fetch
+    let resume
+    const gate = new Promise(resolve => { resume = resolve })
+    window.fetch = (path, options) => {
+      if (!String(path).includes('/api/search/ask/history') || options?.method !== method) return fetch(path, options)
+      window.fetch = fetch
+      const sent = gate.then(() => fetch(path, options))
+      window.resumeWrite = async () => {
+        delete window.resumeWrite
+        resume()
+        await sent.catch(() => {})
+      }
+      return sent
+    }
+  }, method)
+  return async () => {
+    await tab.waitForFunction(() => Boolean(window.resumeWrite))
+    await tab.evaluate(() => window.resumeWrite())
+  }
+}
+
+async function historyVisibility(tab, hidden) {
+  await tab.evaluate(hidden => {
+    if (hidden) Object.defineProperty(document, 'hidden', { value: true, configurable: true })
+    else delete document.hidden
+    document.dispatchEvent(new Event('visibilitychange'))
+  }, hidden)
+}
+
 test('history paging and bulk deletion recover after the tab is hidden during a preference change', { timeout: 60000 }, async t => {
   const { context, request, prompts } = await answerWorkspace(t)
   const url = '/notes/api/search/ask'
@@ -450,24 +483,18 @@ test('history paging and bulk deletion recover after the tab is hidden during a 
   await click('个人历史')
   await click('上一页')
   await entries.nth(9).waitFor()
-  let resume
-  const gate = new Promise(resolve => { resume = resolve })
-  t.after(resume)
-  await tab.route('**/api/search/ask/history', async route => {
-    if (route.request().method() === 'PUT') await gate
-    await route.continue()
-  })
-  const put = tab.waitForRequest(r => r.url().endsWith('/history') && r.method() === 'PUT')
+  const resume = await holdHistoryWrite(tab, 'PUT')
   await click('停止保存')
-  await put
-  await tab.evaluate(() => {
-    Object.defineProperty(document, 'hidden', { value: true, configurable: true })
-    document.dispatchEvent(new Event('visibilitychange'))
-    delete document.hidden
-    document.dispatchEvent(new Event('visibilitychange'))
-  })
-  resume()
+  await historyVisibility(tab, true)
+  await historyVisibility(tab, false)
+  await resume()
   await entries.nth(9).waitFor()
+  const list = async () => (await request.get(url + '/history')).json()
+  const stopped = await list()
+  assert.equal(stopped.enabled, false)
+  assert.ok((await request.post(url, { data: { user: 1, question: 'UnmatchedAfterStop' } })).ok())
+  assert.deepEqual(await list(), stopped)
+  await tab.getByRole('button', { name: '开启历史记录' }).waitFor()
   await click('下一页')
   await click('上一页')
   await click('清空历史记录')
@@ -475,4 +502,44 @@ test('history paging and bulk deletion recover after the tab is hidden during a 
   await tab.getByText('还没有问答记录。').waitFor()
   assert.deepEqual((await (await request.get(url + '/history')).json()).items, [])
   assert.equal(prompts.length, 0)
+})
+
+async function openedSavedHistory(t) {
+  const { context, request } = await answerWorkspace(t)
+  const url = '/notes/api/search/ask'
+  assert.ok((await request.put(url + '/history', { data: { user: 1, enabled: true } })).ok())
+  assert.ok((await request.post(url, { data: { user: 1, question: 'UnmatchedEntry' } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(5000)
+  await tab.goto('/notes/?space=1')
+  await tab.locator('.workspace-search').waitFor({ state: 'attached' })
+  await tab.keyboard.press('Control+k')
+  const click = name => tab.getByRole('button', { name, exact: true }).click()
+  await click('提问')
+  await click('个人历史')
+  const modal = tab.locator('dialog.local-answers')
+  await modal.locator('.answer-history-open').waitFor()
+  return { tab, request, url, modal, click }
+}
+
+test('history explains a failed write after visibility returns', { timeout: 60000 }, async t => {
+  const { tab, click, modal } = await openedSavedHistory(t)
+  await tab.route('**/api/search/ask/history', route => route.abort(), { times: 1 })
+  const finishPut = await holdHistoryWrite(tab, 'PUT')
+  await click('停止保存')
+  await historyVisibility(tab, true)
+  await finishPut()
+  await historyVisibility(tab, false)
+  await modal.getByRole('alert').filter({ hasText: /历史记录/ }).waitFor()
+  await modal.getByRole('button', { name: '停止保存' }).waitFor()
+})
+
+test('history keeps a submitted deletion after closing the dialog', { timeout: 60000 }, async t => {
+  const { tab, request, url, modal } = await openedSavedHistory(t)
+  const finishDelete = await holdHistoryWrite(tab, 'DELETE')
+  await modal.getByRole('button', { name: /^删除记录/ }).click()
+  await tab.keyboard.press('Escape')
+  await modal.waitFor({ state: 'detached' })
+  await finishDelete()
+  assert.deepEqual((await (await request.get(url + '/history')).json()).items, [])
 })

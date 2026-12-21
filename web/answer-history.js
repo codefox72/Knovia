@@ -4,13 +4,13 @@ import { api, button, dialog, element as e, form } from './dom.js'
 export const historyPath = '/api/search/ask/history'
 const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
 
-export function historyList({ enabled, items, next }, { user, previous, load, open, signal }) {
+export function historyList({ enabled, items, next }, { user, previous, load, change, open, signal }) {
   const toggle = button(enabled ? t('停止保存') : t('开启历史记录'), () =>
-    load({ method: 'PUT', body: { user, enabled: !enabled } }), { class: enabled ? '' : 'primary' })
+    change({ method: 'PUT', body: { user, enabled: !enabled } }), { class: enabled ? '' : 'primary' })
   function clearAll() {
     const confirm = dialog(t('清空历史记录'), form(() => {
       confirm.close()
-      return load({ method: 'DELETE' })
+      return change({ method: 'DELETE' })
     }, [e('p', {}, t('将删除所有分页中的个人问答记录，无法撤销。'))], t('确认清空')))
     const close = () => confirm.close()
     signal.addEventListener('abort', close, { once: true })
@@ -23,7 +23,7 @@ export function historyList({ enabled, items, next }, { user, previous, load, op
     const label = '#' + id + ' · ' + dateTime.format(created * 1000)
     return e('li', {},
       button(label, () => open(id), { class: 'answer-history-open', 'aria-label': t`打开记录 ${label}` }),
-      button(t('删除记录'), () => load({ method: 'DELETE', id }), { 'aria-label': t`删除记录 ${label}` }))
+      button(t('删除记录'), () => change({ method: 'DELETE', id }), { 'aria-label': t`删除记录 ${label}` }))
   }))
   const pages = e('div', { class: 'answer-history-pages' },
     previous ? button(t('上一页'), () => load({ previous: true })) : null,

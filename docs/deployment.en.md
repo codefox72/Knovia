@@ -74,6 +74,7 @@ Pass a [JSON configuration file](../deploy/knovia.json) with `-config`. Explicit
 | `secure_cookie` | `-secure-cookie` | Enable for HTTPS access, including TLS termination at a proxy. |
 | `backup_directories` | JSON only | Authorized aliases and absolute paths for online backups. Empty by default. |
 | `local_answers` | JSON only | [Local knowledge base answers](#local-knowledge-base-answers), off by default |
+| `external_answers` | JSON only | [External model answers](#external-model-answers), off by default |
 
 Configure SMTP and registration in the workspace. See [Registration and notifications](notifications.en.md).
 
@@ -101,6 +102,34 @@ Run a trusted model service on the same host. Check its outbound network access,
 - The `local_answers` log entries report call count, elapsed time and status. The field `cost=0` denotes no external model fee. Check proxy, host and inference logs separately. Questions and answers do not trigger inbox, email or group notifications.
 
 Test with two accounts with different permissions. Include documents with the same title, expired content, attachments, insufficient evidence and conflicting accounts. Revoke read or download access or edit the source during inference and check that the response is discarded. Open each citation and verify that it supports the answer. Remove `local_answers` and restart Knovia to disable the entry point and API.
+
+### External model answers
+
+With both model settings absent, Knovia offers ordinary search. A server can configure one external provider. Configure either `external_answers` or `local_answers`. External calls require workspace approval, space approval and confirmation from the person asking each question. An unavailable local service never triggers a switch to an external one.
+
+Use non-streaming Chat Completions with the [same excerpt selection protocol](#local-knowledge-base-answers). Check storage, forwarding, retention and deletion with the provider using separate test material first. Replace the example values with approved ones. Keep existing settings and add the top-level `external_answers` property.
+
+```json
+{
+  "external_answers": {
+    "key": "team-reader",
+    "name": "Team Reader",
+    "host": "inference.example.org",
+    "url_env": "KNOVIA_ANSWER_URL",
+    "secret_env": "KNOVIA_ANSWER_KEY",
+    "model": "reader",
+    "timeout_seconds": 8,
+    "daily_calls": 100,
+    "cost_micros": 1000
+  }
+}
+```
+
+1. Set two separate environment variables for the service process. In this example `KNOVIA_ANSWER_URL` holds `https://inference.example.org/v1/chat/completions`. Put only the credential in `KNOVIA_ANSWER_KEY`. Knovia supplies the Bearer prefix. The URL must match `host`, including any port. End the path with `/chat/completions` and use letters, digits, hyphens or underscores in each segment. The client uses a direct connection and ignores redirects. Private destinations require an explicit address in `private_ip`.
+2. Set the required `daily_calls` between 1 and 1,000,000 for the workspace. The count follows UTC days. Reserved requests count even if they fail or time out. A restart preserves the count. The timeout ranges from 1 to 30 seconds with a default of 8. The optional `cost_micros` estimates the cost per attempt in millionths of a US dollar. Here 100 attempts have an estimated cost of USD 0.10. Knovia limits attempts. Check actual charges with the provider.
+3. After restarting, open **Ask** from document search. A workspace administrator allows external sharing first. Each space manager then [authorizes the selected space](workspace.en.md#allow-questions-to-an-external-model). The audit trail covers approvals, revocations and destination changes. The `external_answers` log reports attempts, duration, estimated cost and outcome. Questions and answers do not trigger inbox, email or group notifications.
+4. Test with two accounts with different permissions. Include duplicate page titles, multiple spaces, missing evidence, conflicting statements and expired material. Open each citation and check that it supports the answer. Revoke read, export and attachment download rights separately and verify that excluded content stays out of requests. Test a revocation during inference, a timeout and a depleted allowance. Stale answers should disappear and ordinary search should remain available. Stop sharing if any unauthorized data appears.
+5. Provider configuration, URL or credential changes and recovery from a backup require new approvals. **Stop workspace sharing** also revokes approvals in all spaces. Remove `external_answers` and restart Knovia to disable this service. Data already sent is subject to the provider’s retention policy.
 
 ## Reverse proxy
 

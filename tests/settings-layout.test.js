@@ -113,3 +113,56 @@ test('settings editors fit without scrolling the dialog or an inner form', async
     await page.waitForFunction(top => Math.abs(scrollY - top) < 2, original)
   }
 })
+
+test('page actions fit without scrolling, including a short landscape viewport and phone submenus', async t => {
+  const { context, create } = await testWorkspace(t)
+  const doc = await create('/api/pages', { title: '管理菜单', space: 1 })
+  const page = await context.newPage()
+  page.setDefaultTimeout(4000)
+  await page.goto('/?page=' + doc.id)
+  await page.locator('.mode-switch').click()
+  await page.locator('.tiptap[contenteditable=true]').waitFor()
+  async function fits(menu, size) {
+    await menu.waitFor()
+    const bounds = await menu.evaluate(node => {
+      const { left, top, right, bottom, height } = node.getBoundingClientRect()
+      return { left, top, right, bottom, height, scroll: node.scrollHeight - node.clientHeight,
+        wide: node.scrollWidth - node.clientWidth }
+    })
+    assert.ok(bounds.left >= 0 && bounds.top >= 0 && bounds.right <= size[0] && bounds.bottom <= size[1] + 1)
+    assert.ok(bounds.scroll <= 1 && bounds.wide <= 1 && bounds.height < 520, JSON.stringify({ size, bounds }))
+  }
+  for (const size of [[1366, 768], [701, 650], [820, 390], [568, 320]]) {
+    await resize(page, size)
+    const trigger = page.locator('.desktop-document-more')
+    await trigger.click()
+    const menu = page.getByRole('menu', { name: '页面操作', exact: true })
+    await fits(menu, size)
+    if (size[1] < 400) {
+      await menu.getByRole('menuitem', { name: '页面管理', exact: true }).click()
+      const group = page.getByRole('menu', { name: '页面管理', exact: true })
+      await fits(group, size)
+      await group.getByRole('menuitem', { name: '返回', exact: true }).click()
+      await menu.waitFor()
+      assert.ok(await menu.getByRole('menuitem', { name: '页面管理' }).evaluate(el => document.activeElement === el))
+    } else {
+      await menu.getByRole('menuitem', { name: '页内查找', exact: true }).waitFor()
+      await menu.getByRole('menuitem', { name: '从模板创建', exact: true }).waitFor()
+      assert.ok(await menu.locator('.page-menu-meta').evaluate(el => el.clientWidth > el.parentElement.clientWidth * .9))
+      await page.keyboard.press('ArrowRight')
+      assert.ok(await menu.getByRole('group', { name: '页面管理' }).evaluate(el => el.contains(document.activeElement)))
+    }
+    await page.keyboard.press('Escape')
+    assert.ok(await trigger.evaluate(el => document.activeElement === el))
+  }
+  for (const size of [[390, 740], [320, 568]]) {
+    await resize(page, size)
+    await page.locator('.mobile-document-more').click()
+    const tools = page.locator('dialog.document-tool-sheet')
+    await fits(tools, size)
+    await tools.getByRole('button', { name: '页面管理', exact: true }).click()
+    await fits(tools, size)
+    await tools.getByRole('button', { name: '移动页面', exact: true }).waitFor()
+    await page.keyboard.press('Escape')
+  }
+})

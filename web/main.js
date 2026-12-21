@@ -1817,7 +1817,7 @@ async function showMyPermissions(page) {
 function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   const wide = widePage(page)
   const live = !page.deleted
-  const reading = live ? [
+  const links = live ? [
     button(t('复制链接'), async () => {
       const link = new URL(pageURL(page.id), location.origin).href
       try {
@@ -1830,6 +1830,8 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       }
     }),
     state.controller?.blockLinks && state.source?.panel.hidden ? button(t('复制定位链接'), state.controller.blockLinks.copySelected) : null,
+  ] : []
+  const reading = live ? [
     favoriteAction(page),
     button(t('页内查找'), async () => {
       const controller = state.controller
@@ -1857,9 +1859,8 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
   }
   const insertLink = live && state.controller?.editor.isEditable && state.source?.panel.hidden
     ? button(t('插入页面链接'), state.controller.pageLinkAction()) : null
-  const management = live ? [
-    archiveAction(page),
-    page.managePermissions ? button(t('访问申请'), () => showAccessRequests({ page: page.id })) : null,
+  const requests = live && page.managePermissions ? button(t('访问申请'), () => showAccessRequests({ page: page.id })) : null
+  const templates = live ? [
     can(page, 'create') ? button(t('从模板创建'), () => fromTemplate(page.id)) : null,
     page.managePermissions && can(page, 'copy') && !page.restricted ? button(t('另存为页面模板'), async () => {
       const route = state.route
@@ -1873,6 +1874,8 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       const { manageTreeTemplates } = await import('./tree-templates.js')
       if (route === state.route) manageTreeTemplates({ space: page.space, userId: state.user.id, parent: 0 }, [], page.id)
     }) : null,
+  ] : []
+  const management = live ? [
     can(page, 'create') ? button(t('创建子页面'), () => createPage(page.id)) : null,
     can(page, 'move') && (!page.restricted || page.managePermissions) ? button(t('移动页面'), () => movePage(page)) : null,
     can(page, 'copy') && !page.restricted ? button(t('复制页面'), async () => {
@@ -1880,6 +1883,7 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
       const copy = await put(pageAPI(page, '/copy'), { space: page.space, parent: page.parent })
       await visit(copy.id)
     }) : null,
+    archiveAction(page),
   ] : []
   const mobile = trigger.classList.contains('mobile-document-more')
   const exports = live && can(page, 'export') ? [
@@ -1902,22 +1906,63 @@ function pageMenu(page, trigger, toggleDetails, toggleAttachments) {
     const presence = $('.page-actions .presence')?.textContent
     if (presence) metadata.append(e('div', {}, e('dt', {}, t('协作')), e('dd', {}, presence)))
     return mobilePageMenu(trigger, [
-      [t('阅读与收藏'), [sourceMode, ...reading, watch]],
+      [t('阅读与收藏'), [sourceMode, ...links, ...reading, watch]],
       [t('目录、详情与附件'), [outline, details, attachments, metadata]],
       [t('版本与审阅'), [history, ...review]],
       [t('导出与打印'), exports],
-      [t('页面管理'), [insertLink, permissions, ...management, deletion, permanent]],
+      [t('页面管理'), [insertLink, permissions, requests, ...management, ...templates, deletion, permanent]],
     ])
   }
   const share = live && can(page, 'share') && state.spaces.find(s => s.id === page.space)?.sharing ? button(t('站外分享'), () => managePageShare(state.page)) : null
-  const menu = popoverMenu(trigger, t('页面操作'), [
-    menuGroup(t('查看与收藏'), [share, ...reading, attachments, history, watch, details]),
-    menuGroup(t('页面管理'), [insertLink, permissions, ...review, ...management]),
-    menuGroup(t('导出与打印'), exports),
-    menuGroup(t('删除'), [deletion, permanent]),
-    metadata,
-  ], 'end', 'grouped-menu page-menu')
-  menu?.setAttribute('aria-describedby', metadata.id)
+  desktopPageMenu(trigger, [
+    [menuGroup(t('查看与收藏'), [...reading, attachments, history, watch, details]),
+      menuGroup(t('复制与分享'), [...links, share])],
+    [menuGroup(t('页面管理'), [insertLink, ...management]), menuGroup(t('模板'), templates)],
+    [menuGroup(t('权限与审阅'), [permissions, requests, ...review]), menuGroup(t('导出与打印'), exports),
+      menuGroup(t('删除'), [deletion, permanent])],
+  ], metadata)
+}
+
+function desktopPageMenu(trigger, groups, metadata) {
+  const columns = groups.filter(column => column.some(Boolean))
+    .map(column => e('div', { class: 'page-menu-column' }, column))
+  const title = t('页面操作')
+  const menu = popoverMenu(trigger, title, [...columns, metadata], 'end', 'grouped-menu page-menu')
+  if (!menu) return
+  menu.setAttribute('aria-describedby', metadata.id)
+  if (menu.scrollHeight > menu.clientHeight + 1 || menu.scrollWidth > menu.clientWidth + 1) {
+    // Short windows use one group at a time. Keep the same actions and
+    // permission checks as the full menu, including late watch updates.
+    closeFloatingPanel()
+    const choices = groups.flat().filter(Boolean).map(group => {
+      const label = group.getAttribute('aria-label')
+      const choice = button([label, icon('chevronRight')], () => {
+        const back = button([icon('back'), t('返回')], () => root(choice))
+        popoverMenu(trigger, label, [back, group], 'end', 'grouped-menu page-menu-section')
+      }, { 'aria-haspopup': 'menu' })
+      return choice
+    })
+    function root(focus) {
+      const index = popoverMenu(trigger, title, [...choices, metadata], 'end', 'grouped-menu page-menu-index')
+      index.setAttribute('aria-describedby', metadata.id)
+      focus?.focus()
+    }
+    return root()
+  }
+  menu.addEventListener('keydown', event => {
+    if (event.key !== 'ArrowRight' && event.key !== 'ArrowLeft') return
+    const index = columns.indexOf(event.target.closest('.page-menu-column'))
+    if (index < 0) return
+    const adjacent = columns[index + (event.key === 'ArrowRight' ? 1 : -1)]
+    if (!adjacent) return
+    const top = event.target.getBoundingClientRect().top
+    const distance = node => Math.abs(node.getBoundingClientRect().top - top)
+    const next = [...adjacent.querySelectorAll('button:enabled')].sort((a, b) => distance(a) - distance(b))[0]
+    if (next) {
+      event.preventDefault()
+      next.focus()
+    }
+  })
 }
 
 function mobilePageMenu(trigger, groups) {
@@ -1934,6 +1979,7 @@ function mobilePageMenu(trigger, groups) {
       selectedGroup = choice
       heading.textContent = name
       back.hidden = false
+      body.classList.toggle('tool-grid', items.filter(Boolean).length > 7)
       body.replaceChildren(...items.filter(Boolean))
       decorateMenu(body.querySelectorAll('button'))
       body.parentElement.scrollTop = 0
@@ -1944,6 +1990,7 @@ function mobilePageMenu(trigger, groups) {
   function showRoot(restoreFocus = false) {
     back.hidden = true
     heading.textContent = t('更多工具')
+    body.classList.remove('tool-grid')
     body.replaceChildren(...choices)
     body.parentElement.scrollTop = 0
     const target = restoreFocus ? selectedGroup : choices[0]
@@ -2385,12 +2432,13 @@ async function renderSettings(key, focus = false) {
   const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['tokens', t('API 凭证'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail'], ['direct-notifications', t('私信通知'), 'bell']]]]
   const application = managedApplication()
   const managedSpaces = state.spaces.filter(space => space.manageable)
+  const templates = ['templates', t('模板管理'), 'file']
   if (state.user.admin) {
-    groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder']]],
+    groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder'], templates]],
       [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['webhooks', 'Webhook', 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail'], ['attachment-index', t('附件全文检索'), 'search'], ['api-access', t('开放 API'), 'code']]])
   }
   if (managedSpaces.length) {
-    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])
+    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ...(state.user.admin ? [] : [templates]), ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])
   }
   groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
@@ -2428,6 +2476,10 @@ async function renderSettings(key, focus = false) {
     if (focus || previous) await refreshSession()
   }
   else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
+  else if (section === 'templates') {
+    const { showTemplateSettings } = await import('./template-settings.js')
+    if (view.isConnected) showTemplateSettings(view, state.user, managedSpaces, state.space)
+  }
   else if (section === 'webhooks') {
     const { showWebhooks } = await import('./webhooks.js')
     if (view.isConnected) await showWebhooks(view, key)

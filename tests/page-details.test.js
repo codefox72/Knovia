@@ -244,7 +244,7 @@ test('page details, keyboard tag picker, heading indentation and sharing control
   assert.equal(await settings.getByRole('checkbox', { name: /搜索引擎/ }).count(), 0)
   await settings.getByRole('button', { name: '关闭' }).click()
 
-  await t.test('large chapter trees stay scrollable and keep branch selections for managers and authors', async () => {
+  await t.test('large chapter trees use document scrolling and keep branch selections for managers and authors', async () => {
     const pages = Array.from({ length: 120 }, (_, i) => ({
       id: i + 2, parent: 1, depth: 1, title: '章节' + i, author: '编辑乙', state: 'available',
     }))
@@ -298,26 +298,26 @@ test('page details, keyboard tag picker, heading indentation and sharing control
         assert.equal(await choice('附录').isChecked(), false)
         await choice('明细').check()
         const geometry = await tree.evaluate(node => ({
-          bounded: node.clientHeight < node.scrollHeight && node.clientWidth >= node.scrollWidth,
+          fits: node.clientHeight >= node.scrollHeight - 1 && node.clientWidth >= node.scrollWidth - 1,
           indents: [...node.querySelectorAll('.share-tree-row')].slice(0, 3).map(row => parseFloat(getComputedStyle(row).paddingInlineStart)),
         }))
-        assert.ok(geometry.bounded)
+        assert.ok(geometry.fits)
         assert.ok(geometry.indents[0] < geometry.indents[1] && geometry.indents[1] < geometry.indents[2])
         await tree.getByRole('button', { name: '收起《章节0》的子页面' }).click()
         await choice('明细').waitFor({ state: 'hidden' })
         await choice('章节119').check()
-        assert.ok(await tree.evaluate(node => node.scrollTop > 0))
+        assert.ok(await tree.evaluate(node => window.scrollY > 0 && node.scrollTop === 0))
         const submit = settings.getByRole('button', { name: direct ? '保存更改' : '保存并发送邀请' })
         assert.ok(await submit.evaluate(button => {
-          const body = button.closest('form').querySelector('.share-form-body')
           const before = button.getBoundingClientRect()
-          body.scrollTop = body.scrollHeight
+          window.scrollBy(0, -200)
           const after = button.getBoundingClientRect()
-          return before.top === after.top && after.top >= 0 && after.bottom <= innerHeight
+          return Math.abs(before.top - after.top) < 1 && after.top >= 0 && after.bottom <= innerHeight + 1
         }))
         assert.ok(await settings.evaluate(node => {
           const box = node.getBoundingClientRect()
-          return box.top >= 0 && box.bottom <= innerHeight && box.left >= 0 && box.right <= innerWidth &&
+          return node.classList.contains('dialog-page') && box.height > innerHeight &&
+            node.scrollHeight <= node.clientHeight + 1 && box.left >= 0 && box.right <= innerWidth &&
             node.querySelector('.dialog-content').scrollWidth <= node.querySelector('.dialog-content').clientWidth
         }))
         const [response] = await Promise.all([

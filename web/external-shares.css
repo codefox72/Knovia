@@ -58,7 +58,7 @@ dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-
 .share-link-bar input { width: 0; flex: 1; border: 0; background: transparent; padding-inline: 0; text-overflow: ellipsis; }
 .share-link-bar a, .share-link-bar button { white-space: nowrap; font-size: 13px; }
 .share-link-bar > .ui-icon { color: var(--muted); }
-.share-children-settings:not([hidden]), .share-picker-host, .share-candidates { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.share-children-settings:not([hidden]), .share-picker-host, .share-candidates { display: flex; flex-direction: column; flex: 1 0 auto; }
 .share-children-settings { gap: 6px; }
 .share-candidates { justify-content: flex-start; }
 .share-tree-help { line-height: 1.4; }
@@ -89,16 +89,7 @@ dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-
   .share-footer { gap: 6px; }
 }
 .share-picker-tree, .share-picker-tree ul { margin: 0; padding: 0; list-style: none; }
-.share-picker-tree {
-  height: 258px;
-  max-height: 258px;
-  min-height: 0;
-  overflow: auto;
-  overscroll-behavior: contain;
-  scrollbar-gutter: stable;
-  border: 1px solid var(--rule);
-  border-radius: 6px;
-}
+.share-picker-tree { border: 1px solid var(--rule); border-radius: 6px; }
 .share-tree-row {
   display: grid;
   grid-template-columns: 26px minmax(0, 1fr) auto;
@@ -134,7 +125,6 @@ label.share-page-choice { cursor: pointer; }
   .page-sharing-dialog > header > button { order: -1; width: auto; min-width: 44px; height: 44px; }
   .page-sharing-dialog > header > button > svg { display: none; }
   .share-mobile-back { display: inline; color: var(--tone); }
-  .share-picker-tree { flex: 1; height: auto; max-height: none; }
   .share-tree-row { min-height: 44px; grid-template-columns: 44px minmax(0, 1fr) auto; }
   .share-tree-row .share-tree-toggle, .share-only-page { min-height: 44px; }
   .share-tree-row .share-tree-toggle { width: 44px; }
@@ -144,7 +134,6 @@ label.share-page-choice { cursor: pointer; }
 }
 @media (max-height: 490px) {
   .share-form-body > .share-children-settings:not([hidden]), .share-picker-host, .share-candidates { flex: none; min-height: auto; }
-  .share-picker-tree { flex: none; max-height: none; height: auto; overflow: visible; }
 }
 .share-invitation .share-page-list li { align-items: flex-start; flex-direction: column; }
 .share-decision { display: flex; flex-wrap: wrap; gap: 8px 12px; }

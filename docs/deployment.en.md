@@ -476,7 +476,17 @@ Preserve the `X-Knovia-Workspace` request header and the WebSocket `Sec-WebSocke
 
 ## Checking audit events
 
-Workspace administrators can open **Settings → Audit log** to inspect system events including backups, restores, held mail decisions and retention changes. Space administrators use **Space audit** to select a managed space and inspect shortcut, tag, template and version actions. System access alone does not expose other spaces’ page information. Recording begins when each feature starts producing audit events. The UI shows the earliest retained event.
+Choose a scope according to the action you want to investigate. The UI shows the earliest retained event. Each feature starts recording when audit support is introduced. Upgrades leave earlier activity unrecorded.
+
+| Question | Where to look | Examples |
+| --- | --- | --- |
+| Who suspended an account or changed system settings? | Workspace administrators open **Settings → Audit log** | Failed sign-ins, registration decisions, account roles and status, mail settings, backups, restores and retention changes |
+| Who changed access or exported a page? | Space managers open **Settings → Space audit** and select a space | Membership, manager changes, quotas, permission changes, moves, shares, exports, trash, recovery and permanent deletion |
+| Was an external answer call reserved? | **Space audit** for the selected space | Actor ID, time and reservation result. Check the [external model logs](#external-model-answers) for duration, estimated cost and outcome |
+
+To investigate an unintended grant, select the space and date range, then filter by page ID under the additional filters. Expand an event on [desktop](images/space-audit.png) or [mobile](images/space-audit-mobile.png) to see the actor, action and changed fields. For example, `defaultRole:inherit->view` means the default changed from inherited access to read access. If more than 16 direct rules change at once, the event lists the first 16 and the total count. Check parent pages or space settings for changes to inherited permissions. Retained events remain searchable by ID even after permanent deletion. Workspace administrator rights alone give no access to page events.
+
+Events contain limited identifiers, statuses and field summaries. Routine reads and autosaves do not generate individual audit events. Repeated rejections in the same scope for the same actor and action are recorded at most once per minute, so the log cannot provide an exact attempt count. An export event records authorization for release. It cannot confirm that the recipient saved the file. Test email results are logged after sending. If logging fails, check with the recipient before retrying.
 
 The default range covers seven local calendar days. Filter by action, result, actor or object ID, request ID or batch. Choose **View related events** to follow a request. For a space sharing rule change, this includes the shortening and revocation of individual links under that rule. CSV exports use the same permissions and filters, with UTC timestamps and a 5,000-row limit. Narrow the range or add filters for larger results. Each export is also recorded.
 

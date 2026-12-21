@@ -59,6 +59,7 @@ Open [http://127.0.0.1:8080](http://127.0.0.1:8080) and create the first workspa
 | [Workspace guide](docs/workspace.en.md) | Languages, membership, permissions, review, external sharing, exports and trash |
 | [Registration and notifications](docs/notifications.en.md) | Approval, allowed domains, in-app events and email subscriptions |
 | [Deployment and maintenance](docs/deployment.en.md) | Linux installation, systemd, HTTPS proxy, upgrades and recovery |
+| [Audit log](docs/deployment.en.md#checking-audit-events) | Trace permission changes, shares and exports by scope, filter events and manage retention |
 | [Third-party sign-in](docs/deployment.en.md#third-party-sign-in) | Configuration examples, callback URLs, tests, activation, account linking and deactivation |
 | [API access](docs/api.en.md) | Read published content and optionally create or update plain-text pages, submit drafts and upload files |
 | [Knowledge base answers](docs/workspace.en.md#find-answers-in-published-sources) | Find cited excerpts in a space or folder with optional local or explicitly authorized external inference |

@@ -126,6 +126,8 @@ For example, to check rollback steps, select the operations manual space and the
 
 The provider receives your question and eligible excerpts with titles or file names, verification status and expiry flags. Published sources require both read and export access. Files also require download access. Personal history controls storage in Knovia only. Check the provider’s retention policy. Revoking access cannot recall data already transmitted.
 
+Even with personal history off, a space manager can see your account ID and the time of an external call reservation in [Space audit](deployment.en.md#checking-audit-events). The event excludes questions, answers and citations. A reservation alone cannot confirm receipt by the provider.
+
 Knovia discards an answer if permissions or source versions change while you wait. Reopening history also checks authorization. When the daily allowance runs out or the provider is unavailable, review related sources or return to search.
 
 ### Manage personal answer history

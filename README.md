@@ -59,6 +59,7 @@ make build
 | [工作区使用指南](docs/workspace.md) | 成员与权限、审阅、站外分享、导出和回收站 |
 | [注册与通知](docs/notifications.md) | 注册审批、邮箱域名、站内事件和邮件订阅 |
 | [部署与维护](docs/deployment.md) | Linux 安装、systemd、HTTPS 代理、升级和恢复 |
+| [操作审计](docs/deployment.md#查看审计记录) | 区分系统与空间事件，追查权限变更、分享和导出，设置保留期 |
 | [第三方登录](docs/deployment.md#第三方登录) | 配置文件示例、回调地址、测试、启用、绑定及停用 |
 | [开放 API](docs/api.md) | 按权限查询正式内容，授权程序新建或更新纯文本页面、提交审阅和上传附件 |
 | [知识库问答](docs/workspace.md#从原文中找答案) | 按空间或目录查找有出处的原文。可选本机模型或逐级授权的外部服务 |

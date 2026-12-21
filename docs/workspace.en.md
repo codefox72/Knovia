@@ -429,6 +429,8 @@ Space administrators can enable **Automatically include new subpages**. Pages cr
 
 Markdown and Notion exports can bring in page trees, resolvable links and local attachments. Notion accounts, permissions, comments and history stay in Notion. Use the [dedicated converter](docmost-migration.en.md) for Docmost.
 
+When a member exports a page, a combined document or a whole space, bundled files require a visible reference and permission to download. Files still waiting to be inserted into a document are excluded from ordinary member exports. Copying a page with attachments also requires download permission at the source and upload permission at the destination. If access or content changes during the operation, check the selection again before retrying.
+
 Export Markdown as separate pages or combine subpages in tree order. Preserve the directory structure when extracting bundled attachments. Use a [workspace backup](deployment.en.md#backup-and-restore) to migrate accounts, permissions, comments and history too.
 
 ## Trash

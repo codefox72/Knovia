@@ -248,7 +248,7 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
         const role = item.suspended ? t('已停用') : managers.includes(item.id) ? t('空间管理员') : t('空间成员')
         const actions = []
         if (report) actions.push(button(t('设置存储配额'), () => edit(report, item, offset)))
-        if (ai) actions.push(button(t('设置 AI 配额'), () => editMemberAI(space, ai, item, reload)))
+        if (ai?.enabled) actions.push(button(t('设置 AI 配额'), () => editMemberAI(space, ai, item, reload)))
         return e('tr', { class: 'quota-member' },
           e('th', { scope: 'row' }, e('span', {}, personName(item)), e('small', { class: 'member-role' }, role),
             pending(item.id) ? e('small', {}, t('管理员邀请待接受')) : null),
@@ -280,7 +280,8 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
       summary.replaceChildren(...(ai ? [totals, totalAI, defaults, defaultAI] : [totals, defaults]))
       aiNote.hidden = false
       aiNote.textContent = ai
-        ? t('在成员行选择「管理 → 设置 AI 配额」，可单独限制或禁用该成员的 AI。') + ' ' +
+        ? (ai.enabled ? t('在成员行选择「管理 → 设置 AI 配额」，可单独限制或禁用该成员的 AI。')
+          : t('可以预设成员默认配额。开启空间 AI 后才能设置个人配额。')) + ' ' +
           t('成员共用空间 AI 额度，任一上限用尽即暂停相应调用。') + ' ' + t('每天 UTC 00:00（北京时间 08:00）重置。')
         : t('工作区的 AI 模型通过连接测试后，可在这里设置成员默认配额和个人 AI 配额。')
       renderTable(report.members || [], report.more, offset, report)

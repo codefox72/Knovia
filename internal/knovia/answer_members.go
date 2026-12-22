@@ -33,10 +33,9 @@ func (v *memberAnswerMeter) fields() []any {
 func memberAnswerSettingsFor(tx *sql.Tx, space int64) (*memberAnswerSettings, error) {
 	var v memberAnswerSettings
 	var revision, model string
-	err := tx.QueryRow(`SELECT coalesce(d.revision,''),coalesce(d.calls,0),coalesce(d.tokens,0),m.revision,
- EXISTS(SELECT 1 FROM enabled_answer_spaces WHERE space_id=?1)
+	err := tx.QueryRow(`SELECT coalesce(d.revision,''),coalesce(d.calls,0),coalesce(d.tokens,0),m.revision
  FROM answer_model_state m LEFT JOIN answer_member_defaults d ON d.space_id=?1 WHERE m.tested=1`, space).
-		Scan(&revision, &v.Default.Calls, &v.Default.Tokens, &model, &v.Enabled)
+		Scan(&revision, &v.Default.Calls, &v.Default.Tokens, &model)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -47,6 +46,7 @@ func memberAnswerSettingsFor(tx *sql.Tx, space int64) (*memberAnswerSettings, er
 	if err != nil {
 		return nil, err
 	}
+	v.Enabled = v.Space.Enabled
 	v.Revision = impactToken(space, revision, model, v.Space.SupportsTokens)
 	return &v, nil
 }
@@ -126,6 +126,9 @@ func (s *Server) setAnswerMemberLimit(w http.ResponseWriter, r *http.Request, u 
 	id := *in.User
 	prior := cfg.Default
 	if id != 0 {
+		if !cfg.Enabled {
+			return problem{409, "空间 AI 未开启，暂时无法修改个人配额"}
+		}
 		if err = tx.QueryRow("SELECT "+memberMeterFields+" FROM answer_member_meters a WHERE space_id=? AND user_id=?", space, id).Scan(prior.fields()...); err != nil {
 			return err
 		}

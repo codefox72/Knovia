@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { chooseOption } from './select-controls.js'
+import { inviteSpace } from './space-access.js'
+import { memberInviter } from './smtp-inbox.js'
 import { testWorkspace } from './test-workspace.js'
 
 test('AI settings test a sample, switch providers live and never show a saved key', { timeout: 90000 }, async t => {
@@ -41,6 +43,16 @@ test('AI settings test a sample, switch providers live and never show a saved ke
   assert.match(await toggle.evaluate(node => document.getElementById(node.getAttribute('aria-describedby')).innerText), /请先由工作区管理员配置模型/)
   await tab.goto('/?settings=ai')
   assert.equal(await mode.textContent(), '关闭')
+  const limits = tab.locator('.answer-limits')
+  const checkLocked = async () => {
+    await limits.getByText(/工作区 AI 已关闭/).waitFor()
+    assert.ok(await limits.getByLabel('每日调用上限').isDisabled())
+    assert.ok(await limits.getByLabel('每日 token 上限').isDisabled())
+    assert.ok(await limits.getByRole('button', { name: '保存默认上限' }).isDisabled())
+    assert.equal(await limits.getByRole('button', { name: '设置上限' }).count(), 0)
+    assert.equal(await limits.getByRole('button', { name: '成员配额' }).count(), 0)
+  }
+  await checkLocked()
   await chooseOption(mode, 'local')
   await fill('endpoint', 'http://127.0.0.1:' + server.address().port + '/v1/chat/completions')
   await fill('password', 'navigation test password')
@@ -75,6 +87,16 @@ test('AI settings test a sample, switch providers live and never show a saved ke
   await spaceRow.getByRole('button', { name: '成员配额' }).click()
   await tab.getByRole('button', { name: '设置成员默认 AI 配额' }).waitFor()
   assert.equal(new URL(tab.url()).searchParams.get('settingsSpace'), '1')
+  await tab.getByText(/开启空间 AI 后才能设置个人配额/).waitFor()
+  await click('设置成员默认 AI 配额')
+  const initialQuota = tab.getByRole('dialog')
+  await chooseOption(initialQuota.getByRole('combobox'), 'limit')
+  await initialQuota.getByLabel('每日调用上限').fill('2')
+  await initialQuota.getByRole('button', { name: '保存' }).click()
+  await tab.locator('.quota-member').getByText('0 / 2', { exact: true }).waitFor()
+  await click('管理 作者')
+  assert.equal(await tab.getByRole('menuitem', { name: '设置 AI 配额' }).count(), 0)
+  await tab.keyboard.press('Escape')
   await tab.goto('/?settings=space-ai')
   assert.equal(await toggle.getAttribute('aria-checked'), 'false')
   assert.match(await toggle.innerText(), /已关闭/)
@@ -184,7 +206,7 @@ test('AI settings test a sample, switch providers live and never show a saved ke
   await tab.goto('/?settings=space-members')
   await members.locator('[data-sort=calls]').waitFor({ state: 'attached' })
   assert.equal(await members.locator('[data-sort=tokens]').count(), 0)
-  await editMember()
+  await click('设置成员默认 AI 配额')
   await chooseOption(modal.getByRole('combobox'), 'limit')
   assert.equal(await modal.getByLabel('每日 token 上限').count(), 0)
   await tab.keyboard.press('Escape')
@@ -196,7 +218,10 @@ test('AI settings test a sample, switch providers live and never show a saved ke
   await tab.keyboard.press('Escape')
   await tab.goto('/?settings=ai')
   await chooseOption(mode, 'off')
+  assert.ok(await limits.isHidden())
   await save()
+  await checkLocked()
+  assert.equal(await limits.getByLabel('每日调用上限').inputValue(), '5')
   await tab.setViewportSize({ width: 1280, height: 850 })
   await click('返回 Knovia')
   await tab.locator('.workspace-search').waitFor()
@@ -234,8 +259,82 @@ test('member AI meters show missing reports and limits, with no overflow on phon
   }
 })
 
+async function quotaWorkspace(t) {
+  const server = createServer((req, res) => {
+    req.resume()
+    res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ status: 'answer', ids: [1] }) } }] }))
+  })
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+  const workspace = await testWorkspace(t, { localAnswers: {
+    endpoint: 'http://127.0.0.1:' + server.address().port + '/v1/chat/completions', model: 'reader',
+  } })
+  const { request } = workspace
+  const path = '/api/admin/answers'
+  const { revision } = await (await request.get(path)).json()
+  const { revision: limits } = await (await request.get(path + '/limits')).json()
+  const before = await request.put(path + '/limits', { data: { revision: limits, space: 0, calls: 7 } })
+  assert.equal(before.status(), 409, 'an untested model cannot accept quotas')
+  assert.ok((await request.post(path + '/test', { data: { mode: 'default', revision, password: 'navigation test password' } })).ok())
+  return workspace
+}
+
+test('workspace admins can set space caps but only open member quotas for spaces they manage', async t => {
+  const { browser, context, request, baseURL } = await quotaWorkspace(t)
+  const inviter = await memberInviter(t, request, baseURL)
+  const login = { email: 'space-owner@example.test', password: 'space admin test password' }
+  const { users } = await inviter.add({ ...login, name: '空间负责人' })
+  const ownerID = users.find(user => user.email === login.email).id
+  const owner = await browser.newContext({ baseURL })
+  assert.ok((await owner.request.post('/api/login', { data: login })).ok())
+  const create = async name => {
+    const result = await owner.request.post('/api/spaces', { data: { name, defaultRole: 'view' } })
+    assert.equal(result.status(), 201)
+    return result.json()
+  }
+  const shared = await create('普通成员空间')
+  const privateSpace = await create('未加入空间')
+  await inviteSpace(owner.request, request, shared.id, 1)
+  await inviteSpace(request, owner.request, 1, ownerID)
+  await inviteSpace(request, owner.request, 1, ownerID, 'manager')
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  await page.goto('/?settings=ai')
+  const table = page.locator('.answer-limits table')
+  await table.getByRole('button', { name: '成员配额' }).waitFor()
+  for (const space of [shared, privateSpace]) {
+    const row = table.getByRole('row').filter({ hasText: space.name })
+    await row.getByText('成员配额仅限空间管理员').waitFor()
+    assert.equal(await row.getByRole('button', { name: '成员配额' }).count(), 0)
+    await row.getByRole('button', { name: '设置上限' }).click()
+    await table.getByLabel('每日调用上限').fill('8')
+    await table.getByRole('button', { name: '保存', exact: true }).click()
+    await row.getByText('0 / 8').waitFor()
+    const endpoint = '/api/spaces/' + space.id
+    assert.equal((await request.get(endpoint + '/storage?view=members')).status(), 404)
+    assert.equal((await request.put(endpoint + '/answers/members', { data: { user: 0, mode: 'unlimited' } })).status(), 404)
+  }
+  for (const width of [1366, 320]) {
+    await page.setViewportSize({ width, height: 740 })
+    await page.goto('/?settings=space-members&settingsSpace=' + shared.id)
+    await page.getByRole('alert').filter({ hasText: '没有访问权限' }).waitFor()
+    assert.equal(await page.locator('.member-quotas').count(), 0, 'must never fall back to a different space')
+  }
+  // Simulate resigning as space manager from a different tab.
+  await page.goto('/?settings=ai')
+  const ownRow = table.getByRole('row').filter({ hasText: '知识库' })
+  const memberQuota = ownRow.getByRole('button', { name: '成员配额' })
+  await memberQuota.waitFor()
+  assert.ok((await request.post('/api/spaces/1/participation', { data: { action: 'resign' } })).ok())
+  await memberQuota.click()
+  await ownRow.getByText('成员配额仅限空间管理员').waitFor()
+  assert.equal(new URL(page.url()).searchParams.get('settings'), 'ai')
+  assert.equal(await memberQuota.count(), 0)
+  assert.ok(await ownRow.getByRole('button', { name: '设置上限' }).isEnabled())
+})
+
 test('space AI limits support search, paging, narrow screens and independent overrides without a token report', async t => {
-  const { context, create } = await testWorkspace(t)
+  const { context, create } = await quotaWorkspace(t)
   for (let n = 0; n < 11; n++) await create('/api/spaces', { name: 'S' + String(n).padStart(2, '0') + '项目资料'.repeat(8) })
   const page = await context.newPage()
   page.setDefaultTimeout(5000)

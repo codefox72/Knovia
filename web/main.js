@@ -2517,7 +2517,7 @@ async function renderSettings(key, focus = false, initial) {
   }
   else if (section === 'ai') {
     const { showAnswerSettings } = await import('./answer-settings.js')
-    const memberSettings = new Map(managedSpaces.map(({ id }) => [id, () => showSettings('space-members', 0, id)]))
+    const memberSettings = new Map(managedSpaces.map(({ id }) => [id, initial => showSettings('space-members', 0, id, initial)]))
     if (view.isConnected) await showAnswerSettings(view, setAnswerMode, memberSettings)
   }
   else if (section === 'webhooks') {

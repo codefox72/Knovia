@@ -21,8 +21,9 @@ export async function showSpaceLimits(host, memberSettings, filterState = { quer
   const callsLabel = t('今日调用 / 上限')
   const tokensLabel = t('今日 token / 上限')
   const columns = [[t('空间')], [callsLabel]]
-  if (data.supportsTokens) columns.push([tokensLabel])
-  columns.push([t('操作')])
+  const showTokens = data.supportsTokens || (!data.enabled && (data.tokens > 0 || data.spaces.some(s => s.tokens > 0)))
+  if (showTokens) columns.push([tokensLabel])
+  if (data.enabled) columns.push([t('操作')])
   const saved = e('p', { role: 'status', class: 'workspace-settings-saved' })
   const defaults = editor()
   const list = directory({
@@ -30,21 +31,41 @@ export async function showSpaceLimits(host, memberSettings, filterState = { quer
     empty: t('暂无记录'), noMatches: t('没有匹配的结果'),
   })
   host.replaceChildren(e('h2', {}, title),
-    note(t('留空或填 0 表示不限。两项可同时生效，先达到任一上限即暂停调用。工作区总上限仍然有效。')))
-  if (!data.supportsTokens) host.append(note(t('模型通过连接测试并返回用量后，才能设置 token 上限。')))
-  host.append(defaults, saved, e('section', { class: 'space-limit-list' }, list.node),
-    note(t('空间管理员可在「成员与用量」中设置成员默认配额和个人 AI 配额。')),
+    note(data.enabled ? t('留空或填 0 表示不限。两项可同时生效，先达到任一上限即暂停调用。工作区总上限仍然有效。')
+      : t('工作区 AI 已关闭或模型尚未通过连接测试。已保存的上限会保留，启用并通过测试后可修改。')))
+  if (data.enabled && !data.supportsTokens) host.append(note(t('模型通过连接测试并返回用量后，才能设置 token 上限。')))
+  host.append(defaults, saved, e('section', { class: 'space-limit-list' }, list.node))
+  if (data.enabled) host.append(
+    note(t('空间未开启 AI 时，可预设空间上限和成员默认配额。只有空间管理员能管理成员配额。')),
     note(limitReset() + ' ' + t('本机跨空间提问时，每个提供资料的空间记 1 次调用，token 在这些空间之间均分。')),
     note(t('服务在回答后才返回用量，最后一次可能超过 token 上限，下一次请求会被拦截。')))
 
   function row(item) {
+    const actions = data.enabled ? rowActions(item) : null
+    return e('tr', {},
+      e('th', { scope: 'row' }, item.name, e('small', {}, item.inherited ? t('工作区默认') : t('单独设置')),
+        data.enabled && !item.enabled ? e('small', {}, t('空间 AI 未开启')) : null),
+      e('td', { 'data-label': callsLabel }, aiMeter(item, 'calls')),
+      showTokens ? e('td', { 'data-label': tokensLabel }, aiMeter(item, 'tokens')) : null,
+      actions)
+  }
+
+  function rowActions(item) {
     const edit = button(t('设置上限'), () => open(item, edit.closest('tr')), { 'data-row-action': item.space })
     const manage = memberSettings.get(item.space)
-    return e('tr', {},
-      e('th', { scope: 'row' }, item.name, e('small', {}, item.inherited ? t('工作区默认') : t('单独设置'))),
-      e('td', { 'data-label': callsLabel }, aiMeter(item, 'calls')),
-      data.supportsTokens ? e('td', { 'data-label': tokensLabel }, aiMeter(item, 'tokens')) : null,
-      e('td', {}, e('div', { class: 'space-limit-actions' }, edit, manage ? button(t('成员配额'), manage) : null)))
+    const restricted = () => e('small', {}, t('成员配额仅限空间管理员'))
+    const members = manage ? button(t('成员配额'), async () => {
+      members.disabled = true
+      try {
+        const initial = await api('/api/spaces/' + item.space + '/settings')
+        if (members.isConnected) await manage(initial)
+      } catch (error) {
+        if (![403, 404].includes(error.status)) throw error
+        memberSettings.delete(item.space)
+        members.replaceWith(restricted())
+      } finally { members.disabled = false }
+    }) : restricted()
+    return e('td', {}, e('div', { class: 'space-limit-actions' }, edit, members))
   }
 
   // Keep the row and its usage visible. Paging or another save would replace
@@ -74,8 +95,9 @@ export async function showSpaceLimits(host, memberSettings, filterState = { quer
     const selected = item || data
     const calls = limitInput('calls', selected.calls)
     const tokens = limitInput('tokens', selected.tokens)
-    if (!data.supportsTokens) {
-      tokens.disabled = true
+    calls.disabled = !data.enabled
+    tokens.disabled = !data.enabled || !data.supportsTokens
+    if (!showTokens) {
       tokens.value = ''
       tokens.placeholder = t('暂不可用')
     }
@@ -89,14 +111,16 @@ export async function showSpaceLimits(host, memberSettings, filterState = { quer
       actions, error,
     ], item ? t('保存') : t('保存默认上限'))
     settings.setAttribute('aria-label', name)
-    actions.append(settings.querySelector('button[type=submit]'))
+    const submit = settings.querySelector('button[type=submit]')
+    submit.disabled = !data.enabled
+    actions.append(submit)
     if (item) {
       actions.append(button(t('取消'), () => close(item)))
       if (!item.inherited) actions.append(button(t('恢复工作区默认'), () => save(true)))
     }
     settings.addEventListener('input', () => { saved.textContent = error.textContent = '' })
     async function save(inherit) {
-      if (host.inert || settings.inert) return
+      if (!data.enabled || host.hidden || host.inert || settings.inert) return
       host.inert = true
       const body = { space: item?.space || 0, revision: data.revision, inherit, calls: Number(calls.value) }
       if (!tokens.disabled) body.tokens = Number(tokens.value)

@@ -291,10 +291,14 @@ export function settingsShell({ key, admin, spaces, current, visit, back }) {
   const direct = managedApplication()
   const section = resolvePage(key, admin, direct)
   const matches = entry => entry.pages.some(([page]) => page === section)
-  const scope = scopes.find(item => item.entries.some(matches)) || scopes[0]
+  const requested = Number(new URL(location.href).searchParams.get('settingsSpace'))
+  // An explicit link may refer to a space that the user no longer manages.
+  // Never display another space's editable settings for that link.
+  const missing = !home && !direct && requested && !spaces.some(space => space.id === requested)
+  const scope = scopes.find(item => !(missing && item.id === 'space') && item.entries.some(matches)) || scopes[0]
   const entry = matches(about) ? about : scope.entries.find(matches) || scope.entries[0]
   const active = matches(entry) ? section : entry.pages[0][0]
-  const chosen = direct?.spaceId || route().menuSpace || Number(new URL(location.href).searchParams.get('settingsSpace')) || current
+  const chosen = direct?.spaceId || (home && route().menuSpace) || requested || current
   let selected = spaces.find(space => space.id === chosen) || spaces[0]
   const scoped = scope.id === 'space' && entry !== about
   let menu = scope

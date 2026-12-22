@@ -314,3 +314,66 @@ func TestAnswerSpaceSharedQuestion(t *testing.T) {
 	f.request(f.admin, "PUT", path, 200, map[string]any{"revision": d.Revision, "space": 1}, &d)
 	ask()
 }
+
+func TestAnswerLimitsRequireActiveModelAndSeparateMemberGrants(t *testing.T) {
+	f := setupFixture(t)
+	const path = answerSettingsAPI + "/limits"
+	var limits answerLimitSettings
+	f.request(f.admin, "GET", path, 200, nil, &limits)
+	set := func(space int, inherit bool, want int) {
+		f.request(f.admin, "PUT", path, want, map[string]any{
+			"space": space, "calls": 7, "inherit": inherit, "revision": limits.Revision,
+		}, &limits)
+	}
+	set(0, false, 409)
+	set(1, false, 409)
+	withLocalAnswers(f, func(answerPrompt) string { return "" })
+	f.request(f.admin, "GET", path, 200, nil, &limits)
+	const settings = "/api/spaces/1/answers"
+	toggle := func(allowed bool) {
+		var view struct{ Revision string }
+		f.request(f.admin, "GET", settings, 200, nil, &view)
+		f.request(f.admin, "PUT", settings, 200, map[string]any{"space": 1, "allowed": allowed, "revision": view.Revision}, nil)
+	}
+	var report localReport
+	read := func() {
+		f.request(f.admin, "GET", localEndpoint+"?view=members", 200, nil, &report)
+		if report.AI == nil {
+			t.Fatal("missing AI report")
+		}
+	}
+	member := func(id, want int) {
+		f.request(f.admin, "PUT", memberLimitsPath, want, map[string]any{
+			"user": id, "mode": "limit", "calls": 3, "revision": report.AI.Revision,
+		}, nil)
+	}
+	read()
+	toggle(false)
+	member(1, 409) // An editor left open when the space was switched off.
+	set(0, false, 200)
+	set(1, false, 200)
+	read()
+	member(0, 200)
+	read()
+	member(1, 409)
+	if report.AI.Enabled || report.AI.Default.Calls != 3 || report.AI.Space.Calls != 7 || report.AI.Space.Inherited {
+		t.Fatal("preparing quotas must not enable the space")
+	}
+	toggle(true)
+	read()
+	member(1, 200)
+	read()
+	var cfg answerSettingsView
+	f.request(f.admin, "GET", answerSettingsAPI, 200, nil, &cfg)
+	f.request(f.admin, "PUT", answerSettingsAPI, 200, map[string]any{
+		"mode": "off", "password": "admin secret", "revision": cfg.Revision,
+	}, nil)
+	set(0, false, 409)
+	set(1, true, 409)
+	member(0, 409)
+	member(1, 409)
+	f.request(f.admin, "GET", path, 200, nil, &limits)
+	if limits.Calls != 7 || len(limits.Spaces) != 1 || limits.Spaces[0].Inherited {
+		t.Fatal("disabled AI must keep the saved defaults and overrides")
+	}
+}

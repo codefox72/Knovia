@@ -13,8 +13,7 @@ const number = (name, value, min, max) => input(name, { type: 'number', value, m
 
 export async function showAnswerSettings(host, onMode, memberSettings) {
   const card = e('section', { class: 'settings-card ai-settings' }, t('正在加载设置…'))
-  const limits = e('section', { class: 'settings-card ai-settings answer-limits' })
-  const panel = e('section', { class: 'settings-panel' }, e('h1', {}, t('AI 设置')), card, limits)
+  const panel = e('section', { class: 'settings-panel' }, e('h1', {}, t('AI 设置')), card)
   host.replaceChildren(panel)
   const retry = () => showAnswerSettings(host, onMode, memberSettings)
   try {
@@ -47,9 +46,15 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
     card.replaceChildren(e('h2', {}, t('知识库问答')),
       note(t('空间默认关闭 AI。模型通过测试后，空间管理员可在空间设置中开启问答。')),
       settings, approvals)
+    // Give each saved/tested configuration its own host. A late limits
+    // response for the previous model must not re-enable a closed service.
+    let limits
     function refreshUsage() {
       card.querySelector('.ai-summary')?.remove()
       if (active !== 'off') card.append(workspaceUsage(data))
+      limits = e('section', { class: 'settings-card ai-settings answer-limits', hidden: mode.value !== data.mode })
+      panel.querySelector('.answer-limits')?.remove()
+      panel.append(limits)
       void showSpaceLimits(limits, memberSettings)
       if (active === 'external' && data.tested) void workspaceApproval(approvals)
     }
@@ -59,6 +64,7 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
       const selected = mode.value
       testHint.hidden = test.hidden = selected === 'off'
       approvals.hidden = selected !== data.mode
+      if (limits) limits.hidden = selected !== data.mode
       fields.replaceChildren()
       if (selected === 'off' || selected === 'default') {
         if (selected === 'default') fields.append(note(t`服务器当前使用${labels[data.serverMode]}。`))

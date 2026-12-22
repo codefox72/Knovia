@@ -9,6 +9,7 @@ import (
 )
 
 type answerLimit struct {
+	Enabled        bool   `json:"enabled"`
 	Space          int64  `json:"space"`
 	Name           string `json:"name"`
 	Inherited      bool   `json:"inherited"`
@@ -26,11 +27,13 @@ func (v answerLimit) blocked() bool {
 	return v.Calls > 0 && v.UsedCalls >= v.Calls || v.SupportsTokens && v.Tokens > 0 && v.UsedTokens >= v.Tokens
 }
 
-const meterQuery = "SELECT space_id,name,inherited,calls,tokens,used_calls,used_tokens,reported,supports_tokens FROM answer_space_meters"
+const meterQuery = `SELECT space_id,name,inherited,calls,tokens,used_calls,used_tokens,reported,supports_tokens,
+ EXISTS(SELECT 1 FROM enabled_answer_spaces a WHERE a.space_id=m.space_id)
+ FROM answer_space_meters m`
 
 func scanAnswerLimit(row scanner) (answerLimit, error) {
 	var v answerLimit
-	err := row.Scan(&v.Space, &v.Name, &v.Inherited, &v.Calls, &v.Tokens, &v.UsedCalls, &v.UsedTokens, &v.Reported, &v.SupportsTokens)
+	err := row.Scan(&v.Space, &v.Name, &v.Inherited, &v.Calls, &v.Tokens, &v.UsedCalls, &v.UsedTokens, &v.Reported, &v.SupportsTokens, &v.Enabled)
 	return v, err
 }
 
@@ -66,6 +69,7 @@ func reserveSpaceCalls(tx *sql.Tx, day string, user int64, spaces []int64) error
 }
 
 type answerLimitSettings struct {
+	Enabled        bool          `json:"enabled"`
 	Revision       string        `json:"revision"`
 	Calls          int64         `json:"calls"`
 	Tokens         int64         `json:"tokens"`
@@ -107,10 +111,17 @@ func (s *Server) answerLimits(w http.ResponseWriter, r *http.Request, u User) er
 		return err
 	}
 	d := answerLimitSettings{Spaces: []answerLimit{}}
-	if err = tx.QueryRow(`SELECT revision,calls,tokens,coalesce((SELECT supports_tokens FROM answer_model_state),0) FROM answer_default_limits`).Scan(&d.Revision, &d.Calls, &d.Tokens, &d.SupportsTokens); err != nil {
+	// A verified workspace model is required even for an editor opened before
+	// the service was turned off. Space caps can be prepared before opt-in.
+	if err = tx.QueryRow(`SELECT d.revision,d.calls,d.tokens,coalesce(m.supports_tokens,0),coalesce(m.tested,0)
+ FROM answer_default_limits d LEFT JOIN answer_model_state m ON m.singleton=d.singleton`).
+		Scan(&d.Revision, &d.Calls, &d.Tokens, &d.SupportsTokens, &d.Enabled); err != nil {
 		return err
 	}
 	if update {
+		if !d.Enabled {
+			return problem{409, "工作区 AI 已关闭或模型尚未通过连接测试，请刷新后重试"}
+		}
 		if in.Revision != d.Revision {
 			return changedConnection
 		}

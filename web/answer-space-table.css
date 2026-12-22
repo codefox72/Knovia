@@ -1,3 +1,5 @@
+.answer-limits[hidden], .answer-limits:empty { display: none; }
+.answer-limits .form :is(input, button):disabled { cursor: not-allowed; opacity: .65; }
 .answer-limits > .form, .space-limit-edit form {
   background: var(--panel);
   border-radius: 10px;
@@ -14,6 +16,7 @@
 .space-limit-list .workspace-settings-table thead th:last-child { width: 13rem; }
 .space-limit-list:lang(en) .workspace-settings-table thead th:last-child { width: 16rem; }
 .space-limit-actions { display: flex; gap: var(--control-gap); align-items: center; flex-wrap: wrap; }
+.space-limit-actions small { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .space-limit-actions button { border-color: var(--rule); padding: 7px 10px; font-weight: 550; color: var(--tone); }
 .space-limit-edit button, .space-limit-actions button { white-space: normal; }
 @container settings-table (max-width: 740px) {

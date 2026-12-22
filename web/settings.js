@@ -57,11 +57,13 @@ function back(steps) {
     const timer = setTimeout(() => finish(false), 650)
     function finish(success) {
       clearTimeout(timer)
-      window.removeEventListener('popstate', moved, true)
+      window.removeEventListener('popstate', moved)
       traversal = null
       resolve(success || location.href !== start || history.state?.position !== position)
     }
-    window.addEventListener('popstate', moved, { capture: true })
+    // Let the router restore the visible panels before callers awaiting close()
+    // try to close a parent or open another detail in the same settings section.
+    window.addEventListener('popstate', moved)
     try { history.go(-steps) } catch { queueMicrotask(() => finish(false)) }
   })
   return traversal
@@ -120,6 +122,14 @@ export function settingsLink(key, label, action, attrs = {}) {
 }
 
 export function settingsPanel(host, title, content, options = {}) {
+  const key = options.key || opener?.dataset.settingsLink || 'result'
+  if (options.replace) {
+    // Replace a completed step in place. A pending Back traversal could
+    // otherwise close a one-time result before the user has seen it.
+    const entry = route()
+    options.replace.dismiss()
+    write('replaceState', location.href, { ...entry, details: [...entry.details.slice(0, -1), key] })
+  }
   const previous = host.lastElementChild
   const restore = opener || document.activeElement
   const scroll = window.scrollY
@@ -132,7 +142,6 @@ export function settingsPanel(host, title, content, options = {}) {
     host.dataset.url = location.href
     markCurrent(layout)
   }
-  const key = options.key || opener?.dataset.settingsLink || 'result'
   const heading = e('h1', { tabindex: -1 }, title)
   const panel = e('section', { class: 'settings-panel', 'aria-label': title, 'data-settings-detail': key },
     button([icon('back'), t('返回')], () => panel.close(), { class: 'settings-panel-back has-icon', 'aria-label': options.backLabel }),

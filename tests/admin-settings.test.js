@@ -69,7 +69,19 @@ test('admins can find and manage a member across workspace settings', { timeout:
   const approvedPassword = page.getByRole('region', { name: '随机密码', exact: true })
   const manualPassword = await approvedPassword.getByLabel('生成的密码').inputValue()
   assert.match(manualPassword, /^[ACDEFHJKMNPQRTUVWXYacdefhjkmnpqrtuvwxy3479]{20}$/)
+  assert.equal(await page.locator('[data-settings-detail]').count(), 1)
+  assert.equal(await page.evaluate(() => history.state.settingsNavigation.details.at(-1)), 'result')
+  for (const width of [1280, 320, 390]) {
+    await page.setViewportSize({ width, height: 740 })
+    const box = await approvedPassword.getByLabel('生成的密码').boundingBox()
+    const copy = await approvedPassword.getByRole('button', { name: '复制密码' }).boundingBox()
+    const gap = copy.y - box.y - box.height
+    assert.ok(gap >= 14, width + 'px password to copy button gap: ' + gap)
+    assert.ok(Math.abs(box.x + box.width - copy.x - copy.width) <= 1)
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width)
+  }
   await approvedPassword.getByRole('button', { name: '完成' }).click()
+  await approvedPassword.waitFor({ state: 'detached' })
   await manual.waitFor({ state: 'hidden' })
   const manualToken = new URLSearchParams(manualLink.hash.slice(1)).get('invite')
   assert.equal((await invitee.request.post(base + '/api/account/invitation', { data: {

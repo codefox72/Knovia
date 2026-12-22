@@ -131,6 +131,14 @@ export function channelPreferences(data, account, reload, result) {
   }
 
   function draw(group) {
+    // A shorter table can shrink the scroll range and move the tabs under the
+    // pointer. Keep just enough height to preserve the current scroll position.
+    const scroll = window.scrollY
+    if (editor.isConnected) {
+      const below = document.documentElement.scrollHeight - window.innerHeight - scroll
+      const height = editor.getBoundingClientRect().height
+      editor.style.minHeight = scroll > 0 ? Math.ceil(Math.max(0, height - below)) + 'px' : ''
+    }
     active = group
     const [id, , events] = group
     current = events[0]
@@ -170,6 +178,8 @@ export function channelPreferences(data, account, reload, result) {
       : id === 'spaces' ? t('私信只转发部分空间动态。空间删除后无法核对原有授权，删除申请的处理结果只发到站内和邮件。')
         : t('私信只向已验证的账号发送授权范围内的通用提醒，不含页面内容。')
     update()
+    // WebKit can reset the viewport during table replacement even if the new table is taller.
+    if (editor.isConnected && scroll !== window.scrollY) window.scrollTo(window.scrollX, scroll)
   }
 
   async function persist() {

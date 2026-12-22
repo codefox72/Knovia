@@ -363,3 +363,26 @@ test('disabled DM connection previews the saved scope and explains pending acces
   assert.equal(previews.at(-1).enabled, true)
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
 })
+
+test('switching notification categories keeps the tab row in place at the end of the page', async t => {
+  const { context } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  const tabs = page.locator('.channel-groups')
+  const group = id => tabs.locator('[data-category=' + id + ']')
+  for (const [width, height] of [[1440, 1000], [1280, 780], [390, 724]]) {
+    await page.setViewportSize({ width, height })
+    await page.goto('/?settings=notifications')
+    await group('spaces').click()
+    await tabs.evaluate(node => window.scrollBy(0, node.getBoundingClientRect().top - 55))
+    const top = await tabs.evaluate(node => node.getBoundingClientRect().top)
+    assert.ok(await page.evaluate(() => scrollY > 0))
+    for (const id of ['sharing', 'review', 'tasks', 'spaces', 'collaboration']) {
+      await group(id).click()
+      await page.locator('[data-category=' + id + '][aria-pressed=true]').waitFor()
+      const after = await tabs.evaluate(node => new Promise(resolve =>
+        requestAnimationFrame(() => resolve(node.getBoundingClientRect().top))))
+      assert.ok(Math.abs(after - top) <= 1, width + 'px ' + id + ' moved from ' + top + ' to ' + after)
+    }
+  }
+})

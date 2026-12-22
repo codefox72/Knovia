@@ -218,30 +218,29 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     }
   }
 
-  async function generatePassword(body, host, email, after) {
+  async function generatePassword(body, host, email) {
     if (saving) return
     saving = true
     showError(host)
     try {
       const { password } = await api(endpoint, { method: 'POST', body })
       if (!host.isConnected) return
-      await host.close()
-      await after?.()
       const value = input('generatedPassword', { value: password, readonly: true, autocomplete: 'off', spellcheck: 'false' })
       const result = subpage(t('随机密码'), [
         e('p', {}, email, t(' 的密码已生成。请复制后私下交给用户，关闭后无法再次查看。')),
-        field(t('生成的密码'), value),
-        e('div', { class: 'actions end-actions' }, button(t('完成'), () => result.close()),
-          button(t('复制密码'), async () => {
-            try {
-              await navigator.clipboard.writeText(value.value)
-              notice(t('密码已复制'))
-            } catch {
-              value.select()
-              notice(t('请手动复制选中的密码'))
-            }
-          }, { class: 'primary' })),
-      ])
+        e('div', { class: 'form' },
+          field(t('生成的密码'), value),
+          e('div', { class: 'actions end-actions' }, button(t('完成'), () => result.close()),
+            button(t('复制密码'), async () => {
+              try {
+                await navigator.clipboard.writeText(value.value)
+                notice(t('密码已复制'))
+              } catch {
+                value.select()
+                notice(t('请手动复制选中的密码'))
+              }
+            }, { class: 'primary' }))),
+      ], { replace: host })
       result.addEventListener('close', () => { value.value = '' }, { once: true })
       value.select()
       try {

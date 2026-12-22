@@ -309,7 +309,7 @@ export async function showMattermost(host, admin, manager) {
         })
         return
       }
-      const summary = t`保存后有 ${impact.members} 位成员可使用此连接，将取消 ${impact.cancelled} 条投递。`
+      const summary = [t`保存后有 ${impact.members} 位成员可使用此连接。`, t`将取消 ${impact.cancelled} 条投递。`].join(locale === 'en' ? ' ' : '')
       const warning = !body.spaces.length ? t('此连接只允许跨空间个人存储用量提醒。') : ''
       confirmAction(t('预览授权'), [summary, ' ', warning], save)
     }, [

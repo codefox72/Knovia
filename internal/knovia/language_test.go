@@ -1,8 +1,13 @@
 package knovia
 
 import (
+	"go/ast"
+	"go/parser"
+	gotoken "go/token"
 	"net/http"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -90,5 +95,58 @@ func TestMessageTranslations(t *testing.T) {
 				t.Errorf("invalid %s format for %q: %q", lang, source, value)
 			}
 		}
+	}
+}
+
+// A dictionary-only check cannot detect a message missing in every language.
+func TestServerMessageCoverage(t *testing.T) {
+	files, err := filepath.Glob("*.go")
+	if err != nil || len(files) == 0 {
+		t.Fatalf("server source files: %v", err)
+	}
+	fs := gotoken.NewFileSet()
+	check := func(expr ast.Expr) {
+		lit, ok := expr.(*ast.BasicLit)
+		if !ok || lit.Kind != gotoken.STRING {
+			return
+		}
+		key, err := strconv.Unquote(lit.Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The external REST API uses empty messages for status-only errors.
+		if _, found := messages[key]; key != "" && !found {
+			t.Errorf("%s: missing server message %q", fs.Position(lit.Pos()), key)
+		}
+	}
+	for _, name := range files {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		tree, err := parser.ParseFile(fs, name, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ast.Inspect(tree, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.CompositeLit:
+				if id, ok := v.Type.(*ast.Ident); ok && id.Name == "problem" {
+					for i, field := range v.Elts {
+						if pair, ok := field.(*ast.KeyValueExpr); ok {
+							if key, ok := pair.Key.(*ast.Ident); ok && key.Name == "message" {
+								check(pair.Value)
+							}
+						} else if i == 1 {
+							check(field)
+						}
+					}
+				}
+			case *ast.CallExpr:
+				if method, ok := v.Fun.(*ast.SelectorExpr); ok && method.Sel.Name == "text" && len(v.Args) == 1 {
+					check(v.Args[0])
+				}
+			}
+			return true
+		})
 	}
 }

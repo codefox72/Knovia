@@ -27,7 +27,7 @@ const row = (name, details, ...actions) => e('div', { class: 'access-row' },
 const visibility = space => new Map(visibilityOptions).get(space.visibility)
 const panel = (title, ...items) => e('section', { class: 'space-section', 'aria-label': title }, e('h2', {}, title), stack(items))
 export function summary(space) {
-  const usage = n => n ? (n / 1048576).toLocaleString(undefined, { maximumFractionDigits: 2 }) + ' MB' : '0 MB'
+  const usage = n => n ? (n / 1048576).toLocaleString(locale, { maximumFractionDigits: 2 }) + ' MB' : '0 MB'
   return [visibility(space), space.managers || t('冻结'), t`${space.memberCount} 名成员`,
     t`${space.pageCount} 页`, t`回收站 ${space.trashCount} 页`, t`${space.fileCount} 个附件`,
     usage(space.bytes) + (space.quota ? ' / ' + usage(space.quota) : ''), t`${space.shareCount} 个站外链接`].join(' · ')
@@ -123,7 +123,7 @@ export function localSettings(data, change, memberFilter, userId, application, s
       detail = detail.split(' → ').map(value => value === '-1' ? (ev.subject ? t('跟随空间') : t('跟随系统'))
         : value === '0' ? t('不限') : bytes(Number(value))).join(' → ')
     }
-    return row(memberName(ev.actor, ev.name), [new Date(ev.created * 1000).toLocaleString(), ' · ', actions[ev.action] || ev.action,
+    return row(memberName(ev.actor, ev.name), [new Date(ev.created * 1000).toLocaleString(locale), ' · ', actions[ev.action] || ev.action,
       subject ? [' · ', subject] : null, detail ? [' · ', detail] : null])
   })
   if (section === 'managed') return [e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')), stack(events))]

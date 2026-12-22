@@ -36,7 +36,8 @@ export function t(source, ...values) {
     return translations?.[key] ?? source
   }
   const key = source.reduce((text, part, i) => text + '{' + (i - 1) + '}' + part)
-  const one = values[0] === 1 ? messages?.singular?.[key] : undefined
+  // A localized counter may have already been formatted for display.
+  const one = values[0] === 1 || values[0] === '1' ? messages?.singular?.[key] : undefined
   const message = one ?? translations?.[key] ?? key
   // Keep inline elements in the translated position without parsing user text as HTML.
   if (typeof Node !== 'undefined' && values.some(value => value instanceof Node)) {

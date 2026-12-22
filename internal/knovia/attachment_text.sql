@@ -16,6 +16,13 @@ INSERT OR IGNORE INTO attachment_text_policy(id,exclusions)
 *.key
 *.pem');
 
+-- Keep the revision even when all local rules have been cleared, so an
+-- older editor or a batch discovered under old rules cannot restore them.
+CREATE TABLE IF NOT EXISTS attachment_text_space_policy (
+ space_id INTEGER PRIMARY KEY REFERENCES spaces ON DELETE CASCADE,
+ exclusions TEXT NOT NULL, revision INTEGER NOT NULL
+);
+
 -- The retention index also tracks literal strings and remote URLs. Only
 -- direct local links in the immutable current document qualify for search.
 CREATE TABLE IF NOT EXISTS attachment_text_links (

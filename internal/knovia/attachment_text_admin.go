@@ -21,22 +21,24 @@ type textJobRow struct {
 	Attempts  int    `json:"attempts"`
 }
 type textIndexStatus struct {
-	SpaceID     int64        `json:"spaceId,omitempty"`
-	Exclusions  string       `json:"exclusions"`
-	UserID      int64        `json:"userId"`
-	Enabled     bool         `json:"enabled"`
-	MaxMiB      int          `json:"maxMiB"`
-	Revision    int64        `json:"revision"`
-	Bytes       int64        `json:"bytes"`
-	Pending     int          `json:"pending"`
-	Success     int          `json:"success"`
-	Failed      int          `json:"failed"`
-	Skipped     int          `json:"skipped"`
-	Unsupported int          `json:"unsupported"`
-	Excluded    int          `json:"excluded"`
-	Filter      string       `json:"filter"`
-	Jobs        []textJobRow `json:"jobs"`
-	More        bool         `json:"more"`
+	SpaceExclusions string       `json:"spaceExclusions"`
+	SpaceRevision   int64        `json:"spaceRevision"`
+	SpaceID         int64        `json:"spaceId,omitempty"`
+	Exclusions      string       `json:"exclusions"`
+	UserID          int64        `json:"userId"`
+	Enabled         bool         `json:"enabled"`
+	MaxMiB          int          `json:"maxMiB"`
+	Revision        int64        `json:"revision"`
+	Bytes           int64        `json:"bytes"`
+	Pending         int          `json:"pending"`
+	Success         int          `json:"success"`
+	Failed          int          `json:"failed"`
+	Skipped         int          `json:"skipped"`
+	Unsupported     int          `json:"unsupported"`
+	Excluded        int          `json:"excluded"`
+	Filter          string       `json:"filter"`
+	Jobs            []textJobRow `json:"jobs"`
+	More            bool         `json:"more"`
 }
 
 func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u User) error {
@@ -74,7 +76,9 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	out := textIndexStatus{SpaceID: space, UserID: u.ID, Jobs: []textJobRow{}}
-	if err = tx.QueryRow("SELECT enabled,max_mib,revision,exclusions FROM attachment_text_settings CROSS JOIN attachment_text_policy").Scan(&out.Enabled, &out.MaxMiB, &out.Revision, &out.Exclusions); err != nil {
+	if err = tx.QueryRow(`SELECT s.enabled,s.max_mib,s.revision,g.exclusions,coalesce(sp.exclusions,''),coalesce(sp.revision,0)
+		FROM attachment_text_settings s CROSS JOIN attachment_text_policy g
+		LEFT JOIN attachment_text_space_policy sp ON sp.space_id=?`, space).Scan(&out.Enabled, &out.MaxMiB, &out.Revision, &out.Exclusions, &out.SpaceExclusions, &out.SpaceRevision); err != nil {
 		return err
 	}
 	rules, err := parseTextExclusions(out.Exclusions)
@@ -82,9 +86,9 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	// Select the owning page once per file, even if several pages link to it.
-	rows, err := tx.Query(`SELECT j.file_id,f.page_id,f.name,j.status,j.reason,j.attempts,j.bytes,`+retryableTextJob+`
-  FROM attachment_text_jobs j JOIN files f ON j.file_id=f.id
-  WHERE j.parser=? AND (?=0 OR f.page_id IN (SELECT id FROM pages WHERE space_id=?))
+	rows, err := tx.Query(`SELECT j.file_id,f.page_id,f.name,j.status,j.reason,j.attempts,j.bytes,`+retryableTextJob+`,
+  CASE WHEN j.reason='unsupported' THEN coalesce(sp.exclusions,'') ELSE '' END`+textJobFiles+`
+  WHERE j.parser=? AND (?=0 OR owner.space_id=?)
   ORDER BY `+order, textParserVersion, space, space)
 	if err != nil {
 		return err
@@ -92,7 +96,8 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 	defer rows.Close()
 	for rows.Next() {
 		var row textJobRow
-		if err = rows.Scan(&row.ID, &row.PageID, &row.Name, &row.Status, &row.Reason, &row.Attempts, &row.Bytes, &row.Retryable); err != nil {
+		var local string
+		if err = rows.Scan(&row.ID, &row.PageID, &row.Name, &row.Status, &row.Reason, &row.Attempts, &row.Bytes, &row.Retryable, &local); err != nil {
 			return err
 		}
 		visible, err := s.canReadAttachmentText(tx, u, row.ID)
@@ -104,7 +109,7 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		}
 		// Even aggregate counts require the same live reference and download rights.
 		// A new exclusion takes precedence without discarding a cached format.
-		if row.Reason == "excluded" || row.Reason == "unsupported" && rules.excludes(row.Name) {
+		if row.Reason == "excluded" || row.Reason == "unsupported" && rules.excludes(row.Name, local) {
 			out.Excluded++
 			continue
 		}
@@ -156,17 +161,23 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 
 func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u User, space int64) error {
 	var in struct {
-		UserID     int64   `json:"userId"`
-		Revision   *int64  `json:"revision"`
-		MaxMiB     *int    `json:"maxMiB"`
-		Action     string  `json:"action"`
-		Exclusions *string `json:"exclusions"`
-		ID         string  `json:"id"`
+		SpaceID       int64   `json:"spaceId"`
+		SpaceRevision *int64  `json:"spaceRevision"`
+		UserID        int64   `json:"userId"`
+		Revision      *int64  `json:"revision"`
+		MaxMiB        *int    `json:"maxMiB"`
+		Action        string  `json:"action"`
+		Exclusions    *string `json:"exclusions"`
+		ID            string  `json:"id"`
 	}
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
-	if (in.Action == "exclude") != (in.Exclusions != nil) || in.Action != "retry" && in.ID != "" || in.MaxMiB != nil && (in.Action != "rebuild" || *in.MaxMiB < 1 || *in.MaxMiB > 20) {
+	localPolicy := in.Action == "space-exclude"
+	if localPolicy && (space == 0 || in.SpaceID != space || in.SpaceRevision == nil) {
+		return problem{400, "请求格式无效"}
+	}
+	if (in.Action == "exclude" || localPolicy) != (in.Exclusions != nil) || in.Action != "retry" && in.ID != "" || in.MaxMiB != nil && (in.Action != "rebuild" || *in.MaxMiB < 1 || *in.MaxMiB > 20) {
 		return problem{400, "请求格式无效"}
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -177,7 +188,7 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
 	}
-	if space != 0 && in.Action != "retry" {
+	if space != 0 && in.Action != "retry" && !localPolicy {
 		return problem{403, "需要管理员权限"}
 	}
 	var revision int64
@@ -210,15 +221,17 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 		if _, err = tx.Exec("DELETE FROM attachment_text_jobs WHERE ? OR parser<>? OR reason<>'unsupported'", !enabled, textParserVersion); err != nil {
 			return err
 		}
-	case "exclude":
+	case "exclude", "space-exclude":
 		rules, err := parseTextExclusions(*in.Exclusions)
 		if err != nil {
 			return err
 		}
-		if err = rules.apply(tx); err != nil {
-			return err
+		if localPolicy {
+			err = saveSpaceExclusions(tx, space, *in.SpaceRevision, rules)
+		} else if err = rules.apply(tx, 0); err == nil {
+			_, err = tx.Exec("UPDATE attachment_text_policy SET exclusions=?", strings.Join(rules, "\n"))
 		}
-		if _, err = tx.Exec("UPDATE attachment_text_policy SET exclusions=?", strings.Join(rules, "\n")); err != nil {
+		if err != nil {
 			return err
 		}
 	case "retry":

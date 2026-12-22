@@ -35,6 +35,10 @@ test('all settings screens use the selected language, including labels and serve
         await page.locator('.attachment-index-report').waitFor()
         if (key === 'space-attachment-index') {
           await page.locator('.attachment-index-space summary').click()
+          await page.locator('.attachment-index-local summary').click()
+          await page.locator('.attachment-index-local textarea').fill('invalid/*.json')
+          await page.locator('.attachment-index-local .primary').click()
+          await page.getByText(messages[ruleError] || ruleError, { exact: true }).waitFor()
         } else {
           await page.locator('textarea[name=exclusions]').fill('invalid/*.json')
           await page.locator('.attachment-index-policy .primary').click()

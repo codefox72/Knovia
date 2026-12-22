@@ -165,6 +165,11 @@ test('workspace group actions and space permission changes have scoped filters a
   await enableSharing(request)
   const doc = await create('/api/pages', { space: 1, title: 'Private title' })
   assert.ok((await request.put('/api/pages/' + doc.id + '/share', { data: { descendants: false } })).ok())
+  const settings = '/api/spaces/1/attachment-index'
+  const { revision, spaceRevision } = await (await request.get(settings)).json()
+  assert.ok((await request.post(settings, { data: {
+    action: 'space-exclude', userId: 1, spaceId: 1, revision, spaceRevision, exclusions: 'Private-*.log',
+  } })).ok())
   const stale = { name: 'Private trash confirmation', password: 'navigation test password' }
   assert.equal((await request.post('/api/admin/space-trash/empty', { data: stale })).status(), 409)
   assert.ok((await request.put('/api/pages/' + doc.id + '/permissions', { data: { defaultRole: 'none' } })).ok())
@@ -175,6 +180,7 @@ test('workspace group actions and space permission changes have scoped filters a
     ['audit', 'space.empty', 'workspace', '清空空间回收站'],
     ['space-audit', 'share.page', 'page', '分享页面变更'],
     ['space-audit', 'page.permissions', 'page', '修改页面权限'],
+    ['space-audit', 'attachment.index.space-exclude', 'space', '修改空间附件排除规则'],
   ]) {
     await tab.goto('/?settings=' + route)
     const panel = tab.locator('.audit-center')

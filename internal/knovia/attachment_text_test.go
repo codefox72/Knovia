@@ -139,6 +139,8 @@ type attachmentJobInfo struct {
 	Retryable                bool
 }
 type textStatus struct {
+	SpaceExclusions                                    string
+	SpaceRevision                                      int
 	SpaceID, UserID                                    int64
 	MaxMiB                                             int
 	Exclusions                                         string
@@ -439,6 +441,114 @@ func TestAttachmentTextSpaceScope(t *testing.T) {
 	}
 	f.request(manager.client, "GET", path, 404, nil, nil)
 	change("retry", local, 404)
+}
+
+func TestAttachmentTextSpaceExclusions(t *testing.T) {
+	f := setupFixture(t)
+	other := permissionScenarioSpace(f, "view")
+	manager := addPermissionAccount(f, "spacepolicy", 1)
+	if _, err := f.app.db.Exec("INSERT INTO space_administrators VALUES(1,?)", manager.id); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "/api/spaces/1/attachment-index"
+	otherEndpoint := fmt.Sprintf("/api/spaces/%d/attachment-index", other.ID)
+	upload := func(space int64, name, content string) string {
+		t.Helper()
+		p := f.page(space, 0, "Report")
+		var file map[string]string
+		f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, name, []byte(content)), &file)
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: `<a href="` + file["url"] + `">data</a>`}, &p)
+		return file["url"]
+	}
+	local := upload(1, "data.JSON", "LocalReportNeedle")
+	upload(1, ".env", "WorkspaceSecretNeedle")
+	upload(other.ID, "data.JSON", "OtherReportNeedle")
+	initial := awaitTextIndex(f, 3)
+	var policy textStatus
+	readPolicy := func() {
+		t.Helper()
+		f.request(manager.client, "GET", endpoint, 200, nil, &policy)
+	}
+	readPolicy()
+	if policy.Exclusions != initial.Exclusions || policy.SpaceExclusions != "" || policy.SpaceRevision != 0 {
+		t.Fatal(policy)
+	}
+	save := func(path string, space int64, patterns string, code int) {
+		t.Helper()
+		f.request(manager.client, "POST", path, code, map[string]any{"action": "space-exclude", "revision": policy.Revision, "userId": manager.id, "spaceId": space, "spaceRevision": policy.SpaceRevision, "exclusions": patterns}, nil)
+	}
+	save(otherEndpoint, other.ID, "*.json", 404)
+	save(endpoint, other.ID, "*.json", 400)
+	save(endpoint, 1, "bad/*.json", 400)
+	save(endpoint, 1, "*.JSON\n*.json\n*.log", 200)
+	save(endpoint, 1, "", 409)
+	readPolicy()
+	if policy.Exclusions != initial.Exclusions || policy.SpaceExclusions != "*.json\n*.log" || policy.SpaceRevision != 1 || policy.Revision != initial.Revision || policy.Excluded != 2 || policy.Bytes != 0 || len(policy.Jobs) != 0 {
+		t.Fatal(policy)
+	}
+	f.request(manager.client, "GET", local+"?currentText=1", 404, nil, nil)
+	f.request(manager.client, "GET", local+"?download=1", 200, nil, nil)
+	search := func(query string, count int) {
+		t.Helper()
+		var hits []textHit
+		f.request(f.admin, "GET", "/api/search?q="+query, 200, nil, &hits)
+		if len(hits) != count {
+			t.Fatalf("%s: %+v", query, hits)
+		}
+	}
+	search("LocalReportNeedle", 0)
+	search("WorkspaceSecretNeedle", 0)
+	search("OtherReportNeedle", 1)
+	search("data.JSON", 2)
+	var foreign textStatus
+	f.request(f.admin, "GET", otherEndpoint, 200, nil, &foreign)
+	if foreign.SpaceExclusions != "" || foreign.Success != 1 || foreign.Excluded != 0 {
+		t.Fatal(foreign)
+	}
+	var events int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE space_id=1 AND actor_id=? AND action='attachment.index.space-exclude' AND fields NOT LIKE '%json%'", manager.id).Scan(&events); err != nil || events != 1 {
+		t.Fatal(events, err)
+	}
+	// A new upload, restart and full rebuild must honor both layers.
+	upload(1, "late.LOG", "LaterNeedle")
+	workspace := awaitTextIndex(f, 4)
+	if workspace.Success != 1 || workspace.Excluded != 3 || workspace.SpaceExclusions != "" {
+		t.Fatal(workspace)
+	}
+	f.app.Close()
+	f.start()
+	f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"action": "rebuild", "revision": workspace.Revision, "userId": 1}, nil)
+	workspace = awaitTextIndex(f, 4)
+	if workspace.Success != 1 || workspace.Excluded != 3 {
+		t.Fatal(workspace)
+	}
+	search("LaterNeedle", 0)
+	save(endpoint, 1, "", 409)
+	readPolicy()
+	// Editing either layer cannot re-enable a file still excluded by the other.
+	global := func(raw string) {
+		t.Helper()
+		f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"action": "exclude", "revision": workspace.Revision, "userId": 1, "exclusions": raw}, nil)
+		workspace = awaitTextIndex(f, 4)
+		readPolicy()
+	}
+	global(".env\n*.json")
+	if workspace.Excluded != 4 {
+		t.Fatal(workspace)
+	}
+	global(".env")
+	if workspace.Excluded != 3 {
+		t.Fatal(workspace)
+	}
+	search("LocalReportNeedle", 0)
+	save(endpoint, 1, "", 200)
+	workspace = awaitTextIndex(f, 4)
+	if workspace.Excluded != 1 || workspace.Success != 3 {
+		t.Fatal(workspace)
+	}
+	search("LocalReportNeedle", 1)
+	search("LaterNeedle", 1)
+	search("WorkspaceSecretNeedle", 0)
 }
 
 func TestAttachmentTextRequiresLiveDirectSourceAndBothDownloads(t *testing.T) {

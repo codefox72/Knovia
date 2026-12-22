@@ -8,6 +8,11 @@ import (
 	"unicode/utf8"
 )
 
+// Each immutable file belongs to exactly one space via its owning page.
+const textJobFiles = ` FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id
+ JOIN pages owner ON owner.id=f.page_id
+ LEFT JOIN attachment_text_space_policy sp ON sp.space_id=owner.space_id `
+
 type textExclusions []string
 
 func parseTextExclusions(raw string) (textExclusions, error) {
@@ -27,14 +32,44 @@ func parseTextExclusions(raw string) (textExclusions, error) {
 	return patterns, nil
 }
 
-func (patterns textExclusions) excludes(name string) bool {
+func (patterns textExclusions) excludes(name, local string) bool {
 	base := strings.ToLower(path.Base(strings.ReplaceAll(name, `\`, "/")))
 	for _, p := range patterns {
 		if matched, _ := path.Match(p, base); matched {
 			return true
 		}
 	}
+	// Local patterns are validated and normalized on save. They can only
+	// add exclusions, including when the workspace policy changes later.
+	for p := range strings.SplitSeq(local, "\n") {
+		if p != "" {
+			if matched, _ := path.Match(p, base); matched {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+func saveSpaceExclusions(tx *sql.Tx, space, expected int64, rules textExclusions) error {
+	var revision int64
+	var global string
+	if err := tx.QueryRow(`SELECT g.exclusions,coalesce(sp.revision,0) FROM attachment_text_policy g
+		LEFT JOIN attachment_text_space_policy sp ON sp.space_id=?`, space).Scan(&global, &revision); err != nil {
+		return err
+	}
+	if expected != revision {
+		return staleTask
+	}
+	workspace, err := parseTextExclusions(global)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec(`INSERT INTO attachment_text_space_policy(space_id,exclusions,revision) VALUES(?,?,1)
+		ON CONFLICT(space_id) DO UPDATE SET exclusions=excluded.exclusions, revision=revision+1`, space, strings.Join(rules, "\n")); err != nil {
+		return err
+	}
+	return workspace.apply(tx, space)
 }
 
 // Preserve already searchable documents while retrying the files the
@@ -68,7 +103,7 @@ func initAttachmentText(db *sql.DB) error {
 		if _, err = tx.Exec("UPDATE attachment_text_jobs SET parser=? WHERE parser=1", textParserVersion); err != nil {
 			return err
 		}
-		if err = rules.apply(tx); err != nil {
+		if err = rules.apply(tx, 0); err != nil {
 			return err
 		}
 	}
@@ -77,8 +112,9 @@ func initAttachmentText(db *sql.DB) error {
 
 // Remove both search postings and stored excerpts in the same transaction
 // as the policy. Resetting the lease also invalidates a concurrent extraction.
-func (patterns textExclusions) apply(tx *sql.Tx) error {
-	rows, err := tx.Query(`SELECT j.id,f.name,j.status,j.reason FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id WHERE j.reason<>'unsupported'`)
+func (patterns textExclusions) apply(tx *sql.Tx, space int64) error {
+	rows, err := tx.Query(`SELECT j.id,f.name,j.status,j.reason,coalesce(sp.exclusions,'')`+textJobFiles+`
+		WHERE j.reason<>'unsupported' AND (?=0 OR owner.space_id=?)`, space, space)
 	if err != nil {
 		return err
 	}
@@ -90,11 +126,11 @@ func (patterns textExclusions) apply(tx *sql.Tx) error {
 	var changes []change
 	for rows.Next() {
 		var id int64
-		var name, status, reason string
-		if err = rows.Scan(&id, &name, &status, &reason); err != nil {
+		var name, status, reason, local string
+		if err = rows.Scan(&id, &name, &status, &reason, &local); err != nil {
 			return err
 		}
-		exclude := patterns.excludes(name)
+		exclude := patterns.excludes(name, local)
 		if exclude != (reason == "excluded") {
 			changes = append(changes, change{id, exclude, status == "success"})
 		}

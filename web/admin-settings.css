@@ -364,3 +364,16 @@
   width: 100%; min-height: 7.5em; resize: vertical; line-height: 1.5; font-family: ui-monospace, monospace;
 }
 .attachment-index-policy [role=alert] { color: var(--danger); }
+.attachment-index-policy [role=alert] button { display: block; margin-top: 10px; color: var(--tone); text-decoration: underline; }
+.attachment-index-local summary {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 10px 14px; list-style: none; cursor: pointer;
+}
+.attachment-index-local summary::-webkit-details-marker { display: none; }
+.attachment-index-local summary strong { font-size: 16px; }
+.attachment-index-local summary span {
+  margin-left: auto; padding: 6px 12px; font-size: 13px; font-weight: 600;
+  border-radius: 7px; background: var(--accent); color: var(--tone);
+}
+.attachment-index-local[open] summary span { display: none; }
+.attachment-index-local[open] summary::after { content: "⌃"; margin-left: auto; color: var(--tone); }
+.attachment-index-local > p { margin: 12px 0; font-size: 13px; line-height: 1.6; }

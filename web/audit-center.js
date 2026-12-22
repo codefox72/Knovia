@@ -8,6 +8,7 @@ const groupActions = {
   'groupHook.test': t('测试群推送'), 'groupHook.pause': t('暂停群推送'), 'groupHook.export': t('导出群推送记录'),
 }
 const commonActions = {
+  'attachment.index.retry': t('重试附件提取'),
   'quota.update': t('调整存储配额'),
   'space.deletion.request': t('申请删除空间'),
   'space.deletion.cancel': t('取消空间删除申请'),
@@ -66,10 +67,10 @@ const workspaceActions = {
   'attachment.index.enable': t('启用全文检索'), 'attachment.index.disable': t('停用全文检索'),
   'attachment.index.clear': t('清空附件索引'), 'attachment.index.rebuild': t('重建附件索引'),
   'attachment.index.exclude': t('修改附件索引排除规则'),
-  'attachment.index.retry': t('重试附件提取'),
   'audit.retention': t('调整审计保留期'),
 }
 const spaceActions = {
+  'attachment.index.space-exclude': t('修改空间附件排除规则'),
   'groupHook.delivery': t('投递群通知'),
   'share.page': t('分享页面变更'),
   'share.settings': t('修改分享设置'),

@@ -19,13 +19,13 @@ function showSpacePolicy(card, { enabled, maxMiB, exclusions }) {
     e('div', { class: 'attachment-index-state' },
       e('h2', {}, t('检索状态')),
       e('strong', { 'data-enabled': String(enabled) }, enabled ? t('已启用') : t('已停用'))),
-    e('p', {}, enabled ? t('全文检索由工作区管理员统一配置，不受空间 AI 开关影响。')
+    e('p', {}, enabled ? t('检索开关和提取上限由工作区管理员设置，不受空间 AI 开关影响。')
       : t('工作区已停用全文检索。已有索引会保留，仍可按文件名和别名搜索。')),
     e('div', { class: 'attachment-index-limit' }, t('单个附件上限'), e('strong', {}, maxMiB + ' MiB')),
     patterns.length ? e('details', { open },
-      e('summary', {}, t('排除规则'), ' (', patterns.length, ')'),
+      e('summary', {}, t('工作区排除规则'), ' (', patterns.length, ') · ', t('只读')),
       e('p', {}, t('文件名匹配以下规则的附件不参与全文检索和 AI 问答。')),
-      e('ul', {}, patterns.map(pattern => e('li', {}, e('code', {}, pattern))))) : e('p', {}, t('未设置排除规则')))
+      e('ul', {}, patterns.map(pattern => e('li', {}, e('code', {}, pattern))))) : e('p', {}, t('工作区未设置排除规则')))
 }
 
 export async function loadAttachmentIndex(section, userId, spaceId = 0) {
@@ -43,23 +43,34 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
     if (limit.value === String(settings.maxMiB)) editRevision = undefined
     else editRevision ??= settings.revision
   })
-  let ruleRevision
+  const ruleAction = spaceId ? 'space-exclude' : 'exclude'
+  let ruleDraft
   const patterns = e('textarea', { name: 'exclusions', rows: 4, spellcheck: 'false', autocapitalize: 'off',
-    placeholder: '.env\n.env.*\n*.key\n*.pem' })
+    placeholder: spaceId ? '*.log\nprivate-*.json' : '.env\n.env.*\n*.key\n*.pem' })
   const ruleError = e('p', { role: 'alert', hidden: true })
+  const localSummary = e('summary')
   patterns.addEventListener('input', () => {
     ruleError.hidden = true
-    if (patterns.value === settings.exclusions) ruleRevision = undefined
-    else ruleRevision ??= settings.revision
+    if (patterns.value === settings.exclusions) ruleDraft = undefined
+    else ruleDraft ??= settings
   })
-  const policy = spaceId ? null : e('section', { class: 'settings-card attachment-index-policy' },
-    e('h2', {}, t('排除规则')),
-    e('p', {}, t('符合规则的附件不参与全文检索和 AI 问答。保存后会移除对应的正文索引，仍可按文件名和别名搜索。')),
-    form(() => change('exclude', { exclusions: patterns.value }, ruleRevision ?? settings.revision), [
-      field(t('排除的文件名'), patterns),
-      e('small', {}, t('每行一个文件名，不区分大小写。* 匹配任意数量的字符，? 匹配一个字符。留空表示不排除。')),
-      ruleError,
-    ], t('保存排除规则')))
+  function saveRules() {
+    const base = ruleDraft ?? settings
+    const scope = spaceId ? { spaceId, spaceRevision: base.spaceRevision } : {}
+    return change(ruleAction, { ...scope, exclusions: patterns.value }, base.revision)
+  }
+  const policy = e(spaceId ? 'details' : 'section', {
+    class: 'settings-card attachment-index-policy' + (spaceId ? ' attachment-index-local' : ''),
+  }, spaceId ? localSummary : e('h2', {}, t('排除规则')),
+  e('p', {}, spaceId
+    ? t('工作区规则始终生效。下方规则只追加到本空间，清空后仍会遵守工作区规则。')
+    : t('工作区规则适用于所有空间。空间管理员可追加本空间的规则。')),
+  e('p', {}, t('符合规则的附件不参与全文检索和 AI 问答。保存后会移除对应的正文索引，仍可按文件名和别名搜索。')),
+  form(saveRules, [
+    field(spaceId ? t('本空间排除的文件名') : t('排除的文件名'), patterns),
+    e('small', {}, t('每行一个文件名，最多 64 条，不区分大小写。* 匹配任意数量的字符，? 匹配一个字符。')),
+    ruleError,
+  ], spaceId ? t('保存空间规则') : t('保存排除规则')))
   const controls = spaceId ? e('section', { class: 'settings-card attachment-index-space' }) : e('section', { class: 'settings-card' },
     title,
     e('p', {}, t('提取正式页面中的 PDF、DOCX 和可读文本，包括 JSON、日志、源代码等。停用后保留索引，仍可按文件名或别名搜索。')),
@@ -70,7 +81,7 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
     ], t('应用并重建')))
 
   function change(action, other = {}, revision = settings.revision) {
-    if ((spaceId && action !== 'retry') || writing || !controls.isConnected || section.hasAttribute('aria-busy')) return
+    if ((spaceId && action !== 'retry' && action !== ruleAction) || writing || !controls.isConnected || section.hasAttribute('aria-busy')) return
     if (action !== 'retry') filter = 'auto'
     return update(action === 'retry' ? offset : 0, { action, userId, revision, ...other })
   }
@@ -91,7 +102,10 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
   }
 
   section.checkIndex = () => {
-    if (spaceId) controls.remove()
+    if (spaceId) {
+      controls.remove()
+      policy.remove()
+    }
     report?.remove()
     report = null
     return update(offset, null, true)
@@ -102,7 +116,7 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
     section.removeAttribute('aria-busy')
     settings = undefined
     patterns.value = ''
-    ruleRevision = undefined
+    ruleDraft = undefined
     ruleError.hidden = true
     editRevision = undefined
     report = null
@@ -125,8 +139,8 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
       if (body?.action === 'rebuild' && data.userId === userId && limit.value === String(body.maxMiB)) {
         editRevision = undefined
       }
-      if (body?.action === 'exclude' && data.userId === userId) {
-        if (patterns.value === body.exclusions) ruleRevision = undefined
+      if (body?.action === ruleAction && data.userId === userId) {
+        if (patterns.value === body.exclusions) ruleDraft = undefined
         ruleError.hidden = true
         notice(t('排除规则已保存'))
       }
@@ -145,8 +159,15 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
       show(data, followup, body?.action)
     } catch (error) {
       if (current !== generation || !section.isConnected) return
-      if (body?.action === 'exclude' && error.status === 400) {
+      if (body?.action === ruleAction && [400, 409].includes(error.status)) {
         ruleError.textContent = error.message
+        if (error.status === 409) {
+          ruleError.append(button(t('放弃编辑并加载最新规则'), () => {
+            ruleDraft = undefined
+            ruleError.hidden = true
+            return update()
+          }))
+        }
         ruleError.hidden = false
         for (const button of buttons) button.disabled = false
       } else clearPanel(error.message)
@@ -154,7 +175,7 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
       if (body) writing = false
       if (current === generation && !writing) {
         section.removeAttribute('aria-busy')
-        if (policy) for (const button of [...controls.querySelectorAll('button'), ...policy.querySelectorAll('button')]) button.disabled = false
+        for (const button of [...controls.querySelectorAll('button'), ...policy.querySelectorAll('button')]) button.disabled = false
       } else if (body && section.isConnected && settings) {
         // A focus check overtook a mutation. Read once after it settles,
         // without replaying the write or showing its older report.
@@ -164,18 +185,21 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
   }
 
   function show(data, followup, action) {
-    const { enabled, revision, jobs, maxMiB, exclusions = '' } = data
-    settings = { enabled, revision, maxMiB, exclusions }
+    const { enabled, revision, jobs, maxMiB, spaceRevision } = data
+    const exclusions = (spaceId ? data.spaceExclusions : data.exclusions) ?? ''
+    settings = { enabled, revision, maxMiB, exclusions, spaceRevision }
+    if (!ruleDraft && patterns.value !== exclusions) patterns.value = exclusions
     if (spaceId) {
       showSpacePolicy(controls, data)
-      if (!controls.isConnected) section.replaceChildren(controls)
+      const count = exclusions ? exclusions.split('\n').length : 0
+      localSummary.replaceChildren(e('strong', {}, t('本空间排除规则'), ' (', count, ')'),
+        e('span', {}, count ? t('编辑规则') : t('添加规则')))
     } else {
-      if (ruleRevision === undefined && patterns.value !== exclusions) patterns.value = exclusions
       title.textContent = enabled ? t('已启用') : t('已停用')
       toggle.textContent = enabled ? t('停用全文检索') : t('启用全文检索')
       if (editRevision === undefined && limit.value !== String(maxMiB)) limit.value = maxMiB
-      if (!controls.isConnected) section.replaceChildren(controls, policy)
     }
+    if (!controls.isConnected) section.replaceChildren(controls, policy)
     report?.remove()
     function page(next) {
       filter = data.filter
@@ -222,7 +246,7 @@ export async function loadAttachmentIndex(section, userId, spaceId = 0) {
     section.append(report)
     // Resolving new document links also happens in the background. Recheck
     // a freshly empty queue once, without replacing an edited setting.
-    if (enabled && (data.pending || action === 'exclude' || (!jobs.length && !followup))) {
+    if (enabled && (data.pending || action === ruleAction || (!jobs.length && !followup))) {
       timer = setTimeout(() => {
         if (report?.isConnected && !section.contains(document.activeElement) && (spaceId || limit.value === String(data.maxMiB))) {
           update(offset, null, true)

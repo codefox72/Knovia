@@ -311,6 +311,21 @@ func TestLocalAnswersFileLocationAndDownload(t *testing.T) {
 	if c.ID != p.ID || c.Attachment == nil || c.Attachment.ID != file["id"] || c.Match == nil || c.Match.Line != 3 || c.Match.Source != "attachmentContent" || c.Quote != "Deploy to staging." {
 		t.Fatal(c)
 	}
+	// Excluding a previously cited file must remove its evidence before
+	// another question can send those passages to the configured model.
+	endpoint := fmt.Sprintf("/api/spaces/%d/attachment-index", space.ID)
+	setRules := func(rules string) {
+		t.Helper()
+		var policy textStatus
+		f.request(f.admin, "GET", endpoint, 200, nil, &policy)
+		f.request(f.admin, "POST", endpoint, 200, map[string]any{"action": "space-exclude", "spaceId": space.ID, "spaceRevision": policy.SpaceRevision, "revision": policy.Revision, "userId": 1, "exclusions": rules}, nil)
+	}
+	setRules("*.txt")
+	if out := ask(); out.Status != "unknown" || len(out.Related)+len(out.Citations) > 0 || requests.Load() != 1 {
+		t.Fatal(out)
+	}
+	setRules("")
+	awaitTextIndex(f, 1)
 	f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "set", "name": "仅评论", "abilities": []string{"comment"}}, nil)
 	for _, page := range []Page{p, owner} {
 		setPermissionRows(f, page, "none", pageGrant{User: reader.id, Role: "set:1"})

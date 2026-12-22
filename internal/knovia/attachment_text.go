@@ -63,18 +63,17 @@ func (s *Server) attachmentTextStep(ctx context.Context) (bool, error) {
 			return false, err
 		}
 		var id int64
-		var file, name, exclusions string
-		err = s.readers.QueryRowContext(ctx, `SELECT j.id,j.file_id,f.name,(SELECT exclusions FROM attachment_text_policy)
-           FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id
+		var file, name, exclusions, local string
+		err = s.readers.QueryRowContext(ctx, `SELECT j.id,j.file_id,f.name,(SELECT exclusions FROM attachment_text_policy),coalesce(sp.exclusions,'')`+textJobFiles+`
            WHERE status='pending' AND lease<=unixepoch() AND parser=?
            AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=j.file_id)
-           ORDER BY lease,j.id LIMIT 1`, textParserVersion).Scan(&id, &file, &name, &exclusions)
+           ORDER BY lease,j.id LIMIT 1`, textParserVersion).Scan(&id, &file, &name, &exclusions, &local)
 		if err == nil {
 			rules, err := parseTextExclusions(exclusions)
 			if err != nil {
 				return false, err
 			}
-			return s.extractAttachment(ctx, id, file, name, maxMiB, revision, rules.excludes(name))
+			return s.extractAttachment(ctx, id, file, name, maxMiB, revision, rules.excludes(name, local))
 		}
 		if err != sql.ErrNoRows {
 			return false, err
@@ -114,20 +113,23 @@ func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision i
 	if !enabled {
 		return false, nil
 	}
-	rows, err := s.readers.QueryContext(ctx, `SELECT DISTINCT c.file_id,f.name FROM current_attachment_text c JOIN files f ON f.id=c.file_id
+	rows, err := s.readers.QueryContext(ctx, `SELECT DISTINCT c.file_id,f.name,coalesce(sp.exclusions,''),coalesce(sp.revision,0)
+        FROM current_attachment_text c JOIN files f ON f.id=c.file_id
+        LEFT JOIN attachment_text_space_policy sp ON sp.space_id=c.space_id
         WHERE NOT EXISTS (SELECT 1 FROM attachment_text_jobs j WHERE j.file_id=c.file_id) LIMIT 16`)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
 	type candidate struct {
-		ID, Reason string
-		name       string
+		ID, Reason    string
+		name, local   string
+		SpaceRevision int64
 	}
 	var batch []candidate
 	for rows.Next() {
 		var item candidate
-		if err = rows.Scan(&item.ID, &item.name); err != nil {
+		if err = rows.Scan(&item.ID, &item.name, &item.local, &item.SpaceRevision); err != nil {
 			return false, err
 		}
 		batch = append(batch, item)
@@ -144,9 +146,9 @@ func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision i
 		return false, err
 	}
 	// Check policy before touching the upload. No transaction is held during
-	// file I/O. The revision guard below discards a batch if policy changed.
+	// file I/O. Recheck both revisions before enqueueing each file.
 	for i, item := range batch {
-		if rules.excludes(item.name) {
+		if rules.excludes(item.name, item.local) {
 			batch[i].Reason = "excluded"
 		} else if s.unsupportedAttachment(item.ID, item.name) {
 			batch[i].Reason = "unsupported"
@@ -157,11 +159,14 @@ func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision i
 		return false, err
 	}
 	_, err = s.db.ExecContext(ctx, `WITH candidates AS (
-        SELECT json_extract(value,'$.ID') AS id,json_extract(value,'$.Reason') AS reason FROM json_each(?)
+        SELECT json_extract(value,'$.ID') AS id,json_extract(value,'$.Reason') AS reason,
+            json_extract(value,'$.SpaceRevision') AS local_revision FROM json_each(?)
     ) INSERT OR IGNORE INTO attachment_text_jobs(file_id,parser,status,reason)
         SELECT id,?,CASE WHEN reason='' THEN 'pending' ELSE 'skipped' END,reason FROM candidates
         WHERE (SELECT enabled AND revision=? FROM attachment_text_settings)
-        AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=candidates.id)`, string(data), textParserVersion, revision)
+        AND EXISTS(SELECT 1 FROM current_attachment_text c
+             LEFT JOIN attachment_text_space_policy sp ON sp.space_id=c.space_id
+             WHERE c.file_id=candidates.id AND coalesce(sp.revision,0)=candidates.local_revision)`, string(data), textParserVersion, revision)
 	return true, err
 }
 

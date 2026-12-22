@@ -166,7 +166,7 @@ Indexing begins after a published page links directly to the file. Allow time fo
 
 If the search only finds file names, check whether you limited it to names. Scans, encrypted files, damaged or unsupported formats and files over the limit remain searchable by name and alias.
 
-Space administrators can open **Settings → Space → Full-text search** to check progress and retry temporary failures in the selected space. Select a filename to open its owning page. Each indexed file shows the number of bytes used by its extracted text and location data. Workspace administrators can [manage indexing and exclusions](deployment.en.md#attachment-text-search).
+Space administrators can open **Settings → Space → Full-text search** to check progress and retry temporary failures in the selected space. Expand **Space exclusions**, enter one filename or pattern per line and select **Save space rules**. Matching attachment text is excluded from full-text search and AI answers. Workspace rules always apply. Select a filename to open its owning page. Each indexed file shows the number of bytes used by its extracted text and location data. Workspace administrators can [manage indexing and exclusions](deployment.en.md#attachment-text-search).
 
 ### Organizing space shortcuts and tags
 

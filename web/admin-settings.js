@@ -9,7 +9,7 @@ import { saveWithPermissionPreview } from './permission-ui.js'
 import { loadStorage } from './storage.js'
 import { localSettings, roleOptions, summary } from './space-access.js'
 import { spaceAISettings } from './answer-limits.js'
-import './admin-settings.css'
+import { directory } from './settings-directory.js'
 
 const personColumns = [[t('姓名')], [t('邮箱'), 'email']]
 const accountRoles = [['member', t('成员', 'role')], ['admin', t('管理员')]]
@@ -28,10 +28,8 @@ function spaceCreationStatus(user) {
     icon('inherit'), user.membersCanCreateSpaces ? t('允许') : t('禁止'))
 }
 
-const pageSize = 10
 const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'short' })
 
-const searchText = item => `${item.name} ${item.email || ''}`.toLocaleLowerCase()
 const errorMessage = () => e('p', { class: 'workspace-settings-error', role: 'alert' })
 const showError = (modal, text = '') => { modal.querySelector('.workspace-settings-error').textContent = text }
 const checkbox = (name, label) => e('label', { class: 'workspace-settings-check' }, input(name, { type: 'checkbox' }), label)
@@ -62,66 +60,6 @@ function spaceSection(label, ...children) {
 function spaceDeletionRow(description, ...controls) {
   return e('section', { class: 'space-removal', 'aria-label': t('删除空间') },
     e('div', {}, e('h2', {}, t('删除空间')), description), e('div', { class: 'actions' }, controls))
-}
-
-function directory({ label, search, columns, entries, row, empty, noMatches, filterState = { query: '' } }) {
-  let currentPage = filterState.page || 0
-  let records = entries
-  const filter = input('filter', {
-    type: 'search', 'aria-label': search, placeholder: search, value: filterState.query,
-    oninput: () => {
-      filterState.query = filter.value
-      goToPage(0)
-    },
-  })
-  const count = e('span', { class: 'workspace-settings-count', role: 'status' })
-  const body = e('tbody')
-  const table = e('table', { class: 'workspace-settings-table', 'aria-label': label },
-    e('thead', {}, e('tr', {}, columns.map(([title, className]) =>
-      e('th', { scope: 'col', class: className ? `workspace-settings-${className}` : null }, title)))), body)
-  const frame = e('div', { class: 'workspace-settings-table-frame' }, table)
-  const pageLabel = e('span', { class: 'workspace-settings-count' })
-  const previous = button(t('上一页'), () => goToPage(currentPage - 1))
-  const next = button(t('下一页'), () => goToPage(currentPage + 1))
-  const pages = e('nav', { class: 'workspace-settings-pages', 'aria-label': t`${label}分页` }, previous, pageLabel, next)
-  const node = e('div', { class: 'workspace-settings-directory' },
-    e('div', { class: 'workspace-settings-toolbar' }, e('div', { class: 'workspace-settings-search' }, icon('search'), filter), count),
-    frame, pages)
-
-  function goToPage(page) {
-    currentPage = page
-    render()
-  }
-
-  function focusRow(key) {
-    const action = body.querySelector(`[data-row-action="${CSS.escape(key)}"]`)
-    if (action) action.focus({ preventScroll: true })
-    else filter.focus({ preventScroll: true })
-  }
-
-  function render() {
-    const query = filter.value.trim().toLocaleLowerCase()
-    const matches = query ? records.filter(item => searchText(item).includes(query)) : records
-    const pageCount = Math.max(1, Math.ceil(matches.length / pageSize))
-    currentPage = Math.max(0, Math.min(currentPage, pageCount - 1))
-    filterState.page = currentPage
-    const start = currentPage * pageSize
-    const visible = matches.slice(start, start + pageSize)
-    const active = body.contains(document.activeElement) ? document.activeElement.dataset.rowAction : null
-    body.replaceChildren(...(visible.length ? visible.map(row) : [e('tr', {},
-      e('td', { class: 'workspace-settings-empty', colspan: columns.length }, query ? noMatches : empty))]))
-    count.textContent = t`${matches.length} 条${query ? t('结果') : t('记录')}`
-    pages.hidden = pageCount === 1
-    previous.disabled = currentPage === 0
-    next.disabled = currentPage === pageCount - 1
-    pageLabel.textContent = `${currentPage + 1} / ${pageCount}`
-    if (active) focusRow(active)
-    else if (document.activeElement === previous && previous.disabled) (pages.hidden ? filter : next).focus()
-    else if (document.activeElement === next && next.disabled) (pages.hidden ? filter : previous).focus()
-  }
-
-  render()
-  return { node, focusRow, update(items) { records = items; render() } }
 }
 
 export async function showAdminSettings(host, { section, spaceID, application, initial, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {

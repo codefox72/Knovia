@@ -1,12 +1,11 @@
 import { api, button, dialog, element as e, field, form, notice, personName } from './dom.js'
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
-import { limitInput } from './answer-limits.js'
+import { limitInput, limitReset } from './answer-limits.js'
 import './answer-members.css'
 
 const format = n => n.toLocaleString(locale)
 const cap = n => n ? format(n) : t('不限')
-const reset = () => t('每天 UTC 00:00（北京时间 08:00）重置。')
 const tokenCount = item => item.usedCalls && !item.reported ? t('未返回') : format(item.usedTokens)
 const used = (item, tokens) => [format(item.usedCalls) + ' ' + t('次'), tokens ? tokenCount(item) + ' token' : ''].filter(Boolean).join(' · ')
 
@@ -129,7 +128,7 @@ export function personalAI() {
       picker.addEventListener('change', render)
       render()
       host.replaceChildren(e('h2', {}, title), spaces.length > 1 ? picker : e('strong', {}, spaces[0].name), detail,
-        e('small', {}, t('空间和工作区上限仍生效。'), reset()))
+        e('small', {}, t('空间和工作区上限仍生效。'), limitReset()))
     } catch (failure) {
       host.replaceChildren(e('h2', {}, title), e('p', { role: 'alert' }, failure.message), button(t('重试'), load))
     }

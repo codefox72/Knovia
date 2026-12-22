@@ -2,7 +2,8 @@ import { switchState } from './switch.js'
 import { api, button, element as e, field, form, input } from './dom.js'
 import { t } from './i18n.js'
 import { select } from './select.js'
-import { limitInput, showSpaceLimits, workspaceUsage } from './answer-limits.js'
+import { limitInput, workspaceUsage } from './answer-limits.js'
+import { showSpaceLimits } from './answer-space-table.js'
 
 const path = '/api/admin/answers'
 const policy = '/api/search/ask/external'
@@ -10,12 +11,12 @@ const labels = { off: t('关闭', 'mode'), local: t('本机模型'), external: t
 const note = text => e('p', { class: 'ai-note' }, text)
 const number = (name, value, min, max) => input(name, { type: 'number', value, min, max, required: true })
 
-export async function showAnswerSettings(host, onMode) {
+export async function showAnswerSettings(host, onMode, memberSettings) {
   const card = e('section', { class: 'settings-card ai-settings' }, t('正在加载设置…'))
   const limits = e('section', { class: 'settings-card ai-settings answer-limits' })
   const panel = e('section', { class: 'settings-panel' }, e('h1', {}, t('AI 设置')), card, limits)
   host.replaceChildren(panel)
-  const retry = () => showAnswerSettings(host, onMode)
+  const retry = () => showAnswerSettings(host, onMode, memberSettings)
   try {
     render(await api(path))
   } catch (error) {
@@ -49,7 +50,7 @@ export async function showAnswerSettings(host, onMode) {
     function refreshUsage() {
       card.querySelector('.ai-summary')?.remove()
       if (active !== 'off') card.append(workspaceUsage(data))
-      void showSpaceLimits(limits)
+      void showSpaceLimits(limits, memberSettings)
       if (active === 'external' && data.tested) void workspaceApproval(approvals)
     }
     let busy = false

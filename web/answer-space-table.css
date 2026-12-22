@@ -1,0 +1,33 @@
+.answer-limits > .form, .space-limit-edit form {
+  background: var(--panel);
+  border-radius: 10px;
+  padding: 16px;
+}
+.answer-limits h3 { font-size: 15px; }
+.answer-limits [inert] { opacity: .58; }
+.answer-limits .workspace-settings-error button { margin-inline-start: var(--control-gap); }
+.space-limit-list { min-width: 0; }
+.space-limit-list .workspace-settings-table :is(th, td) { padding-block: 14px; overflow-wrap: anywhere; }
+.space-limit-list .workspace-settings-table th small {
+  display: block; margin-top: 6px; font-weight: 400; color: var(--muted); font-size: 12px;
+}
+.space-limit-list .workspace-settings-table thead th:last-child { width: 13rem; }
+.space-limit-list:lang(en) .workspace-settings-table thead th:last-child { width: 16rem; }
+.space-limit-actions { display: flex; gap: var(--control-gap); align-items: center; flex-wrap: wrap; }
+.space-limit-actions button { border-color: var(--rule); padding: 7px 10px; font-weight: 550; color: var(--tone); }
+.space-limit-edit button, .space-limit-actions button { white-space: normal; }
+@container settings-table (max-width: 740px) {
+  .space-limit-list .workspace-settings-table tbody tr {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--item-gap);
+    padding: 16px;
+  }
+  .space-limit-list .workspace-settings-table tbody :is(th, td, td:last-child) {
+    grid-area: auto; padding: 0; color: var(--ink);
+  }
+  .space-limit-list td[data-label] { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 12px; }
+  .space-limit-list td[data-label]::before { content: attr(data-label); color: var(--muted); }
+  .space-limit-list .workspace-settings-table tbody .space-limit-edit { padding: 0; }
+  .space-limit-edit form { border-radius: 0; }
+  .space-limit-actions button { min-height: 40px; }
+}

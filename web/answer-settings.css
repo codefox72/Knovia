@@ -1,6 +1,6 @@
 .ai-settings { display: grid; gap: 16px; overflow-wrap: anywhere; }
-.ai-settings :is(h2, h3, p) { margin: 0; }
-.ai-settings .form { width: 100%; min-width: 0; }
+.settings-card.ai-settings :is(h2, h3, p) { margin: 0; }
+.settings-card.ai-settings .form { width: 100%; min-width: 0; }
 .ai-fields { display: grid; gap: 14px 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); }
 .ai-fields:empty, .ai-settings > div:empty { display: none; }
 .ai-fields > :is(p, :has([name=endpoint])) { grid-column: 1 / -1; }
@@ -35,11 +35,9 @@
 .space-ai .mode-switch[aria-busy] { cursor: progress; }
 .space-ai .ai-warning { color: var(--ink); font-weight: 600; }
 .ai-summary { border-top: 1px solid var(--rule); padding-top: 16px; }
-.answer-limits .ai-summary { border-top: 0; padding-top: 0; }
 .ai-usage { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(min(156px, 100%), 1fr)); }
 .ai-usage > p { grid-column: 1 / -1; }
 .ai-meter { background: var(--wash); padding: 12px 16px; border-radius: 10px; display: grid; gap: 6px; font-variant-numeric: tabular-nums; }
 .ai-meter span { color: var(--muted); font-size: 13px; }
-.ai-settings .form > .field:has([data-select=limitSpace]) { max-width: 100%; }
 .ai-settings .form > p:empty { display: none; }
 .ai-settings .form > .ai-actions { column-gap: 12px; align-items: center; }

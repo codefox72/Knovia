@@ -278,8 +278,11 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
         button(t('设置'), () => edit(report, null, offset), { 'aria-label': t('设置缺省') }),
         e('span', {}, report.custom ? t('单独设置') : t('跟随系统'), ' · ', cap(report.default)))
       summary.replaceChildren(...(ai ? [totals, totalAI, defaults, defaultAI] : [totals, defaults]))
-      aiNote.hidden = !ai
-      if (ai) aiNote.textContent = t('成员共用空间 AI 额度，任一上限用尽即暂停相应调用。') + ' ' + t('每天 UTC 00:00（北京时间 08:00）重置。')
+      aiNote.hidden = false
+      aiNote.textContent = ai
+        ? t('在成员行选择「管理 → 设置 AI 配额」，可单独限制或禁用该成员的 AI。') + ' ' +
+          t('成员共用空间 AI 额度，任一上限用尽即暂停相应调用。') + ' ' + t('每天 UTC 00:00（北京时间 08:00）重置。')
+        : t('工作区的 AI 模型通过连接测试后，可在这里设置成员默认配额和个人 AI 配额。')
       renderTable(report.members || [], report.more, offset, report)
     } catch (err) {
       if (!section.isConnected || seq !== request) return

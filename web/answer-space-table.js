@@ -1,0 +1,119 @@
+import { api, button, element as e, field, form } from './dom.js'
+import { t } from './i18n.js'
+import { limitInput, limitReset } from './answer-limits.js'
+import { aiMeter } from './answer-members.js'
+import { directory } from './settings-directory.js'
+import './answer-space-table.css'
+
+const path = '/api/admin/answers/limits'
+const note = text => e('p', { class: 'ai-note' }, text)
+
+export async function showSpaceLimits(host, memberSettings, filterState = { query: '' }) {
+  let data
+  const retry = () => showSpaceLimits(host, memberSettings, filterState)
+  try {
+    data = await api(path)
+  } catch (failure) {
+    host.replaceChildren(e('p', { role: 'alert' }, failure.message), button(t('重试'), retry))
+    return
+  }
+  const title = t('空间每日 AI 上限')
+  const callsLabel = t('今日调用 / 上限')
+  const tokensLabel = t('今日 token / 上限')
+  const columns = [[t('空间')], [callsLabel]]
+  if (data.supportsTokens) columns.push([tokensLabel])
+  columns.push([t('操作')])
+  const saved = e('p', { role: 'status', class: 'workspace-settings-saved' })
+  const defaults = editor()
+  const list = directory({
+    label: title, search: t('搜索空间'), columns, entries: data.spaces, row, filterState,
+    empty: t('暂无记录'), noMatches: t('没有匹配的结果'),
+  })
+  host.replaceChildren(e('h2', {}, title),
+    note(t('留空或填 0 表示不限。两项可同时生效，先达到任一上限即暂停调用。工作区总上限仍然有效。')))
+  if (!data.supportsTokens) host.append(note(t('模型通过连接测试并返回用量后，才能设置 token 上限。')))
+  host.append(defaults, saved, e('section', { class: 'space-limit-list' }, list.node),
+    note(t('空间管理员可在「成员与用量」中设置成员默认配额和个人 AI 配额。')),
+    note(limitReset() + ' ' + t('本机跨空间提问时，每个提供资料的空间记 1 次调用，token 在这些空间之间均分。')),
+    note(t('服务在回答后才返回用量，最后一次可能超过 token 上限，下一次请求会被拦截。')))
+
+  function row(item) {
+    const edit = button(t('设置上限'), () => open(item, edit.closest('tr')), { 'data-row-action': item.space })
+    const manage = memberSettings.get(item.space)
+    return e('tr', {},
+      e('th', { scope: 'row' }, item.name, e('small', {}, item.inherited ? t('工作区默认') : t('单独设置'))),
+      e('td', { 'data-label': callsLabel }, aiMeter(item, 'calls')),
+      data.supportsTokens ? e('td', { 'data-label': tokensLabel }, aiMeter(item, 'tokens')) : null,
+      e('td', {}, e('div', { class: 'space-limit-actions' }, edit, manage ? button(t('成员配额'), manage) : null)))
+  }
+
+  // Keep the row and its usage visible. Paging or another save would replace
+  // the form and discard its draft, so finish this one edit before moving on.
+  function open(item, row) {
+    saved.textContent = ''
+    const fields = editor(item)
+    row.after(e('tr', { class: 'space-limit-edit' }, e('td', { colspan: columns.length }, fields)))
+    lockList(true)
+    fields.querySelector('input').focus()
+  }
+
+  function lockList(locked) {
+    defaults.inert = locked
+    for (const el of list.node.querySelectorAll('.workspace-settings-toolbar, .workspace-settings-pages, .space-limit-actions')) {
+      el.inert = locked
+    }
+  }
+
+  function close(item) {
+    lockList(false)
+    list.update(data.spaces)
+    list.focusRow(String(item.space))
+  }
+
+  function editor(item) {
+    const selected = item || data
+    const calls = limitInput('calls', selected.calls)
+    const tokens = limitInput('tokens', selected.tokens)
+    if (!data.supportsTokens) {
+      tokens.disabled = true
+      tokens.value = ''
+      tokens.placeholder = t('暂不可用')
+    }
+    const error = e('p', { role: 'alert', class: 'workspace-settings-error' })
+    const actions = e('div', { class: 'ai-actions' })
+    const name = item ? item.name : t('工作区默认')
+    const settings = form(() => save(false), [
+      e('h3', {}, name),
+      item ? null : note(t('默认上限对每个空间分别计数。新空间和未单独设置的空间都会继承。')),
+      e('div', { class: 'ai-fields' }, field(t('每日调用上限'), calls), field(t('每日 token 上限'), tokens)),
+      actions, error,
+    ], item ? t('保存') : t('保存默认上限'))
+    settings.setAttribute('aria-label', name)
+    actions.append(settings.querySelector('button[type=submit]'))
+    if (item) {
+      actions.append(button(t('取消'), () => close(item)))
+      if (!item.inherited) actions.append(button(t('恢复工作区默认'), () => save(true)))
+    }
+    settings.addEventListener('input', () => { saved.textContent = error.textContent = '' })
+    async function save(inherit) {
+      if (host.inert || settings.inert) return
+      host.inert = true
+      const body = { space: item?.space || 0, revision: data.revision, inherit, calls: Number(calls.value) }
+      if (!tokens.disabled) body.tokens = Number(tokens.value)
+      try {
+        data = await api(path, { method: 'PUT', body })
+      } catch (failure) {
+        error.replaceChildren(failure.message, button(t('刷新'), retry))
+        return
+      } finally { host.inert = false }
+      if (item) close(item)
+      else {
+        calls.value = data.calls || ''
+        tokens.value = tokens.disabled ? '' : data.tokens || ''
+        list.update(data.spaces)
+      }
+      saved.textContent = inherit ? t('已恢复工作区默认') : t('空间上限已保存')
+    }
+    return settings
+  }
+}

@@ -348,18 +348,24 @@ func TestAnswerLimitsRequireActiveModelAndSeparateMemberGrants(t *testing.T) {
 		}, nil)
 	}
 	read()
+	member(0, 200)
+	read()
 	toggle(false)
-	member(1, 409) // An editor left open when the space was switched off.
+	// A previously opened editor cannot bypass the space switch.
+	member(0, 409)
+	member(1, 409)
+	// Workspace caps are independent of the space's grant.
 	set(0, false, 200)
 	set(1, false, 200)
 	read()
-	member(0, 200)
-	read()
+	member(0, 409)
 	member(1, 409)
 	if report.AI.Enabled || report.AI.Default.Calls != 3 || report.AI.Space.Calls != 7 || report.AI.Space.Inherited {
-		t.Fatal("preparing quotas must not enable the space")
+		t.Fatal("changing workspace caps must not enable the space or reset member quotas")
 	}
 	toggle(true)
+	read()
+	member(0, 200)
 	read()
 	member(1, 200)
 	read()

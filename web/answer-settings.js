@@ -62,6 +62,9 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
 
     function changeMode() {
       const selected = mode.value
+      // Leave the mode picker usable. Switching off an active service still
+      // requires a password and an explicit save.
+      password.disabled = save.disabled = selected === 'off' && active === 'off'
       testHint.hidden = test.hidden = selected === 'off'
       approvals.hidden = selected !== data.mode
       if (limits) limits.hidden = selected !== data.mode

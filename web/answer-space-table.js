@@ -36,7 +36,7 @@ export async function showSpaceLimits(host, memberSettings, filterState = { quer
   if (data.enabled && !data.supportsTokens) host.append(note(t('模型通过连接测试并返回用量后，才能设置 token 上限。')))
   host.append(defaults, saved, e('section', { class: 'space-limit-list' }, list.node))
   if (data.enabled) host.append(
-    note(t('空间未开启 AI 时，可预设空间上限和成员默认配额。只有空间管理员能管理成员配额。')),
+    note(t('空间上限不受空间 AI 开关影响。开启空间 AI 后，空间管理员才能设置成员默认配额和个人配额。')),
     note(limitReset() + ' ' + t('本机跨空间提问时，每个提供资料的空间记 1 次调用，token 在这些空间之间均分。')),
     note(t('服务在回答后才返回用量，最后一次可能超过 token 上限，下一次请求会被拦截。')))
 
@@ -64,7 +64,7 @@ export async function showSpaceLimits(host, memberSettings, filterState = { quer
         memberSettings.delete(item.space)
         members.replaceWith(restricted())
       } finally { members.disabled = false }
-    }) : restricted()
+    }, { disabled: !item.enabled, title: item.enabled ? null : t('空间 AI 未开启') }) : restricted()
     return e('td', {}, e('div', { class: 'space-limit-actions' }, edit, members))
   }
 

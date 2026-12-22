@@ -42,13 +42,14 @@ export function aiSummary(ai, edit) {
       space.supportsTokens ? line('Token', aiMeter(space, 'tokens')) : null,
       e('small', {}, label)),
     e('div', { class: 'quota-ai' }, e('b', {}, t('成员默认 AI 配额')),
-      button(t('设置'), edit, { 'aria-label': t('设置成员默认 AI 配额') }),
+      button(t('设置'), edit, { 'aria-label': t('设置成员默认 AI 配额'), disabled: !ai.enabled }),
       line(t('每日调用上限'), cap(defaults.calls)),
       space.supportsTokens ? line(t('每日 token 上限'), cap(defaults.tokens)) : null)
   ]
 }
 
 export function editMemberAI(space, ai, member, reload) {
+  if (!ai.enabled) return
   const item = member?.ai || ai.default
   const supported = ai.space.supportsTokens
   const options = [['limit', t('单独设置')], ['unlimited', t('不限')]]

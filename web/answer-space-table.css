@@ -1,5 +1,4 @@
 .answer-limits[hidden], .answer-limits:empty { display: none; }
-.answer-limits .form :is(input, button):disabled { cursor: not-allowed; opacity: .65; }
 .answer-limits > .form, .space-limit-edit form {
   background: var(--panel);
   border-radius: 10px;

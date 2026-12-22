@@ -279,11 +279,10 @@ export function spaceMemberSettings(space, { members, managers, pending, memberA
         e('span', {}, report.custom ? t('单独设置') : t('跟随系统'), ' · ', cap(report.default)))
       summary.replaceChildren(...(ai ? [totals, totalAI, defaults, defaultAI] : [totals, defaults]))
       aiNote.hidden = false
-      aiNote.textContent = ai
-        ? (ai.enabled ? t('在成员行选择「管理 → 设置 AI 配额」，可单独限制或禁用该成员的 AI。')
-          : t('可以预设成员默认配额。开启空间 AI 后才能设置个人配额。')) + ' ' +
-          t('成员共用空间 AI 额度，任一上限用尽即暂停相应调用。') + ' ' + t('每天 UTC 00:00（北京时间 08:00）重置。')
-        : t('工作区的 AI 模型通过连接测试后，可在这里设置成员默认配额和个人 AI 配额。')
+      if (!ai) aiNote.textContent = t('工作区 AI 未启用或模型尚未通过连接测试，暂时无法设置成员配额。')
+      else if (!ai.enabled) aiNote.textContent = t('请先前往「AI 问答」。开启空间 AI 后才能设置成员默认配额和个人配额。')
+      else aiNote.textContent = t('在成员行选择「管理 → 设置 AI 配额」，可单独限制或禁用该成员的 AI。') + ' ' +
+        t('成员共用空间 AI 额度，任一上限用尽即暂停相应调用。') + ' ' + t('每天 UTC 00:00（北京时间 08:00）重置。')
       renderTable(report.members || [], report.more, offset, report)
     } catch (err) {
       if (!section.isConnected || seq !== request) return

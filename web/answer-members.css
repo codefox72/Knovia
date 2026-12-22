@@ -2,6 +2,7 @@
 .member-ai-meter small { display: block; font-size: 12px; }
 .member-ai-meter .ai-full { color: light-dark(#aa342a, #ffaaa3); font-weight: 600; }
 .member-ai-meter .ai-near { color: light-dark(#985009, #ffc17a); font-weight: 600; }
+.quota-ai button:disabled { color: var(--muted); opacity: .65; cursor: not-allowed; }
 .member-ai-dialog[open] { width: min(94%, 480px); max-height: calc(100dvh - 16px); }
 .member-ai-dialog .actions { gap: 12px; justify-content: flex-end; }
 .member-ai-dialog .field, .member-ai-dialog input, .member-ai-dialog .custom-select { width: 100%; min-width: 0; }

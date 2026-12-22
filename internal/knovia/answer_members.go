@@ -118,6 +118,11 @@ func (s *Server) setAnswerMemberLimit(w http.ResponseWriter, r *http.Request, u 
 	if cfg == nil || in.Revision != cfg.Revision {
 		return quotaConflict()
 	}
+	// Both member defaults (user 0) and individual overrides belong to the
+	// space. Workspace limits are managed separately in answerLimits.
+	if !cfg.Enabled {
+		return problem{409, "空间 AI 未开启，暂时无法修改成员配额"}
+	}
 	invalid := problem{400, "AI 配额设置无效"}
 	const max = 1<<53 - 1
 	if in.User == nil || *in.User < 0 || in.Calls < 0 || in.Calls > max || in.Tokens != nil && (*in.Tokens < 0 || *in.Tokens > max) {
@@ -126,9 +131,6 @@ func (s *Server) setAnswerMemberLimit(w http.ResponseWriter, r *http.Request, u 
 	id := *in.User
 	prior := cfg.Default
 	if id != 0 {
-		if !cfg.Enabled {
-			return problem{409, "空间 AI 未开启，暂时无法修改个人配额"}
-		}
 		if err = tx.QueryRow("SELECT "+memberMeterFields+" FROM answer_member_meters a WHERE space_id=? AND user_id=?", space, id).Scan(prior.fields()...); err != nil {
 			return err
 		}

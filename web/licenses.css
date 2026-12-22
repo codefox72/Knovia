@@ -6,6 +6,23 @@
 }
 .component-list a { color: var(--tone); text-decoration: none; }
 .component-list a:hover { text-decoration: underline; }
+.component-list .component-project {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 16px;
+  margin-bottom: 12px;
+}
+.component-project > a {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
+  background: var(--accent);
+  border-radius: 7px;
+  font-weight: 600;
+  white-space: nowrap;
+}
 .component-list small { margin-left: 9px; font-variant-numeric: tabular-nums; }
 .component-tools { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 10px; }
 .component-tools label { flex: 1 1 200px; min-width: 0; position: relative; }

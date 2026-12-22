@@ -31,6 +31,13 @@ test('all settings screens use the selected language, including labels and serve
       await page.locator('.settings-view:not([data-loading]) > .settings-panel').first().waitFor()
       assert.equal(await page.locator('html').getAttribute('lang'), language)
       assert.equal(await page.locator('.settings-layout').getAttribute('data-active'), key)
+      if (key === 'licenses') {
+        const repository = page.getByRole('link', { name: messages['GitHub 仓库'] || 'GitHub 仓库', exact: true })
+        assert.equal(await repository.count(), 1)
+        assert.equal(await repository.getAttribute('href'), 'https://github.com/codefox72/Knovia')
+        assert.equal(await repository.getAttribute('target'), '_blank')
+        assert.equal(await repository.getAttribute('rel'), 'noopener noreferrer')
+      }
       if (key.endsWith('attachment-index')) {
         await page.locator('.attachment-index-report').waitFor()
         if (key === 'space-attachment-index') {

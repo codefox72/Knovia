@@ -1273,6 +1273,7 @@ test('members can search component copyrights and open local license texts', asy
   assert.equal((await member.request.post('/api/login', { data: { email, password } })).status(), 200)
   await member.goto('/?settings=profile')
   await member.getByRole('button', { name: '关于 Knovia', exact: true }).click()
+  await member.getByRole('link', { name: 'GitHub 仓库', exact: true }).waitFor()
   const search = member.getByRole('searchbox', { name: '搜索开源组件' })
   await search.fill('tiptap/core')
   const entry = member.getByRole('listitem').filter({ hasText: '@tiptap/core' })

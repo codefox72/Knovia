@@ -33,7 +33,9 @@ export async function showLicenses(host, version) {
   const status = e('p', { role: 'status' }, t('正在加载组件清单…'))
   host.replaceChildren(e('section', { class: 'settings-panel component-list' },
     e('h1', {}, t('开源组件')),
-    e('p', {}, 'Knovia ' + version + ' · ', link(appPath('/assets/licenses/knovia.txt'), 'Apache-2.0')),
+    e('p', { class: 'component-project' },
+      e('span', {}, 'Knovia ' + version + ' · ', link(appPath('/assets/licenses/knovia.txt'), 'Apache-2.0')),
+      link('https://github.com/codefox72/Knovia', [t('GitHub 仓库'), e('span', { 'aria-hidden': 'true' }, '↗')])),
     e('p', {}, t('点击名称访问项目。组件和字体的版权声明及随包许可原文可在本地查阅。')),
     e('div', { class: 'component-tools' }, e('label', {}, icon('search'), search), category),
     status, result))

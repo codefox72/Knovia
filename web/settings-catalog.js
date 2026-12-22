@@ -60,6 +60,6 @@ export function settingsCatalog(admin, managesSpaces) {
       [['snapshots', t('版本快照'), t('快照设置')], ['backups', t('自动备份'), t('备份目录')]])
     workspace(data, 'list', t('操作审计'), t('查询和导出工作区级操作记录。页面操作请在对应空间的审计中查看。'), 'audit', 'CSV')
   }
-  const about = { name: t('关于 Knovia'), glyph: 'info', description: t('查看当前版本和开源组件的许可信息。'), pages: [['licenses', t('开源组件')]] }
+  const about = { name: t('关于 Knovia'), glyph: 'info', description: t('查看当前版本、GitHub 仓库和开源组件的许可信息。'), pages: [['licenses', t('开源组件')]] }
   return { scopes, about }
 }

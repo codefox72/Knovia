@@ -18,3 +18,14 @@
 .mattermost-settings .mm-option { display: flex; align-items: center; gap: 9px; min-height: 36px; cursor: pointer; }
 .mattermost-settings .mm-option input { flex: none; width: 17px; height: 17px; margin: 2px; }
 .mattermost-settings .mm-scope > button { justify-self: start; min-width: 116px; }
+
+.mm-grants, .mm-types { padding-block: 4px 12px; border-bottom: 1px solid var(--rule); min-width: 0; }
+.mm-grants h3 { margin: 0; font-size: 17px; }
+.mm-grants fieldset + fieldset { margin-top: 16px; }
+.mm-grants .mm-option { min-width: 0; }
+.mm-grants .mm-option:has([name=personal]) { font-weight: 550; }
+.webhook-settings .mm-grants p, .webhook-settings .mm-types p { margin: 5px 0 10px; font-size: 14px; }
+.mm-types summary { color: var(--tone); font-weight: 600; cursor: pointer; padding-block: 4px; }
+.mm-types summary span { display: inline-block; margin-inline-start: 12px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.mm-types .mm-grid { max-height: none; overflow: visible; }
+.mm-types fieldset { padding-top: 8px; }

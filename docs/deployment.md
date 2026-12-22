@@ -279,7 +279,12 @@ location /knovia/ {
 | Slack | 在目标频道安装 [Incoming Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)，填写 `https://hooks.slack.com/services/…` 地址。 | 填写授予 `chat:write` 的 Bot Token（`xoxb-` 开头）。Knovia 通过 [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) 发送。测试和绑定填写成员 ID，例如 `U0123456789`。 |
 | Rocket.Chat | 在[入站集成](https://docs.rocket.chat/docs/integrations)中选择默认频道，填写 `https://chat.example.org/hooks/集成ID/令牌`。 | 在 Rocket.Chat 开启 **Allow to overwrite destination channel in the body parameters**，收件人填写 `@用户名`。若未开启，验证码和私信可能进入默认频道。请先在受控频道测试，并确认验证码只出现在本人私信中。 |
 
-管理员展开「测试与授权」，验证后勾选允许的成员、空间和类型，预览并启用。新建私信连接会预选全部有空间归属的常规事件，个人总额提醒需另行授权。已有连接保留原有授权范围。成员在「账号 → 通知偏好 → 绑定私信」验证本人账号。每名成员同时只能绑定一条私信连接。
+管理员展开「测试与授权」，测试通过后设置私信连接。
+
+- **谁可以使用**　单独勾选成员，或选择用户组以授权组内所有成员和以后加入的人。任一授权有效即可使用，同时命中不会重复推送。
+- **允许转发通知的空间**　只转发成员本来就有权收到的通知。这里不会授予空间访问权限。跨空间个人存储用量提醒需要单独授权。
+- **通知类型**　新连接默认开放全部空间通知类型，成员在「账号 → 通知偏好」中选择需要的通知。需要限制时，展开「高级设置 · 限制空间通知类型」。移除某类授权会一并取消该类已有私信订阅和待发消息。已有连接保留原授权。
+- **启用此私信连接**　预览并确认保存后，获授权成员可在「账号 → 通知偏好 → 绑定私信」验证收件账号。每人同时只能绑定一条连接。停用会取消待发私信，重新启用后成员须重新验证。个人临时停收请在「通知偏好」中暂停私信。
 
 服务器预设使用 `platform` 值 `slack` 或 `rocketchat`。Slack 私信设置 `purpose` 为 `direct`，用 `secret_env` 指向 Bot Token 环境变量，接口固定，省略 `host`、`url_env` 和 `private_ip`。Slack 群推送和 Rocket.Chat 两种用途均使用 `host` 和 `url_env`。内网 Rocket.Chat 可另设 `private_ip`。
 
@@ -287,7 +292,7 @@ location /knovia/ {
 
 1. 用专用服务账号在 Mattermost 创建允许发送私信的 Incoming Webhook。根据 [Mattermost 的接入说明](https://docs.mattermost.com/developer/webhooks-incoming)，把 `@用户名` 放在 `channel` 字段即可指定私信，消息会出现在收件人和 Webhook 创建者之间。限制服务账号访问权，使用另一个账号试收验证码。如果站点只允许发到固定群，请保持该限制，停用这条个人连接。
 2. 在统一 Webhook 设置中选择 Mattermost 和「个人私信」。内网实例参考[服务器配置示例](#预设接收端)中的 `direct` 条目。
-3. 展开「测试与授权」，逐条用本人的 Mattermost 账号试收验证码并完成验证。确认验证码只出现在预期的私信后，再勾选成员、用户组、空间和通知类型。个人总额提醒没有所属空间，须单独允许。勾选「启用连接」，点「预览授权」，核对可用成员数和将取消的队列条数后确认。
+3. 展开「测试与授权」，逐条用本人的 Mattermost 账号试收验证码并完成验证。确认验证码只出现在预期的私信后，再选择允许使用此连接的成员或用户组及允许转发通知的空间。打开「启用此私信连接」，点「预览授权」，核对可用成员数和将取消的队列条数后确认。
 4. 使用两个测试成员分别[验证账号并开启个人转发](notifications.md#个人私信)。在已选空间仅回复其中一人的评论，检查另一人收不到私信，再复测未选类别、范围外页面、暂停与撤权。正式使用前应在目标 Mattermost 实例验证私信能力。
 
 更换凭据或目标会使原连接授权失效，待发消息不转送到新地址。恢复备份后重新检查所有授权和个人绑定。私信只带通用提醒。配置了站点地址时附上需登录的通知中心入口，站点地址使用邮件设置里的站点根地址，程序会自行追加 `base_path`。没有该地址时仍可发文字提醒。

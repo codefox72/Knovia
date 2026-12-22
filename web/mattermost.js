@@ -2,6 +2,7 @@ import { channelPath, channelPreferences, notificationLabels } from './notificat
 import { api, button, dialog, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
 import { locale, t } from './i18n.js'
 import { select } from './select.js'
+import { webhookSwitch } from './webhook-controls.js'
 import './mattermost.css'
 
 const results = {
@@ -30,13 +31,24 @@ function choices(label, nodes, action) {
 }
 
 function kindOptions(allowed, selected) {
-  const nodes = allowed.filter(key => Object.hasOwn(notificationLabels, key)).map(key => checkbox('kinds', notificationLabels[key], selected.includes(key), key))
-  return choices(t('通知类型'), nodes, button(t('全部允许的类型'), () => {
-    for (const node of nodes) {
-      const type = node.querySelector('input')
-      if (!type.disabled) type.checked = true
-    }
+  const nodes = allowed.filter(key => key !== 'personalQuota' && Object.hasOwn(notificationLabels, key))
+    .map(key => checkbox('kinds', notificationLabels[key], selected.includes(key), key))
+  const status = e('span', { 'aria-live': 'polite' })
+  const list = choices(t('成员可选的空间通知类型'), nodes, button(t('全部开放'), () => {
+    for (const box of boxes) box.checked = true
+    refresh()
   }, { class: 'mm-all' }))
+  const boxes = [...list.querySelectorAll('input')]
+  function refresh() {
+    const count = boxes.filter(box => box.checked).length
+    status.textContent = count === boxes.length ? t('全部开放，由成员自选') : t`已开放 ${count} / ${boxes.length} 类`
+  }
+  list.addEventListener('change', refresh)
+  refresh()
+  return e('details', { class: 'mm-types' },
+    e('summary', {}, t('高级设置 · 限制空间通知类型'), status),
+    e('p', {}, t('仅在需要禁止某类通知发往此服务时取消勾选。保存后会取消该类型已有的私信订阅和待发消息。')),
+    list)
 }
 
 function lastResult(item) {
@@ -139,27 +151,46 @@ export async function showMattermost(host, admin, manager) {
     if (!item.tested) return card
     const scope = (label, name, rows) => choices(label, rows.map(row =>
       checkbox(name, row.email ? row.name + ' · ' + row.email : row.name, item[name].includes(row.id), row.id)))
+    const stopWarning = t('停用会取消此连接的待发私信。重新启用后，成员需要重新验证收件账号。')
+    const types = kindOptions(allowed, item.kinds)
     const settings = form(async (values, data) => {
       const ids = name => data.getAll(name).map(Number)
       const body = { members: ids('members'), groups: ids('groups'), spaces: ids('spaces'), enabled: !!values.enabled,
         kinds: data.getAll('kinds'), personal: !!values.personal }
+      if (body.enabled && !body.members.length && !body.groups.length) return notice(t('请至少选择一位成员或一个用户组。'))
+      if (body.enabled && !body.spaces.length) {
+        if (!body.personal) return notice(t('请选择允许转发通知的空间，或单独允许跨空间个人存储用量提醒。'))
+        body.kinds = []
+      }
+      if (body.personal) body.kinds.push('personalQuota')
+      if (body.enabled && !body.kinds.length) {
+        types.open = true
+        return notice(t('请在高级设置中至少开放一种通知类型。'))
+      }
       const impact = await submit(item, { action: 'preview', ...body })
       if (!settings.isConnected) return
-      confirmAction(t('预览授权'), t`保存后有 ${impact.members} 位成员可使用此连接，将取消 ${impact.cancelled} 条投递。`, () => submit(item, { action: 'save', ...body }))
-    }, [scope(t('成员'), 'members', directory.users), directory.groups.length ? scope(t('用户组'), 'groups', directory.groups) : null,
-      scope(t('空间'), 'spaces', directory.spaces), checkbox('personal', t('允许无空间归属的个人总额提醒'), item.personal),
-      kindOptions(allowed, item.kinds), checkbox('enabled', t('启用连接'), item.enabled)], t('预览授权'))
+      const summary = t`保存后有 ${impact.members} 位成员可使用此连接，将取消 ${impact.cancelled} 条投递。`
+      const warning = item.enabled && !body.enabled ? stopWarning
+        : body.enabled && !body.spaces.length ? t('此连接只允许跨空间个人存储用量提醒。') : ''
+      confirmAction(t('预览授权'), [summary, ' ', warning], () => submit(item, { action: 'save', ...body }))
+    }, [
+      webhookSwitch(t('启用此私信连接'), item.enabled, item.enabled ? stopWarning : t('启用并保存后，获得授权的成员才能绑定此连接。')),
+      e('section', { class: 'mm-grants' },
+        e('h3', {}, t('谁可以使用此私信连接')),
+        e('p', {}, directory.groups.length
+          ? t('勾选成员可单独授权。勾选用户组可授权组内所有成员，包括以后加入的人。满足任一条件即可，重复授权不会重复发送。')
+          : t('勾选需要使用此连接的成员。')),
+        e('p', {}, t('成员需在「设置 → 账号 → 通知偏好」验证收件账号、开启私信并自行选择通知类型。')),
+        scope(t('可使用此连接的成员'), 'members', directory.users),
+        directory.groups.length ? scope(t('可使用此连接的用户组'), 'groups', directory.groups) : null),
+      e('section', { class: 'mm-grants' },
+        scope(t('允许转发通知的空间'), 'spaces', directory.spaces),
+        e('p', {}, t('只转发成员在所选空间中有权收到的通知。选择空间不会授予访问权限。')),
+        checkbox('personal', t('允许跨空间个人存储用量提醒'), item.personal && item.kinds.includes('personalQuota')),
+        e('p', {}, t('此提醒汇总成员在所有空间的存储用量，不受上方空间选择限制。'))),
+      types,
+    ], t('预览授权'))
     settings.classList.add('mm-scope')
-    const personal = settings.querySelector('[name=personal]')
-    const quota = settings.querySelector('[value=personalQuota]')
-    if (quota) {
-      function allowQuota() {
-        quota.disabled = !personal.checked
-        if (quota.disabled) quota.checked = false
-      }
-      personal.addEventListener('change', allowQuota)
-      allowQuota()
-    }
     card.append(settings)
     return card
   }

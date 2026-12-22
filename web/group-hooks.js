@@ -1,6 +1,7 @@
 import { api, appPath, button, dialog, downloadFile, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
 import { languages, locale, t } from './i18n.js'
 import { select } from './select.js'
+import { webhookSwitch } from './webhook-controls.js'
 import './group-hooks.css'
 
 const kinds = {
@@ -196,8 +197,11 @@ export async function showGroupHooks(host, spaces, current, manager) {
         confirm(item.destination, (canRoute ? target() + ' · ' : '') + warning + cancellation, () => submit('save', body))
       }, [
         admin ? scope : subscriptionFields(values, data, scope),
-        choices(t('通知事件'), options.map(key => check('kinds', kinds[key], values.kinds.includes(key), key))),
-        check('enabled', t('启用连接'), values.enabled, 'on', !item.tested),
+        choices(admin ? t('允许空间订阅的事件') : t('本空间订阅的事件'), options.map(key => check('kinds', kinds[key], values.kinds.includes(key), key))),
+        admin ? webhookSwitch(t('启用此群推送连接'), values.enabled,
+          t('启用后，所选空间的管理员可在「空间群推送」中订阅事件。停用会暂停所有空间在此连接上的订阅。'), !item.tested)
+          : webhookSwitch(t('启用本空间的群推送'), values.enabled,
+            t('只影响本空间向此目标推送的新事件。停用会取消本空间在此目标的待发消息。'), !item.tested),
       ], t('保存'))
       fields.replaceChildren(settings)
     }
@@ -219,7 +223,7 @@ export async function showGroupHooks(host, spaces, current, manager) {
 
 function scopeChoices(item, data, admin, path, reload) {
   const name = admin ? 'spaces' : 'roots'
-  const label = admin ? t('空间') : t('目录及子页（不选则为全空间）')
+  const label = admin ? t('可使用此连接的空间') : t('目录及子页（不选则为全空间）')
   const initial = admin ? data.spaces : data.pages
   const selected = new Set(item[name])
   const option = (id, checked) => {

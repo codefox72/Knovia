@@ -1,4 +1,4 @@
-import { api, appPath, button, element as e } from './dom.js'
+import { api, appPath, button, element as e, pageTitle } from './dom.js'
 import { t, locale } from './i18n.js'
 import './link-check.css'
 
@@ -14,7 +14,7 @@ const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: '
 function render(item) {
   const params = new URLSearchParams({ page: item.id })
   if (item.block) params.set('block', item.block)
-  const link = e('a', { href: appPath('/?' + params), target: '_blank', rel: 'noopener' }, item.title + ' #' + item.id)
+  const link = e('a', { href: appPath('/?' + params), target: '_blank', rel: 'noopener' }, pageTitle(item.title) + ' #' + item.id)
   const info = [t`正式版本 ${item.revision}`, kinds[item.kind], item.position ? t`第 ${item.position} 处引用` : '']
   return e('li', {}, link, e('span', {}, reasons[item.reason]), e('small', {}, info.filter(Boolean).join(' · ')))
 }

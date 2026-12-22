@@ -70,7 +70,7 @@ func (s *Server) exportCombinedMarkdown(w http.ResponseWriter, r *http.Request, 
 	if err := tx.Commit(); err != nil {
 		return err
 	}
-	name := safeFilename(root.Title)
+	name := safeFilename(u.lang.pageTitle(root.Title))
 	if files != nil && len(files.files) > 0 {
 		manifest.files = files.files
 		finish := func() error {
@@ -136,6 +136,7 @@ func (s *Server) combinedExportPages(q reader, root Page, lookup *pageTitleLooku
 			if err := s.loadPage(&p); err != nil {
 				return err
 			}
+			p.Title = lookup.user.lang.pageTitle(p.Title)
 			p.Parent, p.Body, p.State = parent, "", ""
 			pages = append(pages, p)
 			lookup.titles[p.ID] = p.Title

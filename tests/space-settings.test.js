@@ -1309,6 +1309,7 @@ test('English defaults, workspace language and account overrides survive reloads
   await workspace.getByRole('button', { name: '保存', exact: true }).waitFor()
   await workspace.getByRole('button', { name: 'New page' }).last().click()
   await workspace.getByText('Untitled page', { exact: true }).first().waitFor()
+  assert.equal(await workspace.getByPlaceholder('Untitled page', { exact: true }).inputValue(), '')
 })
 
 test('returning members follow the workspace language without losing unsaved preferences', async t => {

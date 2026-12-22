@@ -1,4 +1,4 @@
-import { api, appPath, workspaceScope, button, dialog, element as e, field, input } from './dom.js'
+import { api, appPath, workspaceScope, button, dialog, element as e, field, input, pageTitle } from './dom.js'
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
 import { linkCheck } from './link-check.js'
@@ -24,8 +24,8 @@ export function showMaintenance(space, userId, pages, openPage, feedback, reload
   const updateChoices = () => {
     const query = hint.value.trim().toLowerCase()
     const number = /^#([1-9]\d*)$/.exec(query)
-    const matches = branches.filter(branch => number ? String(branch.id) === number[1] : branch.title.toLowerCase().includes(query)).slice(0, 50)
-    directory.setChoices([['', t('全部')], ...matches.map(branch => [branch.id, branch.title + ' #' + branch.id])])
+    const matches = branches.filter(branch => number ? String(branch.id) === number[1] : pageTitle(branch.title).toLowerCase().includes(query)).slice(0, 50)
+    directory.setChoices([['', t('全部')], ...matches.map(branch => [branch.id, pageTitle(branch.title) + ' #' + branch.id])])
   }
   hint.addEventListener('input', updateChoices)
   updateChoices()
@@ -102,7 +102,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback, reload
   }
   function selectPage(item) {
     if (item.reasons.includes('missing')) unowned.add(item.id)
-    const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${item.title}」` + ' #' + item.id })
+    const box = input('page', { type: 'checkbox', value: item.id, 'aria-label': t`选择「${pageTitle(item.title)}」` + ' #' + item.id })
     box.checked = selected.has(item.id)
     box.addEventListener('change', () => {
       if (box.checked) selected.add(item.id)
@@ -158,7 +158,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback, reload
     const action = item.reasons.includes('handover') || item.reasons.includes('missing')
       ? t('在页面详情设置负责人') : t('打开页面核对内容')
     const details = [item.owner, date.format(item.updated * 1000), action].filter(Boolean)
-    return e('li', {}, e('div', { class: 'maintenance-page' }, selectPage(item), button(item.title, () => {
+    return e('li', {}, e('div', { class: 'maintenance-page' }, selectPage(item), button(pageTitle(item.title), () => {
       dirty = false
       modal.close()
       return openPage(item.id)

@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, form, iconButton, input, notice, personName } from './dom.js'
+import { api, button, dialog, element as e, form, iconButton, input, notice, personName, pageTitle } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import './page-permissions.css'
@@ -12,10 +12,10 @@ const inheritanceLabel = grant => grant?.sourceTitle ? t`继承自「${grant.sou
 const sourceLabel = text => e('span', { class: 'permission-source-label', title: text }, text)
 const groupOrigin = source => `${source.sourceTitle ? t`「${source.sourceTitle}」` : ''} ${source.principalName}`.trim()
 
-function describeChange({ userName, pageTitle, before, after, treeEntry, beforeAbilities, afterAbilities }) {
+function describeChange({ userName, pageTitle: rawTitle, before, after, treeEntry, beforeAbilities, afterAbilities }) {
   const display = (role, ops) => ops?.length ? operationNames(ops) : roleName(role)
-  const change = t`${userName}在「${pageTitle}」的权限从「${display(before, beforeAbilities)}」变为「${display(after, afterAbilities)}」`
-  return treeEntry ? t`${change}。${userName}可以从页面树顶层进入「${pageTitle}」` : change
+  const change = t`${userName}在「${pageTitle(rawTitle)}」的权限从「${display(before, beforeAbilities)}」变为「${display(after, afterAbilities)}」`
+  return treeEntry ? t`${change}。${userName}可以从页面树顶层进入「${pageTitle(rawTitle)}」` : change
 }
 
 export function impactContent(impact, { target }) {
@@ -27,7 +27,7 @@ export function impactContent(impact, { target }) {
   const details = changes.length > 1 || kept.length ? e('details', { class: 'permission-impact-details' },
     e('summary', {}, t('查看影响')),
     e('ul', {}, changes.map(change => e('li', {}, describeChange(change))), kept.map(change =>
-      e('li', {}, t`${change.userName}仍可访问单独授权的「${change.pageTitle}」（${roleName(change.after)}）`)))) : null
+      e('li', {}, t`${change.userName}仍可访问单独授权的「${pageTitle(change.pageTitle)}」（${roleName(change.after)}）`)))) : null
   return e('div', { class: 'permission-impact-copy' },
     e('p', {}, summary),
     target ? e('p', {}, target) : null,
@@ -256,7 +256,7 @@ export async function showPagePermissions(page, afterSave) {
   modal.classList.add('page-permission-dialog')
   const header = modal.querySelector('header')
   const heading = header.querySelector('h2')
-  const pageName = e('span', { id: `${heading.id}-page`, class: 'permission-dialog-page-name', title: page.title }, page.title)
+  const pageName = e('span', { id: `${heading.id}-page`, class: 'permission-dialog-page-name', title: pageTitle(page.title) }, pageTitle(page.title))
   const back = iconButton('back', t('返回权限设置'), () => backToEditor(), { hidden: true })
   header.prepend(back, e('div', { class: 'permission-dialog-title' }, heading, pageName))
   modal.setAttribute('aria-describedby', pageName.id)

@@ -6,7 +6,7 @@ import { homePage } from './space-home.js'
 import { spaceShortcuts } from './space-shortcuts.js'
 import { showSpaceAttachments } from './space-attachments.js'
 import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
-import { $, api, refreshLanguage, appPath, basePath, draftStoragePath, sessionScope, workspaceScope, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName } from './dom.js'
+import { $, api, refreshLanguage, appPath, basePath, draftStoragePath, sessionScope, workspaceScope, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName, pageTitle } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
 import { directoryWindow } from './directory-window.js'
@@ -380,7 +380,7 @@ function showPendingVisit() {
   if (pendingVisit.loading) link.after(pendingVisit.loading)
 }
 
-async function visit(id, space = 0, trash = false, home = '', spaceRequest) {
+async function visit(id, space = 0, trash = false, { home, spaceRequest, readOnly = !preferences.editMode } = {}) {
   if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
   closeFloatingPanel()
@@ -398,7 +398,7 @@ async function visit(id, space = 0, trash = false, home = '', spaceRequest) {
     showPendingVisit()
   }, 150)
   try {
-    return await loadWorkspace(id, space, { url, trash, readOnly: !preferences.editMode, spaceRequest })
+    return await loadWorkspace(id, space, { url, trash, readOnly, spaceRequest })
   } catch (error) {
     if (navigation === state.navigation) throw error
   } finally {
@@ -457,7 +457,7 @@ function treeBatchAction(page) {
 }
 
 function treeTitle(page) {
-  return page.archivedAt && !page.deleted ? t('已归档的上级') : page.title
+  return page.archivedAt && !page.deleted ? t('已归档的上级') : pageTitle(page.title)
 }
 
 function pageTree() {
@@ -513,7 +513,7 @@ function pageTree() {
   }
   function makeRow(page, level) {
     const current = page.id === state.page?.id
-    const label = page.archivedAt ? treeTitle(page) : renamed.get(page.id) ?? (current ? state.page.title : page.title)
+    const label = page.archivedAt ? treeTitle(page) : pageTitle(renamed.get(page.id) ?? (current ? state.page.title : page.title))
     const pending = pendingVisit && pendingVisit.navigation === state.navigation && pendingVisit.id === page.id
     if (pending) $('.tree-link.active', tree)?.classList.remove('active')
     const link = button(label, () => visit(page.id, 0, state.trash), {
@@ -574,7 +574,7 @@ function pageTree() {
       run(async () => {
         if (source.parent === parent) await patch(source, values)
         else {
-          const destination = parent ? pagesByID.get(parent)?.title : state.spaces.find(space => space.id === state.space)?.name
+          const destination = parent ? pageTitle(pagesByID.get(parent)?.title) : state.spaces.find(space => space.id === state.space)?.name
           if (!await moveWithPermissionPreview(source, { ...values, parent }, destination)) return
         }
         if (parent) expandedPages.add(parent)
@@ -585,10 +585,11 @@ function pageTree() {
   }
   const tree = e('nav', { class: 'page-tree', tabindex: 0, 'data-scope': `${state.space}:${state.trash}`,
     'aria-label': state.trash ? t('回收站') : t('页面树') })
-  tree.updateTitle = (id, label) => {
+  tree.updateTitle = (id, value) => {
     if (!pagesByID.has(id) || pagesByID.get(id).archivedAt) return
-    if (pagesByID.get(id).title !== label) renamed.set(id, label)
+    if (pagesByID.get(id).title !== value) renamed.set(id, value)
     else renamed.delete(id)
+    const label = pageTitle(value)
     const link = $(`.tree-link[data-page="${id}"]`, tree)
     if (!link || link.title === label) return
     link.textContent = link.title = label
@@ -889,7 +890,7 @@ function currentSpaceOverview(space, last) {
       space.introduction ? e('p', {}, space.introduction) : null,
       space.frozen ? e('p', { role: 'status' }, t('当前没有有效空间管理员，暂时只能阅读。')) : null,
       e('section', { class: 'home-continue', 'aria-label': t('继续阅读') },
-        last ? button([t('继续阅读'), e('span', {}, last.title), icon('chevronRight')], () => continueReading(last.id), { class: 'has-icon', 'data-resume': last.id }) : null,
+        last ? button([t('继续阅读'), e('span', {}, pageTitle(last.title)), icon('chevronRight')], () => continueReading(last.id), { class: 'has-icon', 'data-resume': last.id }) : null,
         button([icon('clock'), t('最近访问')], () => showSearch('', '', true), { class: 'has-icon' }),
         space.writable ? button([icon('file'), t('从模板创建')], () => fromTemplate(), { class: 'has-icon' }) : null,
         space.writable ? button([icon('plus'), t('新建页面')], () => createPage(), { class: 'has-icon' }) : null)),
@@ -908,7 +909,7 @@ function renderOverview(host, space) {
   const byRecent = state.pages.filter(page => state.trash || !page.archivedAt).sort((a, b) => b.updated - a.updated || b.id - a.id)
   const updated = page => e('time', { datetime: new Date(page.updated * 1000).toISOString() }, time(page.updated))
   const pageRows = (pages, open) => e('ul', {}, pages.map(page => e('li', {},
-    button([icon('file'), e('span', {}, page.title)], () => open(page.id)), updated(page))))
+    button([icon('file'), e('span', {}, pageTitle(page.title))], () => open(page.id)), updated(page))))
   const showPages = (title, pages, empty) => {
     const modal = dialog(title, e('div', { class: 'overview-list overview-all-pages' },
       pages.length ? pageRows(pages, id => {
@@ -958,12 +959,12 @@ function renderOverview(host, space) {
   const trashList = () => e('section', { class: 'overview-list trash-list', 'aria-label': t('已删除页面') },
     e('p', { class: 'trash-retention' }, retentionNotice),
     byRecent.length ? e('ul', {}, byRecent.map(page => e('li', {},
-      e('div', { class: 'trash-page' }, button([icon('file'), e('span', {}, page.title)], () => visit(page.id, 0, true)),
+      e('div', { class: 'trash-page' }, button([icon('file'), e('span', {}, pageTitle(page.title))], () => visit(page.id, 0, true)),
         e('small', { title: page.originalPath }, page.originalPath),
         page.deletedAt ? e('small', {}, page.creator ? [t`创建者 ${userName(page.creator, page.creatorSuspended)}`, ' · '] : null,
           t`${userName(page.deletedBy, page.deletedBySuspended)} 移入回收站`, ' · ', time(page.deletedAt)) : null),
       trashDeadline(page.trashExpiresAt),
-      space.manageable ? iconButton('trash', t`永久删除 ${page.title}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
+      space.manageable ? iconButton('trash', t`永久删除 ${pageTitle(page.title)}`, () => confirmTrashDeletion(space, page), { class: 'icon-button trash-action' }) : null))) :
       e('p', {}, t('回收站为空。')))
   if (!state.trash || !space) {
     document.title = t('首页') + ' · Knovia'
@@ -1028,13 +1029,13 @@ async function confirmPageRemoval(page, permanent = false) {
     }
   }, { class: 'danger' })
   const details = permanent ? [
-    e('p', {}, t`将永久删除「${scope.title}」及其子页面，共 ${scope.pages} 页。`),
+    e('p', {}, t`将永久删除「${pageTitle(scope.title)}」及其子页面，共 ${scope.pages} 页。`),
     scope.others ? e('p', {}, t`其中 ${scope.others} 页由其他成员创建，无需他们确认。`) : null,
     archivedDependencies(scope),
     scope.fixedShares ? e('p', {}, t`将影响 ${scope.fixedShares} 份固定交付清单，相关章节和文件将停止共享。`) : null,
     e('p', {}, t('此操作会撤销相关分享，跳过回收站，且无法恢复。')),
   ] : [
-    e('p', {}, t('确定将「'), e('strong', {}, page.title), t('」及其子页面移入回收站吗？')),
+    e('p', {}, t('确定将「'), e('strong', {}, pageTitle(page.title)), t('」及其子页面移入回收站吗？')),
     e('p', {}, retentionNotice, t('站外分享链接将失效。')),
   ]
   const modal = shortDialog(permanent ? t('永久删除页面') : t('将页面移入回收站'),
@@ -1066,7 +1067,7 @@ async function confirmTrashDeletion(space, page) {
     }
   }, { class: 'danger' })
   const modal = shortDialog(page ? t('永久删除页面') : t('清空回收站'), e('div', { class: 'destructive-dialog' },
-    e('p', {}, page ? t`将永久删除「${page.title}」及其回收站内的子页面。` : t`将永久删除「${space.name}」回收站内的所有页面。`),
+    e('p', {}, page ? t`将永久删除「${pageTitle(page.title)}」及其回收站内的子页面。` : t`将永久删除「${space.name}」回收站内的所有页面。`),
     archivedDependencies(scope),
     page ? null : [field(t('空间名称'), name), field(t('当前密码'), password)], error,
     e('div', { class: 'actions end-actions' }, button(t('取消'), () => modal.close()), confirm)))
@@ -1282,9 +1283,9 @@ async function fromTemplate(parent = 0) {
 }
 
 async function createPage(parent = 0) {
-  const page = await put('/api/pages', { space: state.space, parent, title: t('未命名页面') })
-  await visit(page.id)
-  $('.page-title')?.select()
+  const page = await put('/api/pages', { space: state.space, parent, title: '' })
+  await visit(page.id, page.space, false, { readOnly: false })
+  if (state.page?.id === page.id) $('.page-title:not([readonly])')?.focus()
 }
 
 function avatarContent() {
@@ -1440,7 +1441,7 @@ function trackPageTools(host, pageTools) {
 }
 
 function renderPage(host, page, space) {
-  document.title = `${page.title} · Knovia`
+  document.title = `${pageTitle(page.title)} · Knovia`
   const writable = page.writable && !page.reviewEnabled && !page.deleted && !state.readOnly
   const status = e('span', { class: 'save-status', role: 'status' }, writable ? t('已保存') : t('只读'))
   const presence = e('span', { class: 'presence' })
@@ -1480,7 +1481,15 @@ function renderPage(host, page, space) {
     pagePerson({ name: page.creator, suspended: page.creatorSuspended, hasAvatar: page.creatorHasAvatar }, page.id, 'creator')) : null
   const { node: verification, render: showVerification } = verificationBadge(page, state.user.id, toggleDetails, () => state.page?.revision)
   const byline = info ? e('div', { class: 'page-byline' }, pageShareBadge(page.id), author, info, verification) : null
-  const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: page.title }, page.title)
+  const currentCrumb = e('span', { class: 'breadcrumb-current', 'aria-current': 'page', title: pageTitle(page.title) }, pageTitle(page.title))
+  function showTitle() {
+    const label = pageTitle(title.value)
+    currentCrumb.textContent = currentCrumb.title = label
+    if (!host.isConnected) return
+    $('.page-tree')?.updateTitle?.(page.id, title.value)
+    document.title = `${label} · Knovia`
+  }
+  title.addEventListener('input', showTitle)
   const attachments = button([icon('clip'), t('附件')], toggleAttachments, {
     class: 'has-icon', 'aria-haspopup': 'dialog', 'aria-expanded': 'false',
   })
@@ -1573,8 +1582,7 @@ function renderPage(host, page, space) {
           mode.hidden = !canSwitchMode(remote)
           readingMode.hidden = !mode.hidden
           permissions.hidden = !remote.managePermissions
-          currentCrumb.textContent = remote.title
-          currentCrumb.title = remote.title
+          showTitle()
           state.source?.refresh()
           if (policyChanged && !state.source?.hasChanges()) queueMicrotask(() => {
             if (state.page !== remote) return
@@ -1585,8 +1593,6 @@ function renderPage(host, page, space) {
             renderWorkspace()
           })
           if (changed && detailsPanel?.panel.isConnected) void detailsPanel.refresh()
-          $('.page-tree')?.updateTitle?.(remote.id, remote.title)
-          if (host.isConnected) document.title = `${remote.title} · Knovia`
         }
       },
       onRestore: remote => {
@@ -1619,6 +1625,7 @@ function renderPage(host, page, space) {
       onPresence: names => { presence.textContent = names.length ? t`在线：${names.join(t('、'))}` : '' },
     })
     state.controller = controller
+    if (title.value !== page.title) showTitle()
     const tools = writable ? editorToolbar(controller, page.id, { pinned: preferences.toolbar }) : null
     if (tools?.bar) pageTools.append(tools.bar)
     const selection = selectionToolbar(controller, page, tools?.bar, scrollInsets)
@@ -2052,8 +2059,8 @@ async function openDashboard(restore) {
       if (item.kind === 'task') return locateTask(item.pageId, item.block)
       if (['invite', 'manager', 'apply'].includes(item.kind)) {
         const target = { workspaceScope, kind: item.kind, id: item.id, spaceId: item.spaceId }
-        if (item.kind === 'apply' && scope === 'pending') return visit(0, item.spaceId, false, '', target)
-        return visit(0, state.space, false, item.kind === 'apply' ? 'discover' : 'invites', target)
+        if (item.kind === 'apply' && scope === 'pending') return visit(0, item.spaceId, false, { spaceRequest: target })
+        return visit(0, state.space, false, { home: item.kind === 'apply' ? 'discover' : 'invites', spaceRequest: target })
       }
       const kind = { feedback: 'pageFeedback', verification: 'pageVerification' }[item.kind] || item.kind
       return openNotification({ Kind: kind, Page: item.pageId, Space: item.spaceId, Request: item.id })
@@ -2097,7 +2104,7 @@ async function openNotification(alert) {
       return showSettings('managed')
     }
     const invite = ['邀请你加入空间', '邀请你共同管理空间'].includes(alert.Detail)
-    return visit(0, state.space, false, invite ? 'invites' : 'discover')
+    return visit(0, state.space, false, { home: invite ? 'invites' : 'discover' })
   }
   if (alert.Kind === 'spaceMember') return visit(0, alert.Space)
   if (alert.Kind === 'spaceDeletion') return showSettings('spaces', alert.Request)
@@ -2165,7 +2172,7 @@ function movePage(page) {
     const space = picker.value
     const options = await api(`/api/pages?space=${space}`)
     if (picker.value === space) parent.setChoices([[0, t('空间根目录')],
-      ...options.filter(item => item.id !== page.id).map(item => [item.id, item.title])])
+      ...options.filter(item => item.id !== page.id).map(item => [item.id, pageTitle(item.title)])])
   }
   picker.addEventListener('change', () => run(children))
   run(children)
@@ -2243,7 +2250,7 @@ function exportMenu(page, includeChildren = false) {
     } else if (attachments.checked) {
       result.textContent = t`下载一个 ZIP，包含本页的 ${ext} 文档和可导出的附件。`
     } else {
-      result.textContent = t`将下载「${page.title}${ext}」。`
+      result.textContent = t`将下载「${pageTitle(page.title)}${ext}」。`
     }
   }
   optionsArea.addEventListener('change', describeDownload)
@@ -2276,7 +2283,7 @@ async function copyPageMarkdown(page) {
     await navigator.clipboard.writeText(text)
     notice(t('已复制'))
   } catch {
-    downloadFile(`${page.title}.md`, text, 'text/markdown;charset=utf-8')
+    downloadFile(`${pageTitle(page.title)}.md`, text, 'text/markdown;charset=utf-8')
   }
 }
 

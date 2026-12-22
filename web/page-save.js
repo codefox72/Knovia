@@ -32,10 +32,9 @@ export function savedPage(reply, submitted, page, token) {
       typeof saved.title !== 'string' || typeof saved.writable !== 'boolean') {
     throw new Error('Invalid page save metadata')
   }
-  // Account language can change in another tab. Even legacy full replies
-  // may normalize an empty title to any of the server's supported defaults.
+  // Older servers may still return a localized default for an empty title.
   const blank = /^\p{White_Space}*$/u.test(submitted.title)
-  if (blank ? !['未命名页面', '未命名頁面', 'Untitled page'].includes(saved.title) : saved.title !== submitted.title) {
+  if (blank ? !['', '未命名页面', '未命名頁面', 'Untitled page'].includes(saved.title) : saved.title !== submitted.title) {
     throw new Error('Unexpected saved title')
   }
   if (saved.revision === submitted.revision && (submitted.state !== page.state || saved.title !== page.title)) {

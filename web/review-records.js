@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, userName, personName, personNames } from './dom.js'
+import { api, button, dialog, element as e, userName, personName, personNames, pageTitle } from './dom.js'
 import { renderReviewDiff } from './history.js'
 import './review-records.css'
 
@@ -73,7 +73,7 @@ export function showReviewRecords(page, renderContent, { draftId, roundId, comme
         return
       }
       index.replaceChildren(e('div', { class: 'review-record-list' }, records.map(record =>
-        button([e('strong', {}, record.title), e('span', {}, states[record.state]),
+        button([e('strong', {}, pageTitle(record.title)), e('span', {}, states[record.state]),
           e('small', {}, userName(record.author, record.authorSuspended), ' · ', time(record.updated))], () => openRecord(record.draftId, undefined, true),
         { 'data-draft': record.draftId }))))
       markSelected()
@@ -90,7 +90,7 @@ export function showReviewRecords(page, renderContent, { draftId, roundId, comme
     const current = selected ? rounds.find(round => round.id === selected) : rounds[0]
     if (selected && !current) throw new Error(t('找不到这次送审的记录'))
     const result = e('section', {},
-      e('h3', {}, record.title),
+      e('h3', {}, pageTitle(record.title)),
       e('p', {}, t`${states[record.state]} · 基于正式版 V${record.baseRevision} · 负责人 ${userName(record.author, record.authorSuspended)}`),
       record.state === 'abandoned' ? e('p', {}, t`${userName(record.actor, record.actorSuspended)} 于 ${time(record.updated)} 放弃本稿。原因：${record.reason}`) : null)
     if (current) {

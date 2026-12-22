@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, field, form, iconButton, input, watchStatus } from './dom.js'
+import { api, button, dialog, element as e, field, form, iconButton, input, watchStatus, pageTitle } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import './space-shortcuts.css'
@@ -40,9 +40,9 @@ export function spaceShortcuts(space, visit, userId) {
   }
 
   function link(item) {
-    const label = e('span', {}, item.title)
+    const label = e('span', {}, pageTitle(item.title))
     return e('li', {}, item.pageId
-      ? button([icon('file'), label], () => open(item.pageId), { title: item.title })
+      ? button([icon('file'), label], () => open(item.pageId), { title: pageTitle(item.title) })
       : e('a', { href: item.url, target: '_blank', rel: 'noopener noreferrer', title: item.url },
         icon('link'), e('span', {}, label, e('small', { dir: 'ltr' }, externalHost(item.url)))))
   }
@@ -127,7 +127,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
     const labels = updated.map(page => [page.id, page.title])
     const current = new Map(labels)
     if ((choices && JSON.stringify(labels) !== choices) ||
-        items.some(item => item.pageId && !item.broken && current.get(item.pageId) !== item.title)) modal.close()
+        items.some(item => item.pageId && !item.broken && current.get(item.pageId) !== (item.title ?? ''))) modal.close()
   }
   const cancel = button(t('取消'), () => modal.close())
   const error = e('p', { role: 'alert' })
@@ -151,7 +151,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
   }
 
   function row(item, index) {
-    const name = item.broken ? t('失效入口') : item.title
+    const name = item.broken ? t('失效入口') : pageTitle(item.title)
     const detail = item.pageId ? '#' + item.pageId : externalHost(item.url)
     return e('li', {
       draggable: 'true', 'aria-label': name + ' · ' + detail,
@@ -214,7 +214,7 @@ function shortcutEditor(space, { revision, items: initial }, save, refresh) {
       }
       if (!modal.open || !back.isConnected) return
       if (!pages.length) return body.replaceChildren(e('p', {}, t('暂时没有可查看的页面')), back)
-      picker = select('pageId', pages.map(page => [page.id, page.title + ' · #' + page.id]))
+      picker = select('pageId', pages.map(page => [page.id, pageTitle(page.title) + ' · #' + page.id]))
       if (item && !item.broken) {
         if (!pages.some(page => page.id === item.pageId)) return modal.close()
         picker.value = item.pageId

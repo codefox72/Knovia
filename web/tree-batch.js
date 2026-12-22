@@ -1,4 +1,4 @@
-import { api, appPath, workspaceScope, button, dialog, element as e, field, input } from './dom.js'
+import { api, appPath, workspaceScope, button, dialog, element as e, field, input, pageTitle } from './dom.js'
 import { can } from './space-access.js'
 import { t } from './i18n.js'
 import { batchActions } from './batch-actions.js'
@@ -78,7 +78,7 @@ export function showTreeBatch(space, userId, initial, reload) {
     status.textContent = matches.length ? t`页面数 ${matches.length}` : t('没有符合条件的页面')
     updateActions()
     rows.replaceChildren(...matches.slice(offset, offset + limit).map(item => {
-      const title = item.title + ' #' + item.id
+      const title = pageTitle(item.title) + ' #' + item.id
       const box = input('page', { type: 'checkbox', value: item.id, checked: selected.has(item.id), onchange: () => {
         if (box.checked) selected.add(item.id)
         else selected.delete(item.id)
@@ -89,7 +89,7 @@ export function showTreeBatch(space, userId, initial, reload) {
   }
   function filter(start) {
     const query = search.value.toLowerCase().trim()
-    matches = pages.filter(p => p.eligible && (!query || p.title.toLowerCase().includes(query) || '#' + p.id === query))
+    matches = pages.filter(p => p.eligible && (!query || pageTitle(p.title).toLowerCase().includes(query) || '#' + p.id === query))
     render(start)
   }
   async function read() {

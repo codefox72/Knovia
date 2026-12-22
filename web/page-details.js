@@ -1,6 +1,6 @@
 import { t, locale } from './i18n.js'
 import { openDrawerPane } from './page-drawer.js'
-import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run, personName } from './dom.js'
+import { api, appPath, button, dialog, element as e, field, form, iconButton, input, openFloatingPanel, run, personName, pageTitle } from './dom.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import { verificationSection } from './page-verification.js'
@@ -74,7 +74,7 @@ export function showPageDetails({ host, page, trigger, editor, openPage, openTag
   })
   const tagsSection = section(t('标签'), e('div', { class: 'page-tags' }, pills, add))
   const manageAliases = button([t('管理别名'), icon('chevronRight')], () => {
-    aliasesDialog = showSearchAliases(path, page.title)
+    aliasesDialog = showSearchAliases(path, pageTitle(page.title))
   }, { class: 'page-details-link-row', 'aria-haspopup': 'dialog' })
   const aliasesSection = section(t('搜索别名'), e('div', { class: 'page-details-links' }, manageAliases))
   const review = verificationSection({ path, row, refresh, ...verification })
@@ -283,7 +283,7 @@ function showLinkedPages(data, openPage, pageURL) {
         event.preventDefault()
         modal.close()
         run(() => openPage(page.id))
-      } }, icon('file'), e('span', {}, e('strong', {}, page.title), e('small', {}, page.path?.join(' / ') || page.spaceName))))
+      } }, icon('file'), e('span', {}, e('strong', {}, pageTitle(page.title)), e('small', {}, page.path?.map(pageTitle).join(' / ') || page.spaceName))))
       : e('p', { class: 'linked-page-empty' }, empty))))
   modal.classList.add('linked-pages-dialog')
 }

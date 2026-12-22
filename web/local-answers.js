@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, input, notice, sessionScope, workspaceScope } from './dom.js'
+import { api, button, dialog, element as e, input, notice, sessionScope, workspaceScope, pageTitle } from './dom.js'
 import { select } from './select.js'
 import { attachmentListPreview } from './attachments.js'
 import { matchLocation } from './attachment-matches.js'
@@ -34,10 +34,10 @@ const externalLabels = {
 function directoryChoices(pages) {
   const tree = new Map(pages.filter(page => !page.archivedAt && !page.deleted).map(page => [page.id, page]))
   return [...tree.values()].map(page => {
-    const path = [page.title]
+    const path = [pageTitle(page.title)]
     const seen = new Set([page.id])
     for (let p = tree.get(page.parent); p && !seen.has(p.id); p = tree.get(p.parent)) {
-      path.unshift(p.title)
+      path.unshift(pageTitle(p.title))
       seen.add(p.id)
     }
     return [page.id, path.join(' › ')]
@@ -306,7 +306,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     const label = [
       e('span', { class: 'answer-quote' }, source.quote),
       e('span', { class: 'answer-reference' },
-        number ? `[${number}] ` : '', [names.get(source.space), source.title, t`版本 ${source.revision}`, file?.name, location].filter(Boolean).join(' · ')),
+        number ? `[${number}] ` : '', [names.get(source.space), pageTitle(source.title), t`版本 ${source.revision}`, file?.name, location].filter(Boolean).join(' · ')),
       source.expired ? e('strong', {}, t('复核已过期，请谨慎使用。'))
         : source.verification !== 'off' ? e('small', {}, verificationLabel({ status: source.verification })) : null,
     ]
@@ -344,7 +344,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
         const links = point.ids.map(id => {
           const source = result.citations[id - 1]
           return button(`[${id}]`, () => rows[id - 1].querySelector('.answer-citation').click(),
-            { title: source.attachment?.name || source.title, 'aria-label': t`查看出处 ${id}` })
+            { title: source.attachment?.name || pageTitle(source.title), 'aria-label': t`查看出处 ${id}` })
         })
         answer.append(e('p', {}, point.text, ' ', links))
       }

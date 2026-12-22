@@ -504,10 +504,17 @@ func (s *Server) authorizePageCreation(tx *sql.Tx, u User, space, parentID int64
 	return nil
 }
 
-func (s *Server) insertNewPage(tx *sql.Tx, u User, in *Page) error {
-	if strings.TrimSpace(in.Title) == "" {
-		in.Title = u.lang.text("未命名页面")
+// Keep display labels out of stored titles, including history and draft snapshots.
+// Preserve an explicitly entered title even when it matches a translated placeholder.
+func pageTitleValue(title string) string {
+	if strings.TrimSpace(title) == "" {
+		return ""
 	}
+	return title
+}
+
+func (s *Server) insertNewPage(tx *sql.Tx, u User, in *Page) error {
+	in.Title = pageTitleValue(in.Title)
 	var err error
 	in.ID, err = nextPageID(tx)
 	if err != nil {
@@ -630,6 +637,7 @@ func (s *Server) meta(w http.ResponseWriter, r *http.Request, u User) error {
 		return sql.ErrNoRows
 	}
 	if change.Title != nil {
+		*change.Title = pageTitleValue(*change.Title)
 		if err := requireDirectPageEdit(tx, p.ID); err != nil {
 			return err
 		}
@@ -983,9 +991,7 @@ func (s *Server) savePageVersion(w http.ResponseWriter, r *http.Request, u User,
 	if err = snapshot.Rollback(); err != nil {
 		return err
 	}
-	if strings.TrimSpace(in.Title) == "" {
-		in.Title = u.lang.text("未命名页面")
-	}
+	in.Title = pageTitleValue(in.Title)
 	submitted := in
 	in.rawHTML = in.HTML
 	in.HTML, err = s.cleanPageHTML(in.HTML)

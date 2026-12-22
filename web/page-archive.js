@@ -1,4 +1,4 @@
-import { api, appPath, workspaceScope, button, dialog, element as e, field, input, notice } from './dom.js'
+import { api, appPath, workspaceScope, button, dialog, element as e, field, input, notice, pageTitle } from './dom.js'
 import { t } from './i18n.js'
 import { operationNames } from './space-access.js'
 import { select } from './select.js'
@@ -27,7 +27,7 @@ function implicitShareNotice(count) {
 }
 
 export function archiveDetails(details, plan, restore, submit) {
-  const pageName = item => item.title + ' #' + item.id
+  const pageName = item => pageTitle(item.title) + ' #' + item.id
   details.append(e('ul', {}, plan.items.map(item => e('li', {}, pageName(item),
     item.draft ? e('strong', {}, ' · ', t('审阅草稿')) : '',
     item.tasks ? ' · ' + t`未完成任务 ${item.tasks} 项` : ''))))
@@ -41,7 +41,7 @@ export function archiveDetails(details, plan, restore, submit) {
     details.append(e('strong', {}, t`受影响的分享 ${plan.shares.length} 个`),
       e('ul', {}, plan.shares.map(link => e('li', {},
         link.revoke ? t('撤销根链接') : t('移除分享章节'), ' · ', link.fixed ? t('固定版本分享') : t('跟随最新版本'),
-        ' · ', link.title + ' #' + link.pageId + ' · ' + t`链接编号 ${link.id}`,
+        ' · ', pageTitle(link.title) + ' #' + link.pageId + ' · ' + t`链接编号 ${link.id}`,
         link.chapters.length ? e('ul', {}, link.chapters.map(item => e('li', {}, pageName(item)))) : null))))
   }
   let approval = null
@@ -137,7 +137,7 @@ export function showArchive(page, userId, refresh) {
 
 export function showArchiveDestination(page, pages, userId, refresh) {
   const path = '/api/pages/' + page.id
-  const choices = pages.filter(p => !p.archivedAt && p.abilities?.includes('create')).map(p => [p.id, p.title + ' #' + p.id])
+  const choices = pages.filter(p => !p.archivedAt && p.abilities?.includes('create')).map(p => [p.id, pageTitle(p.title) + ' #' + p.id])
   const locations = [['', t('请选择恢复位置')], [0, t('空间根目录')], ...choices]
   const destination = select('parent', locations)
   const status = e('p', { role: 'status' })
@@ -185,10 +185,10 @@ export function showArchiveDestination(page, pages, userId, refresh) {
       if (!modal.open || signal.aborted) return
       if (parent) {
         const option = locations.find(([id]) => id === parent)
-        option[1] = plan.title + ' #' + parent
+        option[1] = pageTitle(plan.title) + ' #' + parent
         destination.setChoices(locations, parent)
       }
-      status.textContent = t`恢复后的权限 · ${plan.title}`
+      status.textContent = t`恢复后的权限 · ${pageTitle(plan.title)}`
       if (plan.implicitShares) details.append(implicitShareNotice(plan.implicitShares))
       const grants = new Map(plan.items.map(p => [p.id, []]))
       for (const grant of plan.permissions) {
@@ -198,7 +198,7 @@ export function showArchiveDestination(page, pages, userId, refresh) {
         grants.get(grant.pageId).push(e('li', {}, grant.userName + ' · ' + role + origin + future))
       }
       for (const item of plan.items) {
-        details.append(e('strong', {}, item.title + ' #' + item.id, item.archived ? ' · ' + t('已归档') : ''), e('ul', {}, grants.get(item.id)))
+        details.append(e('strong', {}, pageTitle(item.title) + ' #' + item.id, item.archived ? ' · ' + t('已归档') : ''), e('ul', {}, grants.get(item.id)))
       }
       current = { userId, parent, preview: plan.preview, expires: plan.expires, deleted: false }
       submit.disabled = false

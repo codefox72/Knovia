@@ -1,4 +1,4 @@
-import { api, button, dialog, element as e, field, input, notice } from './dom.js'
+import { api, button, dialog, element as e, field, input, notice, pageTitle } from './dom.js'
 import { t } from './i18n.js'
 import './space-tags.css'
 
@@ -87,7 +87,7 @@ export async function manageTags(space, userId, onSave) {
             e('p', {}, t`${result.affected} 个页面，${result.duplicates} 处重复`),
             ...(result.operation === 'merge' ? [e('p', {}, t`合并后共 ${result.total} 个页面`)] : []),
             ...(result.trashCount ? [e('small', {}, t`另有 ${result.trashCount} 个回收站页面会在恢复时更新标签`)] : []),
-            e('ul', {}, result.pages.map(page => e('li', {}, page.title))),
+            e('ul', {}, result.pages.map(page => e('li', {}, pageTitle(page.title)))),
             button(label, () => submit(removeTag, result.token), { class: 'primary' }))
           preview.querySelector('button').focus()
         }

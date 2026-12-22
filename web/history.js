@@ -3,7 +3,7 @@ import './history.css'
 import { copyVersionLink, editHistoryLabel, labelSummary } from './history-labels.js'
 import { showAttachments } from './attachments.js'
 import { canonicalLanguage, codeLanguages } from './code-highlight.js'
-import { button, dialog, element as e, personName, personNames } from './dom.js'
+import { button, dialog, element as e, personName, personNames, pageTitle } from './dom.js'
 import { select } from './select.js'
 
 const date = new Intl.DateTimeFormat(locale, { dateStyle: 'short', timeStyle: 'medium' })
@@ -195,21 +195,21 @@ function contentBlocks(root) {
 }
 
 function formattedPane(version, preview) {
-  const title = e('h4', {}, version.title)
+  const title = e('h4', {}, pageTitle(version.title))
   const body = preview(version)
   const label = description(version)
   const section = e('section', { 'aria-label': label, tabindex: 0 },
     e('div', { class: 'history-format-heading' }, e('p', {}, label), title,
       button(t('附件'), () => showAttachments({ html: version.html }))), body)
   if (!version.html) {
-    return { section, title, body, blocks: version.body ? [body] : [], keys: version.body ? [`body:${version.body}`] : [] }
+    return { section, title, rawTitle: version.title, body, blocks: version.body ? [body] : [], keys: version.body ? [`body:${version.body}`] : [] }
   }
 
   // Read saved markup in an inert document before view-only transforms such as highlighting or live embeds.
   const saved = e('template').content.ownerDocument.createElement('div')
   saved.innerHTML = version.html
   const keys = contentBlocks(saved).map(node => node.outerHTML ?? `text:${node.nodeValue}`)
-  return { section, title, body, blocks: contentBlocks(body), keys }
+  return { section, title, rawTitle: version.title, body, blocks: contentBlocks(body), keys }
 }
 
 function markFormatBlock(node, side) {
@@ -230,7 +230,7 @@ function markFormatBlock(node, side) {
 
 function formatChanges(beforePane, afterPane) {
   const changes = []
-  if (beforePane.title.textContent !== afterPane.title.textContent) {
+  if (beforePane.rawTitle !== afterPane.rawTitle) {
     changes.push([markFormatBlock(beforePane.title, 'before'), markFormatBlock(afterPane.title, 'after')])
   }
   if ([beforePane, afterPane].some(({ blocks, keys }) => blocks.length !== keys.length)) {
@@ -513,8 +513,7 @@ export async function showVersionHistory({ page, current, currentSnapshot, versi
     changeNav.hidden = true
     attribution.hidden = true
     const chosen = snapshots[selected]
-    heading.textContent = chosen.title
-    heading.title = chosen.title
+    heading.textContent = heading.title = pageTitle(chosen.title)
     renderLabel(chosen)
     for (const [index, row] of rows.entries()) row.setAttribute('aria-pressed', String(index === selected))
     modes.hidden = compare.value === 'preview'

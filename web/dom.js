@@ -48,6 +48,11 @@ export function revealCurrent(list) {
   else if (item.bottom > bounds.bottom) list.scrollTop += item.bottom - bounds.bottom
 }
 
+// Use only for display. The editor and save requests must keep the actual title.
+export function pageTitle(value) {
+  return value || t('未命名页面')
+}
+
 // Apply the account status only to the displayed name, never to adjacent
 // roles, emails or actions. Keep the original name for searches and editing.
 export function userName(name, suspended) {

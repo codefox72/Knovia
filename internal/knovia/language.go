@@ -33,6 +33,15 @@ func (l language) text(source string) string {
 	return source
 }
 
+// Use only when displaying a page the recipient can read. An empty string
+// may also denote an inaccessible page in projected links and share paths.
+func (l language) pageTitle(title string) string {
+	if title == "" {
+		return l.text("未命名页面")
+	}
+	return title
+}
+
 func (s *Server) defaultLanguage() language {
 	var lang language
 	if err := s.readers.QueryRow("SELECT language FROM workspace_language WHERE singleton=1").Scan(&lang); err != nil {

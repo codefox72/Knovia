@@ -169,6 +169,9 @@ func queryNotifications(ctx context.Context, tx *sql.Tx, user User, unreadOnly, 
 				alert.Title = user.lang.text(alert.Title)
 			}
 		}
+		if alert.Page != 0 {
+			alert.Title = user.lang.pageTitle(alert.Title)
+		}
 		alerts = append(alerts, alert)
 		if len(alerts) == limit {
 			break

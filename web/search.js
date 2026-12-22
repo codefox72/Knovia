@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, iconButton, input, notice } from './dom.js'
+import { api, button, dialog, element as e, iconButton, input, notice, pageTitle } from './dom.js'
 import { select } from './select.js'
 import { icon } from './icons.js'
 import { filterCount, searchValues, showSearchFilters } from './search-filters.js'
@@ -39,7 +39,7 @@ function resultPath(hit, pages, spaces) {
     const parent = pages.get(id)
     if (!parent || parent.space !== hit.space) break
     seen.add(id)
-    labels.push(parent.title)
+    labels.push(pageTitle(parent.title))
     id = parent.parent
   }
   const space = spaces.get(hit.space)
@@ -268,8 +268,8 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
     rows = []
     const items = hits.map(hit => {
       const file = hit.attachment
-      const title = file?.name || hit.title
-      const path = [hit.path?.join(' › ') || resultPath(hit, currentPages, spaceNames), file && hit.title].filter(Boolean).join(' › ')
+      const title = file?.name || pageTitle(hit.title)
+      const path = [hit.path?.map(pageTitle).join(' › ') || resultPath(hit, currentPages, spaceNames), file && pageTitle(hit.title)].filter(Boolean).join(' › ')
       const key = resultKey(hit)
       const pathID = path ? `document-search-path-${key}` : null
       const location = file && matchLocation(hit.match)
@@ -334,7 +334,7 @@ export function showDocumentSearch({ query, initialTag = '', activeSpace, spaces
         return e('li', { class: 'search-attachment' }, row, e('div', { class: 'document-search-meta' }, time, toggle))
       }
       if (!hit.entry) return e('li', {}, row)
-      const remove = iconButton('close', t`移除记录 ${hit.title}`, () => {
+      const remove = iconButton('close', t`移除记录 ${pageTitle(hit.title)}`, () => {
         recent.remove(hit.id)
         refreshHistory()
       })

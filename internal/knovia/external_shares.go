@@ -626,7 +626,7 @@ func visibleShareSourceTrail(q reader, u User, page, space int64, items []shareR
 				result.Trail = append(result.Trail, shareSourceStep{})
 			}
 		} else if roots[id] || len(result.Trail) > 0 {
-			result.Trail = append(result.Trail, shareSourceStep{Title: title, SharedHere: roots[id]})
+			result.Trail = append(result.Trail, shareSourceStep{Title: u.lang.pageTitle(title), SharedHere: roots[id]})
 		}
 	}
 	return result, rows.Err()
@@ -664,7 +664,7 @@ func readPageShareSources(q reader, page, space int64, viewer User) (pageShareSo
 		key := item.PageID
 		var source ancestorShare
 		if view {
-			source.Title = item.Title
+			source.Title = viewer.lang.pageTitle(item.Title)
 			if item.CreatorID == viewer.ID {
 				source.Token = item.Token
 				source.ExpiresAt = item.ExpiresAt

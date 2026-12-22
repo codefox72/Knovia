@@ -253,8 +253,8 @@ function attachmentEndpoint(editor, pageID) {
 // A hidden copy sizes the grid for soft wrapping, including when the sidebar
 // changes width. Keep a single logical title when pasting multiline text.
 export function titleField(value, label, readOnly = false) {
-  const title = element('textarea', { name: 'title', class: 'page-title', rows: 1, 'aria-label': label, readonly: readOnly }, value)
-  const field = element('div', { class: 'title-field', 'data-value': value }, title)
+  const title = element('textarea', { name: 'title', class: 'page-title', rows: 1, placeholder: t('未命名页面'), 'aria-label': label, readonly: readOnly }, value)
+  const field = element('div', { class: 'title-field', 'data-value': value || title.placeholder }, title)
   title.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.isComposing) event.preventDefault()
   })
@@ -264,7 +264,7 @@ export function titleField(value, label, readOnly = false) {
       title.value = title.value.replaceAll('\n', ' ')
       title.setSelectionRange(caret, caret)
     }
-    field.dataset.value = title.value
+    field.dataset.value = title.value || title.placeholder
   })
   return { field, title }
 }
@@ -272,7 +272,7 @@ export function titleField(value, label, readOnly = false) {
 function setTitleValue(title, value) {
   if (title.value === value) return
   title.value = value
-  if (title.parentElement?.classList.contains('title-field')) title.parentElement.dataset.value = value
+  if (title.parentElement?.classList.contains('title-field')) title.parentElement.dataset.value = value || title.placeholder
 }
 
 export function mountEditor({ host, title, page, user, readOnly = false, comments = [], status, onPage, onRestore,
@@ -693,7 +693,8 @@ export function mountEditor({ host, title, page, user, readOnly = false, comment
     }
     if (closed) return true
     if (running || remote.revision !== revision + 1 || baseState !== page.state) return false
-    merge({ ...page, revision: remote.revision, title: remote.title, state })
+    // The server omits empty titles in collaboration deltas.
+    merge({ ...page, revision: remote.revision, title: remote.title ?? '', state })
     return true
   }
 

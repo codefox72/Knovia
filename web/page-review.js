@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu, personName, personNames } from './dom.js'
+import { api, button, dialog, element as e, field, form, htmlView, iconButton, input, notice, popoverMenu, personName, personNames, pageTitle } from './dom.js'
 import { reviewTaskImpact } from './page-tasks.js'
 import { editorToolbar, mountEditor, titleField } from './editor.js'
 import { renderReviewDiff } from './history.js'
@@ -125,7 +125,7 @@ export function editReviewPolicy(page, afterChange) {
   return loadedReviewDialog(label, async modal => {
     modal.classList.add('review-settings-dialog')
     if (!modal.querySelector('.review-settings-page')) {
-      const name = e('span', { class: 'review-settings-page', title: page.title }, page.title)
+      const name = e('span', { class: 'review-settings-page', title: pageTitle(page.title) }, pageTitle(page.title))
       modal.querySelector('header h2').after(name)
     }
     const opened = await api(path + '/settings')
@@ -419,7 +419,7 @@ export async function showPageReview(page, user, {
   const back = button([icon('back'), e('span', {}, t('返回正式页'))], () => modal.close(), {
     class: 'review-back', 'aria-label': t('返回正式页'), title: t('返回正式页'),
   })
-  const documentName = e('span', { class: 'review-document-name', title: page.title }, page.title)
+  const documentName = e('span', { class: 'review-document-name', title: pageTitle(page.title) }, pageTitle(page.title))
   const presence = e('span', { class: 'draft-presence', 'aria-label': t('草稿在线成员'), hidden: true })
   const headerTitle = e('div', { class: 'review-document-heading' }, header.querySelector('h2'),
     e('div', { class: 'review-document-info' }, documentName, presence))

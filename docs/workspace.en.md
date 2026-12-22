@@ -336,6 +336,8 @@ Some titles depend on default values. For example, both variables in `{{Client}}
 
 ## Editing and review
 
+A new blank page opens with the cursor in the title field. You can start with the body and add a title later. If you leave the title blank or clear it, the body still saves automatically. The page tree, breadcrumbs and search results show “Untitled page” until you enter a title. Renaming keeps the same page link. Even a completely empty page stays in your space.
+
 In edit mode, type `/` on a blank line to open the insert menu. Select text to comment on it. Mention a member in the document to trigger an in-app notification.
 
 When review is enabled, collaborators edit a draft. Readers and external visitors see the published version until the next publication. A returned or withdrawn draft can be edited again.

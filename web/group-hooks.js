@@ -1,4 +1,4 @@
-import { api, appPath, button, dialog, downloadFile, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
+import { api, appPath, button, dialog, downloadFile, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope, pageTitle } from './dom.js'
 import { languages, locale, t } from './i18n.js'
 import { select } from './select.js'
 import { webhookSwitch } from './webhook-controls.js'
@@ -228,11 +228,11 @@ function scopeChoices(item, data, admin, path, reload) {
   const selected = new Set(item[name])
   const option = (id, checked) => {
     const row = data.byID.get(id)
-    const text = admin ? row?.name || '#' + id : row ? row.title + ' #' + id : t`页面 #${id} 已不可用，请重新选择。`
+    const text = admin ? row?.name || '#' + id : row ? pageTitle(row.title) + ' #' + id : t`页面 #${id} 已不可用，请重新选择。`
     return check(name, text, checked, id, !admin && !checked && selected.size >= 100)
   }
   if (!data.next && item[name].every(id => data.byID.has(id))) {
-    return choices(label, initial.map(row => check(name, admin ? row.name : row.title + ' #' + row.id, selected.has(row.id), row.id)))
+    return choices(label, initial.map(row => check(name, admin ? row.name : pageTitle(row.title) + ' #' + row.id, selected.has(row.id), row.id)))
   }
 
   // Keep the selected IDs separate from the current results. In particular,

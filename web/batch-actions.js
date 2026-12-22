@@ -1,4 +1,4 @@
-import { api, button, element as e, field, input } from './dom.js'
+import { api, button, element as e, field, input, pageTitle } from './dom.js'
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
 import { bytes } from './storage.js'
@@ -179,7 +179,7 @@ function chooseOwner({ panel, people, message, tools, start, selected }) {
     const rows = data.items.map(item => {
       const due = item.date || (item.dueAt ? date.format(item.dueAt * 1000) : '')
       const owner = item.owner ? item.owner + ' #' + item.ownerId : t('未设负责人')
-      return e('li', {}, e('strong', {}, item.title + ' #' + item.id),
+      return e('li', {}, e('strong', {}, pageTitle(item.title) + ' #' + item.id),
         e('span', {}, states[item.status]),
         e('small', {}, [owner, due && t('下次复核') + ' ' + due, item.feedback && t`未解决的反馈 ${item.feedback} 条`].filter(Boolean).join(' · ')))
     })
@@ -190,7 +190,7 @@ function chooseOwner({ panel, people, message, tools, start, selected }) {
       e('p', {}, t('仅交接勾选的页面。保留确认记录和复核日期，作者、权限、分享、任务和存储用量不变。预览 5 分钟内有效。')),
       e('ul', {}, rows),
       drafts.length ? e('p', {}, t('以下页面的审阅草稿须另行处理'), ' · ',
-        drafts.map(item => item.title + ' #' + item.id).join(t('、'))) : '',
+        drafts.map(item => pageTitle(item.title) + ' #' + item.id).join(t('、'))) : '',
       message, tools(submit))
     summary.focus()
   }

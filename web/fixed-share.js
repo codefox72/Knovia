@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { appPath, button, element as e, input, notice } from './dom.js'
+import { appPath, button, element as e, input, notice, pageTitle } from './dom.js'
 import { select } from './select.js'
 import { expired, expiryLabel, expiryPicker, shareSnapshot } from './share-expiry.js'
 import { stalePreview, visitorPreview } from './share-preview.js'
@@ -14,7 +14,8 @@ const states = {
 function chooseVersions(candidates) {
   const items = new Map()
   const list = e('ul', { class: 'share-page-list fixed-chapters' })
-  for (const { id, title, parent, versions } of candidates) {
+  for (const { id, title: rawTitle, parent, versions } of candidates) {
+    const title = pageTitle(rawTitle)
     const box = parent ? input('chapter', { type: 'checkbox', value: id }) : null
     const picker = versions?.length ? select('version' + id,
       [['0', t('当前正式版本')], ...versions.map(v => [v.id, t`版本 ${v.revision} · ${v.name}`])],
@@ -52,11 +53,11 @@ function chooseVersions(candidates) {
 function manifest(data, remove) {
   const { share, chapters, bytes } = data
   const list = e('ol', { class: 'share-page-list fixed-chapters' })
-  const titles = new Map(chapters.map(p => [p.id, p.title]))
+  const titles = new Map(chapters.map(p => [p.id, pageTitle(p.title)]))
   for (const p of chapters) {
     const version = t`版本 ${p.revision} · ${'#' + p.historyId}`
     list.append(e('li', {},
-      e('div', { class: 'share-page-info' }, e('strong', {}, p.title),
+      e('div', { class: 'share-page-info' }, e('strong', {}, pageTitle(p.title)),
         p.parent ? e('small', {}, t`上级「${titles.get(p.parent)}」`) : null,
         e('small', {}, p.canHistory ? e('a', { href: appPath(`/?page=${p.id}&version=${p.historyId}`), target: '_blank', rel: 'noopener' }, version) : version),
         p.state === 'changed' && !p.named ? e('small', {}, t`正式版本 ${p.currentRevision}`) : null,

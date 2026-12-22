@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, appPath, button, dialog, element as e, form, htmlView, iconButton, input, notice, popoverMenu, userName } from './dom.js'
+import { api, appPath, button, dialog, element as e, form, htmlView, iconButton, input, notice, popoverMenu, userName, pageTitle } from './dom.js'
 import { printDocument, renderBlocks } from './blocks.js'
 import { switchIndicator, switchState } from './switch.js'
 import { icon } from './icons.js'
@@ -25,8 +25,16 @@ function loadError(box, error, reload) {
 
 function pageLabels(pages) {
   const counts = new Map()
-  for (const { title } of pages) counts.set(title, (counts.get(title) || 0) + 1)
-  return new Map(pages.map(({ id, title }) => [id, counts.get(title) > 1 ? t`${title}（#${id}）` : title]))
+  const labels = new Map()
+  for (const page of pages) {
+    const title = pageTitle(page.title)
+    labels.set(page.id, title)
+    counts.set(title, (counts.get(title) || 0) + 1)
+  }
+  for (const [id, title] of labels) {
+    if (counts.get(title) > 1) labels.set(id, t`${title}（#${id}）`)
+  }
+  return labels
 }
 
 async function copyLink(token, page) {
@@ -77,7 +85,7 @@ async function confirmRevoke(space, original, after) {
     await refresh()
   }, { class: 'primary' })
   const modal = dialog(t('取消站外分享'), [
-    e('p', {}, t`取消 ${record.creatorName} 对「${record.title}」的分享？这条链接及其章节地址将立即失效。`),
+    e('p', {}, t`取消 ${record.creatorName} 对「${pageTitle(record.title)}」的分享？这条链接及其章节地址将立即失效。`),
     e('div', { class: 'actions end-actions' }, button(t('返回'), () => modal.close()), confirm),
   ])
 }
@@ -111,7 +119,7 @@ function chapterPickerTree(pages, direct, collapsed) {
     const children = groups.get(page.id)
     const parent = page.treeParent ?? page.parent
     const depth = page.depth || (labels.has(parent) ? 2 : 1)
-    const trail = page.parentTrail?.join(' › ') || (!labels.has(page.parent) && page.parentTitle)
+    const trail = page.parentTrail?.map(pageTitle).join(' › ') || (!labels.has(page.parent) && page.parentTitle)
     const selectable = page.state === 'available'
     const state = direct && page.state === 'included' ? t('已分享') : direct && page.state === 'available' ? '' : shareState[page.state]
     const details = e('span', { class: 'share-page-info' }, e('strong', {}, title), trail ? e('small', {}, t`上级「${trail}」`) : null)
@@ -238,7 +246,7 @@ export async function managePageShare(page) {
   const heading = modal.querySelector('header h2')
   const title = e('div', { class: 'share-heading' })
   heading.replaceWith(title)
-  title.append(heading, e('strong', {}, page.title))
+  title.append(heading, e('strong', {}, pageTitle(page.title)))
   const close = modal.querySelector('header button')
   close.prepend(e('span', { class: 'share-mobile-back', 'aria-hidden': true }, t('‹ 关闭')))
   const path = `/api/pages/${page.id}/share`
@@ -524,7 +532,7 @@ export function shareInvitationDetails(id, expected) {
       }
       return row
     }))
-    box.replaceChildren(e('p', {}, t`${invitation.sharer} 邀请你将以下页面加入「${invitation.title}」的站外分享。`),
+    box.replaceChildren(e('p', {}, t`${invitation.sharer} 邀请你将以下页面加入「${pageTitle(invitation.title)}」的站外分享。`),
       e('p', { class: 'share-help' }, expiryLabel(invitation.expiresAt)),
       ...(invitation.passwordProtected ? [e('p', { class: 'share-help' }, t('需要访问密码'))] : []),
       e('p', {}, invitation.fixed ? t('仅授权这里列出的固定版本。后续修改需重新授权，你可随时撤回。') : t('同意后，持有链接的访客可持续阅读该页最新正式内容。你可以在空间概览或个人资料的「收到的分享邀请」中撤回授权。')))
@@ -597,7 +605,7 @@ export function spaceShares(space) {
       if (record.fixed) details.push(t('固定版本分享'))
       if (record.passwordProtected) details.push(t('需要访问密码'))
       const row = e('article', { class: 'space-share-row' }, e('div', {},
-        e('strong', {}, record.title), e('small', {}, details.join(' · '))))
+        e('strong', {}, pageTitle(record.title)), e('small', {}, details.join(' · '))))
       if (record.token && statuses.active) row.append(button(t('复制链接'), () => shareStatuses(record, now).active ? copyLink(record.token) : display()))
       row.append(button(t('取消分享'), () => confirmRevoke(space.id, record, refresh)))
       rows.append(row)
@@ -645,7 +653,7 @@ function chapterTree(token, root, current, chapters) {
   for (const chapter of chapters) {
     const href = sharePath(token, chapter.id === root ? 0 : chapter.id)
     const target = chapter.id === root ? list : branches.get(chapter.parent)
-    target?.append(e('li', {}, e('a', { href, 'aria-current': chapter.id === current ? 'page' : null }, chapter.title), branches.get(chapter.id)))
+    target?.append(e('li', {}, e('a', { href, 'aria-current': chapter.id === current ? 'page' : null }, pageTitle(chapter.title)), branches.get(chapter.id)))
   }
   return list
 }
@@ -666,7 +674,7 @@ export async function openPublicPage(host, path, brand) {
     const parent = page.id !== rootId && page.parent ? e('a', {
       class: 'share-up', href: sharePath(token, page.parent === rootId ? 0 : page.parent),
     }, t('返回上级页面')) : null
-    const documentBody = e('article', { class: 'public-document' }, brand(), parent, e('h1', {}, page.title),
+    const documentBody = e('article', { class: 'public-document' }, brand(), parent, e('h1', {}, pageTitle(page.title)),
       e('div', { class: 'share-credits' }, e('p', { class: 'share-byline' }, t`分享者：${creatorName}`),
         button(t('打印为 PDF'), printDocument, { class: 'share-print' })), body)
     const files = descendants ? chapterTree(token, rootId, page.id, chapters) : null
@@ -679,7 +687,7 @@ export async function openPublicPage(host, path, brand) {
     ], 'end'), { class: 'icon-button share-block-menu', 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
     documentBody.querySelector('.share-credits').append(more)
     links.follow(new URLSearchParams(location.search))
-    document.title = `${page.title} · Knovia`
+    document.title = `${pageTitle(page.title)} · Knovia`
   } catch (error) {
     if (error.status !== 401) { unavailable(); return }
     promptSharePassword(host, path, brand, () => openPublicPage(host, path, brand), document.body.hasAttribute('data-share-locked'))

@@ -1,4 +1,4 @@
-import { button, element as e, field, input } from './dom.js'
+import { button, element as e, field, input, pageTitle } from './dom.js'
 import { t } from './i18n.js'
 
 export function editBatchTags({ panel, selected, message, tools, start }) {
@@ -10,7 +10,7 @@ export function editBatchTags({ panel, selected, message, tools, start }) {
         { class: 'primary', disabled: !data.count })
       const action = remove ? t('批量移除标签') : t('批量添加标签')
       const title = e('h3', { tabindex: -1 }, action + ' · ' + data.name)
-      const rows = data.items.map(item => e('li', {}, e('strong', {}, item.title + ' #' + item.id),
+      const rows = data.items.map(item => e('li', {}, e('strong', {}, pageTitle(item.title) + ' #' + item.id),
         e('span', {}, item.changed ? (remove ? t('移除标签关联') : t('添加标签')) : t('无需修改')),
         item.draft ? e('small', {}, t('审阅草稿')) : null))
       panel.replaceChildren(title, e('p', {}, t('只修改勾选页面的标签，保留子页、正文和权限。分享、任务和存储用量不变。预览 5 分钟内有效。')),

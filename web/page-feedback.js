@@ -1,4 +1,4 @@
-import { api, button, dialog, element as e, field, input } from './dom.js'
+import { api, button, dialog, element as e, field, input, pageTitle } from './dom.js'
 import { t, locale } from './i18n.js'
 
 const kinds = { helpful: t('有帮助'), outdated: t('已过时'), incorrect: t('有错误'), unclear: t('看不懂') }
@@ -158,7 +158,7 @@ export function showPageFeedback({ page, userId, block, id, active, locate, hist
     const previous = editors
     editors = new Map()
     const send = (method, data) => save(endpoint, method, { ...data, userId, current, epoch })
-    const nodes = [e('strong', {}, page.title, ' · ', t`版本 ${current}`)]
+    const nodes = [e('strong', {}, pageTitle(page.title), ' · ', t`版本 ${current}`)]
     if (!matches) nodes.push(e('p', { role: 'alert' }, t('正式版本已变化，请重新打开页面。')))
     if (matches && !id && !cursor && canSubmit) {
       if (!composer || submitted) composer = compose(block, data => send('POST', data))
@@ -189,7 +189,7 @@ export function showFeedbackWork(space, userId, active, open) {
     const filters = Object.entries({ '': t('未解决'), ...statuses }).map(([value, name]) =>
       button(name, () => { status = value; return reset() }, { 'aria-pressed': String(status === value) }))
     const rows = items.map(item => e('section', { class: 'feedback-item' },
-      button(item.title, () => { close(); return open(item) }, { class: 'feedback-page' }),
+      button(pageTitle(item.title), () => { close(); return open(item) }, { class: 'feedback-page' }),
       summary(item), item.note ? e('p', {}, item.note) : null))
     return [e('strong', {}, space.name), actions(filters), ...(rows.length ? rows : [e('p', {}, t('暂无符合条件的反馈'))])]
   })

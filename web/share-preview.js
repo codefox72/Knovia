@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { api, button, element as e, htmlView } from './dom.js'
+import { api, button, element as e, htmlView, pageTitle } from './dom.js'
 
 export const stalePreview = error => [401, 403, 404, 409].includes(error.status)
 
@@ -36,12 +36,12 @@ export function visitorPreview(page, onReady, cleanup) {
   function show({ chapters, page }) {
     const body = htmlView(page.html, { scopedURLs: true })
     const nav = chapters.length > 1 ? e('nav', { 'aria-label': t('公开章节') },
-      chapters.map(chapter => button(chapter.title, () => load(false, chapter.id), {
+      chapters.map(chapter => button(pageTitle(chapter.title), () => load(false, chapter.id), {
         'aria-current': chapter.id === page.id ? 'page' : null,
       }))) : null
     contents.hidden = false
     contents.replaceChildren(e('p', { class: 'share-help' }, t('预览中链接不可点击，图片仅显示占位符。')), nav,
-      e('article', {}, e('h3', {}, page.title), body))
+      e('article', {}, e('h3', {}, pageTitle(page.title)), body))
     toggle.textContent = t('收起预览')
     toggle.setAttribute('aria-expanded', 'true')
     node.scrollIntoView({ block: 'nearest' })

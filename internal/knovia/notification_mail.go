@@ -27,7 +27,7 @@ func (s *Server) mailPageMentions(page Page, actor User, recipients []int64) {
 		}
 		if allowed, _ := pageRights(s.db, user, page.ID, space); allowed {
 			lang := s.mailLanguage(user.Email)
-			message := fmt.Sprintf(lang.text("%s 在页面「%s」中提及你。\r\n\r\n打开 Knovia 页面\r\n%s\r\n"), actor.Name, page.Title, link)
+			message := fmt.Sprintf(lang.text("%s 在页面「%s」中提及你。\r\n\r\n打开 Knovia 页面\r\n%s\r\n"), actor.Name, lang.pageTitle(page.Title), link)
 			if err = sendSMTPMail(ctx, config, user.Email, lang.text("有人在 Knovia 中提及你"), message); err != nil {
 				log.Print("notification: mention email delivery failed")
 			}

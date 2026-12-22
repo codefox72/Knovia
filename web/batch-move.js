@@ -1,4 +1,4 @@
-import { button, element as e, field } from './dom.js'
+import { button, element as e, field, pageTitle } from './dom.js'
 import { t } from './i18n.js'
 import { select } from './select.js'
 import { can } from './space-access.js'
@@ -20,7 +20,7 @@ function destinations(space, pages, selected) {
   const choices = can(space, 'create') ? [[0, t('空间根目录')]] : []
   for (const page of pages) {
     if (page.space === space.id && !page.archivedAt && !page.restricted && !excluded.has(page.id) && can(page, 'create')) {
-      choices.push([page.id, page.title + ' #' + page.id])
+      choices.push([page.id, pageTitle(page.title) + ' #' + page.id])
     }
   }
   return choices
@@ -34,7 +34,7 @@ export function moveSelection({ space, pages, panel, selected, message, tools, s
     const name = parent.value === '0' ? t('空间根目录') : data.target + ' #' + parent.value
     const target = t`目标「${name}」`
     const submit = button(t('确认移动'), confirm, { class: 'primary', disabled: !data.count || Boolean(data.drafts) })
-    const rows = data.items.map(item => e('li', {}, e('strong', {}, item.title + ' #' + item.id),
+    const rows = data.items.map(item => e('li', {}, e('strong', {}, pageTitle(item.title) + ' #' + item.id),
       e('span', {}, !item.changed ? t('无需修改') : item.id === item.root ? t('移动页面') : t`随分支 #${item.root} 移动`),
       item.draft ? e('small', {}, t('审阅草稿')) : null))
     panel.replaceChildren(title, data.changed || data.kept?.length ? impactContent(data, { target })

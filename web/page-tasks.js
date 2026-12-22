@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, field, form, input, notice } from './dom.js'
+import { api, button, dialog, element as e, field, form, input, notice, pageTitle } from './dom.js'
 import { icon } from './icons.js'
 import './page-tasks.css'
 
@@ -112,7 +112,7 @@ export function reportTaskCompletion({ pageId, block, revision, epoch }) {
 }
 
 export function taskRow(item, today, open, report, context) {
-  const locate = button([context, e('strong', {}, taskName(item)), e('small', {}, item.title)], open)
+  const locate = button([context, e('strong', {}, taskName(item)), e('small', {}, pageTitle(item.title))], open)
   const feedback = !item.canFeedback ? null : button(t('提交完成反馈'), async () => {
     feedback.disabled = true
     try { await report() } finally { feedback.disabled = false }

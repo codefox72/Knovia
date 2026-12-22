@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, input, notice } from './dom.js'
+import { api, button, dialog, element as e, input, notice, pageTitle } from './dom.js'
 import { icon } from './icons.js'
 
 export function pageWatchAction(path, userId) {
@@ -41,7 +41,7 @@ function showWatchScopes(path, status, userId) {
       box.checked = status[box.name]
       box.disabled = false
     }
-    const sources = status.inherited.map(source => t`目录「${source.title}」`)
+    const sources = status.inherited.map(source => t`目录「${pageTitle(source.title)}」`)
     for (const [key, name] of scopes) if (key !== 'muted' && status[key]) sources.push(name)
     const list = sources.join(t('、'))
     if (status.muted) summary.textContent = sources.length ? t`此页已静音。已保留的关注来源为${list}。` : t('此页已静音')

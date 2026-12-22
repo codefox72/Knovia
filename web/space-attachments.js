@@ -1,5 +1,5 @@
 import { locale, t } from './i18n.js'
-import { api, appPath, button, dialog, element as e, iconButton, input, notice, run } from './dom.js'
+import { api, appPath, button, dialog, element as e, iconButton, input, notice, run, pageTitle } from './dom.js'
 import { attachmentListPreview } from './attachments.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
@@ -59,11 +59,11 @@ export function showSpaceAttachments(space, openPage, onCleaned) {
 
   function jump(target) {
     const label = refLabels[target.kind] || t('所属页面')
-    return button([e('small', {}, label, target.deleted ? ' · ' + t('回收站') : ''), e('span', {}, target.title)], () => {
+    return button([e('small', {}, label, target.deleted ? ' · ' + t('回收站') : ''), e('span', {}, pageTitle(target.title))], () => {
       changed = false
       modal.close()
       return openPage(target)
-    }, { class: 'inventory-page', title: target.title })
+    }, { class: 'inventory-page', title: pageTitle(target.title) })
   }
 
   function references(item) {
@@ -163,7 +163,7 @@ export function showSpaceAttachments(space, openPage, onCleaned) {
       e('strong', {}, t`将永久删除 ${items.length} 个附件，共 ${totalBytes(items)}。`),
       e('p', {}, t('不经过回收站。请确认没有尚未保存的编辑正在使用这些文件。')),
       e('ul', { class: 'inventory-selection' }, items.map(item => e('li', {},
-        item.name, ' · ', fileSize(item), item.owner ? ' · ' + item.owner.title : ''))),
+        item.name, ' · ', fileSize(item), item.owner ? ' · ' + pageTitle(item.owner.title) : ''))),
       error, e('div', { class: 'actions' }, cancel, remove),
     ])
     confirm.addEventListener('cancel', event => { if (cancel.disabled) event.preventDefault() })

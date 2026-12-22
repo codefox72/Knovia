@@ -46,7 +46,7 @@ test('an unchanged revision can only confirm a no-op', () => {
   assert.throws(() => savedPage(ack, { ...page, title: '' }, page, token))
   const blank = { ...page, title: '　' }
   assert.throws(() => savedPage({ ...page, revision: 8 }, blank, page))
-  for (const title of ['未命名页面', '未命名頁面', 'Untitled page']) {
+  for (const title of ['', '未命名页面', '未命名頁面', 'Untitled page']) {
     const untitled = { ...page, title }
     assert.deepEqual(savedPage(untitled, blank, untitled), untitled)
     assert.deepEqual(savedPage({ ...ack, title }, blank, untitled, token), untitled)
@@ -262,7 +262,7 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
     assert.equal(await draft(), null)
   })
 
-  await t.test('a blank title uses the account language after a change in another tab and permits navigation', async t => {
+  await t.test('clearing an explicit title stays blank across a language change and permits navigation', async t => {
     const next = await create('/api/pages', { space: 1, title: '下一页' })
     const { page, insert, saving, saved, draft } = await open(t, { paragraphs: 100 })
     const title = page.locator('.page-title')
@@ -281,8 +281,9 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
     await title.fill('')
     await page.locator('.tree-link[title="下一页"]').click()
     const ack = await (await write).json()
-    assert.equal(ack.revision, initial.revision)
-    assert.equal(ack.title, '未命名頁面')
+    assert.equal(initial.title, '未命名頁面')
+    assert.equal(ack.revision, initial.revision + 1)
+    assert.equal(ack.title, '')
     const destination = page.locator('article[data-page="' + next.id + '"]')
     await destination.or(page.locator('.toast')).first().waitFor()
     assert.equal(await destination.isVisible(), true)
@@ -430,4 +431,64 @@ test('negotiated page saves', { timeout: 60000 }, async t => {
       assert.equal((await response.json()).body, '甲' + body)
     })
   }
+})
+
+test('untitled pages keep a real placeholder while autosaving the body, renaming and clearing', async t => {
+  const { context, request } = await testWorkspace(t)
+  const page = await context.newPage()
+  page.setDefaultTimeout(7000)
+  await page.goto('/')
+  await page.getByRole('button', { name: '新建页面', exact: true }).last().click()
+  const title = page.getByRole('textbox', { name: '页面标题' })
+  await title.waitFor()
+  const id = new URL(page.url()).searchParams.get('page')
+  const path = '/api/pages/' + id
+  const get = async () => (await request.get(path)).json()
+  const check = async value => {
+    const label = value || '未命名页面'
+    assert.equal(await title.inputValue(), value)
+    assert.equal(await page.locator('.breadcrumb-current').textContent(), label)
+    assert.equal(await page.locator('.tree-link[data-page="' + id + '"]').textContent(), label)
+    assert.equal(await page.title(), label + ' · Knovia')
+    assert.equal((await get()).title, value)
+  }
+  const edit = async (action, value) => {
+    const saving = page.waitForResponse(r => r.request().method() === 'PUT' && new URL(r.url()).pathname === path)
+    await action()
+    assert.equal((await saving).status(), 200)
+    await page.locator('.save-status').filter({ hasText: '已保存' }).waitFor()
+    await check(value)
+  }
+  await check('')
+  assert.equal(await title.getAttribute('placeholder'), '未命名页面')
+  assert.equal(await title.isEditable(), true)
+  assert.equal(await title.evaluate(el => document.activeElement === el), true)
+  const body = page.locator('.tiptap[contenteditable=true]')
+  await edit(async () => { await body.click(); await page.keyboard.insertText('正文示例不作标题') }, '')
+  const reader = await context.newPage()
+  reader.setDefaultTimeout(8000)
+  await reader.goto(page.url())
+  await reader.locator('.page-title[readonly]').waitFor()
+  await edit(async () => { await title.click(); await page.keyboard.insertText('测试记录') }, '测试记录')
+  await reader.locator('.breadcrumb-current[title="测试记录"]').waitFor()
+  await edit(() => title.fill(''), '')
+  await reader.locator('.breadcrumb-current[title="未命名页面"]').waitFor()
+  assert.equal(await reader.locator('.page-title').inputValue(), '')
+  await reader.close()
+  await edit(() => title.fill('未命名页面'), '未命名页面')
+  await edit(() => title.fill('　 '), '')
+  await page.reload()
+  await title.waitFor()
+  await check('')
+  assert.equal((await get()).body, '正文示例不作标题')
+  await page.keyboard.press('Control+k')
+  const search = page.getByRole('dialog', { name: '搜索文档' })
+  await search.getByRole('searchbox', { name: '搜索词' }).fill('正文示例')
+  await search.getByRole('button', { name: '未命名页面', exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  await search.waitFor({ state: 'hidden' })
+  assert.equal(await title.isEditable(), false)
+  await page.getByRole('switch', { name: '编辑模式' }).click()
+  await page.locator('.page-title:not([readonly])').waitFor()
+  await edit(() => title.fill('补填的标题'), '补填的标题')
 })

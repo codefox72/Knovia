@@ -1,4 +1,4 @@
-import { api, button, dialog, element as e, field, form, notice } from './dom.js'
+import { api, button, dialog, element as e, field, form, notice, pageTitle } from './dom.js'
 import { t, locale } from './i18n.js'
 import { operationNames, presets } from './space-access.js'
 import { impactContent } from './permission-ui.js'
@@ -135,7 +135,7 @@ export function accessRequests({ page, id }) {
   }
   function entry(item) {
     const card = e('section', { class: 'page-access-item' },
-      e('strong', {}, item.title), e('div', {}, item.name, ' · ', operation(item.operation)),
+      e('strong', {}, pageTitle(item.title)), e('div', {}, item.name, ' · ', operation(item.operation)),
       e('p', {}, item.purpose), e('strong', {}, status[item.status]),
       e('small', {}, when(item.created), item.status === 'pending' ? ' – ' + when(item.expiresAt) : ''))
     if (item.reason) card.append(e('p', {}, item.reason))

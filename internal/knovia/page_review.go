@@ -7,7 +7,6 @@ import (
 	"maps"
 	"net/http"
 	"slices"
-	"strings"
 )
 
 const pageReviewSchema = `
@@ -835,9 +834,7 @@ func (s *Server) savePageReviewDraft(w http.ResponseWriter, r *http.Request, u U
 	if _, err := base64.StdEncoding.DecodeString(in.State); err != nil {
 		return problem{400, "协作状态格式无效"}
 	}
-	if strings.TrimSpace(in.Title) == "" {
-		in.Title = u.lang.text("未命名页面")
-	}
+	in.Title = pageTitleValue(in.Title)
 	var err error
 	in.rawHTML = in.HTML
 	in.HTML, err = s.cleanPageHTML(in.HTML)

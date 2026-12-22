@@ -386,6 +386,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 	if err != nil {
 		return err
 	}
+	title := u.lang.pageTitle(p.Title)
 	if options.Get("zip") != "1" {
 		if err := s.loadPage(&p); err != nil {
 			return err
@@ -399,7 +400,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 				return err
 			}
 		}
-		document := exportHTML(p.Title, p.HTML)
+		document := exportHTML(title, p.HTML)
 		ext, kind := ".html", "text/html; charset=utf-8"
 		if markdown {
 			if options.Get("source") == "1" {
@@ -420,7 +421,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 		w.Header().Set("Content-Type", kind)
-		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": p.Title + ext}))
+		w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": title + ext}))
 		_, err = io.WriteString(w, document)
 		return err
 	}
@@ -436,7 +437,7 @@ func (s *Server) exportPage(w http.ResponseWriter, r *http.Request, u User) erro
 			return err
 		}
 	}
-	return s.exportArchive(r, w, releaseDocuments, p.Space, p.ID, p.Title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
+	return s.exportArchive(r, w, releaseDocuments, p.Space, p.ID, title, exportablePages(q, u, pages), markdown, options.Get("attachments") != "0", u, site)
 }
 
 func (s *Server) exportSpace(w http.ResponseWriter, r *http.Request, u User) error {
@@ -677,7 +678,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 			return err
 		}
 		for _, page := range pages {
-			title := strings.Join(strings.Fields(page.Title), " ")
+			title := strings.Join(strings.Fields(u.lang.pageTitle(page.Title)), " ")
 			title = strings.NewReplacer("\\", "\\\\", "[", "\\[", "]", "\\]").Replace(title)
 			if _, err := fmt.Fprintf(index, "- [%s](%s)\n", title, location(page)); err != nil {
 				return err
@@ -687,7 +688,7 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 	lookup := newPageTitleLookup(q, u, site)
 	lookup.manifest = source.manifest
 	for _, item := range pages {
-		lookup.titles[item.ID] = item.Title
+		lookup.titles[item.ID] = u.lang.pageTitle(item.Title)
 	}
 	for _, item := range pages {
 		if err := ctx.Err(); err != nil {
@@ -724,13 +725,14 @@ func (s *Server) writeReadingArchive(ctx context.Context, archive archiveEntries
 		if err != nil {
 			return err
 		}
-		document := exportHTML(item.Title, rendered)
+		title := lookup.titles[item.ID]
+		document := exportHTML(title, rendered)
 		if markdown {
 			document, err = exportMarkdown(rendered)
 			if err != nil {
 				return err
 			}
-			document = "# " + strings.Join(strings.Fields(item.Title), " ") + "\n\n" + document
+			document = "# " + strings.Join(strings.Fields(title), " ") + "\n\n" + document
 		}
 		if _, err = io.WriteString(entry, document); err != nil {
 			return err

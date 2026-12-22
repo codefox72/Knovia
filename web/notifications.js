@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { $, api, appPath, button, dialog, element as e, userName, watchStatus } from './dom.js'
+import { $, api, appPath, button, dialog, element as e, userName, watchStatus, pageTitle } from './dom.js'
 import { apiFailureDetail } from './api-activity.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
@@ -233,7 +233,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
           footer.append(button(t('群推送授权'), () => open(0), { class: 'primary' }))
         } else if (item.Kind === 'pageVerification' && item.Detail === 'batch') {
           for (const page of item.Handover) {
-            links.append(button(e('span', {}, page.title + ' #' + page.id), () => open(page.id)))
+            links.append(button(e('span', {}, pageTitle(page.title) + ' #' + page.id), () => open(page.id)))
             if (page.feedback) links.append(button(t`未解决的反馈 ${page.feedback} 条`, () => open(page.id, true)))
           }
         } else {
@@ -295,7 +295,7 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   function invitationRow(item, alert) {
     const pending = item.pages.filter(page => page.state === 'pending').length
     const key = `share-${item.shareId}`
-    return button([icon('link'), e('span', {}, e('strong', {}, item.title), e('small', {},
+    return button([icon('link'), e('span', {}, e('strong', {}, pageTitle(item.title)), e('small', {},
       `${item.sharer} · ${pending ? t`${pending} 个页面待处理` : t`${item.pages.length} 个页面`}`)), icon('chevronRight')],
     () => detail(key, alert, item), { 'data-key': key, 'data-unread': alert && !alert.Seen, 'aria-description': alert && !alert.Seen ? t('未读') : null })
   }

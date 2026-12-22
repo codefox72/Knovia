@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import { api, button, dialog, element as e, iconButton, workspaceScope } from './dom.js'
+import { api, button, dialog, element as e, iconButton, workspaceScope, pageTitle } from './dom.js'
 import { icon } from './icons.js'
 import { notificationLabel, showNotifications } from './notifications.js'
 import { reportTaskCompletion, taskRow } from './page-tasks.js'
@@ -92,10 +92,10 @@ export function showDashboard({ user, recent, updateContinueReading, open, openR
       node = taskRow(item, today, locate, () => activate(item, true), line)
     } else {
       node = e('article', {}, button([line,
-        e('strong', {}, item.alert ? notificationLabel(item.alert) : item.title),
+        e('strong', {}, item.alert ? notificationLabel(item.alert) : pageTitle(item.title)),
         item.text ? e('small', {}, item.text) : null], locate))
     }
-    if (item.kind === 'recent') node.append(iconButton('close', t`移除记录 ${item.title}`, () => {
+    if (item.kind === 'recent') node.append(iconButton('close', t`移除记录 ${pageTitle(item.title)}`, () => {
       recent.remove(item.id)
       updateContinueReading()
       return refresh()

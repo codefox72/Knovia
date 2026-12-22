@@ -2,7 +2,7 @@ import { t } from './i18n.js'
 import { Node as TiptapNode } from '@tiptap/core'
 import { Selection } from '@tiptap/pm/state'
 import { absolutePositionToRelativePosition, relativePositionToAbsolutePosition, ySyncPluginKey } from '@tiptap/y-tiptap'
-import { api, appPath, button, dialog, element, field, input } from './dom.js'
+import { api, appPath, button, dialog, element, field, input, pageTitle } from './dom.js'
 import './page-links.css'
 
 // Resolve all references in a rendering pass together. Each editor has its own
@@ -163,7 +163,7 @@ export function insertPageLink(editor, bookmark = pageLinkBookmark(editor)) {
       if (current.signal.aborted) return
       pages = matches
       results.replaceChildren(...pages.map((page, index) => button([
-        element('span', {}, page.title), element('small', {}, (page.path || []).join(' / ')),
+        element('span', {}, pageTitle(page.title)), element('small', {}, (page.path || []).map(pageTitle).join(' / ')),
       ], () => choose(page), { id: `page-link-option-${index}`, role: 'option', tabindex: -1 })))
       status.textContent = pages.length ? '' : t('没有匹配的页面')
       select(0)

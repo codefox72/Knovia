@@ -51,6 +51,8 @@ func (lookup *pageTitleLookup) title(id int64) (string, error) {
 		return "", err
 	} else if allowed, _ := pageRights(lookup.q, lookup.user, id, space); !allowed {
 		title = ""
+	} else {
+		title = lookup.user.lang.pageTitle(title)
 	}
 	if title != "" && lookup.manifest != nil {
 		// The lookup cache ensures each projected ID is checked only once.

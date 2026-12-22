@@ -3,6 +3,7 @@ import { api, refreshLanguage, button, element as e, field, form, input, notice,
 import { select } from './select.js'
 import { icon } from './icons.js'
 import { requestSpaceDeletion, retentionNotice, trashDeadline } from './trash.js'
+import { refreshPending, withPending } from './settings-pending.js'
 import { settingsLink, settingsPanel } from './settings.js'
 import { saveWithPermissionPreview } from './permission-ui.js'
 import { loadStorage } from './storage.js'
@@ -123,16 +124,15 @@ function directory({ label, search, columns, entries, row, empty, noMatches, fil
   return { node, focusRow, update(items) { records = items; render() } }
 }
 
-export async function showAdminSettings(host, { section, spaceID, managedSpaces, application, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
-  const scoped = managedSpaces != null
-  let selectedSpace = scoped && !managedSpaces.some(space => space.id === spaceID) ? managedSpaces[0].id : spaceID
-  const spaceEndpoint = id => `/api/spaces/${id}/settings`
-  let endpoint = scoped ? spaceEndpoint(selectedSpace) : '/api/admin'
+export async function showAdminSettings(host, { section, spaceID, application, initial, deletionRequest, signupRequest, currentUserID, adminEmail, onDeleteSpace, onUpdateSpace }) {
+  const scoped = !!spaceID
+  const endpoint = scoped ? `/api/spaces/${spaceID}/settings` : '/api/admin'
   const content = e('div', { class: 'workspace-settings-content' }, e('p', { role: 'status' }, t('正在加载设置…')))
   const modal = e('section', { class: 'settings-panel' }, errorMessage(), content)
   host.append(modal)
 
   const systemViews = {
+    registration: [t('注册规则'), loadSignupSettings],
     system: [t('系统设置'), loadSystemSettings],
     storage: [t('存储管理'), node => loadStorage(node, directory)],
     'attachment-index': [t('附件全文检索'), async node => {
@@ -158,7 +158,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   const subpage = (title, fields, options) => settingsPanel(host, title, [errorMessage(), fields], options)
   let data
   try {
-    data = await api(endpoint)
+    data = initial || await api(endpoint)
   } catch (error) {
     content.replaceChildren()
     showError(modal, error.message)
@@ -171,17 +171,29 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   let requests = deletionApplications(data)
   const userFilter = { query: '' }
   const groupFilter = { query: '' }
-  let memberFilter = { query: '', offset: 0 }
-  if (section === 'members') renderMembers()
+  const memberFilter = { query: '', offset: 0 }
+  if (section === 'signups') renderSignups()
+  else if (section === 'members') renderMembers()
   else if (section === 'groups') renderGroups()
   else renderSpaces()
 
+  const queue = { signups: row => row.signups, 'space-deletions': row => row.deletions,
+    'space-requests': row => row.applications?.[spaceID] || 0 }[section]
+  if (queue) withPending(modal, (next, previous) => {
+    if (!previous || saving || queue(next) === queue(previous)) return
+    if (modal.hidden || document.querySelector('dialog[open]')) return
+    void reloadQueue().catch(error => showError(modal, error.message))
+  })
+
+  let revision = 0
   async function change(body, host = modal) {
     if (saving) return false
     saving = true
+    modal.dataset.saving = ''
+    revision++
     showError(host)
     try {
-      const previous = body.action === 'space' ? data.spaces.find(item => item.id === (body.space || selectedSpace)) : null
+      const previous = body.action === 'space' ? data.spaces.find(item => item.id === (body.space || spaceID)) : null
       const request = previous && previous.defaultRole === body.defaultRole
         ? { action: 'space', space: body.space, name: body.name, nameOnly: true }
         : body
@@ -206,6 +218,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
         if (updated) onUpdateSpace(updated)
       }
       refresh?.(body.action)
+      void refreshPending()
       if (data.mailWarning) showError(modal, data.mailWarning)
       else notice(scoped ? t('设置已保存') : ({ invite: t('邀请邮件已发送'), approveSignup: t('已通过注册申请'), declineSignup: t('已拒绝注册申请') })[body.action] || t('设置已保存'))
       return true
@@ -215,12 +228,15 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       return false
     } finally {
       saving = false
+      delete modal.dataset.saving
     }
   }
 
   async function generatePassword(body, host, email) {
     if (saving) return
     saving = true
+    modal.dataset.saving = ''
+    revision++
     showError(host)
     try {
       const { password } = await api(endpoint, { method: 'POST', body })
@@ -254,13 +270,19 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       showError(host, error.message)
     } finally {
       saving = false
+      delete modal.dataset.saving
     }
   }
 
   async function refreshDeletionRequests() {
-    const path = endpoint
-    const updated = await api(path)
-    if (path !== endpoint) return
+    await reloadQueue()
+    void refreshPending()
+  }
+
+  async function reloadQueue() {
+    const start = ++revision
+    const updated = await api(endpoint)
+    if (start !== revision || saving || !modal.isConnected) return
     data = updated
     requests = deletionApplications(updated)
     refresh?.()
@@ -293,15 +315,6 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
         e('td', {}, user.id === currentUserID ? e('span', { class: 'workspace-settings-muted' }, t('当前账号')) :
           settingsLink(`manage-${user.id}`, t('管理'), () => manageMember(user, list), { class: 'workspace-settings-row-button', 'aria-label': t`管理 ${user.name}`, 'data-row-action': `manage-${user.id}` }))),
     })
-    const signups = e('section', { class: 'workspace-settings-deletions', 'aria-label': t('待审批注册申请') })
-    function renderSignups() {
-      const entries = data.pendingSignups || []
-      signups.hidden = !entries.length
-      signups.replaceChildren(e('h3', {}, t('待审批注册申请')),
-        e('ul', { class: 'invitation-list' }, entries.map(item => e('li', {},
-          e('div', {}, e('strong', {}, item.name), e('small', {}, item.email, ' · ', dateTime.format(item.created * 1000))),
-          settingsLink(`signup-${item.id}`, t('审批'), () => reviewSignup(item), { 'aria-label': t`审批 ${item.name}` })))))
-    }
     const pending = e('section', { class: 'workspace-settings-deletions', 'aria-label': t('待接受邀请') })
     function renderInvitations() {
       const entries = data.invitations || []
@@ -312,15 +325,27 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
           e('div', { class: 'actions' }, settingsLink(`approve-${item.id}`, t('审批通过'), () => approveInvitation(item)),
             settingsLink(`revoke-${item.id}`, t('撤销邀请'), () => revokeInvitation(item)))))) : e('p', { class: 'workspace-settings-muted' }, t('暂无待接受邀请')))
     }
-    content.replaceChildren(heading(t('成员'), settingsLink('invite', [icon('plus'), t('邀请成员')], inviteMember, { class: 'primary has-icon' })), signups, list.node, pending)
+    content.replaceChildren(heading(t('成员'), settingsLink('invite', [icon('plus'), t('邀请成员')], inviteMember, { class: 'primary has-icon' })), list.node, pending)
     refresh = () => {
       list.update(data.users)
-      renderSignups()
       renderInvitations()
     }
     refresh()
+  }
+
+  function renderSignups() {
+    const entries = data.pendingSignups || []
+    const signups = e('section', { class: 'workspace-settings-deletions', 'aria-label': t('待审批注册申请') },
+      e('h3', {}, t('待审批注册申请')), entries.length
+        ? e('ul', { class: 'invitation-list' }, entries.map(item => e('li', {},
+          e('div', {}, e('strong', {}, item.name), e('small', {}, item.email, ' · ', dateTime.format(item.created * 1000))),
+          settingsLink(`signup-${item.id}`, t('审批'), () => reviewSignup(item), { 'aria-label': t`审批 ${item.name}` }))))
+        : e('p', { class: 'workspace-settings-muted' }, t('暂无待审批的注册申请')))
+    content.replaceChildren(signups)
+    refresh = renderSignups
     if (signupRequest) {
-      const item = data.pendingSignups.find(entry => entry.id === signupRequest)
+      const item = entries.find(entry => entry.id === signupRequest)
+      signupRequest = 0
       if (item) reviewSignup(item)
       else showError(modal, t('注册申请已处理或已失效。'))
     }
@@ -470,7 +495,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
   }
 
   function renderSpaces() {
-    const header = heading(scoped ? t('空间设置') : t('空间统计'), scoped ? null :
+    const header = heading(scoped ? t('空间设置') : t('空间统计'), section !== 'space-deletions' ? null :
       settingsLink('space-trash', [icon('trash'), t('空间回收站')], openSpaceTrash, { class: 'has-icon space-trash-link' }))
     const sections = e('div', { class: 'space-sections' })
     refresh = renderSpaces
@@ -493,25 +518,14 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
         target.focus()
         return
       }
-      const picker = select('space', managedSpaces.map(s => [s.id, s.id === space.id ? space.name : s.name]), { 'aria-label': t('要修改的空间') })
-      picker.value = space.id
-      picker.addEventListener('change', async () => {
-        if (saving) { picker.value = space.id; return }
-        const next = Number(picker.value)
-        picker.inert = sections.inert = true
-        try {
-          data = await api(spaceEndpoint(next))
-          requests = deletionApplications(data)
-          selectedSpace = next
-          endpoint = spaceEndpoint(next)
-          memberFilter = { query: '', offset: 0 }
-          renderSpaces()
-        } catch (error) {
-          showError(modal, error.message)
-          picker.value = space.id
-        } finally { picker.inert = sections.inert = false }
-      })
-      header.append(e('div', { class: 'space-context' }, e('span', {}, t('当前空间')), managedSpaces.length > 1 ? picker : e('strong', {}, space.name)))
+      if (section === 'space-ai') {
+        sections.append(spaceSection(t('AI 问答'), spaceAISettings(space.id)))
+        return
+      }
+      if (section !== 'managed') {
+        sections.append(...localSettings(data, change, memberFilter, currentUserID, null, section))
+        return
+      }
       const permission = select('defaultRole', roleOptions(data.sets))
       permission.value = space.defaultRole
       const settings = form(values => change({ action: 'space', space: space.id, ...values }),
@@ -519,8 +533,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
       settings.classList.add('space-form')
       sections.append(spaceSection(t('基本设置'), settings,
         e('p', { class: 'access-hint' }, t('此权限决定成员能否创建顶层页面。子页面继承父页权限，个人和用户组请在页面上授权。'))),
-        spaceSection(t('AI 问答'), spaceAISettings(space.id, () => sections.querySelector('.member-quotas')?.dispatchEvent(new Event('refresh-usage')))),
-        ...localSettings(data, change, memberFilter, currentUserID))
+        ...localSettings(data, change, memberFilter, currentUserID, null, section))
       if (retentionPolicy) {
         const request = requests.find(entry => entry.space_id === space.id)
         const key = request ? `deletion-${request.id}` : `delete-space-${space.id}`
@@ -551,11 +564,15 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
     }
     filter.addEventListener('change', renderList)
     renderList()
+    if (section === 'spaces') {
+      sections.append(spaceSection(t('空间用量'), filter, list))
+      return
+    }
     const deletion = spaceDeletionQueue(viewDeletion)
     const actions = { trashSpace: t('移入空间回收站'), restoreSpace: t('恢复空间'), purgeSpace: t('永久删除空间') }
     const log = e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')),
       data.spaceLog.map(item => e('p', {}, dateTime.format(item.created * 1000), ' · ', userName(item.actor, item.suspended), ' · ', actions[item.action], ' · ', item.spaceName)))
-    sections.append(spaceSection(t('空间用量'), filter, list), deletion.node, spaceSection(t('空间删除方式'), retention), log)
+    sections.append(deletion.node, spaceSection(t('空间删除方式'), retention), log)
     deletion.sync()
     if (deletionRequest) {
       const request = requests.find(entry => entry.id === deletionRequest)
@@ -666,6 +683,7 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
           await api(`/api/spaces/${space.id}/deletion/${request.id}`, { method: 'DELETE' })
           requests = requests.filter(entry => entry.id !== request.id)
           refresh?.()
+          void refreshPending()
           if (document.activeElement === document.body) reload.focus()
           notice(t('已撤销删除申请'))
         } catch (error) {
@@ -691,11 +709,10 @@ export async function showAdminSettings(host, { section, spaceID, managedSpaces,
 }
 
 async function loadSystemSettings(section) {
-  const signup = e('div')
   const space = e('div')
   const language = e('div')
-  section.replaceChildren(language, signup, space)
-  await Promise.all([loadLanguageSettings(language), loadSignupSettings(signup), loadSpaceCreationSettings(space)])
+  section.replaceChildren(language, space)
+  await Promise.all([loadLanguageSettings(language), loadSpaceCreationSettings(space)])
 }
 
 async function loadLanguageSettings(section) {
@@ -908,7 +925,9 @@ async function loadSMTP(section, adminEmail = '') {
     } catch (failure) {
       error.textContent = failure.message
     }
-  }, [field(t('SMTP 主机'), host), field(t('端口'), port), field(t('连接加密'), security), field(t('SMTP 用户名'), username),
+  }, [field(t('SMTP 主机'), host), field(t('端口'), port), field(t('连接加密'), security),
+    e('small', { class: 'workspace-settings-muted workspace-settings-span' }, t('请按邮件服务商提供的端口选择加密方式。TLS 在连接时立即加密，STARTTLS 在连接后升级为加密传输。')),
+    field(t('SMTP 用户名'), username),
     e('div', {}, field(t('SMTP 密码'), password), passwordHelp), field(t('发件人地址'), from),
     e('div', { class: 'workspace-settings-span' }, field(t('公开站点地址'), baseURL),
       e('small', { class: 'workspace-settings-muted' }, t('验证邮件中的链接使用此地址，并自动附上应用子路径。'))),

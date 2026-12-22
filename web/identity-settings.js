@@ -1,4 +1,5 @@
 import { api, button, dialog, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
+import { settingsLink } from './settings.js'
 import { t } from './i18n.js'
 import { configurationActions, editConnection } from './connection-editor.js'
 import './identity-settings.css'
@@ -15,7 +16,7 @@ watchStatus(async () => {
   } catch { /* Recheck on focus. The server verifies every action. */ }
 })
 
-export async function showIdentitySettings(host, user, admin) {
+export async function showIdentitySettings(host, user, admin, changePassword) {
   const title = admin ? t('身份与登录') : t('登录方式')
   const path = admin ? adminURL : accountURL
   const error = e('p', { class: 'account-form-error', role: 'alert' })
@@ -26,7 +27,8 @@ export async function showIdentitySettings(host, user, admin) {
     admin
       ? e('p', {}, t('添加 GitHub 或 OpenID Connect，复制回调地址并在提供方登记。通过测试后即可启用。'))
       : e('section', { class: 'settings-card' }, e('h2', {}, t('邮箱和密码')), e('strong', {}, user.email),
-        e('p', {}, t('第三方登录不可用时，仍可使用本地账号登录。'))),
+        e('p', {}, t('第三方登录不可用时，仍可使用本地账号登录。')),
+        settingsLink('change-password', t('修改密码'), changePassword)),
     entries)
   host.append(panel)
 

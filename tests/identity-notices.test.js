@@ -38,7 +38,7 @@ test('identity alerts in the inbox follow the current language, including keyboa
     assert.match(await dialog.innerText(), /UTC|GMT|[A-Z]{2,4}T/)
     assert.ok(await dialog.locator('.inbox-body').evaluate(body => body.scrollWidth <= body.clientWidth))
     await open.press('Enter')
-    await page.getByRole('heading', { name: action, exact: true }).waitFor()
+    await page.getByRole('region', { name: action, exact: true }).waitFor()
     assert.equal(new URL(page.url()).searchParams.get('settings'), 'identities')
   }
 })
@@ -67,7 +67,7 @@ test('provider failures open admin settings and drop stale content on recovery o
   const action = dialog.getByRole('button', { name: '身份与登录' })
   await page.goto('/?notice=providerFailure-4')
   await action.press('Enter')
-  await page.getByRole('heading', { name: '身份与登录' }).waitFor()
+  await page.getByRole('heading', { name: '登录与注册' }).waitFor()
   assert.equal(new URL(page.url()).searchParams.get('settings'), 'providers')
   await page.goto('/?notice=providerFailure-4')
   await action.waitFor()

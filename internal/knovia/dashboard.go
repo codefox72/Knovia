@@ -45,6 +45,45 @@ type personalDashboard struct {
 	Today     string           `json:"today"`
 }
 
+// Derive badges from the same authorized objects as the workbench. Never
+// include the inbox, initiated items, document text or applicant identities.
+type dashboardSummary struct {
+	Count           int           `json:"count"`
+	Applications    map[int64]int `json:"applications"`
+	Signups         int           `json:"signups"`
+	Deletions       int           `json:"deletions"`
+	Templates       int           `json:"templates"`
+	BackupFailure   bool          `json:"backupFailure,omitempty"`
+	ProviderFailure bool          `json:"providerFailure,omitempty"`
+	WebhookFailure  bool          `json:"webhookFailure,omitempty"`
+}
+
+func (d *personalDashboard) summary(tx *sql.Tx, u User) (dashboardSummary, error) {
+	result := dashboardSummary{Count: len(d.Items), Applications: map[int64]int{}}
+	for _, item := range d.Items {
+		switch item.Kind {
+		case "apply":
+			result.Applications[item.SpaceID]++
+		case "signupApproval":
+			result.Signups++
+		case "spaceDeletion":
+			result.Deletions++
+		case "templateSubmission":
+			result.Templates++
+		}
+	}
+	if !u.Admin {
+		return result, nil
+	}
+	// Connection incident records are cleared on recovery. Reading a
+	// notification must not resolve a failure or change the pending count.
+	err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM backup_schedule WHERE enabled AND failures>0),
+		EXISTS(SELECT 1 FROM identity_provider_failures WHERE repeated),
+		EXISTS(SELECT 1 FROM activity_alerts WHERE user_id=? AND space_id=0 AND kind IN ('mattermostFailure','groupHookFailure'))`, u.ID).
+		Scan(&result.BackupFailure, &result.ProviderFailure, &result.WebhookFailure)
+	return result, err
+}
+
 func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 	if ids, ok := r.URL.Query()["userId"]; ok && (len(ids) != 1 || ids[0] != strconv.FormatInt(u.ID, 10)) {
 		return sql.ErrNoRows
@@ -76,10 +115,25 @@ func (s *Server) dashboard(w http.ResponseWriter, r *http.Request, u User) error
 	if err = out.maintenance(tx, u, now.Unix()); err != nil {
 		return err
 	}
-	for _, load := range []func(*sql.Tx, User) error{out.access, out.invitations, out.requests, out.spaces} {
+	for _, load := range []func(*sql.Tx, User) error{out.access, out.invitations, out.requests} {
 		if err = load(tx, u); err != nil {
 			return err
 		}
+	}
+	if r.URL.Query().Get("summary") == "1" {
+		summary, err := out.summary(tx, u)
+		if err != nil {
+			return err
+		}
+		if err = tx.Commit(); err != nil {
+			return err
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		write(w, 200, summary)
+		return nil
+	}
+	if err = out.spaces(tx, u); err != nil {
+		return err
 	}
 	out.Count = len(out.Items)
 
@@ -341,6 +395,7 @@ func (d *personalDashboard) requests(tx *sql.Tx, u User) error {
 	UNION ALL SELECT 'spaceDeletion',r.id,s.id,s.name,a.name,0 FROM space_deletion_requests r
 	JOIN active_spaces s ON s.id=r.space_id JOIN users a ON a.id=r.requested_by WHERE ?2 AND r.requested_by<>?1
 	UNION ALL SELECT 'signupApproval',id,0,name,'',0 FROM pending_signups WHERE ?2
+	UNION ALL SELECT 'templateSubmission',id,0,name,'',0 FROM template_submissions WHERE ?2 AND status='pending'
 	ORDER BY 1,2 DESC`, u.ID, u.Admin)
 	if err != nil {
 		return err

@@ -27,7 +27,10 @@ test('mobile dashboard restores its space and scope after following an assignmen
   await assign(request, doc, 1)
   await assign(request, await create('/api/pages', { space: 1, title: 'Other minutes' }), 1)
   let loads = 0
-  tab.on('request', req => { if (new URL(req.url()).pathname === '/api/dashboard') loads++ })
+  tab.on('request', req => {
+    const url = new URL(req.url())
+    if (url.pathname === '/api/dashboard' && url.searchParams.get('summary') !== '1') loads++
+  })
   for (const [language, name, pending] of [
     ['zh-CN', '我的工作台', '待我处理'], ['zh-TW', '我的工作台', '待我處理'], ['en', 'My dashboard', 'To do'],
   ]) {
@@ -35,6 +38,7 @@ test('mobile dashboard restores its space and scope after following an assignmen
     loads = 0
     await tab.goto('/?space=1')
     await tab.locator('.mobile-nav-toggle').click()
+    await tab.locator('[data-dashboard] .pending-marker').getByText('2', { exact: true }).waitFor()
     assert.equal(loads, 0)
     await tab.getByRole('button', { name, exact: true }).click()
     const modal = tab.getByRole('dialog', { name, exact: true })
@@ -257,7 +261,7 @@ test('dashboard returns to its filter and scroll in one Back after opening a spe
     const before = await top()
     assert.ok(before > 0)
     await target.click()
-    const row = tab.locator('.settings-layout[data-active=managed] .access-row').filter({ hasText: 'Request for minutes' })
+    const row = tab.locator('.settings-layout[data-active=space-requests] .access-row').filter({ hasText: 'Request for minutes' })
     await row.waitFor()
     assert.ok(await row.evaluate(el => el.contains(document.activeElement)))
     await tab.goBack()

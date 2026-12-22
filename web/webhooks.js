@@ -45,7 +45,7 @@ export async function showWebhooks(host, route) {
     sources.clear()
     groups.replaceChildren()
     direct.replaceChildren()
-    await Promise.all([showGroupHooks(groups, null, null, manager), showMattermost(direct, true, manager)])
+    await Promise.all([showGroupHooks(groups, null, manager), showMattermost(direct, true, manager)])
     update()
     if (key) panel.querySelector('[data-connection="' + CSS.escape(key) + '"]')?.scrollIntoView({ block: 'nearest' })
   }

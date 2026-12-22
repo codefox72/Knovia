@@ -33,7 +33,7 @@ test('unified webhook list supports Mattermost in both roles and generic hooks, 
   const page = await context.newPage()
   page.setDefaultTimeout(6500)
   await page.goto('/?settings=webhooks')
-  await page.getByRole('heading', { name: 'Webhook', exact: true }).waitFor()
+  await page.getByRole('tab', { name: 'Webhook', selected: true }).waitFor()
   assert.equal(await page.locator('.settings-nav [data-section="group-hooks"],.settings-nav [data-section="integrations"]').count(), 0)
   const modal = page.getByRole('dialog')
   for (const [key, name] of [['direct', 'Inbox'], ['group', 'Team'], ['generic', 'Issues']]) {

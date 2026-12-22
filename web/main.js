@@ -1,3 +1,4 @@
+import { watchPending, refreshPending, pendingMarker, pendingOverview } from './settings-pending.js'
 import { personalAI } from './answer-members.js'
 import { switchTrack } from './switch.js'
 import { t, locale, languages } from './i18n.js'
@@ -99,6 +100,7 @@ export async function openWorkspace(session, savedPreferences, details) {
   state.readOnly = !preferences.editMode
   await loadWorkspaceURL(new URL(location.href))
   if (!new URL(location.href).searchParams.has('settings')) notifyStorageWarning(state.space).catch(() => {})
+  watchPending(state.user.id)
   window.addEventListener('focus', refreshSession)
   window.addEventListener('scroll', () => {
     $('.page-tools')?.classList.toggle('scrolled', window.scrollY > 0)
@@ -655,8 +657,8 @@ function renderWorkspace() {
     () => showSearch(''), { class: 'sidebar-item workspace-search', 'aria-keyshortcuts': 'Control+K Meta+K', 'aria-haspopup': 'dialog' })
   const settingsButton = button([icon('settings'), t('设置')], () => showSettings(compactSettings() ? 'home' : 'profile'),
     { class: 'sidebar-item has-icon' })
-  const dashboard = button([icon('list'), t('我的工作台')], () => openDashboard(),
-    { class: 'sidebar-item has-icon', 'data-dashboard': true, 'aria-haspopup': 'dialog' })
+  const dashboard = button([icon('list'), t('我的工作台'), pendingMarker(['dashboard'], true)], () => openDashboard(),
+    { class: 'sidebar-item has-icon', 'data-dashboard': true, 'aria-label': t('我的工作台'), 'aria-haspopup': 'dialog' })
   const answers = state.answerMode ? answerButton() : null
   const mainNav = e('nav', { class: 'sidebar-primary', 'aria-label': t('Knovia 菜单') }, overview, dashboard, space ? search : null, answers, settingsButton)
   const spaceMenu = space ? iconButton('more', t('空间菜单'), () => showSpaceMenu(space, spaceMenu),
@@ -730,6 +732,7 @@ function renderWorkspace() {
   enableSidebarResize(workspace, side)
   restoreTreePosition()
   void refreshNotifications()
+  if (returningFromSettings) void refreshPending()
   if (state.page) {
     const updatePath = renderPage(body, state.page, space)
     if (!state.page.deleted && !state.page.archivedAt && !state.trash) {
@@ -878,7 +881,7 @@ function currentSpaceOverview(space, last) {
   const compact = button([t('空间操作'), icon('chevron')], () => showSpaceMenu(space, compact, true), { ...attrs, class: 'has-icon compact-actions' })
   const more = button([t('更多'), icon('chevron')], () => showSpaceMenu(space, more, false, true), attrs)
   const manage = async () => {
-    await showSettings('managed')
+    await showSettings('space-members')
     const section = $('.member-quotas')
     section?.scrollIntoView({ block: 'start' })
     section?.querySelector('input')?.focus({ preventScroll: true })
@@ -938,6 +941,7 @@ function renderOverview(host, space) {
     void refreshPending()
     const favorites = state.favorites
     return e('div', { class: 'overview-home' }, currentSpaceOverview(space, last),
+      pendingOverview(state.spaces, showSettings, openDashboard),
       spaceShortcuts(space, visit, state.user.id),
       e('div', { class: 'home-grid' },
         e('section', { class: 'overview-list', 'aria-label': t('最近更新') }, e('h2', {}, icon('clock'), t('最近更新')),
@@ -972,7 +976,9 @@ function renderOverview(host, space) {
     const rank = item => recent.includes(item.id) ? recent.indexOf(item.id) : recent.length
     const spaces = [...state.spaces].sort((a, b) =>
       (b.visits || 0) - (a.visits || 0) || (b.lastVisit || 0) - (a.lastVisit || 0) || rank(a) - rank(b))
-    host.append(homePage({ spaces, space, visit, create: createSpace, canCreate: state.canCreateSpace, dashboard }))
+    const home = homePage({ spaces, space, visit, create: createSpace, canCreate: state.canCreateSpace, dashboard })
+    if (!space) home.querySelector('.home-head').after(pendingOverview(state.spaces, showSettings, openDashboard))
+    host.append(home)
     return
   }
   host.append(e('section', { class: 'space-dashboard' },
@@ -1186,7 +1192,7 @@ function setSpaceCreation(allowed) {
 
 let accessCheck = 0
 async function refreshSpaceAccess() {
-  const view = $('.home-view, .settings-layout[data-active="managed"]')
+  const view = $('.home-view, .settings-layout[data-scope="space"]')
   if (document.hidden || !view || $('.workspace[inert]')) return
   const route = state.route
   const check = ++accessCheck
@@ -1219,12 +1225,12 @@ async function refreshSpaceAccess() {
 }
 
 async function refreshSession() {
-  const view = $('.workspace, .settings-layout[data-active="preferences"], .settings-layout[data-active="managed"]')
+  const view = $('.workspace, .settings-layout')
   if (document.hidden || !view) return
   try {
     const session = await api('/api/session')
     if (!view.isConnected) return
-    if (sessionScope(session) !== workspaceScope) return location.reload()
+    if (sessionScope(session) !== workspaceScope || !!session.user.admin !== !!state.user.admin) return location.reload()
     if (!session.language || session.language === locale) void refreshSpaceAccess()
     setAnswerMode(session.externalAnswers ? 'external' : session.localAnswers ? 'local' : null)
     setSpaceCreation(session.canCreateSpace ?? true)
@@ -1302,9 +1308,13 @@ function refreshAvatars() {
   for (const node of document.querySelectorAll('.account-avatar, .sidebar-avatar')) node.replaceChildren(avatarContent())
 }
 
-function renderProfile(host) {
+function renderUsage(host) {
   const storage = e('section', { class: 'settings-card', 'aria-label': t('个人存储') })
   run(() => showPersonalStorage(storage, state.spaces.find(s => s.id === state.space)))
+  host.append(e('section', { class: 'settings-panel' }, storage, personalAI()))
+}
+
+function renderProfile(host) {
   const name = accountNameField(state.user.name)
   const picture = avatar('account-avatar')
   const pictureInput = input('photo', { type: 'file', accept: 'image/png,image/jpeg', 'aria-label': t('选择头像图片'), required: true })
@@ -1313,7 +1323,6 @@ function renderProfile(host) {
     avatarRevision++
     refreshAvatars()
     remove.hidden = !profile.hasAvatar
-    run(() => showPersonalStorage(storage, state.spaces.find(s => s.id === state.space)))
     notice(file ? t('头像已更新') : t('头像已移除'))
   }
   const remove = button(t('移除头像'), () => saveAvatar(), { hidden: !profile.hasAvatar })
@@ -1336,7 +1345,6 @@ function renderProfile(host) {
         await saveAvatar(data.get('photo'))
         pictureInput.value = ''
       }, [pictureInput], t('上传头像')), remove)),
-    storage, personalAI(),
     e('section', { class: 'settings-card settings-account-actions' }, e('h2', {}, t('账号操作')),
       e('div', { class: 'actions' }, password, button([icon('mail'), t('收到的分享邀请')],
         () => showNotifications(openNotification, { filter: 'invitations' }), { class: 'has-icon' }),
@@ -2056,6 +2064,7 @@ async function openDashboard(restore) {
     },
     async open(item, scope) {
       if (item.kind === 'recent') return continueReading(item.id)
+      if (item.kind === 'templateSubmission') return showSettings('templates', item.id)
       if (item.kind === 'task') return locateTask(item.pageId, item.block)
       if (['invite', 'manager', 'apply'].includes(item.kind)) {
         const target = { workspaceScope, kind: item.kind, id: item.id, spaceId: item.spaceId }
@@ -2090,10 +2099,10 @@ async function openNotification(alert) {
   if (alert.Kind === 'mattermostFailure') return showSettings('integrations')
   if (alert.Kind === 'providerFailure') return showSettings('providers')
   if (alert.Kind === 'backupFailure') return showSettings('backups')
-  if (alert.Kind === 'personalQuota') return showSettings('profile')
+  if (alert.Kind === 'personalQuota') return showSettings('usage')
   if (alert.Kind === 'memberQuota') {
     await visit(0, alert.Space)
-    if (state.space === alert.Space) return showSettings('profile')
+    if (state.space === alert.Space) return showSettings('usage')
     return
   }
   if (alert.Kind === 'signupApproval') return showSettings('members', alert.Request)
@@ -2101,7 +2110,7 @@ async function openNotification(alert) {
     const managed = state.spaces.find(s => s.id === alert.Space && s.manageable)
     if (managed) {
       await visit(0, managed.id)
-      return showSettings('managed')
+      return showSettings('space-requests')
     }
     const invite = ['邀请你加入空间', '邀请你共同管理空间'].includes(alert.Detail)
     return visit(0, state.space, false, { home: invite ? 'invites' : 'discover' })
@@ -2413,6 +2422,11 @@ function updateWorkspaceSpace({ id, name, sharing, visibility }) {
   const space = state.spaces.find(item => item.id === id)
   if (!space) return
   Object.assign(space, { name, sharing: !!sharing, visibility })
+  const context = $('.settings-context [data-current-space]')
+  if (context && $('.settings-space [name=space]')?.value === String(id)) {
+    context.textContent = name
+    for (const picker of document.querySelectorAll('.settings-space')) picker.refreshName?.()
+  }
   syncSidebarSpaces()
   if (state.space !== id) return
   if (state.page) {
@@ -2428,7 +2442,7 @@ function updateWorkspaceSpace({ id, name, sharing, visibility }) {
 // The compact menu scrolls with the document. Capture it before replacing
 // the list, since browser traversal can restore against a shorter section.
 let settingsHomePosition
-async function showSettings(section, request = 0) {
+async function showSettings(section, request = 0, space, initial) {
   if ($('.workspace[inert]')) return
   const navigation = ++state.navigation
   const url = new URL(location.href)
@@ -2440,11 +2454,11 @@ async function showSettings(section, request = 0) {
   } else if (url.searchParams.get('settings') === 'home') {
     settingsHomePosition = compactSettings() ? { section, top: window.scrollY } : null
   }
-  const returning = navigateSettings(section, request)
+  const returning = navigateSettings(section, request, space)
   if (returning && (await returning || navigation !== state.navigation)) return
   closeFloatingPanel()
   window.scrollTo(0, 0)
-  await renderSettings(section, true)
+  await renderSettings(section, true, initial)
 }
 
 async function returnToWorkspace() {
@@ -2453,41 +2467,34 @@ async function returnToWorkspace() {
   return loadWorkspaceURL(new URL(location.href), true)
 }
 
-async function renderSettings(key, focus = false) {
+async function renderSettings(key, focus = false, initial) {
   const previous = $('.settings-layout')?.dataset.active
+  const previousScope = $('.settings-layout')?.dataset.scope
+  const fromTab = document.activeElement?.closest('.settings-tabs')
   const sidebarTop = $('.settings-sidebar')?.scrollTop ?? 0
   prepareSettingsHistory(key)
-  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['tokens', t('API 凭证'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['notifications', t('通知偏好'), 'bell']]]]
   const application = managedApplication()
   const managedSpaces = state.spaces.filter(space => space.manageable)
-  const templates = ['templates', t('模板管理'), 'file']
-  if (state.user.admin) {
-    groups.push([t('工作区'), [['members', t('成员'), 'person'], ['groups', t('用户组'), 'list'], ['spaces', t('空间'), 'folder'], templates]],
-      [t('系统'), [['system', t('系统设置'), 'settings'], ['providers', t('身份与登录'), 'key'], ['ai', t('AI 设置'), 'comment'], ['webhooks', 'Webhook', 'bell'], ['storage', t('存储管理'), 'folder'], ['snapshots', t('快照设置'), 'clock'], ['backups', t('自动备份'), 'clock'], ['audit', t('操作审计'), 'clock'], ['mail', t('邮件设置'), 'mail'], ['attachment-index', t('附件全文检索'), 'search'], ['api-access', t('开放 API'), 'code']]])
-  }
-  if (managedSpaces.length) {
-    groups.push([t('空间'), [['managed', t('空间设置'), 'folder'], ...(state.user.admin ? [] : [templates]), ['space-hooks', t('空间群推送'), 'bell'], ['space-audit', t('空间审计'), 'clock']]])
-  }
-  groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
-  const options = groups.flatMap(([, entries]) => entries)
-  const sectionKey = ['group-hooks', 'integrations'].includes(key) ? 'webhooks' : ['email', 'mattermost', 'direct-notifications'].includes(key) ? 'notifications' : key
-  const [section, label] = options.find(([entry]) => entry === sectionKey) || options[0]
-  const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace, key === 'home')
+  const { node, view, section, label, space } = settingsShell({
+    key, admin: state.user.admin, spaces: managedSpaces, current: state.space, visit: showSettings, back: returnToWorkspace,
+  })
   document.title = key === 'home' ? t('设置 · Knovia') : t`${label} · 设置 · Knovia`
   const base = new URL(location.href)
   base.searchParams.delete('deletionRequest')
   base.searchParams.delete('signupRequest')
   view.dataset.url = base.href
   app.replaceChildren(node)
+  if (!previous) void refreshPending()
   if (!compactSettings()) {
     const sidebar = node.querySelector('.settings-sidebar')
-    sidebar.scrollTop = sidebarTop
+    sidebar.scrollTop = previousScope === node.dataset.scope ? sidebarTop : 0
     revealCurrent(sidebar)
   }
   if (focus || previous) {
-    const previousLink = previous && node.querySelector(`.settings-nav [data-section="${CSS.escape(previous)}"]`)
+    const previousLink = previous && node.querySelector(`.settings-nav [data-pages~="${CSS.escape(previous)}"]`)
     const mobileTarget = key === 'home' ? previousLink || node.querySelector('.settings-name') : node.querySelector('.settings-home-back')
-    const target = compactSettings() ? mobileTarget : node.querySelector('[aria-current="page"]')
+    const tab = fromTab && node.querySelector('.settings-tabs [aria-selected=true]')
+    const target = tab || (compactSettings() ? mobileTarget : node.querySelector('[aria-current="page"]'))
     target?.focus({ preventScroll: true })
     if (compactSettings() && key === 'home' && previousLink) {
       if (settingsHomePosition?.section === previous) window.scrollTo(0, settingsHomePosition.top)
@@ -2503,9 +2510,10 @@ async function renderSettings(key, focus = false) {
     renderPreferences(view)
     if (focus || previous) await refreshSession()
   }
-  else if (section === 'templates') {
+  else if (section === 'usage') renderUsage(view)
+  else if (section === 'templates' || section === 'space-templates') {
     const { showTemplateSettings } = await import('./template-settings.js')
-    if (view.isConnected) showTemplateSettings(view, state.user, managedSpaces, state.space)
+    if (view.isConnected) showTemplateSettings(view, state.user, space, history.state?.settingsNavigation?.submission)
   }
   else if (section === 'ai') {
     const { showAnswerSettings } = await import('./answer-settings.js')
@@ -2517,7 +2525,7 @@ async function renderSettings(key, focus = false) {
   }
   else if (section === 'space-hooks') {
     const { showGroupHooks } = await import('./group-hooks.js')
-    if (view.isConnected) await showGroupHooks(view, managedSpaces, state.space)
+    if (view.isConnected) await showGroupHooks(view, space.id)
   }
   else if (section === 'tokens' || section === 'api-access') {
     const { showAPIAccess } = await import('./api-access.js')
@@ -2529,12 +2537,12 @@ async function renderSettings(key, focus = false) {
   }
   else if (section === 'identities' || section === 'providers') {
     const { showIdentitySettings } = await import('./identity-settings.js')
-    if (view.isConnected) await showIdentitySettings(view, state.user, section === 'providers')
+    if (view.isConnected) await showIdentitySettings(view, state.user, section === 'providers', () => changePassword(view))
   }
   else if (section === 'audit' || section === 'space-audit') {
     const { showAuditCenter } = await import('./audit-center.js')
     if (!view.isConnected) return
-    await showAuditCenter(view, state.user.id, section === 'space-audit' ? managedSpaces : null, state.space)
+    await showAuditCenter(view, state.user.id, space?.id)
   }
   else if (section === 'licenses') {
     const { showLicenses } = await import('./licenses.js')
@@ -2545,9 +2553,9 @@ async function renderSettings(key, focus = false) {
     const { showAdminSettings } = await import('./admin-settings.js')
     if (!view.isConnected) return
     await showAdminSettings(view, {
-      section, spaceID: application?.spaceId || state.space, application, managedSpaces: section === 'managed' ? managedSpaces : null,
-      signupRequest: state.user.admin && section === 'members' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
-      deletionRequest: state.user.admin && section === 'spaces' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
+      section, spaceID: space?.id, application, initial,
+      signupRequest: state.user.admin && section === 'signups' ? Number(new URLSearchParams(location.search).get('signupRequest')) : 0,
+      deletionRequest: state.user.admin && section === 'space-deletions' ? Number(new URLSearchParams(location.search).get('deletionRequest')) : 0,
       currentUserID: state.user.id, adminEmail: state.user.email,
       onDeleteSpace: confirmSpaceDeletion, onUpdateSpace: updateWorkspaceSpace,
     })

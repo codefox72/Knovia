@@ -24,7 +24,7 @@ test('space managers preview link changes separately from the sharing switch', a
       const root = await (await request.post('/api/pages', { data: { space: id, title: 'Manual' } })).json()
       const path = '/api/pages/' + root.id + '/share'
       const link = (await (await request.put(path, { data: { expiresAt: 0 } })).json()).share
-      const settings = '/?space=' + id + '&settings=managed'
+      const settings = '/?space=' + id + '&settings=space-permissions'
       const section = page.getByRole('region', { name: rules })
       const days = section.locator('[name=maxDays]')
       const password = section.locator('[name=requirePassword]')

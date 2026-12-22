@@ -111,11 +111,11 @@ function branchEditor(nodes, multiple, choices, changed) {
   }
 }
 
-export function manageTreeTemplates({ space, parent, userId }, pages, source) {
+export function manageTreeTemplates({ space, parent, userId, review }, pages, source) {
   const workspace = !space
   const pagePath = `/api/spaces/${space}/templates?userId=${userId}&parent=${parent}`
   return templateLibrary({
-    space, kind: 'directory', refreshChoices: workspace ? null : async () => { pages = await api(pagePath) },
+    space, review, kind: 'directory', refreshChoices: workspace ? null : async () => { pages = await api(pagePath) },
     path: workspace ? '/api/space-templates' : `/api/spaces/${space}/directory-templates`, userId, source,
     title: workspace ? t('管理空间模板') : t('管理目录模板'),
     createLabel: workspace ? t('新建空间模板') : t('新建目录模板'),

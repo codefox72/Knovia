@@ -14,7 +14,7 @@ test('group settings start empty and remain independent of personal messages in 
     assert.equal((await request.put('/api/account/preferences', { data: { theme: 'light', language } })).status(), 200)
     for (const [route, name] of [['group-hooks', approval], ['space-hooks', settings]]) {
       await page.goto('/?settings=' + route)
-      await page.getByRole('heading', { name, exact: true }).waitFor()
+      await page.getByRole(route === 'space-hooks' ? 'region' : 'heading', { name, exact: true }).waitFor()
       assert.equal(await page.locator('input[name="enabled"],input[name="username"]').count(), 0)
     }
   }

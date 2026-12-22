@@ -157,7 +157,16 @@ func TestDashboardRequestsRespectBlindLinksAndApprovalRights(t *testing.T) {
 		t.Fatal(got)
 	}
 	request := f.dashboard(a.client, "apply").Items[0]
+	if got := f.pending(a.client); got.Count != 1 || got.Applications[space.ID] != 1 {
+		t.Fatal(got)
+	}
+	if got := f.pending(b.client); got.Count != 0 || len(got.Applications) != 0 {
+		t.Fatal(got)
+	}
 	f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "approve", "request": request.ID}, nil)
+	if got := f.pending(a.client); got.Count != 0 || len(got.Applications) != 0 {
+		t.Fatal(got)
+	}
 	f.dashboard(a.client)
 }
 
@@ -343,6 +352,37 @@ func TestDashboardArchivePausesEditRequests(t *testing.T) {
 	}
 	archivePages(f, page, false, true, 1)
 	if got := f.dashboard(f.admin, "pageAccessRequest"); got.Items[0].ID != id {
+		t.Fatal(got)
+	}
+}
+
+func (f *fixture) pending(client *http.Client) dashboardSummary {
+	f.t.Helper()
+	var out dashboardSummary
+	f.request(client, "GET", "/api/dashboard?summary=1", 200, nil, &out)
+	return out
+}
+
+func TestDashboardPendingSummary(t *testing.T) {
+	f := setupFixture(t)
+	member := addPermissionAccount(f, "reader", 0)
+	if _, err := f.app.db.Exec(`INSERT INTO template_submissions(actor_id,kind,request_hash,name,snapshot) VALUES (1,'page','test','Review copy','{}');
+	INSERT INTO pending_signups(email,name,password) VALUES('test@example.test','Test person',x'00');
+	UPDATE backup_schedule SET enabled=1,failures=1`); err != nil {
+		t.Fatal(err)
+	}
+	f.dashboard(f.admin, "signupApproval", "templateSubmission")
+	f.request(f.admin, "POST", "/api/notifications", 200, nil, nil)
+	if got := f.pending(f.admin); got.Count != 2 || got.Signups != 1 || got.Templates != 1 || !got.BackupFailure {
+		t.Fatal(got)
+	}
+	if got := f.pending(member.client); got.Count != 0 || got.Signups != 0 || got.Templates != 0 || got.BackupFailure {
+		t.Fatal(got)
+	}
+	if _, err := f.app.db.Exec("UPDATE template_submissions SET status='approved'; UPDATE backup_schedule SET failures=0"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.pending(f.admin); got.Count != 1 || got.Templates != 0 || got.BackupFailure {
 		t.Fatal(got)
 	}
 }

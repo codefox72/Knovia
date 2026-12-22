@@ -30,7 +30,8 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await page.getByRole('button', { name: '导航', exact: true }).click()
   await page.getByRole('button', { name: '设置', exact: true }).click()
   const settings = page.locator('.settings-layout')
-  await settings.getByRole('button', { name: '成员', exact: true }).click()
+  await settings.getByRole('button', { name: '工作区', exact: true }).click()
+  await settings.getByRole('button', { name: '成员与用户组', exact: true }).click()
   assert.equal(await page.getByRole('dialog').count(), 0)
   const members = settings.getByRole('table', { name: '工作区成员' })
   await members.waitFor()
@@ -132,8 +133,8 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await memberRow.getByText('正常').waitFor()
   assert.equal(await disabledName.count(), 0)
 
-  await settings.getByRole('button', { name: '返回设置首页' }).click()
-  await settings.getByRole('button', { name: '用户组', exact: true }).click()
+  await settings.getByRole('tab', { name: '用户组' }).click()
+
   await settings.getByRole('button', { name: '创建用户组', exact: true }).click()
   const createGroup = settings.getByRole('region', { name: '创建用户组' })
   assert.ok((await createGroup.getByRole('heading').boundingBox()).y < 120)
@@ -148,13 +149,13 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await createGroup.getByRole('button', { name: '返回', exact: true }).click()
   await createGroup.waitFor({ state: 'hidden' })
   await settings.getByRole('button', { name: '返回设置首页' }).click()
-  const groupsHome = settings.getByRole('button', { name: '用户组', exact: true })
+  const groupsHome = settings.getByRole('button', { name: '成员与用户组', exact: true })
   await groupsHome.waitFor()
   assert.equal(await groupsHome.evaluate(node => node === document.activeElement), true)
   assert.equal(await page.evaluate(() => history.length), stackLength)
   await page.setViewportSize({ width: 1024, height: 740 })
-  const profile = settings.getByRole('button', { name: '个人资料', exact: true })
-  await profile.and(settings.locator('[aria-current="page"]')).waitFor()
+  await groupsHome.and(settings.locator('[aria-current="page"]')).waitFor()
+
   // A responsive layout change can arrive after the URL changed but before the workspace renders.
   const resumeWorkspace = Promise.withResolvers()
   await page.route('**/api/spaces', async route => {
@@ -164,13 +165,14 @@ test('admins can find and manage a member across workspace settings', { timeout:
   try {
     await page.goBack()
     await page.setViewportSize({ width: 390, height: 740 })
-    await profile.and(settings.locator('[aria-current="page"]')).waitFor({ state: 'hidden' })
+    await groupsHome.and(settings.locator('[aria-current="page"]')).waitFor({ state: 'hidden' })
   } finally {
     resumeWorkspace.resolve()
   }
   await settings.waitFor({ state: 'hidden' })
   await page.goForward()
   await groupsHome.click()
+  await settings.getByRole('tab', { name: '用户组' }).click()
   await settings.getByRole('searchbox', { name: '搜索用户组' }).fill('编辑')
   await settings.getByRole('button', { name: '管理 编辑组 成员' }).click()
   await settings.getByRole('button', { name: '添加组成员', exact: true }).click()
@@ -185,8 +187,8 @@ test('admins can find and manage a member across workspace settings', { timeout:
 
   await settings.getByRole('button', { name: '返回用户组' }).click()
   await settings.getByRole('button', { name: '返回设置首页' }).click()
-  await settings.getByRole('button', { name: '空间', exact: true }).click()
-  await settings.getByRole('heading', { name: '空间统计' }).waitFor()
+  await settings.getByRole('button', { name: '空间与模板', exact: true }).click()
+  await settings.getByRole('heading', { name: '空间与模板' }).waitFor()
   assert.equal(await settings.getByRole('combobox', { name: '页面默认权限' }).count(), 0)
   assert.ok((await adminData()).spaces.every(item => !('defaultRole' in item)))
   await page.goto('/?settings=groups')
@@ -199,6 +201,7 @@ test('admins can find and manage a member across workspace settings', { timeout:
   await groupsHome.waitFor()
   assert.equal(new URL(page.url()).searchParams.get('settings'), 'home')
   await page.setViewportSize({ width: 1024, height: 740 })
+  await settings.getByRole('button', { name: '个人', exact: true }).click()
   await settings.getByRole('button', { name: '修改密码' }).click()
   await page.setViewportSize({ width: 390, height: 740 })
   await settings.getByRole('region', { name: '修改密码' }).waitFor()

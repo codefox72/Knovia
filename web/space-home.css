@@ -157,3 +157,24 @@
 }
 
 .workspace[inert] :is(.home-content, .space-picker, .sidebar-label, .page-tree, .workspace-page) { visibility: hidden; }
+
+.pending-overview {
+  padding: 12px 18px;
+  background: var(--layer);
+  border: 1px solid var(--rule);
+  border-radius: 14px;
+  margin: 20px 0;
+}
+.pending-overview header, .pending-row { display: flex; align-items: center; gap: 12px; }
+.pending-overview header { justify-content: space-between; padding-bottom: 8px; }
+.pending-overview h2 { margin: 0; font-size: 16px; }
+.pending-overview .has-icon { color: var(--tone); font-size: 13px; }
+.pending-overview .ui-icon { width: 16px; height: 16px; color: var(--muted); flex: none; }
+.pending-row { padding: 12px 4px; width: 100%; text-align: start; border-top: 1px solid var(--rule); border-radius: 0; font-size: 14px; }
+.pending-row small { flex: 1; min-width: 0; text-overflow: ellipsis; overflow: hidden; white-space: nowrap; color: var(--muted); }
+.pending-row strong { color: var(--tone); font-variant-numeric: tabular-nums; }
+@media (max-width: 500px) {
+  .pending-overview { padding: 10px; }
+  .pending-row { gap: 7px; }
+  .pending-row > svg:first-child { display: none; }
+}

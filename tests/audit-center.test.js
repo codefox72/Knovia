@@ -44,7 +44,7 @@ test('audit filters, CSV and retention stay in the selected scope on mobile', as
   const csv = await readFile(await (await saved).path(), 'utf8')
   assert.match(csv, /space.shortcuts.update,success/)
   assert.doesNotMatch(csv, /rejected|private/i)
-  await chooseOption(panel.getByRole('combobox', { name: '空间', exact: true }), space.id)
+  await chooseOption(page.getByRole('combobox', { name: '要修改的空间', exact: true }), space.id)
   await panel.getByText('此范围内还没有审计记录').waitFor()
   assert.equal(await entries.count(), 0)
   await page.goto('/?settings=audit')

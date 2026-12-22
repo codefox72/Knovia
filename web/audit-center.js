@@ -169,14 +169,11 @@ const options = values => [['', t('全部')], ...Object.entries(values)]
 // invalidate a delayed query, export or retention preview for the old panel.
 watchStatus(async () => document.querySelector('.settings-view > .audit-center')?.checkAccess?.(), 30000)
 
-export function showAuditCenter(host, userId, spaces, current) {
-  const title = spaces ? t('空间审计') : t('操作审计')
+export function showAuditCenter(host, userId, scope) {
+  const title = scope ? t('空间审计') : t('操作审计')
   const panel = e('section', { class: 'settings-panel audit-center', 'aria-label': title }, e('h1', {}, title))
-  const actions = { ...(spaces ? spaceActions : workspaceActions), 'audit.export': t('导出审计记录') }
-  const scope = spaces && select('space', spaces.map(space => [space.id, space.name]), { 'aria-label': t('空间') })
-  if (scope && spaces.some(space => space.id === current)) scope.value = current
-  const path = scope ? `/api/spaces/${scope.value}/audit` : '/api/admin/audit'
-  scope?.addEventListener('change', () => showAuditCenter(host, userId, spaces, Number(scope.value)))
+  const actions = { ...(scope ? spaceActions : workspaceActions), 'audit.export': t('导出审计记录') }
+  const path = scope ? `/api/spaces/${scope}/audit` : '/api/admin/audit'
   const error = e('p', { role: 'alert' })
   const status = e('p', { role: 'status' })
   const earliest = e('p', { class: 'audit-earliest' })
@@ -195,7 +192,7 @@ export function showAuditCenter(host, userId, spaces, current) {
   const request = input('requestId', { maxlength: 256 })
   const batch = input('batchId', { maxlength: 256 })
   const fields = e('div', { class: 'audit-filters' },
-    scope ? field(t('空间'), scope) : null, field(t('开始日期'), from), field(t('结束日期'), until),
+    field(t('开始日期'), from), field(t('结束日期'), until),
     field(t('动作'), action), field(t('结果'), result))
   const extra = e('div', { id: 'audit-extra', class: 'audit-filters', hidden: true }, field(t('操作人编号'), actor),
     field(t('对象类型'), object), field(t('对象编号'), target), field(t('请求编号'), request), field(t('批次或连接编号'), batch))

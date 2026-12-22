@@ -41,7 +41,7 @@ export function templateFields(data, changed) {
   return { controls: [fields, add], read: () => Array.from(fields.children, row => row.readField()) }
 }
 
-export function templateLibrary({ title, createLabel, path, userId, space, kind, source, refreshChoices }, renderEditor) {
+export function templateLibrary({ title, createLabel, path, userId, space, kind, source, refreshChoices, review }, renderEditor) {
   const listPath = `${path}?userId=${userId}&manage=1`
   const content = e('div', { class: 'template-picker' })
   const error = e('p', { role: 'alert', hidden: true })
@@ -131,17 +131,17 @@ export function templateLibrary({ title, createLabel, path, userId, space, kind,
       }
     }
   }
+  const submissions = submissionViews({ userId, space, kind, content, request, library, access: path => {
+    onRefresh(null)
+    modal.templateAccessPath = path
+    error.hidden = true
+  } })
   function library() {
     return request(listPath, rows => {
       release()
       onRefresh(library)
       modal.templateAccessPath = listPath
       const create = button(createLabel, () => edit({ draft: {} }), { class: 'primary' })
-      const submissions = submissionViews({ userId, space, kind, content, request, library, access: path => {
-        onRefresh(null)
-        modal.templateAccessPath = path
-        error.hidden = true
-      } })
       content.replaceChildren(create, submissions.browse, ...rows.map(row => e('div', { class: 'template-row' },
         button(row.name, () => request(listPath + '&edit=' + row.id, edit)), e('small', {}, templateStatus(row)), submissions.action(row))))
       create.focus()
@@ -155,7 +155,8 @@ export function templateLibrary({ title, createLabel, path, userId, space, kind,
   }
   const sourcePath = source ? listPath + '&source=' + source + '&rich=auto' : listPath
   onRefresh(library)
-  if (source) request(sourcePath, edit)
+  if (!space && review) review === true ? submissions.open() : submissions.review(review)
+  else if (source) request(sourcePath, edit)
   else library()
   return modal
 }

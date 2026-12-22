@@ -136,7 +136,7 @@ function grantScope(item, directory) {
   const showSpaces = add('spaces', t('空间'), t('允许转发通知的空间'), t('只转发成员在所选空间中有权收到的通知。选择空间不会授予访问权限。'),
     t('搜索空间'), directory.spaces)
   activate(0)
-  node.append(e('p', {}, t('成员需在「设置 → 账号 → 通知偏好」验证收件账号、开启私信并自行选择通知类型。')))
+  node.append(e('p', {}, t('成员需在「设置 → 个人 → 通知偏好」验证收件账号、开启私信并自行选择通知类型。')))
   return { node, showSpaces, ids: name => [...selected[name]].sort((a, b) => a - b) }
 }
 

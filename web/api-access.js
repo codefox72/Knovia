@@ -137,7 +137,7 @@ export async function showAPIAccess(host, admin) {
       }, { class: data.enabled ? '' : 'primary' })
       section.replaceChildren(e('section', { class: 'settings-card' },
         e('h2', {}, data.enabled ? t('已启用') : t('未启用')),
-        e('p', {}, t('启用后，成员可在「账号 → API 凭证」创建个人凭证。请通过 HTTPS 传输凭证。')),
+        e('p', {}, t('启用后，成员可在「个人 → API 凭证」创建个人凭证。请通过 HTTPS 传输凭证。')),
         e('div', { class: 'api-options' }, toggle)))
       return
     }

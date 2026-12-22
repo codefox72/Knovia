@@ -15,7 +15,7 @@ test('settings tables keep short labels together and fit their own container', a
   assert.equal(admin.status(), 200)
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
-  for (const section of ['groups', 'members', 'storage', 'managed', 'notifications']) {
+  for (const section of ['groups', 'members', 'storage', 'space-members', 'notifications']) {
     await page.goto('/?settings=' + section)
     await page.locator('table tbody td').first().waitFor()
     for (const size of sizes) {
@@ -55,7 +55,7 @@ test('settings editors fit without scrolling the dialog or an inner form', async
   const { context } = await testWorkspace(t)
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
-  for (const [key, title] of [['webhooks', '新增 Webhook'], ['providers', '新增提供方'], ['managed', '新建权限集合']]) {
+  for (const [key, title] of [['webhooks', '新增 Webhook'], ['providers', '新增提供方'], ['space-permissions', '新建权限集合']]) {
     await page.goto('/?settings=' + key)
     const trigger = page.getByRole('button', { name: title, exact: true })
     await trigger.scrollIntoViewIfNeeded()
@@ -85,7 +85,7 @@ test('settings editors fit without scrolling the dialog or an inner form', async
       assert.deepEqual(issues, [], title + ' ' + size)
       const save = await modal.locator('[type=submit]').boundingBox()
       assert.ok(save.y >= 0 && save.y + save.height <= size[1] + 1, title + ' ' + size)
-      if (size[0] === 320 && key === 'managed') {
+      if (size[0] === 320 && key === 'space-permissions') {
         await modal.getByRole('button', { name: '页面管理' }).click()
         await modal.getByRole('checkbox', { name: '排序', exact: true }).check()
         await modal.getByRole('button', { name: '阅读与导出' }).click()

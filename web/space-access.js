@@ -54,7 +54,7 @@ export function leaveSpace(space, visit) {
     }, { class: 'danger' })))
 }
 
-export function localSettings(data, change, memberFilter, userId, application) {
+export function localSettings(data, change, memberFilter, userId, application, section) {
   const space = data.spaces[0]
   const memberIDs = new Set(data.spaceMembers.map(m => m.user_id))
   const users = new Map(data.users.map(u => [u.id, u]))
@@ -96,10 +96,13 @@ export function localSettings(data, change, memberFilter, userId, application) {
     ]], 'end'), { class: 'has-icon', 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
     return manage
   }
-  const members = spaceMemberSettings(space, {
+  if (section === 'space-requests') return [panel(t('申请与邀请'),
+    incoming.length ? incoming : hint(t('暂无申请与邀请')), invite,
+    data.bans.map(b => row(memberName(b.user_id), t('禁止加入'), button(t('解除禁止'), () => change({ action: 'unban', user: b.user_id })))))]
+  if (section === 'space-members') return [spaceMemberSettings(space, {
     members: data.users.filter(u => memberIDs.has(u.id)), managers, memberActions, filter: memberFilter,
     pending: id => waiting.get(id)?.kind === 'manager',
-  })
+  })]
   const sets = data.sets.map(item => row(item.name, [item.description, operationNames(JSON.parse(item.abilities)), t`引用 ${item.refs} 处`].filter(Boolean).join(' · '),
     button(t('编辑'), () => editPermissionSet(change, item)), button(t('删除'), () =>
       change({ action: 'deleteSet', set: item.id }))))
@@ -123,16 +126,13 @@ export function localSettings(data, change, memberFilter, userId, application) {
     return row(memberName(ev.actor, ev.name), [new Date(ev.created * 1000).toLocaleString(), ' · ', actions[ev.action] || ev.action,
       subject ? [' · ', subject] : null, detail ? [' · ', detail] : null])
   })
+  if (section === 'managed') return [e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')), stack(events))]
   return [
-    members,
-    incoming.length || invite || data.bans.length ? panel(t('申请与邀请'), incoming, invite,
-      data.bans.map(b => row(memberName(b.user_id), t('禁止加入'), button(t('解除禁止'), () => change({ action: 'unban', user: b.user_id }))))) : null,
     panel(t('开放与分享'), form(v => change({ action: 'profile', visibility: v.visibility, introduction: v.introduction, sharing: !!v.sharing }),
       [...spaceFields(space), hint(t('关闭分享会撤销现有链接。离开需审批模式将终止待处理的加入申请。'))], t('保存设置'))),
     space.sharePolicy ? panel(t('站外分享规则'), sharePolicyForm(space, userId)) : null,
     panel(t('自定义权限集合'), hint(t('保存后，可在页面默认权限或单个页面的权限设置中选用。')), sets,
       button([icon('plus'), t('新建权限集合')], () => editPermissionSet(change), { class: 'has-icon' })),
-    e('details', { class: 'space-section' }, e('summary', {}, t('最近操作')), stack(events)),
   ].filter(Boolean)
 }
 

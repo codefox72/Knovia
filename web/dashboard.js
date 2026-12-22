@@ -1,3 +1,4 @@
+import { refreshPending } from './settings-pending.js'
 import { t } from './i18n.js'
 import { api, button, dialog, element as e, iconButton, workspaceScope, pageTitle } from './dom.js'
 import { icon } from './icons.js'
@@ -17,7 +18,7 @@ const labels = {
   task: t('我的任务'), feedback: t('内容反馈'), shareInvite: t('站外分享邀请'),
   invite: t('邀请你加入空间', 'notification'), manager: t('邀请你共同管理空间', 'notification'),
   apply: t('申请加入'), signupApproval: t('查看注册申请'), spaceDeletion: t('查看删除申请'),
-  recent: t('最近访问'), notice: t('未读'),
+  templateSubmission: t('审核模板副本'), recent: t('最近访问'), notice: t('未读'),
 }
 const batch = 40
 const key = item => [item.kind, item.id, item.pageId, item.spaceId, item.roundId, item.alert?.Kind].join('-')
@@ -47,6 +48,7 @@ export function showDashboard({ user, recent, updateContinueReading, open, openR
     button([icon('refresh'), t('刷新')], () => refresh(), { class: 'has-icon', 'data-dashboard-refresh': true }))
   const modal = dialog(title, [controls, nav, message, list])
   modal.classList.add('personal-dashboard')
+  modal.addEventListener('close', refreshPending, { once: true })
   for (const [id, label] of Object.entries(tabs)) {
     nav.append(button([label, e('span', { 'data-dashboard-count': id === 'pending' })], () => {
       scope = id

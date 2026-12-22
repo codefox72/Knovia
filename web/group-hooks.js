@@ -70,17 +70,12 @@ function logs(item, submit) {
     ] : e('p', {}, t('暂无投递记录')))
 }
 
-export async function showGroupHooks(host, spaces, current, manager) {
-  const admin = !spaces
+export async function showGroupHooks(host, space, manager) {
+  const admin = !space
   const title = admin ? t('群推送授权') : t('空间群推送')
   const list = e('div', { class: 'hook-cards' })
   const panel = admin ? e('div', { class: 'group-settings', 'data-admin': true }) : e('section', { class: 'settings-panel group-settings', 'aria-label': title },
     e('h1', {}, title), e('p', {}, t('每个目标独立订阅。测试使用虚构事件，启用后仅推送新事件。')), e('p', {}, disclosure))
-  const space = spaces && picker('space', spaces.map(row => [row.id, row.name]), current)
-  if (space) {
-    space.addEventListener('change', load)
-    panel.append(field(t('空间'), space))
-  }
   host.append(panel)
   if (!admin) panel.append(button(t('刷新'), load))
   panel.append(list)
@@ -88,8 +83,8 @@ export async function showGroupHooks(host, spaces, current, manager) {
   let request = 0
   async function load() {
     const token = ++request
-    const path = admin ? '/api/admin/group-hooks' : '/api/spaces/' + space.value + '/group-hooks'
-    if (space) panel.dataset.space = space.value
+    const path = admin ? '/api/admin/group-hooks' : '/api/spaces/' + space + '/group-hooks'
+    if (space) panel.dataset.space = space
     list.replaceChildren()
     try {
       const data = await api(path)

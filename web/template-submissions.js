@@ -1,3 +1,4 @@
+import { refreshPending } from './settings-pending.js'
 import { button, element as e, field, input } from './dom.js'
 import { t } from './i18n.js'
 
@@ -58,6 +59,7 @@ export function submissionViews({ userId, space, kind, content, request, library
   const label = space ? t('我的提交') : t('审核模板副本')
   const back = () => button(t('返回模板列表'), library)
   function showReceipt(item) {
+    void refreshPending()
     access(list)
     content.replaceChildren(back(), receipt(item), button(label, open))
   }
@@ -105,7 +107,7 @@ export function submissionViews({ userId, space, kind, content, request, library
     name.focus()
   }
   return {
-    browse: button(label, open),
+    open, review, browse: button(label, open),
     action: row => space && row.version ? button(t('提交副本'), () => submit(row)) : null,
   }
 }

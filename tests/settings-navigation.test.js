@@ -11,7 +11,9 @@ test('returning to a document survives lost or ignored settings history entries'
   const settings = page.locator('.sidebar-primary button').filter({ hasText: '设置' })
   for (const scenario of ['evicted', 'ignored', 'normal']) {
     await settings.click()
-    await page.locator('.settings-nav [data-section="groups"]').click()
+    await page.locator('.settings-scopes [data-scope=workspace]').click()
+    await page.locator('.settings-nav [data-section="members"]').click()
+    await page.getByRole('tab', { name: '用户组' }).click()
     await page.evaluate(scenario => {
       if (scenario === 'evicted') {
         const entry = history.state
@@ -36,7 +38,8 @@ test('desktop settings keep the sidebar position when opening a section and goin
   await page.goto('/?settings=profile')
   const sidebar = page.locator('.settings-sidebar')
   const link = name => sidebar.getByRole('button', { name, exact: true })
-  await link('自动备份').evaluate(node => node.scrollIntoView({ block: 'center' }))
+  await link('工作区').click()
+  await link('快照与备份').evaluate(node => node.scrollIntoView({ block: 'center' }))
   const offset = () => sidebar.evaluate(node => node.scrollTop)
   const before = await offset()
   assert.ok(before > 0)
@@ -46,13 +49,13 @@ test('desktop settings keep the sidebar position when opening a section and goin
     assert.ok(await link(name).evaluate(node => node === document.activeElement && node.ariaCurrent === 'page'))
     assert.equal(await page.evaluate(() => scrollY), 0)
   }
-  await link('自动备份').click()
-  await verify('自动备份')
+  await link('快照与备份').click()
+  await verify('快照与备份')
   await page.evaluate(() => window.scrollTo(0, 90))
-  await link('快照设置').click()
-  await verify('快照设置')
+  await link('存储与配额').click()
+  await verify('存储与配额')
   await page.goBack()
-  await verify('自动备份')
+  await verify('快照与备份')
 })
 
 async function assertVisibleButton(button) {
@@ -72,7 +75,8 @@ test('compact settings restore the menu position on return and browser traversal
   const sidebar = page.locator('.settings-sidebar')
   const back = page.locator('.settings-home-back')
   const length = await page.evaluate(() => history.length)
-  for (const name of ['自动备份', '邮件设置']) {
+  await sidebar.getByRole('button', { name: '工作区', exact: true }).click()
+  for (const name of ['快照与备份', '邮件与 Webhook']) {
     const item = sidebar.getByRole('button', { name, exact: true })
     await item.evaluate(node => node.scrollIntoView({ block: 'center' }))
     const before = await page.evaluate(() => scrollY)
@@ -86,7 +90,7 @@ test('compact settings restore the menu position on return and browser traversal
     await item.click()
     await page.locator('.settings-main').getByRole('heading', { name, exact: true }).waitFor()
     assert.equal(await page.evaluate(() => scrollY), 0)
-    if (name === '自动备份') await back.click()
+    if (name === '快照与备份') await back.click()
     else await page.goBack()
     await checkReturn()
     await page.goForward()
@@ -123,6 +127,7 @@ test('rotating a compact section reveals the desktop selection and preserves the
   const compact = { width: 390, height: 746 }
   await page.setViewportSize(compact)
   await page.goto('/?settings=home')
+  await page.locator('.settings-scopes [data-scope=workspace]').click()
   const item = page.locator('.settings-sidebar [data-section="mail"]')
   await item.evaluate(node => node.scrollIntoView({ block: 'center' }))
   const before = await page.evaluate(() => scrollY)
@@ -142,4 +147,41 @@ test('rotating a compact section reveals the desktop selection and preserves the
   await page.goBack()
   await item.waitFor()
   await assertVisibleButton(item)
+})
+
+test('settings search opens authorized tabs and badges follow the current queue and space', async t => {
+  const { context, create } = await testWorkspace(t)
+  const other = await create('/api/spaces', { name: '产品组' })
+  const page = await context.newPage()
+  page.setDefaultTimeout(5000)
+  let summary = { count: 3, signups: 1, applications: { [other.id]: 2 }, backupFailure: true }
+  await page.route('**/api/dashboard?summary=1*', route => route.fulfill({ json: summary }))
+  await page.goto('/?space=1')
+  await page.locator('[data-dashboard] .pending-marker').getByText('3').waitFor()
+  await page.locator('.pending-row').filter({ hasText: '产品组' }).waitFor()
+  await page.locator('.sidebar-primary').getByRole('button', { name: '设置', exact: true }).click()
+  await page.locator('.settings-scopes [data-scope=space]').click()
+  await page.locator('.settings-sidebar .settings-other-queue').getByRole('button', { name: /产品组/ }).click()
+  const picker = page.getByRole('combobox', { name: '要修改的空间' })
+  assert.equal(await picker.textContent(), '产品组')
+  await page.getByRole('tab', { name: /申请与邀请/, selected: true }).getByText('2').waitFor()
+  await page.locator('.settings-nav [data-section=space-permissions]').click()
+  assert.equal(await picker.textContent(), '产品组')
+  await page.locator('.settings-nav [data-section=space-members] [data-type=dot]').waitFor()
+  const search = page.getByRole('searchbox', { name: '搜索设置' })
+  for (const [word, key] of [['SMTP', 'mail'], ['OIDC', 'providers'], ['注册申请', 'signups']]) {
+    await search.fill(word)
+    await search.press('Enter')
+    await page.locator(`.settings-tabs [data-tab="${key}"][aria-selected=true]`).waitFor()
+  }
+  await page.locator('.settings-tabs [data-tab=signups] .pending-marker').getByText('1').waitFor()
+  await page.locator('.settings-nav [data-section=snapshots] [data-type=warning]').waitFor()
+  assert.equal(await page.locator('.settings-nav [aria-current] .pending-marker:visible').count(), 0)
+  summary = { count: 0, signups: 0, applications: {} }
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await page.locator('.pending-marker:visible').first().waitFor({ state: 'hidden' })
+  await page.locator('.settings-return').click()
+  await page.locator('.home-view').waitFor()
+  assert.equal(new URL(page.url()).search, '?space=1')
+  assert.equal(await page.locator('.pending-overview:visible').count(), 0)
 })

@@ -42,6 +42,7 @@
 .mm-grants .mm-option { min-width: 0; }
 .mm-grants .mm-option:has([name=personal]) { font-weight: 550; }
 .webhook-settings .mm-grants p, .webhook-settings .mm-types p { margin: 5px 0 10px; font-size: 14px; }
+.webhook-settings .mm-grant-hint { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--panel); font-size: 14px; color: var(--ink); }
 .mm-types summary { color: var(--tone); font-weight: 600; cursor: pointer; padding-block: 4px; }
 .mm-types summary span { display: inline-block; margin-inline-start: 12px; font-size: 13px; font-weight: 400; color: var(--muted); }
 .mm-types fieldset { padding-top: 8px; }

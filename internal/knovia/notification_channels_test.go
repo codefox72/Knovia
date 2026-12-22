@@ -280,3 +280,54 @@ func TestNotificationChannelsLostConnectionDoesNotBlockMail(t *testing.T) {
 	c.MailKinds = []string{"mention"}
 	f.saveChannels(c, 200)
 }
+
+func TestNotificationChannelsDisabledGrantPreview(t *testing.T) {
+	f := mmSetup(t)
+	f.verify(f.admin, mmAdminPath+"/hq", "@admin.test")
+	f.exec("INSERT INTO groups(id,name) VALUES(1,'engineering'); INSERT INTO group_users VALUES(1,1)")
+	change := f.mmApproval()
+	change["action"], change["enabled"] = "preview", false
+	change["spaces"], change["personal"], change["kinds"] = []int{}, false, []string{"mention"}
+	var preview struct{ Members, GrantedMembers int }
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, change, &preview)
+	if preview.GrantedMembers != 1 || preview.Members != 0 {
+		t.Fatal("preview must distinguish grants from usable connections", preview)
+	}
+	f.count("mattermost_members", 0)
+	change["action"] = "save"
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, change, nil)
+	var state struct {
+		testChannels
+		Direct struct {
+			InactiveGrant bool
+			Connections   []directConnection
+		}
+	}
+	f.request(f.admin, "GET", channelsPath, 200, nil, &state)
+	if !state.Direct.InactiveGrant || len(state.Direct.Connections) != 0 || len(state.AvailableDirect) != 0 || state.DirectEnabled {
+		t.Fatal(state)
+	}
+	f.request(f.member, "GET", channelsPath, 200, nil, &state)
+	if state.Direct.InactiveGrant || len(state.Direct.Connections) != 0 {
+		t.Fatal("user outside the scope learned about the disabled connection", state)
+	}
+	f.exec("INSERT INTO group_users VALUES(1,2)")
+	f.request(f.member, "GET", channelsPath, 200, nil, &state)
+	if !state.Direct.InactiveGrant || len(state.Direct.Connections) != 0 {
+		t.Fatal("member should see pending group access", state)
+	}
+	change["revision"], change["enabled"] = f.revision(), true
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 400, change, nil)
+	change["spaces"], change["action"] = []int{1}, "preview"
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, change, &preview)
+	if preview.GrantedMembers != 2 || preview.Members != 2 {
+		t.Fatal(preview)
+	}
+	change["action"] = "save"
+	f.request(f.admin, "POST", mmAdminPath+"/hq", 200, change, nil)
+	f.request(f.admin, "GET", channelsPath, 200, nil, &state)
+	if state.Direct.InactiveGrant || len(state.Direct.Connections) != 1 || !slices.Equal(state.AvailableDirect, []string{"mention"}) || state.DirectEnabled {
+		t.Fatal(state)
+	}
+	f.quiet()
+}

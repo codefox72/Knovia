@@ -162,7 +162,7 @@ func (s *Server) readChannels(tx *sql.Tx, id int64) (notificationChannels, error
 	// Exclude volatile delivery status. Bind the edit to this user, recipient,
 	// authorization, and set of preferences even across separate browser tabs.
 	c.Revision = impactToken(id, c.Email, c.channelSelection, c.Kinds, c.MailConfigured,
-		c.Direct.Connections, c.Direct.version, c.Direct.Verified, target.Key, target.revision)
+		c.Direct.Connections, c.Direct.InactiveGrant, c.Direct.version, c.Direct.Verified, target.Key, target.revision)
 	return c, nil
 }
 

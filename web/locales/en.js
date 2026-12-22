@@ -1,4 +1,13 @@
 export default {
+  "连接未启用。保存设置后，名单中的成员仍无法绑定。": "This connection is off. Saving these settings alone will not let members link their accounts.",
+  "授权名单包含 {0} 位有效成员（已去重）。": "The access list includes {0} distinct active members.",
+  "停用将取消 {0} 条待发私信。重新启用后，成员需要重新验证收件账号。": "Disabling cancels {0} queued direct messages. Members must verify their accounts again when you re-enable the connection.",
+  "如需让成员绑定，请打开「启用此私信连接」并保存。": "To allow members to link their accounts, turn on “Enable this DM connection” and save.",
+  "仅保存设置": "Save settings only",
+  "返回选择空间": "Back to spaces",
+  "返回启用连接": "Back to connection switch",
+  "请联系工作区管理员启用私信连接，启用后即可绑定收件账号。": "Ask a workspace administrator to enable the DM connection. You can then link your account.",
+  "你已在授权名单中": "You are on the access list",
   "私信授权范围": "Direct message permissions",
   "仅看已选": "Selected only",
   "勾选需要单独授权的成员。已通过用户组获得授权的成员无需重复勾选。": "Select members to grant individual access. Members who already have access through a group do not need to be selected again.",
@@ -2843,6 +2852,8 @@ export default {
 }
 
 export const singular = {
+  "授权名单包含 {0} 位有效成员（已去重）。": "The access list includes {0} active member.",
+  "停用将取消 {0} 条待发私信。重新启用后，成员需要重新验证收件账号。": "Disabling cancels {0} queued direct message. Members must verify their accounts again when you re-enable the connection.",
   "已选 {0} 项通知": "{0} notification selected",
   "复制 {0} 个附件": "Copy {0} attachment",
   "待办任务 {0} 项": "{0} open task",

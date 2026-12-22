@@ -122,17 +122,22 @@ function grantScope(item, directory) {
       }
     }
     draw()
+    return () => {
+      activate(index)
+      tab.focus()
+      tab.scrollIntoView({ block: 'center' })
+    }
   }
 
   add('members', t('成员'), t('可使用此连接的成员'), t('勾选需要单独授权的成员。已通过用户组获得授权的成员无需重复勾选。'),
     t('搜索姓名或邮箱'), directory.users)
   add('groups', t('用户组'), t('可使用此连接的用户组'), t('勾选用户组可授权组内所有成员，包括以后加入的人。重复授权不会重复发送。'),
     t('搜索用户组'), directory.groups)
-  add('spaces', t('空间'), t('允许转发通知的空间'), t('只转发成员在所选空间中有权收到的通知。选择空间不会授予访问权限。'),
+  const showSpaces = add('spaces', t('空间'), t('允许转发通知的空间'), t('只转发成员在所选空间中有权收到的通知。选择空间不会授予访问权限。'),
     t('搜索空间'), directory.spaces)
   activate(0)
   node.append(e('p', {}, t('成员需在「设置 → 账号 → 通知偏好」验证收件账号、开启私信并自行选择通知类型。')))
-  return { node, ids: name => [...selected[name]].sort((a, b) => a - b) }
+  return { node, showSpaces, ids: name => [...selected[name]].sort((a, b) => a - b) }
 }
 
 function kindOptions(allowed, selected) {
@@ -161,11 +166,12 @@ function lastResult(item) {
   return e('p', {}, results[item.result], item.updated ? ' · ' + new Date(item.updated * 1000).toLocaleString(locale) : '')
 }
 
-function confirmAction(title, text, action) {
+function confirmAction(title, text, action, { submitLabel = t('确认保存'), back } = {}) {
   const error = e('p', { role: 'alert', class: 'account-form-error' })
   const modal = dialog(title, form(async () => {
     try { await action(); modal.close() } catch (failure) { error.textContent = failure.message }
-  }, [e('p', {}, text), error], t('确认保存')))
+  }, [e('p', {}, text), error,
+    back ? button(back.label, () => { modal.close(); back.run() }) : null], submitLabel))
 }
 
 export async function showMattermost(host, admin, manager) {
@@ -254,15 +260,29 @@ export async function showMattermost(host, admin, manager) {
       e('p', {}, t('请先用本人账号确认验证码到达私信。')), challenge(item))
     if (item.failed && item.enabled) card.append(button(t('重试失败的投递'), () => submit(item, { action: 'retry' })))
     if (!item.tested) return card
-    const { node, ids } = grantScope(item, directory)
+    const { node, ids, showSpaces } = grantScope(item, directory)
     const stopWarning = t('停用会取消此连接的待发私信。重新启用后，成员需要重新验证收件账号。')
     const types = kindOptions(allowed, item.kinds)
+    const enable = webhookSwitch(t('启用此私信连接'), item.enabled, item.enabled ? stopWarning : t('启用并保存后，获得授权的成员才能绑定此连接。'))
+    const chooseSpace = t('请选择允许转发通知的空间，或单独允许跨空间个人存储用量提醒。')
+    const disabledHint = t('连接未启用。保存设置后，名单中的成员仍无法绑定。')
+    const hint = e('p', { class: 'mm-grant-hint', role: 'status' })
+    const toggle = enable.querySelector('input')
+    function refreshHint() {
+      hint.hidden = toggle.checked
+      hint.textContent = item.enabled ? stopWarning : disabledHint
+    }
+    toggle.addEventListener('change', refreshHint)
+    refreshHint()
     const settings = form(async (values, data) => {
       const body = { members: ids('members'), groups: ids('groups'), spaces: ids('spaces'), enabled: !!values.enabled,
         kinds: data.getAll('kinds'), personal: !!values.personal }
       if (body.enabled && !body.members.length && !body.groups.length) return notice(t('请至少选择一位成员或一个用户组。'))
       if (body.enabled && !body.spaces.length) {
-        if (!body.personal) return notice(t('请选择允许转发通知的空间，或单独允许跨空间个人存储用量提醒。'))
+        if (!body.personal) {
+          showSpaces()
+          return notice(chooseSpace)
+        }
         body.kinds = []
       }
       if (body.personal) body.kinds.push('personalQuota')
@@ -272,17 +292,33 @@ export async function showMattermost(host, admin, manager) {
       }
       const impact = await submit(item, { action: 'preview', ...body })
       if (!settings.isConnected) return
+      const save = () => submit(item, { action: 'save', ...body })
+      if (!body.enabled) {
+        const missingSpace = !body.spaces.length && !body.personal
+        const summary = t`授权名单包含 ${impact.grantedMembers} 位有效成员（已去重）。`
+        const warning = item.enabled ? t`停用将取消 ${impact.cancelled} 条待发私信。重新启用后，成员需要重新验证收件账号。` : disabledHint
+        const guide = missingSpace ? chooseSpace : t('如需让成员绑定，请打开「启用此私信连接」并保存。')
+        confirmAction(t('预览授权'), [summary, ' ', warning, ' ', guide], save, {
+          submitLabel: item.enabled ? t('确认停用') : t('仅保存设置'),
+          back: missingSpace ? { label: t('返回选择空间'), run: showSpaces } : {
+            label: t('返回启用连接'), run() {
+              toggle.focus()
+              enable.scrollIntoView({ block: 'center' })
+            },
+          },
+        })
+        return
+      }
       const summary = t`保存后有 ${impact.members} 位成员可使用此连接，将取消 ${impact.cancelled} 条投递。`
-      const warning = item.enabled && !body.enabled ? stopWarning
-        : body.enabled && !body.spaces.length ? t('此连接只允许跨空间个人存储用量提醒。') : ''
-      confirmAction(t('预览授权'), [summary, ' ', warning], () => submit(item, { action: 'save', ...body }))
+      const warning = !body.spaces.length ? t('此连接只允许跨空间个人存储用量提醒。') : ''
+      confirmAction(t('预览授权'), [summary, ' ', warning], save)
     }, [
-      webhookSwitch(t('启用此私信连接'), item.enabled, item.enabled ? stopWarning : t('启用并保存后，获得授权的成员才能绑定此连接。')),
+      enable,
       node,
       e('section', { class: 'mm-grants' },
         checkbox('personal', t('允许跨空间个人存储用量提醒'), item.personal && item.kinds.includes('personalQuota')),
         e('p', {}, t('此提醒汇总成员在所有空间的存储用量，不受上方空间选择限制。'))),
-      types,
+      types, hint,
     ], t('预览授权'))
     settings.classList.add('mm-scope')
     card.append(settings)

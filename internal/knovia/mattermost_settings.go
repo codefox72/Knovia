@@ -126,7 +126,7 @@ func (s *Server) adminMattermost(w http.ResponseWriter, r *http.Request, user Us
 // when one grant disappears but another still applies. Narrowing scope never
 // adds subscriptions, even if that scope is granted again later.
 func applyMattermost(w http.ResponseWriter, tx *sql.Tx, in mmAdminSettings) error {
-	var before, after, members int
+	var before, after, granted int
 	if err := tx.QueryRow("SELECT count(*) FROM mattermost_outbox WHERE key=?", in.Key).Scan(&before); err != nil {
 		return err
 	}
@@ -171,10 +171,15 @@ func applyMattermost(w http.ResponseWriter, tx *sql.Tx, in mmAdminSettings) erro
 		}
 	}
 	if in.Action == "preview" {
-		if err := tx.QueryRow(`SELECT count(DISTINCT user_id),(SELECT count(*) FROM mattermost_outbox WHERE key=?1) FROM mattermost_grants WHERE key=?1 AND user_id NOT IN(SELECT user_id FROM suspended_users) AND ?2`, in.Key, in.Enabled).Scan(&members, &after); err != nil {
+		if err := tx.QueryRow(`SELECT count(DISTINCT user_id),(SELECT count(*) FROM mattermost_outbox WHERE key=?1) FROM mattermost_grants WHERE key=?1 AND user_id NOT IN(SELECT user_id FROM suspended_users)`, in.Key).Scan(&granted, &after); err != nil {
 			return err
 		}
-		write(w, 200, map[string]int{"members": members, "cancelled": before - after})
+		// A disabled connection keeps its grants but cannot accept bindings.
+		usable := 0
+		if in.Enabled {
+			usable = granted
+		}
+		write(w, 200, map[string]int{"members": usable, "grantedMembers": granted, "cancelled": before - after})
 	}
 	return nil
 }
@@ -307,16 +312,17 @@ type directConnection struct {
 	revision int64
 }
 type directAccount struct {
-	Connections []directConnection `json:"connections"`
-	Key         string             `json:"key,omitempty"`
-	Username    string             `json:"username,omitempty"`
-	Kinds       []string           `json:"kinds"`
-	Verified    bool               `json:"verified"`
-	Enabled     bool               `json:"enabled"`
-	Expires     int64              `json:"expires,omitempty"`
-	Result      string             `json:"result,omitempty"`
-	Updated     int64              `json:"updated,omitempty"`
-	version     string
+	Connections   []directConnection `json:"connections"`
+	InactiveGrant bool               `json:"inactiveGrant"`
+	Key           string             `json:"key,omitempty"`
+	Username      string             `json:"username,omitempty"`
+	Kinds         []string           `json:"kinds"`
+	Verified      bool               `json:"verified"`
+	Enabled       bool               `json:"enabled"`
+	Expires       int64              `json:"expires,omitempty"`
+	Result        string             `json:"result,omitempty"`
+	Updated       int64              `json:"updated,omitempty"`
+	version       string
 }
 
 func (s *Server) directAccount(tx *sql.Tx, id int64) (directAccount, error) {
@@ -345,6 +351,12 @@ func (s *Server) directAccount(tx *sql.Tx, id int64) (directAccount, error) {
 	}
 	if err = rows.Err(); err != nil {
 		return a, err
+	}
+	// Explain pending access without exposing names or keys of disabled connections.
+	if len(a.Connections) == 0 {
+		if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM mattermost_grants WHERE user_id=?)`, id).Scan(&a.InactiveGrant); err != nil {
+			return a, err
+		}
 	}
 	var key, username, kinds string
 	err = tx.QueryRow(`SELECT key,username,kinds,verified_until>unixepoch(),enabled,verified_until,result,updated,version

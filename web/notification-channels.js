@@ -44,9 +44,11 @@ export function channelPreferences(data, account, reload, result) {
   const verified = binding.verified && binding.connections.find(item => item.key === binding.key)
   const bound = Boolean(verified)
   const connection = verified || (binding.connections.length === 1 ? binding.connections[0] : null)
-  const directState = !binding.connections.length ? t('未授权') : !connection ? t('待绑定') : t('受限')
+  const inactive = binding.inactiveGrant && !binding.connections.length
+  const directState = inactive ? t('未启用') : !binding.connections.length ? t('未授权') : !connection ? t('待绑定') : t('受限')
   const mailHint = t('工作区尚未配置邮件服务。请联系工作区管理员。')
-  const directHint = !binding.connections.length ? t('暂无获授权的连接，请联系工作区管理员。')
+  const directHint = inactive ? t('请联系工作区管理员启用私信连接，启用后即可绑定收件账号。')
+    : !binding.connections.length ? t('暂无获授权的连接，请联系工作区管理员。')
     : !connection ? t('有多个可用连接，请先绑定一个，再选择该连接允许的通知类型。')
       : t('管理员未向此连接开放标为“受限”的通知类型。')
   const provider = serviceNames[connection?.platform] || 'Mattermost'
@@ -106,7 +108,7 @@ export function channelPreferences(data, account, reload, result) {
       const saved = data[key + 'Kinds']
       dirty ||= on !== data[key + 'Enabled'] || saved.length !== selected.size || saved.some(k => !selected.has(k))
       states[key].textContent = ready ? (on ? t('已开启') : t('已暂停'))
-        : key === 'mail' ? t('未配置') : binding.connections.length ? t('未绑定') : t('未授权')
+        : key === 'mail' ? t('未配置') : binding.connections.length ? t('未绑定') : directState
       const count = t`已选 ${selected.size} 项通知`
       counts[key].textContent = !ready && key === 'mail' ? mailHint
         : !ready && !connection ? directHint
@@ -192,7 +194,7 @@ export function channelPreferences(data, account, reload, result) {
 
   const accountName = connection
     ? [provider, connection.name, bound ? binding.username : null].filter((part, i, all) => part && all.indexOf(part) === i).join(' · ')
-    : t('尚未绑定收件账号')
+    : inactive ? t('你已在授权名单中') : t('尚未绑定收件账号')
   editor.append(e('div', { class: 'channel-cards' }, channelCard('mail', 'mail', data.email),
     channelCard('direct', 'comment', accountName, result)), categories,
     e('div', { class: 'channel-matrix' }, table, outcome), help,

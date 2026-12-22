@@ -740,6 +740,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/admin/backups", true, s.backupSettings)
 	s.route("PUT /api/admin/backups", true, s.backupSettings)
 	s.route("POST /api/admin/backups/run", true, s.backupSettings)
+	s.route("GET /api/spaces/{id}/attachment-index", true, s.attachmentTextAdmin)
+	s.route("POST /api/spaces/{id}/attachment-index", true, s.attachmentTextAdmin)
 	s.route("GET /api/admin/attachment-index", true, s.attachmentTextAdmin)
 	s.route("POST /api/admin/attachment-index", true, s.attachmentTextAdmin)
 	s.route("GET /api/admin/audit", true, s.auditCenter)

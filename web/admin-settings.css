@@ -310,6 +310,24 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 8px;
 }
 .attachment-index-actions { margin-bottom: var(--item-gap); }
+.attachment-index-space { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.attachment-index-space :is(h2, p) { margin: 0; }
+.attachment-index-space p { color: var(--muted); font-size: 13px; line-height: 1.6; }
+.attachment-index-state, .attachment-index-limit { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.attachment-index-state strong {
+  display: inline-flex; align-items: center; gap: 7px; padding: 4px 10px;
+  font-size: 13px; border-radius: 16px; color: var(--muted); background: var(--panel);
+}
+.attachment-index-state strong::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.attachment-index-state strong[data-enabled=true] { color: var(--tone); background: var(--accent); }
+.attachment-index-limit { font-size: 14px; font-variant-numeric: tabular-nums; }
+.attachment-index-space details { border-top: 1px solid var(--rule); padding-top: 14px; }
+.attachment-index-space summary { width: fit-content; color: var(--tone); font-size: 14px; font-weight: 600; cursor: pointer; }
+.attachment-index-space details p { margin: 12px 0; }
+.attachment-index-space ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.attachment-index-space li { min-width: 0; padding: 4px 9px; border-radius: 6px; background: var(--panel); overflow-wrap: anywhere; font-size: 13px; }
+.attachment-index-jobs a { color: var(--tone); font-weight: 600; text-underline-offset: 3px; }
+.attachment-index-jobs a:hover { text-decoration: underline; }
 .attachment-index-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
 .attachment-index-report :is(h2, p, .workspace-settings-toolbar, .workspace-settings-pages) { margin: 0; }
 .attachment-index-report .workspace-settings-toolbar { flex-wrap: wrap; justify-content: flex-start; gap: 12px; }
@@ -333,6 +351,11 @@
 .attachment-index-jobs li { border-bottom: 1px solid var(--rule); }
 .attachment-index-jobs li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .attachment-index-jobs small { display: block; color: var(--muted); margin-top: 6px; }
+.attachment-index-jobs .attachment-index-entry {
+  flex-wrap: nowrap; gap: 14px; padding-block: 9px; font-size: 13px; white-space: nowrap;
+}
+.attachment-index-entry > :is(a, strong) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.attachment-index-entry small { margin: 0; flex: none; font-variant-numeric: tabular-nums; }
 .attachment-index-actions button, .attachment-index-jobs button, .attachment-index-report .workspace-settings-toolbar button {
   border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; font-size: 13px;
 }

@@ -11,6 +11,8 @@ import (
 const retryableTextJob = `(status='failed' AND reason IN ('timeout','missing','failed'))`
 
 type textJobRow struct {
+	Bytes     int64  `json:"bytes"`
+	PageID    int64  `json:"pageId"`
 	Retryable bool   `json:"retryable"`
 	ID        string `json:"id"`
 	Name      string `json:"name"`
@@ -19,6 +21,7 @@ type textJobRow struct {
 	Attempts  int    `json:"attempts"`
 }
 type textIndexStatus struct {
+	SpaceID     int64        `json:"spaceId,omitempty"`
 	Exclusions  string       `json:"exclusions"`
 	UserID      int64        `json:"userId"`
 	Enabled     bool         `json:"enabled"`
@@ -37,7 +40,11 @@ type textIndexStatus struct {
 }
 
 func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.Admin {
+	space := pageID(r)
+	if r.PathValue("id") != "" && space < 1 {
+		return sql.ErrNoRows
+	}
+	if space == 0 && !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
 	offset, err := strconv.Atoi(r.URL.Query().Get("offset"))
@@ -54,7 +61,7 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		return problem{400, "请求格式无效"}
 	}
 	if r.Method == http.MethodPost {
-		if err = s.changeAttachmentIndex(w, r, u); err != nil {
+		if err = s.changeAttachmentIndex(w, r, u, space); err != nil {
 			return err
 		}
 	}
@@ -63,10 +70,10 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
 	}
-	out := textIndexStatus{UserID: u.ID, Jobs: []textJobRow{}}
+	out := textIndexStatus{SpaceID: space, UserID: u.ID, Jobs: []textJobRow{}}
 	if err = tx.QueryRow("SELECT enabled,max_mib,revision,exclusions FROM attachment_text_settings CROSS JOIN attachment_text_policy").Scan(&out.Enabled, &out.MaxMiB, &out.Revision, &out.Exclusions); err != nil {
 		return err
 	}
@@ -74,16 +81,18 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 	if err != nil {
 		return err
 	}
-	rows, err := tx.Query(`SELECT file_id,f.name,j.status,j.reason,j.attempts,j.bytes,`+retryableTextJob+` FROM attachment_text_jobs j JOIN files f ON j.file_id=f.id
-  WHERE parser=? ORDER BY `+order, textParserVersion)
+	// Select the owning page once per file, even if several pages link to it.
+	rows, err := tx.Query(`SELECT j.file_id,f.page_id,f.name,j.status,j.reason,j.attempts,j.bytes,`+retryableTextJob+`
+  FROM attachment_text_jobs j JOIN files f ON j.file_id=f.id
+  WHERE j.parser=? AND (?=0 OR f.page_id IN (SELECT id FROM pages WHERE space_id=?))
+  ORDER BY `+order, textParserVersion, space, space)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var row textJobRow
-		var bytes int64
-		if err = rows.Scan(&row.ID, &row.Name, &row.Status, &row.Reason, &row.Attempts, &bytes, &row.Retryable); err != nil {
+		if err = rows.Scan(&row.ID, &row.PageID, &row.Name, &row.Status, &row.Reason, &row.Attempts, &row.Bytes, &row.Retryable); err != nil {
 			return err
 		}
 		visible, err := s.canReadAttachmentText(tx, u, row.ID)
@@ -103,7 +112,7 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 			out.Unsupported++
 			continue
 		}
-		out.Bytes += bytes
+		out.Bytes += row.Bytes
 		switch row.Status {
 		case "pending":
 			out.Pending++
@@ -138,11 +147,14 @@ func (s *Server) attachmentTextAdmin(w http.ResponseWriter, r *http.Request, u U
 		return err
 	}
 	out.Filter = filter
+	if err = s.recheckManagementScope(r, u, space); err != nil {
+		return err
+	}
 	write(w, 200, out)
 	return nil
 }
 
-func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u User) error {
+func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u User, space int64) error {
 	var in struct {
 		UserID     int64   `json:"userId"`
 		Revision   *int64  `json:"revision"`
@@ -162,8 +174,11 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 		return err
 	}
 	defer tx.Rollback()
-	if err = verifyAccountSession(tx, r, u.ID, true); err != nil {
+	if err = verifyManagementScope(tx, r, u, space); err != nil {
 		return err
+	}
+	if space != 0 && in.Action != "retry" {
+		return problem{403, "需要管理员权限"}
 	}
 	var revision int64
 	var enabled bool
@@ -207,6 +222,14 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 			return err
 		}
 	case "retry":
+		// A user may manage several spaces. Check the selected space and
+		// the live download rights in the same transaction as the retry.
+		if space != 0 {
+			var found int
+			if err = tx.QueryRow("SELECT 1 FROM current_attachment_text WHERE file_id=? AND space_id=? LIMIT 1", in.ID, space).Scan(&found); err != nil {
+				return err
+			}
+		}
 		visible, err := s.canReadAttachmentText(tx, u, in.ID)
 		if err != nil {
 			return err
@@ -228,10 +251,12 @@ func (s *Server) changeAttachmentIndex(w http.ResponseWriter, r *http.Request, u
 	default:
 		return problem{400, "无效的操作"}
 	}
-	if _, err = tx.Exec("UPDATE attachment_text_settings SET revision=revision+1,enabled=?,max_mib=?", enabled, maxMiB); err != nil {
-		return err
+	if space == 0 {
+		if _, err = tx.Exec("UPDATE attachment_text_settings SET revision=revision+1,enabled=?,max_mib=?", enabled, maxMiB); err != nil {
+			return err
+		}
 	}
-	if err = recordAuditAction(tx, u.ID, 0, "attachment.index."+in.Action, "index"); err != nil {
+	if err = recordAuditAction(tx, u.ID, space, "attachment.index."+in.Action, "index"); err != nil {
 		return err
 	}
 	return tx.Commit()

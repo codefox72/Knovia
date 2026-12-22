@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { memberInviter } from './smtp-inbox.js'
+import { chooseOption } from './select-controls.js'
 import { inviteSpace } from './space-access.js'
 import { testWorkspace } from './test-workspace.js'
 
@@ -116,6 +117,7 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
   if (chromium) {
     await action('已索引 1').click()
     await panel.getByText('guide.pdf', { exact: true }).waitFor()
+    await checkIndexedRow(panel, (await (await request.get(endpoint)).json()).bytes)
     assert.doesNotMatch(await panel.innerText(), /old\.txt|logo\.png/)
     await action('刷新').click()
     await panel.getByText('guide.pdf', { exact: true }).waitFor()
@@ -359,4 +361,87 @@ test('extraction shows retries only for temporary errors and keeps ignored-only 
   await report.locator('li').waitFor({ state: 'detached' })
   assert.match(await report.innerText(), /已自动忽略 500 个不支持全文提取的附件。 已按排除规则忽略 12 个附件。/)
   assert.doesNotMatch(await report.innerText(), /需要关注|暂无记录/)
+})
+
+async function checkIndexedRow(panel, bytes) {
+  const row = panel.locator('.attachment-index-jobs li')
+  assert.doesNotMatch(await row.innerText(), /已索引|尝试/)
+  assert.equal(await row.locator('small').textContent(), bytes.toLocaleString('zh-CN') + ' 字节')
+  const fit = await row.evaluate(node => {
+    const name = node.querySelector('a').getBoundingClientRect()
+    const size = node.querySelector('small').getBoundingClientRect()
+    return Math.abs(name.top - size.top) < 5 && name.right + 8 <= size.left &&
+      size.right <= node.getBoundingClientRect().right + 1 && name.height < 26 && node.scrollWidth <= node.clientWidth + 1
+  })
+  assert.ok(fit, 'the filename and index size should fit on one line with a gap')
+}
+
+test('space managers inspect only their selected space, follow the file to its page and lose the report on resignation', { timeout: 65000 }, async t => {
+  const { browser, request, create, baseURL } = await testWorkspace(t)
+  const account = { name: '空间负责人', email: 'index-manager@example.test', password: 'manager password' }
+  const inviter = await memberInviter(t, request, baseURL)
+  const { users } = await inviter.add(account)
+  const manager = await browser.newContext({ baseURL })
+  assert.ok((await manager.request.post('/api/login', { data: account })).ok())
+  const user = users.find(entry => entry.email === account.email).id
+  const other = await create('/api/spaces', { name: '研发组' })
+  const tab = await manager.newPage()
+  tab.setDefaultTimeout(7000)
+  await tab.goto('/?settings=space-attachment-index')
+  await tab.locator('.settings-nav').waitFor()
+  assert.equal(await tab.locator('[data-section=space-attachment-index]').count(), 0)
+  const owners = []
+  const longName = '研发资料'.repeat(12) + '-2.json'
+  for (const space of [1, other.id]) {
+    await inviteSpace(request, manager.request, space, user)
+    await inviteSpace(request, manager.request, space, user, 'manager')
+    const owner = await create('/api/pages', { space, title: '记录' + space })
+    owners.push(owner)
+    const path = '/api/pages/' + owner.id
+    const upload = await request.post(path + '/files', { multipart: { file: {
+      name: space === 1 ? 'notes-1.json' : longName, mimeType: 'application/json', buffer: Buffer.from('{"ok":true}'),
+    } } })
+    const original = await (await request.get(path)).json()
+    const html = '<a href="' + (await upload.json()).url + '">notes</a>'
+    assert.ok((await request.put(path, { data: { ...original, html } })).ok())
+  }
+  for (let i = 0; i < 100; i++) {
+    if ((await (await request.get('/api/admin/attachment-index')).json()).success === 2) break
+    await delay(100)
+  }
+  await tab.goto('/?settings=managed&settingsSpace=1')
+  await tab.locator('.settings-nav [data-section=space-attachment-index]').click()
+  const panel = tab.getByRole('region', { name: '全文检索', exact: true })
+  const link = panel.getByRole('link', { name: 'notes-1.json' })
+  await link.waitFor()
+  assert.doesNotMatch(await panel.innerText(), /停用全文检索|清空索引|应用并重建|保存排除规则/)
+  assert.match(await panel.innerText(), /20 MiB/)
+  assert.equal(await panel.locator('input, textarea').count(), 0)
+  await panel.locator('summary').click()
+  await panel.getByText('.env', { exact: true }).waitFor()
+  assert.equal(await link.getAttribute('href'), '/?page=' + owners[0].id)
+  const opened = manager.waitForEvent('page')
+  await link.click()
+  const page = await opened
+  await page.waitForURL('**/?page=' + owners[0].id)
+  await page.close()
+  await chooseOption(tab.getByRole('combobox', { name: '要修改的空间' }), other.id)
+  await panel.getByRole('link', { name: longName }).waitFor()
+  assert.equal(await link.count(), 0)
+  assert.equal(await panel.getByRole('button', { name: '已索引 1' }).getAttribute('aria-pressed'), 'true')
+  const endpoint = '/api/admin/attachment-index'
+  const { revision } = await (await request.get(endpoint)).json()
+  assert.ok((await request.post(endpoint, { data: { action: 'disable', userId: 1, revision } })).ok())
+  await panel.getByRole('button', { name: '刷新' }).click()
+  await panel.getByText('已停用', { exact: true }).waitFor()
+  assert.equal(await panel.getByRole('button', { name: '启用全文检索' }).count(), 0)
+  await tab.setViewportSize({ width: 320, height: 720 })
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  const indexPath = '/api/spaces/' + other.id + '/attachment-index'
+  await checkIndexedRow(panel, (await (await manager.request.get(indexPath)).json()).bytes)
+  assert.ok((await manager.request.post('/api/spaces/' + other.id + '/participation', { data: { action: 'resign' } })).ok())
+  await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
+  await tab.getByText('该设置不可用或你没有访问权限，已返回个人资料。').waitFor()
+  assert.equal(await panel.count(), 0)
+  assert.equal((await manager.request.get(indexPath)).status(), 404)
 })

@@ -132,11 +132,16 @@ func TestAttachmentTextLocations(t *testing.T) {
 const attachmentIndexEndpoint = "/api/admin/attachment-index"
 
 type attachmentJobInfo struct {
+	Bytes                    int
+	PageID                   int64
 	ID, Name, Reason, Status string
 	Attempts                 int
 	Retryable                bool
 }
 type textStatus struct {
+	SpaceID, UserID                                    int64
+	MaxMiB                                             int
+	Exclusions                                         string
 	Enabled, More                                      bool
 	Unsupported, Excluded                              int
 	Filter                                             string
@@ -191,6 +196,9 @@ func TestAttachmentTextAdminLifecycle(t *testing.T) {
 	for _, job := range admin.Jobs {
 		if job.Retryable || job.Reason != want[job.Name] || job.Attempts != 1 || job.ID == "" {
 			t.Fatalf("wrong job: %+v", job)
+		}
+		if job.Name == "ok.txt" && job.Bytes != admin.Bytes || job.Name != "ok.txt" && job.Bytes != 0 {
+			t.Fatalf("wrong index size: %+v", job)
 		}
 		delete(want, job.Name)
 		if job.Name == "invalid.docx" {
@@ -333,6 +341,104 @@ func TestAttachmentTextIgnoredFilesAndPagination(t *testing.T) {
 		t.Fatal(skipped)
 	}
 	f.request(f.admin, "GET", attachmentIndexEndpoint+"?status=unknown", 400, nil, nil)
+}
+
+func TestAttachmentTextSpaceScope(t *testing.T) {
+	f := setupFixture(t)
+	other := permissionScenarioSpace(f, "view")
+	manager := addPermissionAccount(f, "indexmanager", 1)
+	f.addSpaceMember(other.ID, manager.id)
+	const path = "/api/spaces/1/attachment-index"
+	otherPath := fmt.Sprintf("/api/spaces/%d/attachment-index", other.ID)
+	f.request(manager.client, "GET", path, 404, nil, nil)
+	f.request(manager.client, "GET", attachmentIndexEndpoint, 403, nil, nil)
+	for _, bad := range []string{"0", "-1", "invalid"} {
+		f.request(f.admin, "GET", "/api/spaces/"+bad+"/attachment-index", 404, nil, nil)
+	}
+	if _, err := f.app.db.Exec("INSERT INTO space_administrators VALUES(1,?)", manager.id); err != nil {
+		t.Fatal(err)
+	}
+	f.request(manager.client, "GET", otherPath, 404, nil, nil)
+	if _, err := f.app.db.Exec("INSERT INTO space_administrators VALUES(?,?)", other.ID, manager.id); err != nil {
+		t.Fatal(err)
+	}
+	publish := func(space int64, prefix string) (int64, string) {
+		t.Helper()
+		p := f.page(space, 0, prefix)
+		var html, failed string
+		for name, data := range map[string]string{prefix + ".txt": "text", prefix + ".docx": "corrupt", prefix + ".gif": "GIF89aXYZ", ".env": "Secret"} {
+			var file map[string]string
+			f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, name, []byte(data)), &file)
+			html += `<a href="` + file["url"] + `">read</a>`
+			if strings.HasSuffix(name, ".docx") {
+				failed = file["id"]
+			}
+		}
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html}, &p)
+		return p.ID, failed
+	}
+	owner, local := publish(1, "first")
+	_, foreign := publish(other.ID, "second")
+	all := awaitTextIndex(f, 8)
+	if _, err := f.app.db.Exec("UPDATE attachment_text_jobs SET reason='timeout' WHERE file_id IN (?,?)", local, foreign); err != nil {
+		t.Fatal(err)
+	}
+	var status textStatus
+	f.request(manager.client, "GET", path+"?status=auto", 200, nil, &status)
+	if status.SpaceID != 1 || status.UserID != manager.id || status.MaxMiB != all.MaxMiB || status.Exclusions != all.Exclusions || !status.Enabled ||
+		status.Bytes*2 != all.Bytes || status.Success != 1 || status.Failed != 1 || status.Excluded != 1 || status.Unsupported != 1 ||
+		len(status.Jobs) != 1 || status.Jobs[0].ID != local || status.Jobs[0].PageID != owner || !status.Jobs[0].Retryable {
+		t.Fatalf("unexpected space report: %+v", status)
+	}
+	var indexed textStatus
+	f.request(manager.client, "GET", path+"?status=success", 200, nil, &indexed)
+	if len(indexed.Jobs) != 1 || indexed.Jobs[0].Bytes != status.Bytes || indexed.Jobs[0].PageID != owner {
+		t.Fatal(indexed)
+	}
+	change := func(action, id string, code int) {
+		t.Helper()
+		in := map[string]any{"action": action, "userId": manager.id, "revision": status.Revision, "id": id}
+		if action == "exclude" {
+			in["exclusions"] = "*.txt"
+		}
+		f.request(manager.client, "POST", path, code, in, nil)
+	}
+	for _, action := range []string{"disable", "enable", "rebuild", "clear", "exclude"} {
+		change(action, "", 403)
+	}
+	// Even a workspace admin cannot change policy via the scoped endpoint.
+	f.request(f.admin, "POST", path, 403, map[string]any{"action": "clear", "userId": 1, "revision": status.Revision}, nil)
+	change("retry", foreign, 404)
+	change("retry", local, 200)
+	all = awaitTextIndex(f, 8)
+	if all.Revision != status.Revision || all.Bytes == 0 {
+		t.Fatal("space retry changed workspace settings or removed indexed content")
+	}
+	var retried textStatus
+	f.request(manager.client, "GET", path+"?status=failed", 200, nil, &retried)
+	if len(retried.Jobs) != 1 || retried.Jobs[0].Attempts != 2 || retried.Jobs[0].Reason != "invalid" || retried.Jobs[0].Retryable {
+		t.Fatal(retried)
+	}
+	var otherReport textStatus
+	f.request(manager.client, "GET", otherPath+"?status=failed", 200, nil, &otherReport)
+	if otherReport.SpaceID != other.ID || len(otherReport.Jobs) != 1 || otherReport.Jobs[0].ID != foreign || otherReport.Jobs[0].Attempts != 1 || otherReport.Jobs[0].Reason != "timeout" {
+		t.Fatal(otherReport)
+	}
+	var scoped int
+	if err := f.app.db.QueryRow("SELECT count(*) FROM audit_events WHERE space_id=1 AND actor_id=? AND action='attachment.index.retry'", manager.id).Scan(&scoped); err != nil || scoped != 1 {
+		t.Fatal(err, scoped)
+	}
+	f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"action": "disable", "userId": 1, "revision": all.Revision}, nil)
+	f.request(manager.client, "GET", otherPath+"?status=failed", 200, nil, &otherReport)
+	if otherReport.Enabled || otherReport.Jobs[0].Retryable {
+		t.Fatal(otherReport)
+	}
+	f.request(manager.client, "POST", otherPath, 409, map[string]any{"action": "retry", "userId": manager.id, "revision": otherReport.Revision, "id": foreign}, nil)
+	if _, err := f.app.db.Exec("DELETE FROM space_administrators WHERE space_id=1 AND user_id=?", manager.id); err != nil {
+		t.Fatal(err)
+	}
+	f.request(manager.client, "GET", path, 404, nil, nil)
+	change("retry", local, 404)
 }
 
 func TestAttachmentTextRequiresLiveDirectSourceAndBothDownloads(t *testing.T) {

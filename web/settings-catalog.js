@@ -33,6 +33,7 @@ export function settingsCatalog(admin, managesSpaces) {
     space(manage, 'key', t('权限与分享'), t('设置空间简介、加入方式和站外分享规则，管理自定义权限集合。'), 'space-permissions', t('开放与分享'))
     space(content, 'file', t('页面与目录模板'), t('维护本空间的单页内容和多级目录模板，发布后供有创建权限的成员使用。'), 'space-templates', t('模板管理'))
     space(content, 'comment', t('AI 问答'), t('决定是否允许本空间使用 AI，查看今日用量和空间上限。'), 'space-ai', 'Token')
+    space(content, 'search', t('全文检索'), t('查看本空间的附件提取进度和排除规则，重试暂时失败的提取任务。'), 'space-attachment-index', t('索引 可读文本'))
     space(content, 'bell', t('群推送'), t('选择推送的页面和频道。优先使用本空间频道，留空时依次使用工作区默认频道和 Webhook 自带频道。'), 'space-hooks', 'Slack Mattermost Rocket.Chat')
     space(t('记录'), 'clock', t('空间审计'), t('按时间、操作和对象筛选本空间的管理与页面记录。'), 'space-audit', 'CSV')
   }

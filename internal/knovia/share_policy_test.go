@@ -316,6 +316,7 @@ func TestSharePolicyOneDayReductionAlertsOnlyOtherCreators(t *testing.T) {
 	page := shareTestPage(f, owner.client, space.ID, 0, "private")
 	record := passwordLink(f, owner.client, page, map[string]any{"expiresInDays": 30})
 	testShare(f, f.admin, page, false, false)
+	f.configureQueuedMail()
 	f.request(owner.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailShareExpiry": true}, nil)
 	commit, out := policyConfirmation(f, f.admin, space.ID, policyChange(1, 0, 1, false, true))
 	if out.Shorten != 2 {

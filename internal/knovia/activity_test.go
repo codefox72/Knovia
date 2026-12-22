@@ -232,6 +232,7 @@ func TestUnsubscribeCancelsQueuedEmailWithoutRemovingDigest(t *testing.T) {
 			t.Fatalf("digests=%d queued=%d want=%d err=%v", digests, queued, want, err)
 		}
 	}
+	f.configureAccountMail()
 	subscribe(true)
 	p := f.page(1, 0, "关注页")
 	f.request(f.member, "PUT", p.api()+"/watch", 200, pageWatchStatus{Watching: true}, nil)

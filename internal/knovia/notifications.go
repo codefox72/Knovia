@@ -441,6 +441,14 @@ func (s *Server) notificationPreferences(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
+	// The legacy endpoint must not allow new email subscriptions while SMTP is unavailable.
+	if !configured {
+		for key, enabled := range changes {
+			if _, known := emailEvents[key]; enabled && (known || key == "emailMentions" || key == "emailSpaceDeletion") {
+				return problem{400, "请检查通知类型和接收渠道"}
+			}
+		}
+	}
 	prefs := map[string]bool{"emailMentions": mentions, "emailSpaceDeletion": deletions}
 	for key := range prefs {
 		if value, ok := changes[key]; ok {

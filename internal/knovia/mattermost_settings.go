@@ -355,10 +355,13 @@ func (s *Server) directAccount(tx *sql.Tx, id int64) (directAccount, error) {
 	if err != nil {
 		return a, err
 	}
-	a.Enabled = a.Enabled && a.Verified
-	if a.Result == "revoked" {
+	// A binding is not an authorization. Suppress the old recipient if its
+	// connection is no longer available, even before the binding is cleaned up.
+	if a.Result == "revoked" || !slices.ContainsFunc(a.Connections, func(c directConnection) bool { return c.Key == key }) {
+		a.Enabled, a.Verified, a.Expires, a.Result = false, false, 0, "revoked"
 		return a, nil
 	}
+	a.Enabled = a.Enabled && a.Verified
 	a.Key, a.Username = key, "@"+username
 	if h := s.directHook(key); h != nil && h.platform == "slack" {
 		a.Username = username

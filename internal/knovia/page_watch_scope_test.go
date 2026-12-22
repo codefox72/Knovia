@@ -145,6 +145,7 @@ func TestScopeWatchChecksRightsAtEventAndDelivery(t *testing.T) {
 	if alerts := watchInbox(f); len(alerts) > 0 {
 		t.Fatalf("event without rights: %+v", alerts)
 	}
+	f.configureAccountMail()
 	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
 	capturePageWatchEdit(f, &p, "撤权前", time.Now())
 	setPermissionRows(f, p, "none")
@@ -230,6 +231,7 @@ func TestScopeWatchUpgradeKeepsDirectWatchAndQueuedMail(t *testing.T) {
 	f.allowDefaultPages(id, "view")
 	p := f.page(1, 0, "历史单页订阅")
 	f.request(f.member, "PUT", p.api()+"/watch", 200, map[string]bool{"watching": true}, nil)
+	f.configureAccountMail()
 	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
 	version := capturePageWatchEdit(f, &p, "升级前已保存", time.Now().Add(24*time.Hour))
 	removed := f.page(1, 0, "升级前已删除")
@@ -289,6 +291,7 @@ func TestScopeWatchHiddenParentAndLifecycle(t *testing.T) {
 		t.Fatalf("leaked parent: %+v", status)
 	}
 	setPermissionRows(f, parent, "view")
+	f.configureAccountMail()
 	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
 	check := func(count int) {
 		t.Helper()
@@ -384,6 +387,7 @@ func TestScopeWatchRetryImportAfterFirstItemLost(t *testing.T) {
 			user := f.addAccountTestMember()
 			f.allowDefaultPages(user, "view")
 			watchScope(f, f.page(1, 0, "空间"), "space", true)
+			f.configureAccountMail()
 			f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageWatch": true}, nil)
 			importWatchPages(f, 2)
 			// The digest has become available but its first SMTP attempt

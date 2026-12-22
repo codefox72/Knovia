@@ -207,6 +207,7 @@ func TestPageFeedbackOwnerFallbackAndQueue(t *testing.T) {
 	if value, exists := defaults["emailPageFeedback"]; !exists || value {
 		t.Fatal(defaults)
 	}
+	f.configureAccountMail()
 	for _, user := range []permissionAccount{owner, a, admin} {
 		f.request(user.client, "PUT", prefs, 200, map[string]bool{"emailPageFeedback": true}, nil)
 	}
@@ -291,6 +292,7 @@ func TestPageFeedbackHandoverSummarizesOldWorkOnly(t *testing.T) {
 	a := addPermissionAccount(f, "submitter", space.ID)
 	p := f.page(space.ID, 0, "Handbook")
 	f.handoverPlan(p, 1)
+	f.configureAccountMail()
 	f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageFeedback": true, "emailPageVerification": true}, nil)
 	preview, _ := f.handoverPreview(space.ID, next.id, p.ID)
 	f.request(a.client, "POST", p.api()+"/feedback", 200, feedbackRequest(p, a.id, "incorrect"), nil)

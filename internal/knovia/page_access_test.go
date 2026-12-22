@@ -260,6 +260,7 @@ func TestPageAccessExpiryAndMailEligibility(t *testing.T) {
 	if v, ok := defaults["emailPageAccessRequests"]; !ok || v {
 		t.Fatal(defaults)
 	}
+	f.configureAccountMail()
 	f.request(peer.client, "PUT", prefs, 200, map[string]bool{"emailPageAccessRequests": true}, nil)
 	p := f.page(space.ID, 0, "Restricted")
 	f.accessSubmit(a.client, p, "edit")

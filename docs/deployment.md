@@ -279,7 +279,7 @@ location /knovia/ {
 | Slack | 在目标频道安装 [Incoming Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)，填写 `https://hooks.slack.com/services/…` 地址。 | 填写授予 `chat:write` 的 Bot Token（`xoxb-` 开头）。Knovia 通过 [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) 发送。测试和绑定填写成员 ID，例如 `U0123456789`。 |
 | Rocket.Chat | 在[入站集成](https://docs.rocket.chat/docs/integrations)中选择默认频道，填写 `https://chat.example.org/hooks/集成ID/令牌`。 | 在 Rocket.Chat 开启 **Allow to overwrite destination channel in the body parameters**，收件人填写 `@用户名`。若未开启，验证码和私信可能进入默认频道。请先在受控频道测试，并确认验证码只出现在本人私信中。 |
 
-管理员展开「测试与授权」，测试通过后设置私信连接。
+管理员展开「测试与授权」，测试通过后在「私信授权范围」切换成员、用户组和空间。标签上的数字分别表示直接勾选的成员数、用户组数和空间数。搜索、翻页和切换标签会保留选择。勾选「仅看已选」可核对名单。
 
 - **谁可以使用**　单独勾选成员，或选择用户组以授权组内所有成员和以后加入的人。任一授权有效即可使用，同时命中不会重复推送。
 - **允许转发通知的空间**　只转发成员本来就有权收到的通知。这里不会授予空间访问权限。跨空间个人存储用量提醒需要单独授权。

@@ -137,6 +137,7 @@ func TestNotificationDeliveryLookupFailureDefersOnlyDueThread(t *testing.T) {
 	user := f.addAccountTestMember()
 	f.allowDefaultPages(user, "edit")
 	p := f.page(1, 0, "讨论页")
+	f.configureAccountMail()
 	f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailCommentReplies": true}, nil)
 	reply := func(thread int64) int64 {
 		t.Helper()

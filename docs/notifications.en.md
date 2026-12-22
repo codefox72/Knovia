@@ -32,7 +32,7 @@ For example, an administrator allows the Engineering group to use the HQ connect
 
 1. Open **Settings → Account → Notification preferences → Connect**. If no connection is available, ask a workspace administrator to [configure and authorize one](deployment.en.md#webhook).
 2. Choose a connection and enter your username or Slack member ID. Request a test direct message and return its six-digit code in the same login session within five minutes. Select **Verify account**. Tests are limited to one per minute per user and per destination. Never share the code.
-3. Choose your notifications in the **DM** column, enable direct messages and save. You can save choices before binding. Verification keeps only the types allowed by the connection. You must still enable delivery.
+3. Choose your notifications in the **DM** column, enable direct messages and save. With one available connection, you can preselect the types it allows. With several, link one first. Types marked **Restricted** are blocked by the workspace administrator for that connection.
 4. To change the recipient, select **Manage**. Changing or unbinding the account cancels queued messages and clears the old subscriptions. Verify the new account and select its notifications. Verification lasts 90 days. Unbind before changing an account or leaving an organization.
 
 Direct messages support 26 types. Administrators authorize connections, users or groups, spaces and event types. Restrictions still apply when members select all. Delivery uses the recipient’s language and includes a generic reminder and, when configured, a link to the inbox. It omits document titles, text, comments, attachments, passwords and public links. Delivery leaves the inbox item unread.
@@ -112,7 +112,7 @@ When **This review only** ends in publication, a temporary draft owner who can s
 
 - Knovia combines replies posted close together in one discussion. Watched pages produce one daily email per person at midnight Beijing time the next day, only when updates exist. Ordinary edits, autosaves and individual approvals do not each send email.
 - Collaboration emails direct recipients to sign in. They exclude draft contents, comment text, applicant email addresses, public links and passwords. Before displaying notifications or sending pending tasks, Knovia rechecks access and task status. Completed or expired tasks no longer generate email.
-- If SMTP, sender address or site URL is missing, preferences explain that members can save their choices now and start receiving email once the service is configured.
+- If the SMTP host, sender address or site URL is missing, the email column shows **Not set up**. Email controls, including category checkboxes, are disabled. Ask a workspace administrator to complete **Settings → System → Mail settings**, then refresh the page. Editing DM preferences preserves previous email subscriptions.
 - Replies, reviews, sharing, watched pages and registration approvals use a persistent database queue. Delivery resumes after restart and makes up to three attempts. Disabling an option cancels its queued mail. Mention and space deletion approval emails still send asynchronously after commit.
 - Registration verification, approval decisions, invitations, password recovery, password changes or resets, account suspension and administrator test emails are independent of notification preferences. Approval results and account changes trigger asynchronous delivery after a successful operation. Mail failures leave the operation in effect.
 

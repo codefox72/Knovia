@@ -187,6 +187,7 @@ func TestPageVerificationFixedDateAndRevokedDelivery(t *testing.T) {
 	owner := addPermissionAccount(f, "owner", space.ID)
 	p := f.page(space.ID, 0, "发布流程")
 	path := p.api() + "/verification"
+	f.configureQueuedMail()
 	f.request(owner.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 	assign := map[string]any{"userId": 1, "action": "assign", "ownerId": owner.id, "revision": 0, "date": "2001-01-01"}
 	f.request(f.admin, "PUT", path, 400, assign, nil)
@@ -330,6 +331,7 @@ func TestPageVerificationDeliveryRechecksAccessAndLanguage(t *testing.T) {
 	space := permissionScenarioSpace(f, "edit")
 	owner := addPermissionAccount(f, "owner", space.ID)
 	p := f.page(space.ID, 0, "当前标题")
+	f.configureQueuedMail()
 	f.request(owner.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 	f.request(f.admin, "PUT", p.api()+"/verification", 200, map[string]any{"userId": 1, "action": "assign", "ownerId": owner.id, "days": 90, "revision": 0}, nil)
 	var d delivery
@@ -423,6 +425,7 @@ func TestPageVerificationFixedDateDoesNotReissueReminder(t *testing.T) {
 			owner := addPermissionAccount(f, "owner", space.ID)
 			p := f.page(space.ID, 0, "固定日期")
 			path := p.api() + "/verification"
+			f.configureQueuedMail()
 			f.request(owner.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 			date := time.Now().AddDate(0, 0, 3).Format(time.DateOnly)
 			assign := map[string]any{"userId": 1, "action": "assign", "ownerId": owner.id, "revision": 0, "date": date}
@@ -548,6 +551,7 @@ func TestPageVerificationScheduleKeepsAssignmentAndMail(t *testing.T) {
 			path := p.api() + "/verification"
 			f.handoverPlan(p, 1)
 			f.request(f.admin, "PUT", path, 200, map[string]any{"action": "confirm", "userId": 1, "revision": 1, "current": 0}, nil)
+			f.configureAccountMail()
 			f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 			assign := func(revision, owner, days int64) {
 				f.request(f.admin, "PUT", path, 200, map[string]any{"userId": 1, "ownerId": owner, "action": "assign", "revision": revision, "days": days}, nil)

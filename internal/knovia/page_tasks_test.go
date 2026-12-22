@@ -291,6 +291,7 @@ func TestPageTaskReminderCalendarOutbox(t *testing.T) {
 	if enabled, ok := prefs["emailPageTask"]; !ok || enabled {
 		t.Fatal(prefs)
 	}
+	f.configureQueuedMail()
 	f.request(f.member, "PUT", endpoint, 200, map[string]any{"emailPageTask": true}, &prefs)
 	if !prefs["emailPageTask"] {
 		t.Fatal(prefs)

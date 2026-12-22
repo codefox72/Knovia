@@ -41,11 +41,18 @@ const names = { mail: t('邮件'), direct: t('私信') }
 
 export function channelPreferences(data, account, reload, result) {
   const binding = data.direct
-  const connection = binding.connections.find(item => item.key === binding.key)
-  const bound = Boolean(binding.verified && connection)
+  const verified = binding.verified && binding.connections.find(item => item.key === binding.key)
+  const bound = Boolean(verified)
+  const connection = verified || (binding.connections.length === 1 ? binding.connections[0] : null)
+  const directState = !binding.connections.length ? t('未授权') : !connection ? t('待绑定') : t('受限')
+  const mailHint = t('工作区尚未配置邮件服务。请联系工作区管理员。')
+  const directHint = !binding.connections.length ? t('暂无获授权的连接，请联系工作区管理员。')
+    : !connection ? t('有多个可用连接，请先绑定一个，再选择该连接允许的通知类型。')
+      : t('管理员未向此连接开放标为“受限”的通知类型。')
   const provider = serviceNames[connection?.platform] || 'Mattermost'
   const choices = { mail: new Set(data.mailKinds), direct: new Set(data.directKinds) }
-  const available = { mail: data.availableMail, direct: data.availableDirect }
+  const available = { mail: data.mailConfigured ? data.availableMail : [], direct: connection ? data.availableDirect : [] }
+  const restricted = connection && data.kinds.some(kind => !data.mailOnly.includes(kind) && !available.direct.includes(kind))
   const toggles = {}, counts = {}, states = {}
   const status = e('span', { role: 'status' })
   const outcome = e('div', { class: 'channel-outcome', 'aria-live': 'polite' })
@@ -55,14 +62,15 @@ export function channelPreferences(data, account, reload, result) {
   const undo = button(t('撤销更改'), () => restore(false))
   const reset = button(t('恢复默认'), () => restore(true))
   const save = button(t('保存通知偏好'), persist, { class: 'primary' })
-  const manage = button(bound ? t('管理') : t('绑定私信'), openAccount, { class: 'channel-link' })
+  reset.disabled = !data.mailConfigured && !available.direct.length && !bound
+  const manage = button(bound || !binding.connections.length ? t('管理') : t('绑定私信'), openAccount, { class: 'channel-link' })
   const editor = e('div', { class: 'channel-editor' })
   let active, current, dirty = false
 
   function channelCard(key, glyph, name, detail) {
     const mail = key === 'mail'
     toggles[key] = input(key + 'Enabled', { type: 'checkbox', role: 'switch', checked: data[key + 'Enabled'],
-      'aria-label': mail ? t('启用邮件通知') : t('启用私信通知'), disabled: !mail && !bound, onchange: () => update() })
+      'aria-label': mail ? t('启用邮件通知') : t('启用私信通知'), disabled: mail ? !data.mailConfigured : !bound, onchange: () => update() })
     states[key] = e('span')
     counts[key] = e('small')
     return e('section', { class: 'channel-card', 'aria-label': names[key] },
@@ -70,7 +78,7 @@ export function channelPreferences(data, account, reload, result) {
         e('label', {}, switchIndicator(states[key], toggles[key]))),
       e('div', { class: 'channel-account' }, e('span', {}, name),
         !mail && (binding.connections.length || binding.key || binding.result) ? manage : null),
-      counts[key], detail)
+      counts[key], !mail && restricted ? e('small', {}, directHint) : null, detail)
   }
 
   function openAccount() {
@@ -83,7 +91,7 @@ export function channelPreferences(data, account, reload, result) {
   function restore(defaults) {
     for (const key of channels) {
       choices[key] = new Set(defaults ? [] : data[key + 'Kinds'])
-      toggles[key].checked = defaults ? key === 'mail' : data[key + 'Enabled']
+      toggles[key].checked = defaults ? key === 'mail' && data.mailConfigured : data[key + 'Enabled']
     }
     draw(active)
   }
@@ -97,13 +105,15 @@ export function channelPreferences(data, account, reload, result) {
       const ready = key === 'mail' ? data.mailConfigured : bound
       const saved = data[key + 'Kinds']
       dirty ||= on !== data[key + 'Enabled'] || saved.length !== selected.size || saved.some(k => !selected.has(k))
-      states[key].textContent = key === 'direct' && !bound ? t('未绑定') : on ? t('已开启') : t('已暂停')
+      states[key].textContent = ready ? (on ? t('已开启') : t('已暂停'))
+        : key === 'mail' ? t('未配置') : binding.connections.length ? t('未绑定') : t('未授权')
       const count = t`已选 ${selected.size} 项通知`
-      counts[key].textContent = !ready && key === 'mail' ? t('工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。')
-        : !ready ? t('可先保存偏好。验证账号并开启私信后生效。')
-          : (key === 'direct' ? t('已验证') + ' · ' : '') + count + (on ? '' : ' · ' + t('恢复后生效'))
+      counts[key].textContent = !ready && key === 'mail' ? mailHint
+        : !ready && !connection ? directHint
+          : !ready ? count + ' · ' + t('验证账号并开启私信后生效。')
+            : (key === 'direct' ? t('已验证') + ' · ' : '') + count + (on ? '' : ' · ' + t('恢复后生效'))
       if (ready && on && selected.has(current)) via.push(key === 'mail' ? names.mail : provider + ' ' + names.direct)
-      const items = [...table.querySelectorAll(`tbody input[name="${key}"]`)]
+      const items = [...table.querySelectorAll(`tbody input[name="${key}"]:enabled`)]
       const bulk = table.querySelector(`thead input[name="${key}"]`)
       for (const item of items) item.checked = selected.has(item.value)
       const n = items.filter(item => item.checked).length
@@ -134,22 +144,21 @@ export function channelPreferences(data, account, reload, result) {
       return e('th', { scope: 'col' }, e('label', { title: all.getAttribute('aria-label') }, all, names[key]))
     })
     const management = id === 'management'
-    const restricted = events.some(kind => !data.mailOnly.includes(kind) && !available.direct.includes(kind))
     const rows = events.map(kind => {
       const label = notificationLabels[kind]
       const preview = () => { current = kind; update() }
       const cells = channels.map(key => {
-        if (!available[key].includes(kind)) {
-          const text = data.mailOnly.includes(kind)
-            ? t('仅邮件') : t('未授权')
-          return e('td', {}, e('small', {}, text))
-        }
+        if (key === 'direct' && data.mailOnly.includes(kind)) return e('td', {}, e('small', {}, t('仅邮件')))
+        const disabled = !available[key].includes(kind)
+        const reason = key === 'mail' ? mailHint : directHint
         const box = input(key, { type: 'checkbox', value: kind, 'aria-label': label + ' · ' + names[key],
+          disabled, 'aria-description': disabled ? reason : null,
           onchange() {
             this.checked ? choices[key].add(kind) : choices[key].delete(kind)
             preview()
           } })
-        return e('td', {}, e('label', {}, box))
+        const hint = disabled ? e('small', {}, key === 'mail' ? t('未配置') : directState) : null
+        return e('td', {}, e('label', { title: disabled ? reason : null }, box, hint))
       })
       return e('tr', { 'data-kind': kind }, e('th', { scope: 'row' }, button(label, preview),
         kind === 'pageWatch' ? e('small', {}, t('每日汇总为一封邮件，无更新时不发送。')) : null), cells)
@@ -158,7 +167,6 @@ export function channelPreferences(data, account, reload, result) {
     help.textContent = management ? t('审批和故障提醒可能涉及整个工作区，当前只发到站内和邮件。')
       : id === 'spaces' ? t('私信只转发部分空间动态。空间删除后无法核对原有授权，删除申请的处理结果只发到站内和邮件。')
         : t('私信只向已验证的账号发送授权范围内的通用提醒，不含页面内容。')
-    if (restricted) help.textContent += ' ' + t('“未授权”表示当前连接未开放该类私信，请联系工作区管理员。')
     update()
   }
 
@@ -182,14 +190,15 @@ export function channelPreferences(data, account, reload, result) {
     }
   }
 
-  const accountName = bound ? [provider, connection.name, binding.username].filter((part, i, all) => part && all.indexOf(part) === i).join(' · ') : binding.connections.length
-    ? t('尚未绑定收件账号') : t('暂无获授权的连接，请联系工作区管理员。')
+  const accountName = connection
+    ? [provider, connection.name, bound ? binding.username : null].filter((part, i, all) => part && all.indexOf(part) === i).join(' · ')
+    : t('尚未绑定收件账号')
   editor.append(e('div', { class: 'channel-cards' }, channelCard('mail', 'mail', data.email),
     channelCard('direct', 'comment', accountName, result)), categories,
     e('div', { class: 'channel-matrix' }, table, outcome), help,
     e('div', { class: 'channel-actions' }, reset, status, undo, save))
   for (const [id, title, kinds] of groups) {
-    const events = kinds.filter(kind => available.mail.includes(kind))
+    const events = kinds.filter(kind => data.kinds.includes(kind))
     if (!events.length) continue
     const group = [id, title, events]
     categories.append(button(title, () => draw(group), { 'data-category': id }))

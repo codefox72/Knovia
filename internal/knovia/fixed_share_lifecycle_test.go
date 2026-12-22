@@ -14,6 +14,7 @@ func TestFixedRevocationNotifiesCreator(t *testing.T) {
 			member := f.addAccountTestMember()
 			f.allowDefaultPages(member, "edit")
 			p := shareTestPage(f, f.member, 1, 0, "creator root")
+			f.configureQueuedMail()
 			f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailShareRevoked": mode != "opt-out"}, nil)
 			d := prepareDelivery(f, f.member, p)
 			var published deliveryResult
@@ -76,6 +77,7 @@ func TestFixedReminderSurvivesPublication(t *testing.T) {
 			member := f.addAccountTestMember()
 			f.allowDefaultPages(member, "edit")
 			p := shareTestPage(f, f.member, 1, 0, "root")
+			f.configureQueuedMail()
 			f.request(f.member, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailShareExpiry": true}, nil)
 			deadline := time.Now().Unix() + 7*86400
 			if shortened {

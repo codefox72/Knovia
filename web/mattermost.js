@@ -1,5 +1,5 @@
 import { channelPath, channelPreferences, notificationLabels } from './notification-channels.js'
-import { api, button, dialog, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
+import { api, button, dialog, element as e, field, form, input, notice, personName, sessionScope, watchStatus, workspaceScope } from './dom.js'
 import { locale, t } from './i18n.js'
 import { select } from './select.js'
 import { webhookSwitch } from './webhook-controls.js'
@@ -28,6 +28,111 @@ function checkbox(name, label, checked, value = 'on') {
 
 function choices(label, nodes, action) {
   return e('fieldset', {}, e('legend', {}, label), action, e('div', { class: 'mm-grid' }, nodes))
+}
+
+function grantScope(item, directory) {
+  const title = t('私信授权范围')
+  const tabs = e('div', { role: 'tablist', 'aria-label': title, class: 'mm-tabs' })
+  const node = e('section', { class: 'mm-grants' }, e('h3', {}, title), tabs)
+  const selected = {}
+  const panes = []
+  const pageSize = 8
+
+  function activate(index) {
+    panes.forEach((pane, i) => {
+      pane.hidden = i !== index
+      tabs.children[i].tabIndex = i === index ? 0 : -1
+      tabs.children[i].setAttribute('aria-selected', String(i === index))
+    })
+  }
+
+  function add(name, label, heading, hint, placeholder, rows) {
+    const index = panes.length
+    const id = 'mm-' + item.key + '-' + name
+    const ids = selected[name] = new Set(item[name])
+    const badge = e('span', { 'aria-hidden': 'true' })
+    function count() {
+      badge.textContent = ids.size
+      const summary = t`已选 ${ids.size} / ${rows.length} 项`
+      tab.title = summary
+      tab.setAttribute('aria-label', label + ' · ' + summary)
+    }
+    const tab = button([label, badge], () => activate(index), {
+      role: 'tab', id: id + '-tab', 'aria-controls': id,
+      onkeydown(event) {
+        const n = panes.length
+        const next = { ArrowLeft: (index + n - 1) % n, ArrowRight: (index + 1) % n, Home: 0, End: n - 1 }[event.key]
+        if (next == null) return
+        event.preventDefault()
+        activate(next)
+        tabs.children[next].focus()
+      },
+    })
+    count()
+    tabs.append(tab)
+
+    let page = 0
+    const search = e('input', { type: 'search', placeholder, 'aria-label': placeholder,
+      oninput: filter, onkeydown(event) { if (event.key === 'Enter') event.preventDefault() } })
+    const only = e('input', { type: 'checkbox', onchange: filter })
+    const list = e('div', { class: 'mm-grid' })
+    const previous = button(t('上一页'), () => { page--; draw() })
+    const next = button(t('下一页'), () => { page++; draw() })
+    const number = e('span', { role: 'status' })
+    const pager = e('div', { class: 'mm-pages' }, previous, number, next)
+    const pane = e('div', { role: 'tabpanel', id, 'aria-labelledby': tab.id },
+      e('p', {}, hint),
+      e('div', { class: 'mm-filter' }, search, e('label', { class: 'mm-option' }, only, t('仅看已选'))),
+      e('fieldset', { 'aria-label': heading }, list), pager)
+    panes.push(pane)
+    node.append(pane)
+
+    function filter() {
+      page = 0
+      draw()
+    }
+    function draw() {
+      const query = search.value.toLowerCase().trim()
+      const matches = rows.filter(row => (!only.checked || ids.has(row.id)) &&
+        (!query || [row.name, row.email].some(value => value?.toLowerCase().includes(query))))
+      const pages = Math.ceil(matches.length / pageSize)
+      page = Math.max(0, Math.min(page, pages - 1))
+      pager.hidden = pages <= 1
+      number.textContent = (page + 1) + ' / ' + pages
+      previous.disabled = page === 0
+      next.disabled = page >= pages - 1
+      list.replaceChildren()
+      if (!matches.length) list.append(e('p', { role: 'status' }, t('没有匹配的结果')))
+      for (const row of matches.slice(page * pageSize, (page + 1) * pageSize)) {
+        const description = row.email ? [personName(row), e('small', {}, row.email)] : row.name
+        const option = checkbox(name, description, ids.has(row.id), row.id)
+        option.addEventListener('change', event => {
+          if (event.target.checked) ids.add(row.id)
+          else ids.delete(row.id)
+          count()
+          if (only.checked) {
+            const rowIndex = [...list.children].indexOf(option)
+            draw()
+            const neighbor = list.children[Math.min(rowIndex, list.childElementCount - 1)]
+            const focus = neighbor?.querySelector('input') || only
+            focus.focus({ preventScroll: true })
+          }
+        })
+        list.append(option)
+      }
+    }
+    draw()
+  }
+
+  add('members', t('成员'), t('可使用此连接的成员'), t('勾选需要单独授权的成员。已通过用户组获得授权的成员无需重复勾选。'),
+    t('搜索姓名或邮箱'), directory.users)
+  add('groups', t('用户组'), t('可使用此连接的用户组'), t('勾选用户组可授权组内所有成员，包括以后加入的人。重复授权不会重复发送。'),
+    t('搜索用户组'), directory.groups)
+  add('spaces', t('空间'), t('允许转发通知的空间'), t('只转发成员在所选空间中有权收到的通知。选择空间不会授予访问权限。'),
+    t('搜索空间'), directory.spaces)
+  activate(0)
+  node.append(e('p', {}, t('成员需在「设置 → 账号 → 通知偏好」验证收件账号、开启私信并自行选择通知类型。')))
+  return { node, ids: name => [...selected[name]].sort((a, b) => a - b) }
 }
 
 function kindOptions(allowed, selected) {
@@ -149,12 +254,10 @@ export async function showMattermost(host, admin, manager) {
       e('p', {}, t('请先用本人账号确认验证码到达私信。')), challenge(item))
     if (item.failed && item.enabled) card.append(button(t('重试失败的投递'), () => submit(item, { action: 'retry' })))
     if (!item.tested) return card
-    const scope = (label, name, rows) => choices(label, rows.map(row =>
-      checkbox(name, row.email ? row.name + ' · ' + row.email : row.name, item[name].includes(row.id), row.id)))
+    const { node, ids } = grantScope(item, directory)
     const stopWarning = t('停用会取消此连接的待发私信。重新启用后，成员需要重新验证收件账号。')
     const types = kindOptions(allowed, item.kinds)
     const settings = form(async (values, data) => {
-      const ids = name => data.getAll(name).map(Number)
       const body = { members: ids('members'), groups: ids('groups'), spaces: ids('spaces'), enabled: !!values.enabled,
         kinds: data.getAll('kinds'), personal: !!values.personal }
       if (body.enabled && !body.members.length && !body.groups.length) return notice(t('请至少选择一位成员或一个用户组。'))
@@ -175,17 +278,8 @@ export async function showMattermost(host, admin, manager) {
       confirmAction(t('预览授权'), [summary, ' ', warning], () => submit(item, { action: 'save', ...body }))
     }, [
       webhookSwitch(t('启用此私信连接'), item.enabled, item.enabled ? stopWarning : t('启用并保存后，获得授权的成员才能绑定此连接。')),
+      node,
       e('section', { class: 'mm-grants' },
-        e('h3', {}, t('谁可以使用此私信连接')),
-        e('p', {}, directory.groups.length
-          ? t('勾选成员可单独授权。勾选用户组可授权组内所有成员，包括以后加入的人。满足任一条件即可，重复授权不会重复发送。')
-          : t('勾选需要使用此连接的成员。')),
-        e('p', {}, t('成员需在「设置 → 账号 → 通知偏好」验证收件账号、开启私信并自行选择通知类型。')),
-        scope(t('可使用此连接的成员'), 'members', directory.users),
-        directory.groups.length ? scope(t('可使用此连接的用户组'), 'groups', directory.groups) : null),
-      e('section', { class: 'mm-grants' },
-        scope(t('允许转发通知的空间'), 'spaces', directory.spaces),
-        e('p', {}, t('只转发成员在所选空间中有权收到的通知。选择空间不会授予访问权限。')),
         checkbox('personal', t('允许跨空间个人存储用量提醒'), item.personal && item.kinds.includes('personalQuota')),
         e('p', {}, t('此提醒汇总成员在所有空间的存储用量，不受上方空间选择限制。'))),
       types,
@@ -198,7 +292,8 @@ export async function showMattermost(host, admin, manager) {
   function memberEntry(data) {
     const card = e('section', { class: 'settings-card channel-manage', 'aria-label': t('管理私信账号') },
       e('div', { class: 'channel-heading' }, e('h2', {}, t('管理私信账号')), button(t('取消'), load)),
-      e('p', {}, t('更换账号会停止原账号的转发并清空订阅。新账号验证后，请重新选择通知类型。')),
+      data.connections.length ? e('p', {}, t('仅显示工作区管理员已授权给你的可用连接。')) : lastResult(data),
+      data.verified ? e('p', {}, t('更换账号会停止原账号的转发并清空订阅。新账号验证后，请重新选择通知类型。')) : null,
       data.verified && data.expires ? e('p', {}, t`请于 ${new Date(data.expires * 1000).toLocaleDateString(locale)} 前重新验证`) : null)
     if (data.connections.length) {
       const selector = select('connection', data.connections.map(item => [item.key, item.name]), { 'aria-label': t('私信连接') })

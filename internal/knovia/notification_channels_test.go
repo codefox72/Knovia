@@ -10,7 +10,7 @@ const channelsPath = "/api/account/notification-channels"
 
 type testChannels struct {
 	Revision                                               string
-	MailEnabled, DirectEnabled                             bool
+	MailConfigured, MailEnabled, DirectEnabled             bool
 	MailKinds, DirectKinds, AvailableMail, AvailableDirect []string
 }
 
@@ -31,17 +31,27 @@ func (f *mmFixture) saveChannels(c testChannels, status int) testChannels {
 	return next
 }
 
+// Queue assertions need a configured relay with the background sender stopped.
+func (f *fixture) configureQueuedMail() {
+	f.t.Helper()
+	f.app.stopHistory()
+	<-f.app.mailDone
+	f.configureAccountMail()
+}
+
 func TestNotificationChannelsLegacyAndSecurity(t *testing.T) {
 	f := mmSetup(t)
+	f.configureAccountMail()
+	f.authorize()
 	const legacy = "/api/account/notification-preferences"
 	f.request(f.member, "PUT", legacy, 200, map[string]bool{"emailMentions": true, "emailReviewRequests": true}, nil)
 	c := f.channels()
-	if !c.MailEnabled || c.DirectEnabled || len(c.MailKinds) != 4 || !slices.Contains(c.MailKinds, "reviewBlocked") || slices.Contains(c.AvailableMail, "spaceDeletion") || slices.Contains(c.AvailableMail, "pageAccessRequest") || !slices.Contains(c.AvailableDirect, "pageTask") {
+	if !c.MailEnabled || c.DirectEnabled || len(c.MailKinds) != 4 || !slices.Contains(c.MailKinds, "reviewBlocked") || slices.Contains(c.AvailableMail, "spaceDeletion") || slices.Contains(c.AvailableMail, "pageAccessRequest") || !slices.Contains(c.AvailableDirect, "mention") || slices.Contains(c.AvailableDirect, "pageTask") {
 		t.Fatal(c)
 	}
 	old := c
 	c.MailKinds = []string{"reviewInvite"}
-	c.DirectKinds = []string{"mention", "pageTask"}
+	c.DirectKinds = []string{"mention", "commentReply"}
 	c = f.saveChannels(c, 200)
 	f.saveChannels(old, 409)
 	f.request(f.member, "PUT", legacy, 200, map[string]bool{"emailMentions": false}, nil)
@@ -67,10 +77,18 @@ func TestNotificationChannelsLegacyAndSecurity(t *testing.T) {
 func TestNotificationChannelsRouting(t *testing.T) {
 	f := mmSetup(t)
 	f.authorize()
+	f.configureQueuedMail()
 	p := f.page(1, 0, "Restricted title")
 	c := f.channels()
 	c.DirectKinds = []string{"commentResolved", "pageTask"}
+	f.saveChannels(c, 400)
+	c.DirectKinds = []string{"commentResolved"}
 	f.saveChannels(c, 200)
+	// Older clients could save drafts before a connection was authorized.
+	f.exec(`UPDATE notification_channel_settings SET direct_draft='["commentResolved","pageTask"]' WHERE user_id=2`)
+	if draft := f.channels(); !slices.Equal(draft.DirectKinds, []string{"commentResolved"}) {
+		t.Fatal(draft)
+	}
 	f.verify(f.member, mmMemberPath, "@alice")
 	c = f.channels()
 	if c.DirectEnabled || !slices.Equal(c.DirectKinds, []string{"commentResolved"}) || slices.Contains(c.AvailableDirect, "pageTask") {
@@ -162,4 +180,103 @@ func TestNotificationChannelsNewConnectionDefaults(t *testing.T) {
 			t.Fatal("overwrote existing permissions", item)
 		}
 	}
+}
+
+func TestNotificationChannelsUnavailableMail(t *testing.T) {
+	f := mmSetup(t)
+	f.authorize()
+	c := f.channels()
+	if c.MailConfigured || c.MailEnabled || c.AvailableMail == nil || len(c.AvailableMail) != 0 {
+		t.Fatal(c)
+	}
+	bad := c
+	bad.MailKinds = []string{"mention"}
+	f.saveChannels(bad, 400)
+	bad = c
+	bad.MailEnabled = true
+	f.saveChannels(bad, 400)
+	f.request(f.member, "PUT", "/api/account/notification-preferences", 400, map[string]bool{"emailMentions": true}, nil)
+	f.configureAccountMail()
+	f.saveChannels(c, 409)
+	c = f.channels()
+	c.MailKinds = []string{"mention", "commentReply"}
+	c = f.saveChannels(c, 200)
+	f.exec("UPDATE smtp_settings SET base_url=''")
+	f.saveChannels(c, 409)
+	c = f.channels()
+	if c.MailEnabled || len(c.MailKinds) != 0 || len(c.AvailableMail) != 0 {
+		t.Fatal(c)
+	}
+	c.DirectKinds = []string{"mention"}
+	f.saveChannels(c, 200)
+	f.exec("UPDATE smtp_settings SET base_url='https://docs.example.test'")
+	c = f.channels()
+	if !c.MailEnabled || !slices.Equal(c.MailKinds, []string{"mention", "commentReply"}) || !slices.Equal(c.DirectKinds, []string{"mention"}) {
+		t.Fatal(c)
+	}
+}
+
+func TestNotificationChannelsUnboundGrants(t *testing.T) {
+	f := mmSetup(t)
+	f.configureAccountMail()
+	c := f.channels()
+	if c.AvailableDirect == nil || len(c.AvailableDirect) != 0 || len(c.DirectKinds) != 0 {
+		t.Fatal(c)
+	}
+	c.DirectKinds = []string{"mention"}
+	f.saveChannels(c, 400)
+	f.authorize()
+	f.saveChannels(c, 409)
+	c = f.channels()
+	if !slices.Contains(c.AvailableDirect, "mention") || slices.Contains(c.AvailableDirect, "pageTask") {
+		t.Fatal(c)
+	}
+	f.exec(`UPDATE mattermost_connections SET tested=1,enabled=1,personal=1,kinds='["personalQuota"]' WHERE key='branch'`)
+	var account directAccount
+	f.request(f.member, "GET", mmMemberPath, 200, nil, &account)
+	if len(account.Connections) != 1 || account.Connections[0].Key != "hq" {
+		t.Fatal(account)
+	}
+	f.exec("INSERT INTO mattermost_members VALUES('branch',2)")
+	f.saveChannels(c, 409)
+	c = f.channels()
+	if len(c.AvailableDirect) != 0 {
+		t.Fatal("no single destination for an unbound draft", c)
+	}
+	c.DirectKinds = []string{"personalQuota"}
+	f.saveChannels(c, 400)
+	f.verify(f.member, mmMemberPath, "@alice")
+	c = f.channels()
+	if !slices.Contains(c.AvailableDirect, "mention") {
+		t.Fatal(c)
+	}
+	f.exec("DELETE FROM group_users WHERE user_id=2")
+	f.saveChannels(c, 409)
+	c = f.channels()
+	if c.DirectEnabled || !slices.Equal(c.AvailableDirect, []string{"personalQuota"}) {
+		t.Fatal(c)
+	}
+	c.DirectKinds = []string{"mention"}
+	f.saveChannels(c, 400)
+}
+
+func TestNotificationChannelsLostConnectionDoesNotBlockMail(t *testing.T) {
+	f := mmSetup(t)
+	f.authorize()
+	f.enable(f.member, "@alice")
+	f.configureAccountMail()
+	c := f.channels()
+	f.exec("UPDATE mattermost_connections SET enabled=0 WHERE key='hq'")
+	f.saveChannels(c, 409)
+	c = f.channels()
+	if c.DirectEnabled || len(c.AvailableDirect) != 0 || len(c.DirectKinds) != 0 {
+		t.Fatal(c)
+	}
+	var recipient directAccount
+	f.request(f.member, "GET", mmMemberPath, 200, nil, &recipient)
+	if recipient.Key != "" || recipient.Verified || recipient.Username != "" || len(recipient.Connections) != 0 {
+		t.Fatal(recipient)
+	}
+	c.MailKinds = []string{"mention"}
+	f.saveChannels(c, 200)
 }

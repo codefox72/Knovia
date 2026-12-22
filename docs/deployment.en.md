@@ -277,7 +277,7 @@ Public HTTPS destinations can be configured in the UI. For internal networks use
 | Slack | Install an [incoming webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/) for the target channel and enter the `https://hooks.slack.com/services/…` URL. | Supply a bot token starting with `xoxb-` with the `chat:write` scope for [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/). Verify using your member ID, for example `U0123456789`. |
 | Rocket.Chat | Configure the default channel in the [incoming integration](https://docs.rocket.chat/docs/integrations). Enter `https://chat.example.org/hooks/integrationId/token`. | Enable **Allow to overwrite destination channel in the body parameters** and use `@username`. Otherwise the default channel may receive verification codes and private notifications. Test in a controlled channel first and confirm the code arrives only in your DM. |
 
-Open **Test and authorize**. After a successful test, configure the direct message connection.
+Open **Test and authorize**. After a successful test, use the **Members**, **Groups** and **Spaces** tabs under **Direct message permissions**. The counts show individual selections in each tab. Searching, paging and switching tabs preserve your choices. Use **Selected only** to review them.
 
 - **Who can use it**. Select members individually or grant access to everyone in a group, including future members. Either grant is sufficient. Overlapping grants do not duplicate messages.
 - **Spaces**. Members can forward their own notifications from selected spaces. This grants no space access. Personal storage alerts across spaces require separate permission.

@@ -52,6 +52,7 @@ func TestShareDeadlineReminderDelivery(t *testing.T) {
 			}
 		}
 	}
+	f.configureQueuedMail()
 	f.request(author.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailShareExpiry": true}, nil)
 	trigger()
 	alert := get(1)[0]

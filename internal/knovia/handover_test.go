@@ -250,6 +250,7 @@ func TestHandoverOneInboxAndEmailSummaryRechecksEveryPage(t *testing.T) {
 	for _, p := range []Page{a, b} {
 		f.handoverPlan(p, 1)
 	}
+	f.configureQueuedMail()
 	f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 	in, _ := f.handoverPreview(space.ID, next.id, a.ID, b.ID)
 	f.request(f.admin, "POST", handoverPath(space.ID), 200, in, nil)
@@ -357,6 +358,7 @@ func TestHandoverSummaryQueryFailureKeepsMailQueued(t *testing.T) {
 			f.request(f.admin, "POST", settingsURL(space.ID), 200, map[string]any{"action": "set", "name": "维护", "abilities": []string{"edit"}}, nil)
 			setPermissionRows(f, p, "set:1")
 			f.handoverPlan(p, 1)
+			f.configureAccountMail()
 			f.request(next.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 			if strings.HasPrefix(failure, "single ") {
 				f.request(f.admin, "PUT", p.api()+"/verification", 200, map[string]any{"action": "assign", "userId": 1, "ownerId": next.id, "revision": 1, "days": 30}, nil)

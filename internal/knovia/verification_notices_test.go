@@ -14,6 +14,7 @@ func verificationNoticeFixture(t *testing.T) (*fixture, Page, permissionAccount)
 	<-f.app.verificationDone
 	space := permissionScenarioSpace(f, "edit")
 	owner := addPermissionAccount(f, "next", space.ID)
+	f.configureAccountMail()
 	f.request(owner.client, "PUT", "/api/account/notification-preferences", 200, map[string]bool{"emailPageVerification": true}, nil)
 	p := f.page(space.ID, 0, "交接手册")
 	f.handoverPlan(p, 1)

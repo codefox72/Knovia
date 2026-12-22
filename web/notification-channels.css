@@ -35,6 +35,9 @@
 .channel-matrix th small { display: block; padding-bottom: 6px; }
 .channel-matrix label { display: flex; gap: 8px; align-items: center; justify-content: center; min-height: 46px; cursor: pointer; }
 .channel-matrix input { width: 18px; height: 18px; margin: 0; accent-color: var(--button); cursor: pointer; flex: none; }
+.channel-matrix label:has(:disabled), .channel-matrix input:disabled, .channel-heading label:has(:disabled) { cursor: not-allowed; }
+.channel-matrix td label:has(:disabled) { flex-wrap: wrap; gap: 2px 6px; padding: 5px 2px; }
+.channel-matrix td small { font-size: 12px; }
 .channel-matrix tr[data-current] { background: color-mix(in srgb, var(--accent) 36%, transparent); }
 .channel-outcome { padding: 15px 20px; font-size: 14px; }
 .channel-outcome span { color: var(--muted); }
@@ -49,14 +52,17 @@
   .channel-matrix :is(input, button) { scroll-margin-block-end: 105px; }
 }
 .channel-actions button:not(.primary) { border-color: var(--rule); }
+.channel-actions button:disabled, .mm-pages button:disabled { opacity: .5; cursor: not-allowed; }
 @container (max-width: 550px) {
   .channel-card { padding: 14px; }
   .channel-groups button { font-size: 14px; padding: 6px 9px; }
   .channel-matrix th:first-child { padding-inline: 12px 6px; }
   .channel-matrix thead th:not(:first-child) { width: 64px; }
   .channel-matrix thead label { font-size: 13px; gap: 5px; }
+  .channel-matrix:lang(en) thead th:not(:first-child) { width: 70px; }
   .channel-matrix:lang(en) thead label { flex-direction: column; gap: 4px; padding: 8px 2px; }
   .channel-matrix th button { font-size: 14px; }
+  .channel-matrix td label:has(:disabled) { flex-direction: column; }
   .channel-actions [role=status] { flex-basis: 100%; order: -1; }
   .channel-actions { gap: 8px; }
   .channel-actions button { font-size: 14px; padding: 8px; }

@@ -23,6 +23,8 @@
   overflow-wrap: anywhere;
 }
 .component-list li p { white-space: pre-line; line-height: 1.55; }
+.component-name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.component-name small { margin: 0; }
 .component-name a { font-weight: 600; color: var(--ink); }
 .component-terms { display: flex; flex-direction: column; align-items: end; gap: 6px; font-size: 13px; flex-shrink: 0; max-width: 32%; }
 .component-terms span { padding: 2px 7px; background: var(--wash); border-radius: 5px; font-size: 12px; }

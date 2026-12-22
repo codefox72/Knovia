@@ -1,11 +1,11 @@
 .attachment-list > ul { margin: 0; padding: 0; list-style: none; }
 .attachment-list > ul > li {
-  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 6px;
-  min-width: 0; padding-block: 7px; border-bottom: 1px solid var(--rule);
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: var(--item-gap);
+  min-width: 0; padding-block: 10px; border-bottom: 1px solid var(--rule);
 }
 .attachment-list > ul > li > div { min-width: 0; overflow-wrap: anywhere; }
 .attachment-list .attachment-file-name { padding: 0; text-align: start; color: var(--tone); overflow-wrap: anywhere; }
-.attachment-list > ul > li > div > small { display: block; font-size: 12px; color: var(--muted); margin-top: 3px; }
+.attachment-list > ul > li > div > small { display: block; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .attachment-save { display: inline-flex; align-items: center; gap: 4px; flex: none; font-size: 13px; color: var(--tone); }
 dialog.attachment-preview-dialog[open] {
   display: flex; flex-direction: column; overflow: hidden;
@@ -24,7 +24,7 @@ dialog.attachment-preview-dialog > header {
 .preview-file-icon .ui-icon { width: 21px; height: 21px; }
 .preview-title { flex: 1; min-width: 0; }
 .preview-title h2 { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.preview-title small { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; }
+.preview-title small { display: block; margin-top: 6px; color: var(--muted); font-size: 12px; }
 .preview-actions { display: flex; flex: none; gap: 12px; align-items: center; }
 .preview-actions .attachment-save {
   min-height: 36px; padding: 6px 12px; gap: var(--control-gap); border-radius: 7px; background: var(--button);
@@ -135,12 +135,12 @@ dialog.attachment-panel:not(.side-panel)[open] {
   inset: 0 0 0 auto; margin: 0; width: min(360px, 91vw); height: 100dvh; max-height: 100dvh; border-radius: 0;
 }
 .attachment-drop-caret { display: inline-block; height: 1.3em; vertical-align: text-bottom; border-left: 2px solid var(--tone); pointer-events: none; }
-.attachment-uploads { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+.attachment-uploads { display: grid; gap: var(--control-gap); color: var(--muted); font-size: 13px; }
 .attachment-uploads > div { display: flex; align-items: center; gap: var(--control-gap); overflow-wrap: anywhere; }
 .attachment-uploads button { color: var(--tone); }
 
 .attachment-match {
-  display: grid; gap: 3px; min-width: 0; max-height: 22dvh; overflow: auto;
+  display: grid; gap: var(--field-gap); min-width: 0; max-height: 22dvh; overflow: auto;
   padding: 8px 12px; font-size: 13px; overflow-wrap: anywhere;
   border-inline-start: 3px solid var(--tone); background: var(--layer);
 }

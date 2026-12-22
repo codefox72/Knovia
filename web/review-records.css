@@ -23,7 +23,7 @@ dialog.review-records-dialog[open] > .dialog-content { flex: 1; min-height: 0; p
 .review-records-body select { max-width: 100%; }
 .review-record-content { margin-block: 12px; }
 .review-record-events { padding-inline-start: 1.5em; }
-.review-record-events p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.review-record-events p { margin-top: var(--field-gap); white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 650px) {
   .review-records-body { grid-template-columns: minmax(0, 1fr); }
   .review-record-back { display: block; align-self: start; margin: 6px 10px; color: var(--tone); }

@@ -7,7 +7,7 @@
 .group-settings .form > button { justify-self: start; min-width: 116px; }
 .group-settings fieldset { margin: 0; padding: 0; min-width: 0; border: 0; }
 .group-settings legend { font-weight: 600; margin-bottom: 6px; padding: 0; }
-.group-settings .hook-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(220px,100%),1fr)); gap: 2px 14px; max-height: 17rem; overflow: auto; }
+.group-settings .hook-options { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(220px,100%),1fr)); gap: var(--control-gap) 14px; max-height: 17rem; overflow: auto; }
 .group-settings .hook-check { display: flex; align-items: center; gap: 8px; min-height: 36px; cursor: pointer; }
 .group-settings .hook-check input { width: 17px; height: 17px; flex: none; }
 .group-settings .hook-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin-block: 12px; }

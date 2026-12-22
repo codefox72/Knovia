@@ -3,6 +3,7 @@ import { api, button, dialog, element as e, field, form, input, notice, personNa
 import { aiSummary, editMemberAI, memberAIColumns } from './answer-members.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
+import './storage.css'
 
 const MiB = 1024 ** 2
 const GiB = 1024 ** 3
@@ -51,6 +52,7 @@ export async function showPersonalStorage(card, space) {
       item.limit ? e('small', {}, t('剩余配额'), ' ', bytes(Math.max(0, item.limit - item.used))) : null,
       item.limit && item.used >= item.limit ? e('small', {}, help) : null)
   }
+  card.classList.add('personal-storage')
   card.replaceChildren(e('h2', {}, t('个人存储')),
     summary(t('跨空间个人总额'), data, t('个人总额不足，请联系系统管理员')))
   if (data.member) card.append(summary(space.name + ' · ' + t('本空间成员配额'), data.member, t('本空间成员额度不足，请联系空间管理员')))

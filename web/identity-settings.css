@@ -1,5 +1,6 @@
 .identity-settings, .identity-dialog { overflow-wrap: anywhere; }
 .identity-settings :is(p, dd) { color: var(--muted); }
+.identity-settings .settings-card > strong + p { margin-top: 10px; }
 .identity-settings dl { display: grid; gap: 8px 18px; grid-template-columns: minmax(0, auto) minmax(0, 1fr); }
 .identity-settings dd { margin: 0; }
 .identity-settings dd button { margin: 4px 0 4px 8px; color: var(--tone); }
@@ -9,6 +10,6 @@
 .identity-actions button:disabled { opacity: .65; cursor: default; }
 .identity-dialog .form { grid-template-columns: minmax(0, 1fr); }
 @media (max-width: 700px) {
-  .identity-settings dl { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .identity-settings dl { grid-template-columns: minmax(0, 1fr); gap: var(--field-gap); }
   .identity-settings dd { margin-bottom: 10px; }
 }

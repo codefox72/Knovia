@@ -5,6 +5,7 @@
 .feedback-content > section { margin-top: 14px; }
 .feedback-content [hidden] { display: none; }
 .feedback-actions, .feedback-summary { display: flex; gap: var(--control-gap); align-items: center; flex-wrap: wrap; }
+.feedback-content > strong + .feedback-actions { margin-top: var(--item-gap); }
 .feedback-actions:empty { display: none; }
 .feedback-actions button { border-color: var(--rule); white-space: normal; }
 .feedback-actions [aria-pressed=true], .feedback-summary span { background: var(--accent); color: var(--tone); }

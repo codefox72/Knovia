@@ -7,4 +7,4 @@
 .tag-manager small { color: var(--muted); flex: none; }
 .tag-manager .tag-preview li { padding: 6px 0; }
 .tag-manager .tag-preview ul { margin-bottom: 10px; }
-.tag-manager + [role=alert] { color: var(--danger); }
+.tag-manager + [role=alert]:not(:empty) { margin-top: var(--item-gap); color: var(--danger); }

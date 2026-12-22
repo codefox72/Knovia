@@ -2,6 +2,8 @@
   color-scheme: light;
   --field-gap: 8px;
   --control-gap: 8px;
+  --item-gap: 12px;
+  --section-gap: 20px;
   --form-gap: 14px;
   --paper: #fcfcf8;
   --panel: #f1f2ea;
@@ -158,6 +160,7 @@ dialog::backdrop { background: #121b17a1; }
 dialog > header { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--rule); gap: 12px; }
 dialog h2 { font-size: 19px; margin: 0; }
 .dialog-content { padding: 18px; }
+.dialog-content > strong + p { margin-top: var(--item-gap); }
 .menu { display: grid; gap: 2px; }
 .menu button { text-align: left; }
 .table-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 16px; }

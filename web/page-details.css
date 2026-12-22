@@ -49,6 +49,7 @@
 }
 .page-details-link-count { display: inline-flex; align-items: center; gap: 6px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .page-details-link-count .ui-icon { width: 14px; height: 14px; color: var(--muted); }
+.page-details-status button { margin-inline-start: var(--control-gap); }
 .page-details-status { margin-top: 12px; color: var(--muted); font-size: 13px; }
 .search-alias-dialog .form[hidden] { display: none; }
 .search-alias-dialog textarea { resize: vertical; }

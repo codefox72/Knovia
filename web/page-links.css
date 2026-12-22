@@ -4,7 +4,7 @@ dialog:is(.page-link-picker, .member-mention-picker)[open] { display: flex; flex
 .page-link-picker [role=status] { margin: 0; }
 .page-link-picker [role="status"]:empty { display: none; }
 .page-link-results { display: grid; grid-template-columns: minmax(0, 1fr); gap: .2rem; }
-.page-link-results button { display: grid; gap: .15rem; text-align: left; padding: .5rem .75rem; }
+.page-link-results button { display: grid; gap: 6px; text-align: left; padding: .5rem .75rem; }
 .page-link-results button[aria-selected="true"] { background: var(--wash); outline: 1px solid var(--rule); outline-offset: -1px; }
 .page-link-results small { color: var(--muted); }
 .prose .page-reference:not([href]) { color: inherit; text-decoration: none; cursor: text; }

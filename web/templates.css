@@ -11,6 +11,9 @@
 .template-picker summary:hover { background: var(--accent); }
 .template-tree .prose { font-size: 14px; padding: 10px; overflow-x: auto; }
 .template-picker small { color: var(--muted); }
+.template-picker :is(strong, small, span) + p,
+.template-preview > small + .template-copy { margin-top: var(--field-gap); }
+.template-picker + p:not(:empty) { margin-top: var(--item-gap); }
 .template-preview > button { width: 100%; }
 .template-preview:empty { display: none; }
 .template-picker .field, .template-picker .form, .template-picker input, .template-picker textarea { min-width: 0; max-width: 100%; }
@@ -28,9 +31,9 @@
 .template-node { min-width: 0; border-inline-start: 2px solid var(--rule); }
 .template-node summary { font-size: 14px; font-weight: 600; background: var(--wash); }
 .template-node summary[draggable] { cursor: move; }
-.template-node-form { padding: 8px 0 12px 8px; }
+.template-node-form { padding: 12px 0 12px 8px; gap: var(--item-gap); }
 .template-node-form select { min-width: 0; max-width: 100%; width: 100%; color: var(--ink); background: var(--layer); border: 1px solid var(--rule); border-radius: 6px; padding: 7px; }
-.template-node-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.template-node-actions { display: flex; flex-wrap: wrap; gap: var(--control-gap); }
 .template-node-actions button { font-size: 13px; }
 .template-picker fieldset.template-starter { border: 1px solid var(--rule); border-radius: 8px; padding: 10px; }
 .template-starter legend { padding-inline: 5px; }

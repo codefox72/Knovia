@@ -11,7 +11,7 @@
 .mattermost-settings fieldset { border: 0; min-width: 0; margin: 0; padding: 0; }
 .mattermost-settings legend { margin-bottom: 6px; padding: 0; font-weight: 650; }
 .mattermost-settings .mm-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: 3px 16px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--control-gap) 16px;
 }
 .mattermost-settings .mm-all { color: var(--tone); padding: 4px 0 8px; margin-block: 2px 4px; }
 .mattermost-settings .mm-option { display: flex; align-items: center; gap: 9px; min-height: 36px; cursor: pointer; }
@@ -32,9 +32,9 @@
 .mm-pages { justify-content: center; }
 .mm-pages span { font-variant-numeric: tabular-nums; }
 .mm-grants .mm-grid { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 8px 18px; margin-bottom: 12px; }
-.mm-grants .mm-grid small { display: block; font-size: 13px; color: var(--muted); line-height: 1.5; }
+.mm-grants .mm-grid small { display: block; margin-top: 6px; font-size: 13px; color: var(--muted); line-height: 1.5; }
 @container (max-width: 360px) {
-  .mm-tabs button { font-size: 13px; flex-wrap: wrap; gap: 3px; }
+  .mm-tabs button { font-size: 13px; flex-wrap: wrap; gap: 6px; }
   .mm-tabs:lang(en) button { flex-direction: column; }
   .mm-pages { gap: 6px; }
   .mm-pages button { padding-inline: 4px; }
@@ -44,5 +44,5 @@
 .webhook-settings .mm-grants p, .webhook-settings .mm-types p { margin: 5px 0 10px; font-size: 14px; }
 .webhook-settings .mm-grant-hint { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--panel); font-size: 14px; color: var(--ink); }
 .mm-types summary { color: var(--tone); font-weight: 600; cursor: pointer; padding-block: 4px; }
-.mm-types summary span { display: inline-block; margin-inline-start: 12px; font-size: 13px; font-weight: 400; color: var(--muted); }
+.mm-types summary span { display: inline-block; margin-block-start: 6px; margin-inline-start: 12px; font-size: 13px; font-weight: 400; color: var(--muted); }
 .mm-types fieldset { padding-top: 8px; }

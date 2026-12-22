@@ -18,7 +18,7 @@
 .audit-rows:not(:empty) { margin: 0 0 16px; border-block-start: 1px solid var(--rule); }
 .audit-rows details { padding: 12px 0; border-block-end: 1px solid var(--rule); font-size: 14px; }
 .audit-rows summary { cursor: pointer; line-height: 1.8; }
-.audit-rows summary > * { display: inline-block; max-width: 100%; margin-inline-end: 1em; }
+.audit-rows summary > * { display: inline-block; max-width: 100%; margin-inline-end: 1em; margin-block: 3px; }
 .audit-rows time, .audit-rows dt { color: var(--muted); }
 .audit-rows [data-result] { background: var(--accent); color: var(--tone); padding-inline: 8px; border-radius: 6px; }
 .audit-rows [data-result=failed], .audit-rows [data-result=rejected] { background: light-dark(#fff0e5, #412c22); color: light-dark(#8b3b0c, #ffc496); }

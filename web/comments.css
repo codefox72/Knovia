@@ -164,7 +164,7 @@
 .comment-thread-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 4px;
+  gap: var(--control-gap);
   margin-inline-start: -7px;
 }
 

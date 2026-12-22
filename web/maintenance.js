@@ -53,7 +53,7 @@ export function showMaintenance(space, userId, pages, openPage, feedback, reload
   const all = button(t('选择全部匹配项'), selectAll)
   const clear = button(t('清除选择'), () => { selected.clear(); reflect() })
   const selection = e('div', { class: 'handover-tools' }, currentPage, all, clear)
-  const listing = e('div', {}, filters, e('small', {}, t('正式版的链接在后台分批核对。保存或升级后，列表可能稍有延迟。')), status, selection, rows, more)
+  const listing = e('div', { class: 'maintenance-listing' }, filters, e('small', {}, t('正式版的链接在后台分批核对。保存或升级后，列表可能稍有延迟。')), status, selection, rows, more)
   let dirty = false
   const actions = batchActions({
     space, userId, selected, listing, signal: events.signal, changed: () => { dirty = true },
@@ -66,7 +66,8 @@ export function showMaintenance(space, userId, pages, openPage, feedback, reload
   const modal = dialog(t('维护中心'), [e('strong', {}, space.name), actions.receipts, listing, actions.panel])
   modal.classList.add('maintenance')
   const links = linkCheck(space, userId, modal, listing, events.signal, () => load())
-  listing.prepend(links.launch, button(t('内容反馈'), () => { modal.close(); return feedback() }))
+  listing.prepend(e('div', { class: 'actions maintenance-tools' }, links.launch,
+    button(t('内容反馈'), () => { modal.close(); return feedback() })))
   listing.after(links.panel)
   const results = new Set()
   let unavailable = 0

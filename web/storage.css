@@ -1,0 +1,42 @@
+/* Shared by personal settings, space members, workspace storage and quota
+   dialogs. Load with storage.js even when no admin page has been opened. */
+.storage-usage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--field-gap);
+  min-width: 0;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.storage-usage :is(small, strong) { margin: 0; }
+.storage-usage small { color: var(--muted); font-size: 12px; }
+.storage-usage strong { color: var(--tone); }
+.storage-critical, .storage-usage .storage-critical { color: light-dark(#aa342a, #ffaaa3); }
+.storage-usage progress, .space-metrics progress {
+  display: block;
+  appearance: none;
+  width: 100%;
+  min-width: 0;
+  height: 8px;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--rule);
+  accent-color: var(--tone);
+}
+:is(.storage-usage, .space-metrics) progress::-webkit-progress-bar { background: var(--rule); }
+:is(.storage-usage, .space-metrics) progress::-webkit-progress-value { background: var(--tone); border-radius: 8px; }
+:is(.storage-usage, .space-metrics) progress::-moz-progress-bar { background: var(--tone); border-radius: 8px; }
+
+.personal-balance {
+  display: grid;
+  gap: 10px;
+  padding-top: 16px;
+  border-top: 1px solid var(--rule);
+  overflow-wrap: anywhere;
+}
+.personal-balance + .personal-balance { margin-top: var(--section-gap); }
+.personal-balance .storage-usage { font-size: 15px; gap: 10px; }
+.personal-balance small, .personal-storage > p { color: var(--muted); font-size: 13px; }
+.personal-storage > p { margin: var(--section-gap) 0 0; line-height: 1.65; }

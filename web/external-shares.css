@@ -9,7 +9,7 @@ dialog.page-sharing-dialog[open] {
 }
 dialog.page-sharing-dialog > header { flex: none; padding: 10px 20px; align-items: center; }
 .page-sharing-dialog .share-heading { min-width: 0; }
-.page-sharing-dialog .share-heading h2 { margin-bottom: 3px; font-size: 13px; font-weight: 500; color: var(--muted); }
+.page-sharing-dialog .share-heading h2 { margin-bottom: 6px; font-size: 13px; font-weight: 500; color: var(--muted); }
 .share-heading strong {
   display: -webkit-box;
   -webkit-box-orient: vertical;
@@ -53,7 +53,7 @@ dialog.page-sharing-dialog > .dialog-content, .page-share-settings, .page-share-
 .share-link-bar { margin-top: 7px; padding: 4px 9px; border: 1px solid var(--rule); border-radius: 6px; background: var(--wash); }
 .page-sharing-dialog > header .share-link-section { flex: 1; min-width: 0; max-width: 300px; margin-left: auto; }
 .page-sharing-dialog > header .share-link-section h3 { margin: 0; font-size: 12px; color: var(--muted); }
-.page-sharing-dialog > header .share-link-bar { margin-top: 2px; padding: 0 5px; }
+.page-sharing-dialog > header .share-link-bar { margin-top: 6px; padding: 0 5px; }
 .page-sharing-dialog > header .share-link-bar :is(input, button) { min-height: 28px; padding-block: 0; }
 .share-link-bar input { width: 0; flex: 1; border: 0; background: transparent; padding-inline: 0; text-overflow: ellipsis; }
 .share-link-bar a, .share-link-bar button { white-space: nowrap; font-size: 13px; }
@@ -106,7 +106,7 @@ label.share-page-choice { cursor: pointer; }
 .share-pending, .share-tree-row[data-pending] .share-tree-status > span:first-child { display: none; }
 .share-tree-row[data-pending] .share-pending { display: inline; color: var(--tone); }
 .share-page-choice input { flex-shrink: 0; }
-.share-page-info { display: grid; min-width: 0; overflow-wrap: anywhere; }
+.share-page-info { display: grid; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
 .share-page-info small { color: var(--muted); }
 @media (max-width: 700px) {
   body:has(.page-sharing-dialog[open]:not(.dialog-page)) { overflow: hidden; }
@@ -135,7 +135,7 @@ label.share-page-choice { cursor: pointer; }
 .page-share-settings .primary:disabled, .share-invitation .primary:disabled { opacity: .55; cursor: default; }
 .space-share-row { display: flex; align-items: center; gap: .4em; padding-block: .5em; border-bottom: 1px solid var(--rule); }
 .space-share-row > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.space-share-row small { display: block; }
+.space-share-row small { display: block; margin-top: 6px; }
 .public-reading { min-height: 100vh; }
 .public-reading:has(> .share-chapters) { display: grid; grid-template-columns: min(var(--sidebar-width, 260px), 50%) minmax(0, 1fr); }
 @media screen {

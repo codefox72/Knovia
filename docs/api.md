@@ -6,8 +6,8 @@
 
 ## 启用和签发
 
-1. 工作区管理员打开「设置 → 系统 → 开放 API」。默认关闭。确认使用范围后启用。可参阅[工作区开关](images/api-settings.png)。
-2. 成员打开[「设置 → 账号 → API 凭证」](images/api-issue.png)。例如，为值班机器人填入用途“值班手册目录”，只选值班空间，保持默认的只读权限。需要搜索附件名、搜索附件正文或下载文件时，勾选「搜索与下载附件」。
+1. 工作区管理员打开「设置 → 工作区 → 开放 API」。默认关闭。确认使用范围后启用。可参阅[工作区开关](images/api-settings.png)。
+2. 成员打开[「设置 → 个人 → API 凭证」](images/api-issue.png)。例如，为值班机器人填入用途“值班手册目录”，只选值班空间，保持默认的只读权限。需要搜索附件名、搜索附件正文或下载文件时，勾选「搜索与下载附件」。
 3. 选择本地到期时间，默认 30 天。每人最多持有 10 个有效凭证，每个凭证最多选 30 个空间。最长有效期 365 天。
 4. 确认后只显示一次完整值。将它保存到调用程序的密钥管理工具。请勿写入文档、源代码、网址和日志。离开当前页或切到其他标签页后，完整值会隐藏。此后可查看辨识前缀、用途、到期及上次使用时间。
 
@@ -15,19 +15,29 @@
 
 使用部署的完整根网址，包括反向代理路径前缀。例如，站点位于 `https://docs.example.org/wiki/` 时，接口根路径为 `https://docs.example.org/wiki/api/v1/`。程序通过 HTTPS 在请求头中发送 `Authorization: Bearer <凭证>`。接口独立于浏览器登录和第三方登录。
 
-下面的 Node.js 示例读取空间列表。预先由运行环境注入 `KNOVIA_SITE` 和 `KNOVIA_TOKEN`。示例禁用重定向，错误只输出状态码和请求编号。
+下面的 Node.js 示例在获授权的第一个空间中搜索“交接”，再读取第一个匹配页面。预先由运行环境注入 `KNOVIA_SITE` 和 `KNOVIA_TOKEN`。示例禁用重定向，错误只输出状态码和请求编号。
 
 ```js
 const base = new URL(process.env.KNOVIA_SITE)
 if (base.protocol !== 'https:' || !process.env.KNOVIA_TOKEN) throw Error('请配置 HTTPS 站点和 API 凭证')
 if (!base.pathname.endsWith('/')) base.pathname += '/'
-const response = await fetch(new URL('api/v1/spaces', base), {
-  headers: { Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN },
-  redirect: 'error'
-})
-if (!response.ok) throw Error([response.status, response.headers.get('x-request-id')].join(' '))
-const { spaces } = await response.json()
-for (const space of spaces) console.log(space.id, space.name)
+async function get(path) {
+  const response = await fetch(new URL('api/v1/' + path, base), {
+    headers: { Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN },
+    redirect: 'error'
+  })
+  if (!response.ok) throw Error([response.status, response.headers.get('x-request-id')].join(' '))
+  return response.json()
+}
+const { spaces } = await get('spaces')
+if (spaces.length) {
+  const query = new URLSearchParams({ space: spaces[0].id, q: '交接' })
+  const { results } = await get('search?' + query)
+  if (results.length) {
+    const page = await get('pages/' + results[0].id)
+    console.log(page.id, page.title)
+  }
+}
 ```
 
 | GET 路径 | 结果 | 使用条件 |

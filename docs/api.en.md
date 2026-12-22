@@ -6,8 +6,8 @@ Use the API to look up published documents from an internal search tool or an on
 
 ## Enable access and issue a credential
 
-1. A workspace administrator enables **Settings → System → API access**. It is off by default. See the [administrator setting](images/api-settings.png) in Chinese.
-2. Open [**Settings → Account → API credentials**](images/api-issue.png). For example, enter “On-call handbook index” as the purpose, choose the on-call space and keep read-only access. Enable attachment access to search file names and contents or download files.
+1. A workspace administrator enables **Settings → Workspace → API access**. It is off by default. See the [administrator setting](images/api-settings.png) in Chinese.
+2. Open [**Settings → Personal → API credentials**](images/api-issue.png). For example, enter “On-call handbook index” as the purpose, choose the on-call space and keep read-only access. Enable attachment access to search file names and contents or download files.
 3. Choose an expiry in local time. The default is 30 days. A member may hold up to 10 active credentials, each covering at most 30 spaces and valid for up to 365 days.
 4. Copy the complete value when it appears. It is shown only once. Save it in the calling application's secret manager. Keep it out of documentation, source code, URLs and logs. Leaving the page or switching tabs hides the complete value. You can still review the prefix, purpose, expiry and last use.
 
@@ -15,19 +15,29 @@ Use the API to look up published documents from an internal search tool or an on
 
 Include the path prefix of the deployment. For a site at `https://docs.example.org/wiki/`, the API base is `https://docs.example.org/wiki/api/v1/`. Send `Authorization: Bearer <credential>` over HTTPS. The API uses its own credentials independently of browser sessions and external sign-in.
 
-The Node.js example below lists spaces. Have your runtime supply `KNOVIA_SITE` and `KNOVIA_TOKEN`. The example declines redirects and reports HTTP errors using only the status and request identifier.
+This Node.js example searches the first authorized space for “handoff” and reads the first matching page. Have your runtime supply `KNOVIA_SITE` and `KNOVIA_TOKEN`. The example declines redirects and reports HTTP errors using only the status and request identifier.
 
 ```js
 const base = new URL(process.env.KNOVIA_SITE)
 if (base.protocol !== 'https:' || !process.env.KNOVIA_TOKEN) throw Error('Configure the HTTPS site and API credential')
 if (!base.pathname.endsWith('/')) base.pathname += '/'
-const response = await fetch(new URL('api/v1/spaces', base), {
-  headers: { Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN },
-  redirect: 'error'
-})
-if (!response.ok) throw Error([response.status, response.headers.get('x-request-id')].join(' '))
-const { spaces } = await response.json()
-for (const space of spaces) console.log(space.id, space.name)
+async function get(path) {
+  const response = await fetch(new URL('api/v1/' + path, base), {
+    headers: { Authorization: 'Bearer ' + process.env.KNOVIA_TOKEN },
+    redirect: 'error'
+  })
+  if (!response.ok) throw Error([response.status, response.headers.get('x-request-id')].join(' '))
+  return response.json()
+}
+const { spaces } = await get('spaces')
+if (spaces.length) {
+  const query = new URLSearchParams({ space: spaces[0].id, q: 'handoff' })
+  const { results } = await get('search?' + query)
+  if (results.length) {
+    const page = await get('pages/' + results[0].id)
+    console.log(page.id, page.title)
+  }
+}
 ```
 
 | GET path | Result | Access |

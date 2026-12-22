@@ -16,7 +16,16 @@ test('SMTP can be checked before saving, independently from test delivery', asyn
   await page.goto('/?settings=mail')
   const check = button('测试连接')
   const send = button('发送测试邮件')
+  async function checkButtonStyle() {
+    const style = await check.evaluate(node => {
+      const css = getComputedStyle(node)
+      return [css.borderColor, css.backgroundColor, node.getBoundingClientRect().height, !!node.querySelector('svg')]
+    })
+    assert.ok(style[0] !== 'rgba(0, 0, 0, 0)' && style[1] !== 'rgba(0, 0, 0, 0)' && style[2] >= 38 && style[3])
+    return style
+  }
   assert.ok(await check.isDisabled())
+  const disabledStyle = await checkButtonStyle()
   await input('SMTP 主机').fill('127.0.0.1')
   await input('端口').fill(String(relay.port))
   assert.ok(await check.isDisabled())
@@ -31,6 +40,7 @@ test('SMTP can be checked before saving, independently from test delivery', asyn
   await input('SMTP 密码').fill('')
   assert.ok(await check.isEnabled())
   assert.ok(await send.isDisabled())
+  assert.notDeepEqual(await checkButtonStyle(), disabledStyle)
   await check.click()
   const connected = page.getByText('SMTP 连接成功，未使用身份验证。')
   await connected.waitFor()

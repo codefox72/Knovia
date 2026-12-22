@@ -1,12 +1,128 @@
-.api-access { max-width: 750px; overflow-wrap: anywhere; }
-.api-access fieldset { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--rule); border-radius: 10px; }
-.api-access fieldset label { display: flex; align-items: center; gap: 8px; min-height: 36px; }
-.api-access fieldset input { flex: none; padding: 0; }
-.api-access :is(.field, input, textarea) { min-width: 0; max-width: 100%; }
-.api-access textarea { width: 100%; font-family: monospace; resize: vertical; }
-.api-access [role="alert"]:empty { display: none; }
-.api-access [role="alert"] { color: var(--tone); }
-.api-spaces { max-height: 210px; overflow: auto; }
-.api-options { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
-.api-options p { margin: 0 0 6px; flex-basis: 100%; }
-.api-options button:not(.primary, .danger) { border: 1px solid var(--rule); }
+.api-access, .api-editor, .api-result {
+  max-width: 920px;
+  overflow-wrap: anywhere;
+  container-type: inline-size;
+}
+.api-options, .api-toolbar, .api-identity, .api-reveal > div, .api-toolbar h2, .api-reveal strong {
+  display: flex;
+  align-items: center;
+  gap: var(--item-gap);
+}
+.api-options, .api-toolbar, .api-reveal > div { flex-wrap: wrap; }
+.api-toolbar, .api-reveal > div { justify-content: space-between; }
+.api-access .api-toolbar h2, .api-access .api-identity h2, .api-result .api-identity h2 { margin: 0; }
+.api-count {
+  display: inline-block;
+  border-radius: 6px;
+  padding: 2px 8px;
+  color: var(--tone);
+  background: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.api-toolbar button:disabled { opacity: .6; cursor: default; }
+.api-access .api-hint, .api-help, .api-empty, .api-editor .api-hint, .api-result p,
+.api-activity, .api-scope dt, .api-identity code { color: var(--muted); font-size: 14px; }
+.api-access .api-hint { margin: 12px 0 18px; }
+.api-help { display: grid; justify-items: start; gap: 10px; margin-top: var(--section-gap); }
+.api-help p, .api-result p, .api-scope dd, .api-editor p { margin: 0; }
+.api-help a { color: var(--tone); }
+.api-list { background: var(--layer); border: 1px solid var(--rule); border-radius: 14px; }
+.api-empty { display: grid; justify-items: center; text-align: center; gap: 10px; padding: 36px 20px; }
+.api-empty strong { color: var(--ink); font-size: 17px; }
+.api-credential {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 16px 24px;
+  align-items: center;
+  padding: 20px;
+}
+.api-credential + .api-credential { border-top: 1px solid var(--rule); }
+.api-identity > div { display: grid; gap: 4px; min-width: 0; }
+.api-access .api-identity h2 { font-size: 16px; }
+.api-identity code { font-size: 13px; }
+.api-symbol {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  color: var(--tone);
+  background: var(--accent);
+}
+.api-symbol .ui-icon { width: 21px; height: 21px; }
+.api-activity { display: grid; gap: 4px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.api-scope { display: grid; grid-template-columns: auto 1fr; gap: 7px 16px; font-size: 14px; margin: 0; }
+.api-scope, .api-expired, .api-credential .api-options:has(p) { grid-column: 1 / -1; }
+.api-credential .api-options:has(p) { order: 1; }
+.api-options p { margin: 0; flex-basis: 100%; }
+.api-options button:not(.primary), .api-done { border: 1px solid var(--rule); }
+.api-options button { min-height: 36px; }
+.api-credential .api-revoke { color: light-dark(#a4392c, #ffaca1); }
+.api-credential .api-revoke:hover { border-color: currentColor; background: transparent; }
+.api-credential .api-options:has(p) { border-top: 1px solid var(--rule); padding-top: 16px; }
+.api-access .settings-card .api-options { margin-top: 14px; }
+.api-expired, .api-access [role=alert], .api-editor [role=alert] { color: light-dark(#a4392c, #ffaca1); }
+.api-access [role=alert]:empty, .api-editor [role=alert]:empty { display: none; }
+
+.api-editor, .api-result {
+  max-width: 800px;
+  min-width: 0;
+  background: var(--layer);
+  border: 1px solid var(--rule);
+  border-radius: 16px;
+  padding: clamp(16px, 3vw, 28px);
+  display: grid;
+  gap: var(--section-gap);
+}
+.settings-panel > .api-editor { width: 100%; grid-template-columns: minmax(0, 1fr); }
+.api-fields, .api-choices { display: grid; gap: 8px 20px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.api-fields { row-gap: 16px; }
+.api-editor .api-hint { margin-top: -8px; }
+.api-editor fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.api-editor legend { padding: 0; margin-bottom: 10px; font-weight: 600; }
+.api-editor legend .api-count { margin-inline-start: 10px; }
+.api-editor input { min-width: 0; max-width: 100%; }
+.api-editor input:not([type=checkbox]) { width: 100%; padding: 9px 10px; }
+.api-editor input[type=search] { margin-bottom: 12px; }
+.api-choices label:not([hidden]) { display: flex; align-items: center; gap: 10px; min-height: 34px; cursor: pointer; }
+.api-choices input { margin: 0; flex: none; accent-color: var(--tone); }
+.api-editor .api-options { justify-content: flex-end; border-top: 1px solid var(--rule); padding-top: 18px; }
+.api-editor .api-options button { min-height: 40px; padding-inline: 16px; }
+
+.api-result { gap: 18px; }
+.api-result .api-symbol { border-radius: 50%; }
+.api-result .api-symbol .ui-icon { stroke-width: 2.5; }
+.api-reveal { display: grid; gap: 16px; padding: 18px 20px; border-radius: 12px; background: var(--wash); }
+.api-reveal strong { color: var(--tone); gap: 8px; }
+.api-reveal button { font-size: 14px; }
+.api-value {
+  display: block;
+  min-width: 0;
+  font: 600 16px/1.75 ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-variant-ligatures: none;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  -webkit-user-select: all;
+  user-select: all;
+  cursor: text;
+}
+.api-value:focus-visible { outline: 2px solid var(--tone); outline-offset: 4px; }
+.api-done { justify-self: end; padding: 9px 16px; }
+@container (max-width: 700px) {
+  .api-credential { grid-template-columns: minmax(0, 1fr) auto; }
+  .api-activity { grid-row: 2; grid-column: 1 / -1; }
+}
+@container (max-width: 530px) {
+  .api-fields, .api-choices, .api-credential { grid-template-columns: minmax(0, 1fr); }
+  .api-credential { padding: 16px; }
+  .api-credential .api-options { order: 1; }
+  .api-reveal { padding: 16px; }
+  .api-value { font-size: 15px; }
+  .api-reveal > div { display: contents; }
+  .api-reveal button { order: 1; justify-content: center; }
+  .api-done { justify-self: stretch; }
+}

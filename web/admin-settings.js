@@ -813,7 +813,7 @@ async function loadSMTP(section, adminEmail = '') {
   let sending = false
   let checking
   let saving = false
-  const checkButton = button(t('测试连接'), checkConnection)
+  const checkButton = button([icon('link'), t('测试连接')], checkConnection, { class: 'has-icon smtp-check' })
   const checkHelp = e('small', { class: 'workspace-settings-muted workspace-settings-span', id: 'smtp-check-help' })
   checkButton.setAttribute('aria-describedby', checkHelp.id)
   const test = form(async ({ email }) => {
@@ -859,6 +859,10 @@ async function loadSMTP(section, adminEmail = '') {
     const missing = missingSettings()
     checkHelp.textContent = missing || t('测试当前填写的连接和登录信息，不会保存设置或发送邮件。')
     checkButton.disabled = busy || !!missing
+    if (checkButton.ariaBusy !== String(!!checking)) {
+      checkButton.ariaBusy = String(!!checking)
+      checkButton.replaceChildren(icon(checking ? 'refresh' : 'link'), checking ? t('正在测试连接…') : t('测试连接'))
+    }
     saveButton.disabled = busy
     sendButton.disabled = busy || dirty || !settings.host || !settings.from
   }

@@ -7,9 +7,9 @@ Use the API to look up published documents from an internal search tool or an on
 ## Enable access and issue a credential
 
 1. A workspace administrator enables **Settings → Workspace → API access**. It is off by default. See the [administrator setting](images/api-settings.png) in Chinese.
-2. Open [**Settings → Personal → API credentials**](images/api-issue.png). For example, enter “On-call handbook index” as the purpose, choose the on-call space and keep read-only access. Enable attachment access to search file names and contents or download files.
+2. Open [**Settings → Personal → API credentials**](images/api-credentials.png) and select [**New credential**](images/api-issue.png). For example, enter “On-call handbook index” as the purpose, choose the on-call space and keep read-only access. Enable attachment access to search file names and contents or download files.
 3. Choose an expiry in local time. The default is 30 days. A member may hold up to 10 active credentials, each covering at most 30 spaces and valid for up to 365 days.
-4. Copy the complete value when it appears. It is shown only once. Save it in the calling application's secret manager. Keep it out of documentation, source code, URLs and logs. Leaving the page or switching tabs hides the complete value. You can still review the prefix, purpose, expiry and last use.
+4. Select **Create credential**. On the [one-time result page](images/api-result.png), select **Copy credential**, store the value in the calling application's secret manager, then return to the list. Keep it out of documentation, source code, URLs and logs. Leaving the page or switching tabs hides the complete value. You can still review the prefix, purpose, expiry and last use.
 
 ## Make a request
 
@@ -110,7 +110,8 @@ Updating a page that requires review returns 409. For each of the following step
 
 ## Rotation and troubleshooting
 
-- Rotating a credential invalidates its previous value immediately. To avoid an interruption, create a new one with the same or narrower scope, switch the application and revoke the earlier credential.
+- **Rotation does not extend the expiry date.** The previous key stops working immediately. Spaces, permissions and the expiry date stay the same.
+- **Expired credentials cannot be rotated.** Create a new credential and update the application. To avoid an interruption, create a new credential with the same or narrower scope before expiry, switch the application, verify access and revoke the old credential.
 - Revocation applies to new requests and to files awaiting transfer. It cannot recall content already delivered to the application.
 - Disabling API access revokes existing credentials. Issue new ones after re-enabling. Restored workspaces start with API access off. Verify members, spaces and permissions before enabling it again.
 - For errors, keep the HTTP status, `code` and `requestId`. A 401 requires a valid credential. A 400 indicates an invalid request. A 404 can mean the object is unavailable or outside your access. Each credential allows up to 60 calls per minute. The server also limits requests by source. For a 429, wait for the interval in `Retry-After`.

@@ -8,11 +8,18 @@ Open **Settings → Account → Notification preferences**. Choose email, direct
 - Pausing a channel cancels its queued deliveries and keeps your selections. Resuming applies only to new notifications. **Reset to defaults** clears optional subscriptions without removing your account binding. Save to apply, or undo your edits.
 - Upgrades preserve existing email and direct message subscriptions. Review assignments, transfers and interruptions can now be selected separately, as can space deletion outcomes. New options start unselected. Only eligible administrators see role-specific alerts.
 
+## Test SMTP
+
+In **Settings → Workspace → Email and Webhook → Mail service**, a workspace administrator enters the host, port, encryption method and sender address. For authenticated SMTP, also enter the username and password and select TLS or STARTTLS.
+
+- **Test connection** checks the current form values, encryption and sign-in without saving settings or sending mail. Leave the password blank to reuse it if the host, port, encryption and username are unchanged.
+- **Send test email** uses saved settings. To verify sender acceptance and delivery, save the settings, enter a recipient and send a test email.
+
 ## Registration
 
 Workspace administrators manage registration, approvals and allowed email domains under **Settings → System → System settings → Registration**.
 
-- **Allow registration with email verification** controls the registration link. New workspaces hide **Register** on the sign-in page by default. First configure the SMTP host, sender address and public site URL under **Settings → System → Mail settings**. Then turn on registration. Temporary mail outages leave the registration link visible.
+- **Allow registration with email verification** controls the registration link. New workspaces hide **Register** on the sign-in page by default. First configure the SMTP host, sender address and public site URL under **Settings → Workspace → Email and Webhook → Mail service**. Then turn on registration. Temporary mail outages leave the registration link visible.
 - **Require administrator approval for registration** is on by default, including after upgrades. When it is off, new users can sign in after verifying their email, entering a name and setting a password. Administrators must still process pending requests. Invited members continue to use the invitation process.
 - **Allowed email domains** starts blank and accepts valid email addresses from any domain. For example, enter `gmail.com, example.com` to allow only those two domains. Separate entries with commas, semicolons, spaces or line breaks. Chinese commas and semicolons also work. Saving removes duplicates and ignores case. List subdomains such as `mail.example.com` separately. Wildcards, full email addresses and URLs are unsupported. Clear the list and save to remove the restriction.
 
@@ -112,7 +119,7 @@ When **This review only** ends in publication, a temporary draft owner who can s
 
 - Knovia combines replies posted close together in one discussion. Watched pages produce one daily email per person at midnight Beijing time the next day, only when updates exist. Ordinary edits, autosaves and individual approvals do not each send email.
 - Collaboration emails direct recipients to sign in. They exclude draft contents, comment text, applicant email addresses, public links and passwords. Before displaying notifications or sending pending tasks, Knovia rechecks access and task status. Completed or expired tasks no longer generate email.
-- If the SMTP host, sender address or site URL is missing, the email column shows **Not set up**. Email controls, including category checkboxes, are disabled. Ask a workspace administrator to complete **Settings → System → Mail settings**, then refresh the page. Editing DM preferences preserves previous email subscriptions.
+- If the SMTP host, sender address or site URL is missing, the email column shows **Not set up**. Email controls, including category checkboxes, are disabled. Ask a workspace administrator to complete **Settings → Workspace → Email and Webhook → Mail service**, then refresh the page. Editing DM preferences preserves previous email subscriptions.
 - Replies, reviews, sharing, watched pages and registration approvals use a persistent database queue. Delivery resumes after restart and makes up to three attempts. Disabling an option cancels its queued mail. Mention and space deletion approval emails still send asynchronously after commit.
 - Registration verification, approval decisions, invitations, password recovery, password changes or resets, account suspension and administrator test emails are independent of notification preferences. Approval results and account changes trigger asynchronous delivery after a successful operation. Mail failures leave the operation in effect.
 

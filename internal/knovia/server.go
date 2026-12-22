@@ -758,6 +758,7 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/admin/space-creation", true, s.spaceCreationSettings)
 	s.route("GET /api/admin/smtp", true, s.smtpSettings)
 	s.route("PUT /api/admin/smtp", true, s.saveSMTPSettings)
+	s.route("POST /api/admin/smtp/check", true, s.checkSMTPConnection)
 	s.route("POST /api/admin/smtp/test", true, s.testSMTPSettings)
 	s.route("GET /api/spaces", true, s.spaces)
 	s.route("GET /api/spaces/{id}/settings", true, s.spaceSettings)

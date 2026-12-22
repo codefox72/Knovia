@@ -811,10 +811,15 @@ async function loadSMTP(section, adminEmail = '') {
   const testStatus = e('p', { class: 'workspace-settings-saved', role: 'status' })
   let dirty = false
   let sending = false
+  let checking
+  let saving = false
+  const checkButton = button(t('测试连接'), checkConnection)
+  const checkHelp = e('small', { class: 'workspace-settings-muted workspace-settings-span', id: 'smtp-check-help' })
+  checkButton.setAttribute('aria-describedby', checkHelp.id)
   const test = form(async ({ email }) => {
     if (sendButton.disabled) return
     sending = true
-    syncTestButton()
+    syncButtons()
     testError.textContent = ''
     testStatus.textContent = t('正在发送测试邮件…')
     try {
@@ -825,17 +830,66 @@ async function loadSMTP(section, adminEmail = '') {
       testError.textContent = failure.message
     } finally {
       sending = false
-      syncTestButton()
+      syncButtons()
     }
   }, [testControls,
-    e('small', { class: 'workspace-settings-muted workspace-settings-span' }, t('测试使用已保存的 SMTP 设置。修改后请先保存。')),
+    e('small', { class: 'workspace-settings-muted workspace-settings-span' }, t('发送测试邮件使用已保存的 SMTP 设置。修改后请先保存。')),
     testError, testStatus], t('发送测试邮件'))
   const sendButton = test.querySelector('button[type=submit]')
   testControls.append(sendButton)
   test.classList.add('workspace-settings-smtp-form')
 
-  function syncTestButton() {
-    sendButton.disabled = sending || dirty || !settings.host || !settings.from
+  function missingSettings() {
+    if (!host.value.trim() || !port.validity.valid || !from.value || !from.validity.valid)
+      return t('请填写 SMTP 主机、有效端口和发件人地址后再测试连接。')
+    if (!baseURL.validity.valid || (settings.signupEnabled && !baseURL.value))
+      return t('请填写有效的公开站点地址。')
+    const user = username.value.trim()
+    if ((user || password.value) && security.value === 'none') return t('使用 SMTP 认证时请选择 STARTTLS 或 TLS')
+    if (user && !password.value && settings.passwordSet) {
+      if (host.value.trim().toLowerCase() !== settings.host.toLowerCase() || Number(port.value) !== settings.port ||
+        security.value !== settings.security || user !== settings.username)
+        return t('更改 SMTP 主机、端口、加密方式或用户名后，请重新输入密码')
+    } else if (!!user !== !!password.value) return t('请输入配套的 SMTP 用户名和密码')
+    return ''
+  }
+
+  function syncButtons() {
+    const busy = saving || sending || !!checking
+    const missing = missingSettings()
+    checkHelp.textContent = missing || t('测试当前填写的连接和登录信息，不会保存设置或发送邮件。')
+    checkButton.disabled = busy || !!missing
+    saveButton.disabled = busy
+    sendButton.disabled = busy || dirty || !settings.host || !settings.from
+  }
+
+  function payload(values) {
+    const body = { ...values, port: Number(values.port) }
+    if (!body.password) delete body.password
+    return body
+  }
+
+  async function checkConnection() {
+    if (checkButton.disabled) return
+    const body = payload(Object.fromEntries(new FormData(editor)))
+    checking = new AbortController()
+    const { signal } = checking
+    error.textContent = ''
+    saved.textContent = t('正在测试连接…')
+    syncButtons()
+    try {
+      await api(`${path}/check`, { method: 'POST', body, signal })
+      if (!signal.aborted) saved.textContent = body.username.trim() ? t('SMTP 连接成功，身份验证已通过。') : t('SMTP 连接成功，未使用身份验证。')
+    } catch (failure) {
+      if (signal.aborted) return
+      saved.textContent = ''
+      error.textContent = failure.message
+    } finally {
+      if (!signal.aborted) {
+        checking = null
+        syncButtons()
+      }
+    }
   }
 
   function syncFields() {
@@ -848,20 +902,24 @@ async function loadSMTP(section, adminEmail = '') {
     from.value = settings.from || ''
     baseURL.value = settings.baseURL || ''
     dirty = false
-    syncTestButton()
+    syncButtons()
   }
 
   const editor = form(async values => {
+    if (saveButton.disabled) return
+    saving = true
+    syncButtons()
     error.textContent = ''
     saved.textContent = ''
-    const body = { ...values, port: Number(values.port) }
-    if (!body.password) delete body.password
     try {
-      settings = await api(path, { method: 'PUT', body })
+      settings = await api(path, { method: 'PUT', body: payload(values) })
       syncFields()
       saved.textContent = t('邮件设置已保存')
     } catch (failure) {
       error.textContent = failure.message
+    } finally {
+      saving = false
+      syncButtons()
     }
   }, [field(t('SMTP 主机'), host), field(t('端口'), port), field(t('连接加密'), security),
     e('small', { class: 'workspace-settings-muted workspace-settings-span' }, t('请按邮件服务商提供的端口选择加密方式。TLS 在连接时立即加密，STARTTLS 在连接后升级为加密传输。')),
@@ -869,12 +927,16 @@ async function loadSMTP(section, adminEmail = '') {
     e('div', {}, field(t('SMTP 密码'), password), passwordHelp), field(t('发件人地址'), from),
     e('div', { class: 'workspace-settings-span' }, field(t('公开站点地址'), baseURL),
       e('small', { class: 'workspace-settings-muted' }, t('验证邮件中的链接使用此地址，并自动附上应用子路径。'))),
-    footer, error, saved], t('保存邮件设置'))
-  footer.append(editor.querySelector('button[type=submit]'))
+    checkHelp, footer, error, saved], t('保存邮件设置'))
+  const saveButton = editor.querySelector('button[type=submit]')
+  footer.append(checkButton, saveButton)
   editor.classList.add('workspace-settings-smtp-form')
   editor.addEventListener('input', () => {
     dirty = true
-    syncTestButton()
+    checking?.abort()
+    checking = null
+    error.textContent = saved.textContent = ''
+    syncButtons()
   })
   syncFields()
   section.replaceChildren(e('h2', {}, t('SMTP 配置')), editor, e('h2', {}, t('发送测试邮件')), test)

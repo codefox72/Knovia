@@ -44,6 +44,7 @@ const workspaceActions = {
   'settings.history': t('修改快照间隔'),
   'settings.signup': t('修改注册设置'),
   'settings.smtp': t('修改邮件设置'),
+  'smtp.connect': t('测试 SMTP 连接'),
   'smtp.test': t('发送测试邮件'),
   'mattermost.verify': t('验证私信连接'),
   'mattermost.save': t('保存私信设置'),

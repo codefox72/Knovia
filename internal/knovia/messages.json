@@ -469,6 +469,8 @@
   "该审阅草稿已处理，请刷新页面": {"en":"This draft has already been processed. Refresh the page.","zh-TW":"該審閱草稿已處理，請重新整理頁面"},
   "该邮箱域名不允许自行注册，请更换邮箱或联系工作区管理员。": {"en":"Registration is unavailable for this email domain. Use a different email or contact your workspace administrator.","zh-TW":"該電子郵件網域不允許自行註冊，請更換電子郵件或聯繫工作區管理員。"},
   "该邮箱域名已不在允许注册的范围内。请先调整注册设置，或拒绝此申请。": {"en":"This email domain is no longer allowed. Update registration settings or decline the request.","zh-TW":"該電子郵件網域已不在允許註冊的範圍內。請先調整註冊設定，或拒絕此申請。"},
+  "请填写 SMTP 主机和发件人地址": {"en":"Enter the SMTP host and sender address","zh-TW":"請填寫 SMTP 主機和寄件人地址"},
+  "更改 SMTP 主机、端口、加密方式或用户名后，请重新输入密码": {"en":"Re-enter the password after changing the SMTP host, port, encryption or username","zh-TW":"變更 SMTP 主機、連接埠、加密方式或使用者名稱後，請重新輸入密碼"},
   "请先保存 SMTP 主机和发件人地址": {"en":"Save the SMTP host and sender address first","zh-TW":"請先儲存 SMTP 主機和發件人地址"},
   "请先在工作区设置中配置 SMTP、发件人邮箱和站点地址": {"en":"Configure SMTP, the sender address and site URL in workspace settings first","zh-TW":"請先在工作區設定中設定 SMTP、發件人電子郵件和網站地址"},
   "请先填写 SMTP 主机、发件人邮箱和站点地址": {"en":"Enter the SMTP host, sender email and site URL first","zh-TW":"請先填寫 SMTP 主機、發件人電子郵件和網站地址"},

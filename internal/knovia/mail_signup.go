@@ -62,15 +62,39 @@ func (s *Server) smtpSettings(w http.ResponseWriter, r *http.Request, u User) er
 	return nil
 }
 
+type smtpSettingsInput struct {
+	smtpConfig
+	Password *string `json:"password"`
+	Signup   *bool   `json:"signupEnabled"`
+}
+
+func (in smtpSettingsInput) resolve(old smtpConfig) (smtpConfig, error) {
+	c := in.smtpConfig
+	if in.Signup != nil {
+		c.SignupEnabled = *in.Signup
+	} else {
+		c.SignupEnabled = old.SignupEnabled
+	}
+	c.Host = strings.TrimSpace(c.Host)
+	c.Username = strings.TrimSpace(c.Username)
+	c.From = strings.TrimSpace(c.From)
+	c.BaseURL = strings.TrimSuffix(strings.TrimSpace(c.BaseURL), "/")
+	if in.Password != nil {
+		c.Password = *in.Password
+	} else if c.Username != "" && old.Password != "" {
+		if !strings.EqualFold(c.Host, old.Host) || c.Port != old.Port || c.Security != old.Security || c.Username != old.Username {
+			return smtpConfig{}, problem{400, "更改 SMTP 主机、端口、加密方式或用户名后，请重新输入密码"}
+		}
+		c.Password = old.Password
+	}
+	return c, c.validate()
+}
+
 func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User) (failure error) {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
 	}
-	var in struct {
-		smtpConfig
-		Password *string `json:"password"`
-		Signup   *bool   `json:"signupEnabled"`
-	}
+	var in smtpSettingsInput
 	if err := read(w, r, &in); err != nil {
 		return err
 	}
@@ -88,22 +112,8 @@ func (s *Server) saveSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	if err != nil {
 		return err
 	}
-	c := in.smtpConfig
-	if in.Signup != nil {
-		c.SignupEnabled = *in.Signup
-	} else {
-		c.SignupEnabled = old.SignupEnabled
-	}
-	c.Host = strings.TrimSpace(c.Host)
-	c.Username = strings.TrimSpace(c.Username)
-	c.From = strings.TrimSpace(c.From)
-	c.BaseURL = strings.TrimSuffix(strings.TrimSpace(c.BaseURL), "/")
-	if in.Password != nil {
-		c.Password = *in.Password
-	} else if c.Username != "" {
-		c.Password = old.Password
-	}
-	if err = c.validate(); err != nil {
+	c, err := in.resolve(old)
+	if err != nil {
 		return err
 	}
 	if _, err = tx.ExecContext(ctx, `UPDATE smtp_settings SET host=?,port=?,security=?,username=?,password=?,sender=?,base_url=?,signup_enabled=? WHERE singleton=1`,
@@ -235,6 +245,33 @@ func (s *Server) signupSettings(w http.ResponseWriter, r *http.Request, user Use
 	return nil
 }
 
+func (s *Server) checkSMTPConnection(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.Admin {
+		return problem{403, "需要管理员权限"}
+	}
+	r.Body = maxRequestBody(w, r.Body, 64<<10)
+	var in smtpSettingsInput
+	if err := read(w, r, &in); err != nil {
+		return err
+	}
+	old, err := scanSMTPSettings(s.db.QueryRowContext(r.Context(), smtpSettingsQuery))
+	if err != nil {
+		return err
+	}
+	c, err := in.resolve(old)
+	if err != nil {
+		return err
+	}
+	if c.Host == "" || c.From == "" {
+		return problem{400, "请填写 SMTP 主机和发件人地址"}
+	}
+	if err = s.recheckManagementScope(r, u, 0); err != nil {
+		return err
+	}
+	err = withSMTP(r.Context(), c, nil)
+	return s.finishSMTPTest(w, r, u, "smtp.connect", "connection", err)
+}
+
 func (s *Server) testSMTPSettings(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.Admin {
 		return problem{403, "需要管理员权限"}
@@ -267,17 +304,23 @@ func (s *Server) testSMTPSettings(w http.ResponseWriter, r *http.Request, u User
 	if err = s.recheckManagementScope(r, u, 0); err != nil {
 		return err
 	}
-	if err := sendSMTPMail(ctx, c, recipient, u.lang.text("Knovia SMTP 测试邮件"), u.lang.text("这封邮件通过工作区已保存的 SMTP 设置发送。\r\n")); err != nil {
-		auditFailure(context.WithoutCancel(ctx), s.db, u.ID, 0, "workspace", 1, "smtp.test", "delivery", "failed")
-		return err
+	err = sendSMTPMail(ctx, c, recipient, u.lang.text("Knovia SMTP 测试邮件"), u.lang.text("这封邮件通过工作区已保存的 SMTP 设置发送。\r\n"))
+	return s.finishSMTPTest(w, r, u, "smtp.test", "delivery", err)
+}
+
+func (s *Server) finishSMTPTest(w http.ResponseWriter, r *http.Request, u User, action, field string, failure error) error {
+	ctx := context.WithoutCancel(r.Context())
+	if failure != nil {
+		auditFailure(ctx, s.db, u.ID, 0, "workspace", 1, action, field, "failed")
+		return failure
 	}
 	// SMTP may take seconds. Keep network I/O outside the writer.
-	tx, err := s.db.BeginTx(context.WithoutCancel(ctx), nil)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if err = recordAuditAction(tx, u.ID, 0, "smtp.test", "delivery"); err != nil {
+	if err = recordAuditAction(tx, u.ID, 0, action, field); err != nil {
 		return err
 	}
 	if err = tx.Commit(); err != nil {
@@ -607,7 +650,9 @@ func (s *Server) completeSignup(w http.ResponseWriter, r *http.Request, _ User) 
 	return nil
 }
 
-func sendSMTPMail(ctx context.Context, c smtpConfig, recipient, subject, message string) error {
+// withSMTP negotiates the same connection for checks and delivery. A nil
+// deliver stops after the SMTP greeting, encryption and optional login.
+func withSMTP(ctx context.Context, c smtpConfig, deliver func(*smtp.Client) error) error {
 	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	address := net.JoinHostPort(c.Host, strconv.Itoa(c.Port))
@@ -620,6 +665,8 @@ func sendSMTPMail(ctx context.Context, c smtpConfig, recipient, subject, message
 	if err = raw.SetDeadline(deadline); err != nil {
 		return smtpProblem(err, "无法连接 SMTP 服务器")
 	}
+	stop := context.AfterFunc(ctx, func() { raw.SetDeadline(time.Now()) })
+	defer stop()
 	tlsConfig := &tls.Config{ServerName: c.Host, MinVersion: tls.VersionTLS12}
 	conn := raw
 	if c.Security == "tls" {
@@ -633,6 +680,9 @@ func sendSMTPMail(ctx context.Context, c smtpConfig, recipient, subject, message
 	if err != nil {
 		return smtpProblem(err, "SMTP 服务器未接受连接")
 	}
+	if err = client.Hello("localhost"); err != nil {
+		return smtpProblem(err, "SMTP 服务器未接受连接")
+	}
 	if c.Security == "starttls" {
 		if err = client.StartTLS(tlsConfig); err != nil {
 			return smtpProblem(err, "SMTP STARTTLS 连接失败，请检查加密方式和证书")
@@ -643,32 +693,43 @@ func sendSMTPMail(ctx context.Context, c smtpConfig, recipient, subject, message
 			return smtpProblem(err, "SMTP 身份验证失败，请检查用户名和密码")
 		}
 	}
-	if err = client.Mail(c.From); err != nil {
-		return smtpProblem(err, "SMTP 服务器拒绝发件人地址")
-	}
-	if err = client.Rcpt(recipient); err != nil {
-		return smtpProblem(err, "SMTP 服务器拒绝收件人地址")
-	}
-	data, err := client.Data()
-	if err != nil {
-		return smtpProblem(err, "SMTP 服务器未接受邮件")
-	}
-	subject = mime.BEncoding.Encode("UTF-8", subject)
-	if _, err = fmt.Fprintf(data, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", c.From, recipient, subject); err != nil {
-		return smtpProblem(err, "SMTP 服务器未接受邮件")
-	}
-	body := quotedprintable.NewWriter(data)
-	if _, err = io.WriteString(body, message); err != nil {
-		return smtpProblem(err, "SMTP 服务器未接受邮件")
-	}
-	if err = body.Close(); err != nil {
-		return smtpProblem(err, "SMTP 服务器未接受邮件")
-	}
-	if err = data.Close(); err != nil {
-		return smtpProblem(err, "SMTP 服务器未接受邮件")
+	if deliver != nil {
+		if err := deliver(client); err != nil {
+			return err
+		}
 	}
 	client.Quit()
 	return nil
+}
+
+func sendSMTPMail(ctx context.Context, c smtpConfig, recipient, subject, message string) error {
+	return withSMTP(ctx, c, func(client *smtp.Client) error {
+		if err := client.Mail(c.From); err != nil {
+			return smtpProblem(err, "SMTP 服务器拒绝发件人地址")
+		}
+		if err := client.Rcpt(recipient); err != nil {
+			return smtpProblem(err, "SMTP 服务器拒绝收件人地址")
+		}
+		data, err := client.Data()
+		if err != nil {
+			return smtpProblem(err, "SMTP 服务器未接受邮件")
+		}
+		subject = mime.BEncoding.Encode("UTF-8", subject)
+		if _, err = fmt.Fprintf(data, "From: %s\r\nTo: %s\r\nSubject: %s\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n", c.From, recipient, subject); err != nil {
+			return smtpProblem(err, "SMTP 服务器未接受邮件")
+		}
+		body := quotedprintable.NewWriter(data)
+		if _, err = io.WriteString(body, message); err != nil {
+			return smtpProblem(err, "SMTP 服务器未接受邮件")
+		}
+		if err = body.Close(); err != nil {
+			return smtpProblem(err, "SMTP 服务器未接受邮件")
+		}
+		if err = data.Close(); err != nil {
+			return smtpProblem(err, "SMTP 服务器未接受邮件")
+		}
+		return nil
+	})
 }
 
 func smtpProblem(err error, message string) problem {

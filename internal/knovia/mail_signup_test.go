@@ -121,6 +121,90 @@ func TestSMTPSettingsAreAdminOnlyAndWriteOnly(t *testing.T) {
 	f.request(f.admin, "PUT", "/api/admin/smtp", 400, settings, nil)
 }
 
+func TestSMTPConnectionChecksDraftWithoutDelivery(t *testing.T) {
+	f := setupFixture(t)
+	const endpoint = "/api/admin/smtp/check"
+	f.request(f.member, "POST", endpoint, 401, nil, nil)
+	f.addTestMember("member@example.test", "Member", "member secret")
+	f.request(f.member, "POST", "/api/login", 200, map[string]string{"email": "member@example.test", "password": "member secret"}, nil)
+	f.request(f.member, "POST", endpoint, 403, map[string]string{}, nil)
+
+	listener, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	commands := make(chan string, 2)
+	go func() {
+		for _, greeting := range []string{"250 hello", "550 private relay details"} {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			conn.SetDeadline(time.Now().Add(3 * time.Second))
+			p := textproto.NewConn(conn)
+			p.PrintfLine("220 ready")
+			var verbs []string
+			for {
+				line, err := p.ReadLine()
+				if err != nil {
+					break
+				}
+				verb, _, _ := strings.Cut(line, " ")
+				verbs = append(verbs, verb)
+				if verb == "QUIT" {
+					p.PrintfLine("221 goodbye")
+					break
+				}
+				p.PrintfLine("%s", greeting)
+			}
+			p.Close()
+			commands <- strings.Join(verbs, " ")
+		}
+	}()
+	before := f.request(f.admin, "GET", "/api/admin/smtp", 200, nil, nil)
+	body := map[string]any{"port": listener.Addr().(*net.TCPAddr).Port, "security": "none"}
+	f.request(f.admin, "POST", endpoint, 400, body, nil)
+	body["host"] = "127.0.0.1"
+	f.request(f.admin, "POST", endpoint, 400, body, nil)
+	body["from"] = "mailer@example.test"
+	f.request(f.admin, "POST", endpoint, 200, body, nil)
+	if got := <-commands; got != "EHLO QUIT" {
+		t.Fatalf("unexpected commands %q", got)
+	}
+	data := f.request(f.admin, "POST", endpoint, 502, body, nil)
+	if got := <-commands; got != "EHLO HELO" || bytes.Contains(data, []byte("private relay details")) {
+		t.Fatalf("unexpected handshake or unredacted response: %q", got)
+	}
+	after := f.request(f.admin, "GET", "/api/admin/smtp", 200, nil, nil)
+	if !bytes.Equal(before, after) {
+		t.Fatal("checking draft changed SMTP settings")
+	}
+	f.assertOperationRows("audit_events WHERE action='smtp.connect' AND result='success'", 1)
+	operationEvent(f, 0, 1, 1, "workspace", "smtp.connect", "failed")
+}
+
+func TestSMTPConnectionDoesNotForwardSavedPasswordToChangedDestination(t *testing.T) {
+	f := setupFixture(t)
+	port, _ := localSMTPRelay(t, "")
+	config := map[string]any{"host": "127.0.0.1", "port": port, "security": "starttls", "from": "user@example.test", "username": "user", "password": "private test password"}
+	f.request(f.admin, "PUT", "/api/admin/smtp", 200, config, nil)
+	delete(config, "password")
+	const endpoint = "/api/admin/smtp/check"
+	// A cleartext-only relay must fail before the client sends a password.
+	data := f.request(f.admin, "POST", endpoint, 502, config, nil)
+	if !bytes.Contains(data, []byte("STARTTLS")) || bytes.Contains(data, []byte("private test password")) {
+		t.Fatal("unexpected SMTP security failure response")
+	}
+	for key, value := range map[string]any{"host": "localhost", "port": 465, "security": "tls", "username": "another"} {
+		old := config[key]
+		config[key] = value
+		f.request(f.admin, "POST", endpoint, 400, config, nil)
+		f.request(f.admin, "PUT", "/api/admin/smtp", 400, config, nil)
+		config[key] = old
+	}
+}
+
 func TestAdminCanSendATestEmailUsingSavedSMTP(t *testing.T) {
 	f := setupFixture(t)
 	const endpoint = "/api/admin/smtp/test"

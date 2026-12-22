@@ -26,6 +26,49 @@ func (f *fixture) memberLimit(user, limit int64) map[string]any {
 	return change
 }
 
+func TestAccountStorageListsCurrentSpacesForSelf(t *testing.T) {
+	f := setupFixture(t)
+	m := addPermissionAccount(f, "reader", 1)
+	second := permissionScenarioSpace(f, "view")
+	f.addSpaceMember(second.ID, m.id)
+	private := permissionScenarioSpace(f, "view")
+	if _, err := f.app.db.Exec(`INSERT INTO storage_objects VALUES
+ ('reserved','own',0,1,?1,3),('upload','unrelated',0,1,1,72),('upload','private',0,?2,?1,9);
+ INSERT INTO storage_member_defaults VALUES(1,10);
+ INSERT INTO storage_member_limits VALUES(?3,?1,0)`, m.id, private.ID, second.ID); err != nil {
+		t.Fatal(err)
+	}
+	var report struct {
+		Used   int64
+		Spaces []struct {
+			memberUsage
+			Space int64
+			Name  string
+		}
+	}
+	const path = "/api/account/storage?view=spaces&user=1"
+	f.request(m.client, "GET", path, 200, nil, &report)
+	if report.Used != 12 || len(report.Spaces) != 2 {
+		t.Fatalf("expected personal total and two visible memberships: %+v", report)
+	}
+	for _, row := range report.Spaces {
+		want := memberUsage{Source: "member"}
+		if row.Space == 1 {
+			want = memberUsage{Used: 3, Reserved: 3, Limit: 10, Source: "space"}
+		} else if row.Space != second.ID {
+			t.Fatalf("unexpected space %d", row.Space)
+		}
+		if row.Name == "" || row.memberUsage != want {
+			t.Fatalf("unexpected space usage %+v", row)
+		}
+	}
+	f.request(m.client, "POST", "/api/spaces/1/participation", 200, map[string]string{"action": "leave"}, nil)
+	f.request(m.client, "GET", path, 200, nil, &report)
+	if len(report.Spaces) != 1 || report.Spaces[0].Space != second.ID || report.Used != 12 {
+		t.Fatal("leaving a space should hide its details without changing the personal balance")
+	}
+}
+
 func TestStorageMemberLimits(t *testing.T) {
 	f := setupFixture(t)
 	user := f.addAccountTestMember()

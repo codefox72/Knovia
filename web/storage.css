@@ -29,14 +29,34 @@
 :is(.storage-usage, .space-metrics) progress::-webkit-progress-value { background: var(--tone); border-radius: 8px; }
 :is(.storage-usage, .space-metrics) progress::-moz-progress-bar { background: var(--tone); border-radius: 8px; }
 
-.personal-balance {
-  display: grid;
-  gap: 10px;
-  padding-top: 16px;
-  border-top: 1px solid var(--rule);
-  overflow-wrap: anywhere;
+.personal-usage { container: usage / inline-size; }
+.usage-frame { background: var(--layer); border: 1px solid var(--rule); border-radius: 12px; }
+.usage-table { width: 100%; table-layout: fixed; border-spacing: 0; font-size: 14px; line-height: 1.5; }
+.usage-table :is(th, td) { padding: 16px; text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.usage-table thead th { padding-block: 12px; font-size: 13px; color: var(--muted); font-weight: 500; }
+.usage-table thead th:first-child { width: 22%; }
+.usage-table thead th:nth-child(2) { width: 31%; }
+.usage-table tbody :is(th, td) { border-top: 1px solid var(--rule); }
+.usage-total { background: var(--wash); font-weight: 600; }
+.usage-table .storage-usage { gap: 10px; font-size: inherit; }
+.usage-table .member-ai-meter { gap: 8px; }
+.usage-table .usage-hint, .usage-table .member-ai-meter small:not(.ai-full,.ai-near), .usage-off {
+  color: var(--muted); font-weight: 400; font-size: 13px;
 }
-.personal-balance + .personal-balance { margin-top: var(--section-gap); }
-.personal-balance .storage-usage { font-size: 15px; gap: 10px; }
-.personal-balance small, .personal-storage > p { color: var(--muted); font-size: 13px; }
-.personal-storage > p { margin: var(--section-gap) 0 0; line-height: 1.65; }
+.usage-table .usage-hint { display: block; margin-top: 8px; }
+.usage-notes { display: grid; gap: 8px; margin-top: var(--section-gap); color: var(--muted); font-size: 13px; line-height: 1.65; }
+.usage-notes p { margin: 0; }
+@container usage (max-width: 680px) {
+  .usage-table, .usage-table tbody { display: block; }
+  .usage-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .usage-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; padding: 16px; }
+  .usage-table tr + tr { border-top: 1px solid var(--rule); }
+  .usage-table tbody :is(th, td) { display: block; border: 0; padding: 0; }
+  .usage-table tbody :is(th, td:nth-child(2), td[colspan]) { grid-column: 1 / -1; }
+  .usage-table .usage-total { border-radius: 12px 12px 0 0; }
+  .usage-table tbody th { font-size: 16px; }
+  .usage-table td::before { content: attr(data-label); display: block; margin-bottom: 8px; color: var(--muted); font-size: 12px; font-weight: 500; }
+}
+@container usage (max-width: 335px) {
+  .usage-table tr { grid-template-columns: minmax(0, 1fr); }
+}

@@ -1,6 +1,7 @@
 import { t, locale } from './i18n.js'
 import { api, button, dialog, element as e, field, form, input, notice, personName } from './dom.js'
-import { aiSummary, editMemberAI, memberAIColumns } from './answer-members.js'
+import { limitReset } from './answer-limits.js'
+import { aiMeter, aiSummary, editMemberAI, memberAIColumns } from './answer-members.js'
 import { icon } from './icons.js'
 import { select } from './select.js'
 import './storage.css'
@@ -44,19 +45,64 @@ function usage({ used, limit, reserved }, warning) {
     warningText ? e('strong', { class: percent >= 90 ? 'storage-critical' : '', role: 'status' }, warningText) : null)
 }
 
-export async function showPersonalStorage(card, space) {
-  const data = await api(personalPath(space?.id))
-  function summary(label, item, help) {
-    return e('div', { class: 'personal-balance' }, e('strong', {}, label), usage(item, data.warning),
-      item.source ? e('small', {}, sources[item.source]) : null,
-      item.limit ? e('small', {}, t('剩余配额'), ' ', bytes(Math.max(0, item.limit - item.used))) : null,
-      item.limit && item.used >= item.limit ? e('small', {}, help) : null)
+export async function showPersonalUsage(panel) {
+  let data, answers
+  try {
+    [data, answers] = await Promise.all([api('/api/account/storage?view=spaces'), api('/api/account/answers/limits')])
+  } catch (error) {
+    panel.replaceChildren(e('p', { role: 'alert' }, error.message), button(t('重试'), () => showPersonalUsage(panel)))
+    return
   }
-  card.classList.add('personal-storage')
-  card.replaceChildren(e('h2', {}, t('个人存储')),
-    summary(t('跨空间个人总额'), data, t('个人总额不足，请联系系统管理员')))
-  if (data.member) card.append(summary(space.name + ' · ' + t('本空间成员配额'), data.member, t('本空间成员额度不足，请联系空间管理员')))
-  card.append(e('p', {}, t('包含你的上传和头像。回收站中的文件仍占用配额。'), ' ', t('单个附件上限'), ' ', bytes(data.file)))
+  const aiBySpace = new Map(answers.spaces.map(item => [item.space, item]))
+  const total = { usedCalls: 0, usedTokens: 0, reported: 0, supportsTokens: false }
+  let other = data.used
+  for (const space of data.spaces) {
+    other -= space.used
+    const ai = aiBySpace.get(space.space)
+    if (!ai) continue
+    total.usedCalls += ai.usedCalls
+    total.usedTokens += ai.usedTokens
+    total.reported += ai.reported
+    total.supportsTokens ||= ai.supportsTokens
+  }
+
+  const storage = t('存储用量')
+  const calls = t('今日 AI 调用')
+  const tokens = t('今日 Token')
+  const cell = (label, ...contents) => e('td', { 'data-label': label }, ...contents)
+  const hint = text => text ? e('small', { class: 'usage-hint' }, text) : null
+  function storageCell(item, overall) {
+    const exceeded = item.limit && item.used >= item.limit
+    const help = overall ? t('个人总额不足，请联系系统管理员') : t('本空间成员额度不足，请联系空间管理员')
+    const remaining = item.limit && !exceeded ? t('剩余配额') + ' ' + bytes(item.limit - item.used) : ''
+    const details = [sources[item.source], remaining].filter(Boolean).join(' · ')
+    return cell(storage, usage(item, data.warning), hint(exceeded ? help : details))
+  }
+  function aiCells(ai, overall = false) {
+    const state = overall ? '' : !ai ? t('AI 未开启') : !ai.enabled ? t('空间 AI 未开启') : ai.disabled ? t('已禁用 AI') : ''
+    if (!overall && state && !ai?.usedCalls) return e('td', { colspan: 2, class: 'usage-off', 'data-label': 'AI' }, state)
+    const limits = !overall && !state
+    const source = limits ? (ai.inherited ? t('跟随空间默认') : t('单独设置')) : ''
+    const note = limits && ai.spaceBlocked ? t('相关空间的今日 AI 额度已用完。') : source
+    return [
+      cell(calls, aiMeter(ai, 'calls', limits), overall ? null : hint(state || note)),
+      cell(tokens, ai.supportsTokens || ai.reported ? aiMeter(ai, 'tokens', limits && ai.supportsTokens)
+        : e('span', { class: 'usage-off' }, ai.usedCalls ? t('未返回') : '—'))
+    ]
+  }
+  const table = e('table', { class: 'usage-table', 'aria-label': t('各空间用量') },
+    e('thead', {}, e('tr', {}, [t('空间'), storage, calls, tokens].map(name => e('th', { scope: 'col' }, name)))),
+    e('tbody', {},
+      e('tr', { class: 'usage-total' }, e('th', { scope: 'row' }, t('全部空间')), storageCell(data, true), aiCells(total, true)),
+      data.spaces.map(item => e('tr', {}, e('th', { scope: 'row' }, item.name), storageCell(item, false),
+        aiCells(aiBySpace.get(item.space))))))
+  panel.replaceChildren(e('div', { class: 'usage-frame' }, table),
+    e('div', { class: 'usage-notes' },
+      data.spaces.length ? null : e('p', {}, t('尚未加入任何空间。')),
+      e('p', {}, t('存储总额包含上传文件和头像，回收站中的文件仍计入用量。'), ' ', t('单个附件上限'), ' ', bytes(data.file)),
+      other > 0 ? e('p', {}, t`其中 ${bytes(other)} 来自头像或当前空间列表以外的文件。`) : null,
+      aiBySpace.size ? e('p', {}, t('AI 用量按空间合计。跨空间问答在每个涉及的空间各计 1 次，Token 在空间间分摊。'), ' ', limitReset()) : null,
+      aiBySpace.size ? e('p', {}, t('斜线后为个人上限。各空间的 AI 配额独立生效，同时受空间和工作区上限约束。')) : null))
 }
 
 const amount = (key, value, options = {}) => input(key, { type: 'number', min: 0, max: 1024 ** 2, step: 'any', required: true, value, ...options })

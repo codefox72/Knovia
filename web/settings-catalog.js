@@ -18,7 +18,7 @@ export function settingsCatalog(admin, managesSpaces) {
   const preferences = t('使用偏好')
   personal(account, 'person', t('个人资料'), t('更新其他成员看到的姓名、职位、简介和头像。'), 'profile', t('退出登录 导出本地草稿'))
   personal(account, 'key', t('登录与安全'), t('修改登录密码，管理绑定到当前账号的第三方登录方式。'), 'identities', admin ? t('登录方式') : 'GitHub OIDC ' + t('登录方式'))
-  personal(account, 'table', t('我的用量'), t('查看个人存储占用，以及你在各空间的 AI 用量和上限。'), 'usage', 'Token')
+  personal(account, 'table', t('我的用量'), t('查看各空间的个人存储、今日 AI 用量及合计。'), 'usage', 'Token')
   personal(preferences, 'monitor', t('界面与编辑'), t('调整自己的语言、主题、页面宽度和编辑习惯。'), 'preferences', t('偏好设置'))
   personal(preferences, 'bell', t('通知偏好'), t('选择哪些通知通过邮件或私信接收，管理私信收件账号。'), 'notifications', 'Slack Rocket.Chat Mattermost')
   personal(preferences, 'code', t('API 凭证'), t('为以你身份访问 Knovia 的应用创建或撤销凭证。请妥善保管密钥。'), 'tokens', 'Token')

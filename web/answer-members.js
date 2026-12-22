@@ -1,7 +1,7 @@
 import { api, button, dialog, element as e, field, form, notice, personName } from './dom.js'
 import { t, locale } from './i18n.js'
 import { select } from './select.js'
-import { limitInput, limitReset } from './answer-limits.js'
+import { limitInput } from './answer-limits.js'
 import './answer-members.css'
 
 const format = n => n.toLocaleString(locale)
@@ -9,15 +9,15 @@ const cap = n => n ? format(n) : t('不限')
 const tokenCount = item => item.usedCalls && !item.reported ? t('未返回') : format(item.usedTokens)
 const used = (item, tokens) => [format(item.usedCalls) + ' ' + t('次'), tokens ? tokenCount(item) + ' token' : ''].filter(Boolean).join(' · ')
 
-export function aiMeter(item, key) {
+export function aiMeter(item, key, showLimit = true) {
   const tokens = key === 'tokens'
   const n = tokens ? item.usedTokens : item.usedCalls
-  const limit = item[key]
+  const limit = showLimit ? item[key] : 0
   const full = limit > 0 && n >= limit
   const near = limit > 0 && n >= limit * 0.8
   const missing = tokens && item.usedCalls > item.reported
   return e('div', { class: 'member-ai-meter' },
-    e('span', { class: full ? 'ai-full' : near ? 'ai-near' : '' }, (tokens ? tokenCount(item) : format(n)) + ' / ' + cap(limit)),
+    e('span', { class: full ? 'ai-full' : near ? 'ai-near' : '' }, (tokens ? tokenCount(item) : format(n)) + (showLimit ? ' / ' + cap(limit) : '')),
     full ? e('small', { class: 'ai-full' }, t('已达上限')) : near ? e('small', { class: 'ai-near' }, t('接近上限')) : null,
     missing ? e('small', {}, t`有 ${item.usedCalls - item.reported} 次未返回用量`) : null)
 }
@@ -107,34 +107,4 @@ export function editMemberAI(space, ai, member, reload) {
   actions.append(button(t('取消'), () => modal.close()), save)
   const modal = dialog(member ? t('设置 AI 配额') : t('设置成员默认 AI 配额'), editor)
   modal.classList.add('member-ai-dialog')
-}
-
-export function personalAI() {
-  const title = t('我的 AI 用量')
-  const host = e('section', { class: 'settings-card personal-ai', 'aria-label': title, hidden: true })
-  async function load() {
-    try {
-      const { spaces } = await api('/api/account/answers/limits')
-      if (!spaces.length) { host.hidden = true; return }
-      const picker = select('usageSpace', spaces.map(row => [row.space, row.name]), { 'aria-label': t('空间') })
-      const detail = e('div')
-      function render() {
-        const row = spaces.find(s => s.space === Number(picker.value))
-        const state = !row.enabled ? t('空间 AI 未开启') : row.disabled ? t('已禁用 AI') : row.spaceBlocked ? t('相关空间的今日 AI 额度已用完。') :
-          row.inherited ? t('跟随空间默认') : t('单独设置')
-        const meter = (label, key) => e('div', { class: 'ai-meter' }, label, aiMeter(row, key))
-        detail.replaceChildren(e('p', {}, state), row.disabled ? e('p', {}, t('今日已用'), ' ', used(row, row.supportsTokens)) :
-          e('div', { class: 'ai-usage' }, meter(t('今日 AI 调用'), 'calls'), row.supportsTokens ? meter(t('今日 token'), 'tokens') : null))
-      }
-      picker.addEventListener('change', render)
-      render()
-      host.replaceChildren(e('h2', {}, title), spaces.length > 1 ? picker : e('strong', {}, spaces[0].name), detail,
-        e('small', {}, t('空间和工作区上限仍生效。'), limitReset()))
-    } catch (failure) {
-      host.replaceChildren(e('h2', {}, title), e('p', { role: 'alert' }, failure.message), button(t('重试'), load))
-    }
-    host.hidden = false
-  }
-  void load()
-  return host
 }

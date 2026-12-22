@@ -164,7 +164,7 @@ test('AI settings test a sample, switch providers live and never show a saved ke
   await click('保存')
   await row.getByText('0 / 150', { exact: true }).waitFor()
   await tab.goto('/?settings=usage')
-  await tab.getByRole('region', { name: '我的 AI 用量' }).getByText('0 / 150', { exact: true }).waitFor()
+  await tab.getByRole('table', { name: '各空间用量' }).getByText('0 / 150', { exact: true }).waitFor()
   await tab.goto('/?settings=space-ai')
   await toggle.click()
   await tab.locator('[role=switch][aria-checked=false]').waitFor()

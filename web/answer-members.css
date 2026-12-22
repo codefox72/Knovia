@@ -7,17 +7,9 @@
 .member-ai-dialog .actions { gap: 12px; justify-content: flex-end; }
 .member-ai-dialog .field, .member-ai-dialog input, .member-ai-dialog .custom-select { width: 100%; min-width: 0; }
 .member-ai-dialog .member-ai-fields:not([hidden]) { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); }
-.member-ai-dialog [hidden], .member-ai-dialog [role=alert]:empty, .personal-ai[hidden] { display: none; }
+.member-ai-dialog [hidden], .member-ai-dialog [role=alert]:empty { display: none; }
 .member-ai-who { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 14px; align-items: baseline; overflow-wrap: anywhere; }
-.member-ai-dialog .member-ai-tip, .member-ai-who > span, .personal-ai small { color: var(--muted); font-size: 13px; margin: 0; line-height: 1.6; }
-.personal-ai > .custom-select { max-width: min(100%, 360px); }
-.personal-ai > div:not(:empty) { display: grid; gap: var(--item-gap); margin-block: 14px; }
-.personal-ai > div > p { margin: 0; }
-.personal-ai .ai-meter { gap: 10px; align-content: start; }
-.personal-ai > small { display: block; }
-.personal-ai .ai-meter { color: var(--muted); font-size: 13px; }
-.personal-ai .member-ai-meter > span:not(.ai-near,.ai-full) { color: var(--ink); }
-.personal-ai .member-ai-meter > span { font-size: 15px; font-weight: 600; }
+.member-ai-dialog .member-ai-tip, .member-ai-who > span { color: var(--muted); font-size: 13px; margin: 0; line-height: 1.6; }
 @media (max-height: 440px) and (min-width: 500px) {
   .member-ai-dialog[open] { width: min(96%, 780px); }
   .member-ai-dialog .form { display: grid; grid-template-columns: 1fr 1.45fr; gap: 10px 14px; align-items: end; }

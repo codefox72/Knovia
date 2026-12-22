@@ -34,26 +34,37 @@ test('personal storage and AI spacing is independent of the settings visited fir
   page.setDefaultTimeout(4500)
   await page.route('**/api/account/storage*', route => route.fulfill({ json: {
     used: 350000, limit: 800000, file: 40000, warning: 85,
-    member: { used: 92000, limit: 90000, source: 'system', reserved: 2048 },
+    spaces: [
+      { space: 1, name: '工作组 1', used: 92000, limit: 90000, source: 'system', reserved: 2048 },
+      { space: 2, name: '工作组 2', used: 258000, limit: 0, source: 'space' },
+    ],
   } }))
   await page.route('**/api/account/answers/limits', route => route.fulfill({ json: {
     spaces: [1, 2].map(space => ({ space, name: '工作组 ' + space, enabled: true, inherited: true,
       calls: 5, usedCalls: 5, tokens: 15000, usedTokens: 14000, supportsTokens: true, reported: 4 })),
   } }))
   await page.goto('/?settings=usage')
+  const table = page.getByRole('table', { name: '各空间用量' })
   const verify = async () => {
-    await page.locator('.personal-ai .ai-meter').first().waitFor()
-    await page.locator('.personal-balance .storage-critical').first().waitFor()
-    assert.equal(await page.locator('.personal-balance progress').count(), 2)
+    await table.locator('.storage-critical').first().waitFor()
+    const rows = table.locator('tbody tr')
+    assert.equal(await rows.count(), 3)
+    assert.match(await rows.first().innerText(), /全部空间/)
+    await rows.first().getByText('10', { exact: true }).waitFor()
+    await rows.first().getByText('28,000', { exact: true }).waitFor()
+    await rows.first().getByText('有 2 次未返回用量').waitFor()
+    assert.equal(await table.locator('progress').count(), 2)
+    assert.equal(await page.getByRole('combobox', { name: '空间' }).count(), 0)
     await checkMeters(page)
-    const gaps = await page.evaluate(() => {
-      const gap = selector => {
-        const node = document.querySelector(selector)
-        return node.nextElementSibling.getBoundingClientRect().top - node.getBoundingClientRect().bottom
-      }
-      return [gap('.personal-ai .custom-select'), gap('.personal-balance'), gap('.personal-ai .member-ai-meter span')]
+    const gaps = await table.evaluate(node => {
+      const rect = el => el.getBoundingClientRect()
+      const label = node.querySelector('tbody tr:nth-child(2) .member-ai-meter span')
+      const bar = node.querySelector('progress')
+      const next = node.querySelector('tbody tr:nth-child(2) .storage-usage')
+      return [rect(label.nextElementSibling).top - rect(label).bottom,
+        rect(next).top - rect(bar).bottom, document.documentElement.scrollWidth - innerWidth]
     })
-    assert.ok(gaps[0] >= 10 && gaps[1] >= 12 && gaps[2] >= 5, 'AI, storage groups and AI status gaps ' + gaps)
+    assert.ok(gaps[0] >= 5 && gaps[1] >= 12 && gaps[2] <= 0, 'AI status gap, usage row gap, overflow ' + gaps)
   }
   for (const size of sizes) { await resize(page, size); await verify() }
   await resize(page, sizes[0])

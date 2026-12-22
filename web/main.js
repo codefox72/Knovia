@@ -1,12 +1,11 @@
 import { watchPending, refreshPending, pendingMarker, pendingOverview } from './settings-pending.js'
-import { personalAI } from './answer-members.js'
 import { switchTrack } from './switch.js'
 import { t, locale, languages } from './i18n.js'
 import { accountNameField, brand, confirmPasswordMatch, newPasswordFields } from './auth.js'
 import { homePage } from './space-home.js'
 import { spaceShortcuts } from './space-shortcuts.js'
 import { showSpaceAttachments } from './space-attachments.js'
-import { notifyStorageWarning, showPersonalStorage, storageCard } from './storage.js'
+import { notifyStorageWarning, showPersonalUsage, storageCard } from './storage.js'
 import { $, api, refreshLanguage, appPath, basePath, draftStoragePath, sessionScope, workspaceScope, button, closeFloatingPanel, decorateMenu, dialog, downloadFile, element as e, field, form, htmlView, iconButton, input, menuGroup, notice, popoverMenu, revealCurrent, run, userName, pageTitle } from './dom.js'
 import { activateDrawerPane, closeDrawerPane, openDrawerPane } from './page-drawer.js'
 import { select } from './select.js'
@@ -1309,9 +1308,9 @@ function refreshAvatars() {
 }
 
 function renderUsage(host) {
-  const storage = e('section', { class: 'settings-card', 'aria-label': t('个人存储') })
-  run(() => showPersonalStorage(storage, state.spaces.find(s => s.id === state.space)))
-  host.append(e('section', { class: 'settings-panel' }, storage, personalAI()))
+  const usage = e('section', { class: 'settings-panel personal-usage' })
+  host.append(usage)
+  run(() => showPersonalUsage(usage))
 }
 
 function renderProfile(host) {

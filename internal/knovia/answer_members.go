@@ -208,7 +208,7 @@ func (s *Server) myAnswerLimits(w http.ResponseWriter, r *http.Request, u User) 
  EXISTS(SELECT 1 FROM enabled_answer_spaces WHERE space_id=s.space_id),s.supports_tokens,
  (s.calls>0 AND s.used_calls>=s.calls OR s.supports_tokens AND s.tokens>0 AND s.used_tokens>=s.tokens)
  FROM answer_member_meters a JOIN answer_space_meters s ON s.space_id=a.space_id
- WHERE a.user_id=? AND EXISTS(SELECT 1 FROM answer_model_state WHERE tested=1)
+ WHERE a.user_id=? AND (a.used_calls>0 OR EXISTS(SELECT 1 FROM answer_model_state WHERE tested=1))
  AND NOT EXISTS(SELECT 1 FROM space_bans b WHERE b.space_id=s.space_id AND b.user_id=a.user_id)
  ORDER BY s.name,s.space_id`, u.ID)
 	if err != nil {

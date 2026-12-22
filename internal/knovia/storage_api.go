@@ -110,7 +110,44 @@ func (s *Server) storageReport(w http.ResponseWriter, r *http.Request, u User) e
 	return nil
 }
 
+type personalSpaceStorage struct {
+	memberUsage
+	Space int64  `json:"space"`
+	Name  string `json:"name"`
+}
+
+// Start with current memberships so empty spaces appear, but files retained
+// after leaving a space only contribute to the user's overall balance.
+func personalStorageBySpace(tx *sql.Tx, user, system int64) ([]personalSpaceStorage, error) {
+	rows, err := tx.Query(`WITH usage AS (
+ SELECT space_id,sum(bytes) AS used,coalesce(sum(bytes) FILTER(WHERE kind='reserved'),0) AS reserved
+ FROM storage_objects WHERE user_id=?1 AND space_id>0 GROUP BY space_id
+)
+ SELECT s.id,s.name,coalesce(u.used,0),coalesce(u.reserved,0),coalesce(l.bytes,d.bytes,?2),
+ CASE WHEN l.bytes IS NOT NULL THEN 'member' WHEN d.bytes IS NOT NULL THEN 'space' ELSE 'system' END
+ FROM space_memberships m JOIN active_spaces s ON s.id=m.space_id
+ LEFT JOIN usage u ON u.space_id=m.space_id
+ LEFT JOIN storage_member_defaults d ON d.space_id=m.space_id
+ LEFT JOIN storage_member_limits l ON l.space_id=m.space_id AND l.user_id=m.user_id
+ WHERE m.user_id=?1 AND NOT EXISTS(SELECT 1 FROM space_bans b WHERE b.space_id=m.space_id AND b.user_id=m.user_id)
+ ORDER BY s.name,s.id`, user, system)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []personalSpaceStorage{}
+	for rows.Next() {
+		var item personalSpaceStorage
+		if err = rows.Scan(&item.Space, &item.Name, &item.Used, &item.Reserved, &item.Limit, &item.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 func (s *Server) accountStorage(w http.ResponseWriter, r *http.Request, u User) error {
+	w.Header().Set("Cache-Control", "no-store")
 	tx, err := s.readers.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return err
@@ -142,6 +179,11 @@ func (s *Server) accountStorage(w http.ResponseWriter, r *http.Request, u User) 
 			return e
 		}
 		info["member"] = local
+	} else if r.URL.Query().Get("view") == "spaces" {
+		info["spaces"], err = personalStorageBySpace(tx, u.ID, c.Member)
+		if err != nil {
+			return err
+		}
 	}
 	write(w, 200, info)
 	return nil

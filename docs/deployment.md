@@ -264,7 +264,7 @@ location /knovia/ {
 
 工作区管理员进入「设置 → 系统 → Webhook → 新增 Webhook」。选择平台，填写连接名称和对应凭据。群推送和个人私信各最多 32 条。服务器预设、停用和待测试连接均计入对应类别。多个空间或成员使用同一连接只占一个名额。实例标识留空可自动生成。通用 HTTPS 须提供至少 32 字节的签名密钥，飞书按机器人设置选填。Mattermost 和 Rocket.Chat 可以选择「群推送」或「个人私信」，两种用途可以共用同一条 Incoming Webhook，也可以各用独立地址。已有另一种用途的界面连接时，在「地址来源」选择复用，或手动填写地址。复用只复制地址，仍要分别测试、授权和启用。后续在 Knovia 修改或删除一条连接不影响另一条。在外部平台撤销共用令牌会同时影响两条连接。
 
-用当前密码保存。保存时不会外发，展开「测试与授权」后才会发送虚构事件或私信验证码。测试通过后勾选范围和事件，再启用。群推送由[空间管理员订阅](#空间群推送)，私信由成员在「账号 → 私信通知」选择并验证。仅修改 Webhook 名称会保留授权。更换地址或凭据会清除旧授权、订阅、绑定和队列，删除连接也会移除相应投递设置。
+用当前密码保存。保存时不会外发，展开「测试与授权」后才会发送虚构事件或私信验证码。测试通过后勾选范围和事件，再启用。群推送由[空间管理员订阅](#空间群推送)，私信由成员在「账号 → 通知偏好 → 绑定私信」选择并验证。仅修改 Webhook 名称会保留授权。更换地址或凭据会清除旧授权、订阅、绑定和队列，删除连接也会移除相应投递设置。
 
 [查看连接列表示例](images/webhook-connections.png)
 
@@ -279,7 +279,7 @@ location /knovia/ {
 | Slack | 在目标频道安装 [Incoming Webhook](https://docs.slack.dev/messaging/sending-messages-using-incoming-webhooks/)，填写 `https://hooks.slack.com/services/…` 地址。 | 填写授予 `chat:write` 的 Bot Token（`xoxb-` 开头）。Knovia 通过 [chat.postMessage](https://docs.slack.dev/reference/methods/chat.postMessage/) 发送。测试和绑定填写成员 ID，例如 `U0123456789`。 |
 | Rocket.Chat | 在[入站集成](https://docs.rocket.chat/docs/integrations)中选择默认频道，填写 `https://chat.example.org/hooks/集成ID/令牌`。 | 在 Rocket.Chat 开启 **Allow to overwrite destination channel in the body parameters**，收件人填写 `@用户名`。若未开启，验证码和私信可能进入默认频道。请先在受控频道测试，并确认验证码只出现在本人私信中。 |
 
-管理员展开「测试与授权」，验证后勾选允许的成员、空间和类型，预览并启用。成员在「账号 → 私信通知」验证本人账号。每名成员同时只能绑定一条私信连接。
+管理员展开「测试与授权」，验证后勾选允许的成员、空间和类型，预览并启用。新建私信连接会预选全部有空间归属的常规事件，个人总额提醒需另行授权。已有连接保留原有授权范围。成员在「账号 → 通知偏好 → 绑定私信」验证本人账号。每名成员同时只能绑定一条私信连接。
 
 服务器预设使用 `platform` 值 `slack` 或 `rocketchat`。Slack 私信设置 `purpose` 为 `direct`，用 `secret_env` 指向 Bot Token 环境变量，接口固定，省略 `host`、`url_env` 和 `private_ip`。Slack 群推送和 Rocket.Chat 两种用途均使用 `host` 和 `url_env`。内网 Rocket.Chat 可另设 `private_ip`。
 

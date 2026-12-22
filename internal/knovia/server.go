@@ -766,6 +766,8 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("GET /api/spaces/directory", true, s.spaceDirectory)
 	s.route("POST /api/spaces/{id}/participation", true, s.participate)
 	s.route("GET /api/members", true, s.memberDirectory)
+	s.route("GET /api/account/notification-channels", true, s.notificationChannels)
+	s.route("PUT /api/account/notification-channels", true, s.notificationChannels)
 	s.route("GET /api/account/notification-preferences", true, s.notificationPreferences)
 	s.route("PUT /api/account/notification-preferences", true, s.notificationPreferences)
 	s.route("GET /api/notifications", true, s.notifications)

@@ -188,7 +188,7 @@ func syncHooks(tx *sql.Tx, groups map[string]*groupHook, direct map[string]*webh
 		if _, err := tx.Exec("DELETE FROM mattermost_connections WHERE key=? AND fingerprint<>?", key, h.fingerprint); err != nil {
 			return err
 		}
-		if _, err := tx.Exec("INSERT OR IGNORE INTO mattermost_connections(key,fingerprint,revision) VALUES(?,?,abs(random()%4503599627370496)+1)", key, h.fingerprint); err != nil {
+		if _, err := tx.Exec("INSERT OR IGNORE INTO mattermost_connections(key,fingerprint,revision,kinds) VALUES(?,?,abs(random()%4503599627370496)+1,?)", key, h.fingerprint, mmJSON(spaceDirectKinds)); err != nil {
 			return err
 		}
 	}

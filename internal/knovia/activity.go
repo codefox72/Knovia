@@ -50,6 +50,11 @@ END;
 // An outbox entry contains only an event reference. The send worker loads
 // current titles, recipients, permissions and decisions after commit.
 const deliverySchema = `
+CREATE TABLE IF NOT EXISTS notification_channel_settings (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    mail_enabled INTEGER NOT NULL DEFAULT 1,
+    direct_draft TEXT NOT NULL DEFAULT '[]'
+);
 CREATE TABLE IF NOT EXISTS notification_email_events (
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
@@ -65,6 +70,10 @@ CREATE TABLE IF NOT EXISTS restored_mail_hold(
     id INTEGER PRIMARY KEY REFERENCES notification_outbox(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS notification_due ON notification_outbox(due);
+CREATE TRIGGER IF NOT EXISTS skip_paused_mail BEFORE INSERT ON notification_outbox
+ WHEN NEW.kind NOT IN ('identityLinked','identityUnlinked','providerDisabled')
+ AND EXISTS(SELECT 1 FROM notification_channel_settings WHERE user_id=NEW.user_id AND NOT mail_enabled)
+ BEGIN SELECT RAISE(IGNORE); END;
 DROP TRIGGER IF EXISTS queue_activity;
 DROP TRIGGER IF EXISTS queue_activity_v2;
 CREATE TRIGGER IF NOT EXISTS queue_activity_v3 AFTER INSERT ON activity_alerts BEGIN

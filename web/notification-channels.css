@@ -1,0 +1,65 @@
+.mattermost-settings .channel-intro { margin: -12px 0 22px; }
+.channel-preferences { max-width: 900px; container-type: inline-size; }
+.channel-editor, .channel-card { display: grid; gap: 16px; min-width: 0; }
+.channel-editor[hidden], .channel-manage[hidden] { display: none; }
+.channel-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap: 14px; }
+.channel-card, .channel-matrix { background: var(--layer); border: 1px solid var(--rule); border-radius: 14px; }
+.channel-card { padding: 18px 20px; align-content: start; gap: 8px; }
+.channel-heading, .channel-account, .channel-actions, .channel-outcome, .channel-groups {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.channel-heading, .channel-account { justify-content: space-between; }
+.channel-heading h2 { display: flex; align-items: center; gap: 8px; margin: 0; }
+.channel-heading label { display: flex; align-items: center; min-height: 30px; cursor: pointer; }
+.channel-heading .ui-icon, .channel-outcome, .channel-link { color: var(--tone); }
+.channel-account { min-height: 32px; }
+.channel-account > span { min-width: 0; flex: 1; }
+.channel-card p, .channel-card small, .channel-help, .channel-actions [role=status], .channel-matrix small {
+  color: var(--muted); font-size: 13px; margin: 0; line-height: 1.55;
+}
+.channel-link { background: var(--accent); font-weight: 600; }
+.channel-groups { gap: 6px; margin-top: 4px; }
+.channel-groups button { padding: 7px 12px; border-radius: 9px; }
+.channel-groups button[aria-pressed=true] { background: var(--accent); color: var(--tone); font-weight: 650; }
+.channel-matrix { min-width: 0; }
+.channel-matrix table { width: 100%; table-layout: fixed; border-spacing: 0; }
+.channel-matrix :is(th, td) { text-align: center; border-bottom: 1px solid var(--rule); padding: 0; }
+.channel-matrix th:first-child { text-align: start; padding: 6px 12px 6px 20px; }
+.channel-matrix th[scope=row] { font-weight: 400; }
+.channel-matrix thead th { background: var(--panel); font-weight: 600; font-size: 14px; }
+.channel-matrix thead th:first-child { border-top-left-radius: 14px; }
+.channel-matrix thead th:last-child { border-top-right-radius: 14px; }
+.channel-matrix thead th:not(:first-child) { width: 19%; min-width: 74px; }
+.channel-matrix th button { text-align: start; padding: 6px 0; }
+.channel-matrix th button:hover { color: var(--tone); background: none; text-decoration: underline; }
+.channel-matrix th small { display: block; padding-bottom: 6px; }
+.channel-matrix label { display: flex; gap: 8px; align-items: center; justify-content: center; min-height: 46px; cursor: pointer; }
+.channel-matrix input { width: 18px; height: 18px; margin: 0; accent-color: var(--button); cursor: pointer; flex: none; }
+.channel-matrix tr[data-current] { background: color-mix(in srgb, var(--accent) 36%, transparent); }
+.channel-outcome { padding: 15px 20px; font-size: 14px; }
+.channel-outcome span { color: var(--muted); }
+.channel-outcome .ui-icon { flex: none; }
+.channel-help { margin-top: -4px; }
+.channel-actions { border-top: 1px solid var(--rule); padding-top: 14px; }
+.channel-actions [role=status] { margin-inline-end: auto; }
+@media (min-height: 550px) {
+  .channel-editor[data-dirty] .channel-actions {
+    position: sticky; bottom: 0; background: var(--paper); padding-block: 12px; z-index: 1;
+  }
+  .channel-matrix :is(input, button) { scroll-margin-block-end: 105px; }
+}
+.channel-actions button:not(.primary) { border-color: var(--rule); }
+@container (max-width: 550px) {
+  .channel-card { padding: 14px; }
+  .channel-groups button { font-size: 14px; padding: 6px 9px; }
+  .channel-matrix th:first-child { padding-inline: 12px 6px; }
+  .channel-matrix thead th:not(:first-child) { width: 64px; }
+  .channel-matrix thead label { font-size: 13px; gap: 5px; }
+  .channel-matrix:lang(en) thead label { flex-direction: column; gap: 4px; padding: 8px 2px; }
+  .channel-matrix th button { font-size: 14px; }
+  .channel-actions [role=status] { flex-basis: 100%; order: -1; }
+  .channel-actions { gap: 8px; }
+  .channel-actions button { font-size: 14px; padding: 8px; }
+  .channel-actions .primary { margin-inline-start: auto; }
+  .channel-outcome { padding: 12px; gap: 8px; }
+}

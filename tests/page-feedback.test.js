@@ -78,7 +78,8 @@ test('a read-only member reports an issue and sees the linked resolution in all 
     await form.getByText(done, { exact: true }).waitFor()
     assert.match(await form.innerText(), /1/)
     await reader.goto('/?settings=email')
-    const pref = reader.getByRole('checkbox', { name: mail, exact: true })
+    await reader.locator('[data-category=tasks]').click()
+    const pref = reader.locator('input[name=mail][value=pageFeedback]').and(reader.getByRole('checkbox', { name: mail }))
     assert.equal(await pref.isChecked(), false)
   }
 })

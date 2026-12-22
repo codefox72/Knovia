@@ -98,7 +98,7 @@ Space administrators can open the request from the inbox or choose **More → Ac
 
 For example, an on-call engineer requests access to a release manual. The rollback guide and post-release checklist inherit permissions from the manual. The administrator can see all three pages before approving. The **Read only** preset includes history, download and export. To limit access to reading the current text, first create a custom set that allows only reading. To keep child pages private, change their inheritance before previewing again.
 
-See the sample [request](images/access-read.png), [grant preview](images/access-approval.png) and [result](images/access-result.png) in Chinese. Administrators can enable **Page access request awaiting review** under **Settings → Account → Email notifications**. It is off by default. Neither event is forwarded to personal messages or group webhooks.
+See the sample [request](images/access-read.png), [grant preview](images/access-approval.png) and [result](images/access-result.png) in Chinese. Administrators can enable **Page access request awaiting review** under **Settings → Account → Notification preferences**. It is off by default. Both events support email and authorized direct messages. Group webhooks do not receive them.
 
 ## Finding content and resuming reading
 
@@ -194,7 +194,7 @@ Owners can open a report from their inbox or choose **Page feedback** in the spa
 
 For example, a reader reports an incorrect closing time on version 1. The owner updates the document and links version 2 when marking the issue fixed. The reader can open the outcome from the inbox and see the explanation and the linked version.
 
-Notifications follow current permissions. To receive email, enable **Page feedback and outcomes** under **Settings → Account → Email notifications**. Email is off by default. Existing personal forwarding and group webhook subscriptions do not include this event.
+Notifications follow current permissions. Choose email or direct messages for **Page feedback and outcomes** under **Settings → Account → Notification preferences → Tasks and verification**. Email is off by default. Existing personal forwarding and group webhook subscriptions do not include this event.
 
 ### Maintenance center
 
@@ -269,7 +269,7 @@ Each batch transfers up to 100 pages. Selecting a parent leaves its children unc
 
 Choose **Watch page** in the page menu. Select **This page only**, **This page and subpages** or **Entire space**. Watching a project branch includes new chapters and published changes. Overlapping watches count each update once. Check inherited sources in the dialog if you still receive updates after removing a direct watch.
 
-**Mute this page** preserves watches and leaves subpages alone. Digests follow Beijing calendar days and group imported pages. Pages you can no longer read are excluded. Comparing versions requires history access. Enable email separately in notification settings.
+**Mute this page** preserves watches and leaves subpages alone. Digests follow Beijing calendar days and group imported pages. Pages you can no longer read are excluded. Comparing versions requires history access. Choose email or direct messages under **Notification preferences → Collaboration**.
 
 ### Starting with a built-in template
 

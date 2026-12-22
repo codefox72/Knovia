@@ -1,16 +1,8 @@
-import { switchState } from './switch.js'
+import { channelPath, channelPreferences, notificationLabels } from './notification-channels.js'
 import { api, button, dialog, element as e, field, form, input, notice, sessionScope, watchStatus, workspaceScope } from './dom.js'
 import { locale, t } from './i18n.js'
 import { select } from './select.js'
 import './mattermost.css'
-
-const kinds = {
-  mention: t('正文提及'), commentReply: t('评论回复'), commentResolved: t('评论已解决'), commentReopened: t('评论重新打开'),
-  reviewRequest: t('审阅请求'), reviewInvite: t('草稿转交'), reviewBlocked: t('审阅中断'), reviewResult: t('审阅结果'),
-  reviewComment: t('审阅意见'), draftMember: t('加入草稿'), shareInvite: t('分享邀请'), pageShared: t('页面已分享'),
-  shareResult: t('分享处理结果'), shareRevoked: t('分享撤销'), pageWatch: t('关注更新摘要'), personalQuota: t('跨空间个人总额'),
-  memberQuota: t('本空间成员配额'), spaceQuota: t('空间总配额'), spaceMember: t('加入空间'), spaceUpdate: t('空间动态'),
-}
 
 const results = {
   tested: t('测试通过'), sent: t('已发送'), retry: t('等待重试'), failed: t('重试已用尽'),
@@ -38,7 +30,7 @@ function choices(label, nodes, action) {
 }
 
 function kindOptions(allowed, selected) {
-  const nodes = allowed.filter(key => Object.hasOwn(kinds, key)).map(key => checkbox('kinds', kinds[key], selected.includes(key), key))
+  const nodes = allowed.filter(key => Object.hasOwn(notificationLabels, key)).map(key => checkbox('kinds', notificationLabels[key], selected.includes(key), key))
   return choices(t('通知类型'), nodes, button(t('全部允许的类型'), () => {
     for (const node of nodes) {
       const type = node.querySelector('input')
@@ -61,19 +53,19 @@ function confirmAction(title, text, action) {
 
 export async function showMattermost(host, admin, manager) {
   const path = admin ? '/api/admin/mattermost' : '/api/account/mattermost'
-  const title = t('私信通知')
+  const title = t('通知偏好')
   const entries = e('div')
   const error = e('p', { class: 'account-form-error', role: 'alert' })
   const panel = admin ? e('div', { class: 'mattermost-settings', 'data-admin': true }, error, entries) : e('section', { class: 'settings-panel mattermost-settings', 'aria-label': title },
     e('h1', {}, title),
-    e('p', {}, t('站内通知会保留，邮件设置独立生效。开启后仅转发新通知。')),
-    e('p', {}, t('只向已验证的用户名发送通用提醒和已配置的通知中心入口，不包含页面内容。')),
+    e('p', { class: 'channel-intro' }, t('站内通知始终保留。邮件和私信可以同时选择，也可以都不选。账号安全邮件不受影响。')),
     error, entries)
+  if (!admin) entries.append(e('p', { role: 'status' }, t('正在加载通知偏好…')))
   host.append(panel)
 
   async function load() {
     try {
-      const data = await api(path)
+      const data = await api(admin ? path : channelPath)
       const directory = admin && data.connections.length ? await api('/api/admin') : null
       if (!panel.isConnected) return
       error.textContent = ''
@@ -83,7 +75,7 @@ export async function showMattermost(host, admin, manager) {
           const status = [lastResult(item), e('p', {}, t`待发送 ${item.pending}，失败 ${item.failed}`)]
           entries.append(manager.card('direct', { platform: 'mattermost', ...item }, adminEntry(item, data.kinds, directory), status))
         }
-      } else entries.append(memberEntry(data))
+      } else entries.append(channelPreferences(data, memberEntry(data.direct), load, lastResult(data.direct)))
     } catch (failure) {
       if ([401, 403].includes(failure.status)) return location.reload()
       entries.replaceChildren()
@@ -108,7 +100,7 @@ export async function showMattermost(host, admin, manager) {
     }
   }
 
-  function challenge(item, data, onEdit) {
+  function challenge(item, data) {
     const area = e('div', { class: 'mm-check' })
     const slack = item.platform === 'slack'
     const rocket = item.platform === 'rocketchat'
@@ -121,12 +113,10 @@ export async function showMattermost(host, admin, manager) {
       return rocket ? handle : handle.toLowerCase()
     }
     const changed = () => data?.username && (data.key !== item.key || normalize(username.value) !== normalize(data.username))
-    if (onEdit) username.addEventListener('input', () => onEdit(changed()))
     async function send() {
       const target = username.value
       await submit(item, { action: 'test', username: target })
       if (!area.isConnected) return
-      if (changed()) onEdit?.(true)
       const code = input('code', { required: true, inputmode: 'numeric', autocomplete: 'one-time-code', pattern: '[0-9]{6}', maxlength: 6 })
       area.replaceChildren(form(async values => {
         code.value = ''
@@ -175,27 +165,22 @@ export async function showMattermost(host, admin, manager) {
   }
 
   function memberEntry(data) {
-    const card = e('section', { class: 'settings-card' }, lastResult(data))
+    const card = e('section', { class: 'settings-card channel-manage', 'aria-label': t('管理私信账号') },
+      e('div', { class: 'channel-heading' }, e('h2', {}, t('管理私信账号')), button(t('取消'), load)),
+      e('p', {}, t('更换账号会停止原账号的转发并清空订阅。新账号验证后，请重新选择通知类型。')),
+      data.verified && data.expires ? e('p', {}, t`请于 ${new Date(data.expires * 1000).toLocaleDateString(locale)} 前重新验证`) : null)
     if (data.connections.length) {
       const selector = select('connection', data.connections.map(item => [item.key, item.name]), { 'aria-label': t('私信连接') })
       if (data.connections.some(item => item.key === data.key)) selector.value = data.key
       const controls = e('div')
       function choose() {
         const item = data.connections.find(row => row.key === selector.value)
-        const forward = item.platform === 'slack' ? t('同时发到 Slack') : item.platform === 'rocketchat' ? t('同时发到 Rocket.Chat') : t('同时发到 Mattermost')
-        const prefs = form((values, fields) => submit(item, { action: 'save', username: data.username, enabled: !!values.enabled, kinds: fields.getAll('kinds') }),
-          [checkbox('enabled', forward, data.enabled), kindOptions(item.kinds, data.kinds)], t('保存'))
-        prefs.classList.add('mm-scope')
-        const bound = data.verified && data.key === item.key
-        const info = bound ? e('p', {}, t('已验证'), ' · ', data.username, ' · ', t('私信转发'), ' · ', switchState(data.enabled),
-          data.expires ? ' · ' + t`请于 ${new Date(data.expires * 1000).toLocaleDateString(locale)} 前重新验证` : '') : null
-        controls.replaceChildren(challenge(item, data, edited => { prefs.hidden = edited }))
-        if (bound) controls.append(info, prefs)
+        controls.replaceChildren(challenge(item, data))
       }
       selector.addEventListener('change', choose)
       choose()
       card.append(field(t('私信连接'), selector), controls)
-    } else card.append(e('p', {}, t('暂无获授权的连接，请联系工作区管理员。')))
+    }
     if (data.key || data.result === 'revoked') card.append(button(t('解除绑定'), () =>
       confirmAction(t('解除绑定'), t('将清除收件账号并取消排队中的私信。'), () => submit(null, { action: 'unbind' })), { class: 'danger' }))
     return card

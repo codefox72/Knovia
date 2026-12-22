@@ -30,7 +30,7 @@ test('admin approval and member verification require separate explicit choices',
   page.setDefaultTimeout(5500)
   await page.setViewportSize({ width: 320, height: 680 })
   const connection = { name: 'Staff <img>', key: 'staff', host: 'c•••t', revision: 1, tested: true, enabled: false,
-    members: [], groups: [], spaces: [], kinds: [], failed: 0, pending: 0 }
+    members: [], groups: [], spaces: [], kinds: ['mention'], failed: 0, pending: 0 }
   const calls = []
   await page.route('**/api/admin/mattermost**', route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: { connections: [connection], kinds: ['mention', 'personalQuota'] } })
@@ -45,7 +45,7 @@ test('admin approval and member verification require separate explicit choices',
   assert.equal(await page.getByRole('group', { name: '用户组' }).count(), 0)
   await page.getByRole('checkbox', { name: /作者/ }).check()
   await page.locator('[name=spaces]').first().check()
-  await page.getByRole('checkbox', { name: '正文提及' }).check()
+  assert.equal(await page.getByRole('checkbox', { name: '正文提及' }).isChecked(), true)
   await page.getByRole('checkbox', { name: '启用连接' }).check()
   await page.getByRole('button', { name: '预览授权' }).click()
   await page.getByRole('button', { name: '确认保存' }).click()
@@ -59,37 +59,97 @@ test('admin approval and member verification require separate explicit choices',
 
   const settings = { connections: [{ key: 'other', name: 'Other', kinds: ['commentReply'] },
     { key: 'staff', name: 'Staff', kinds: ['mention'] }], enabled: false, kinds: [] }
+  const channels = { revision: 'first', mailEnabled: true, mailConfigured: true, email: 'author@example.test', direct: settings,
+    directEnabled: false, mailKinds: [], directKinds: [], mailOnly: [], availableMail: ['mention', 'commentReply'], availableDirect: ['mention', 'commentReply'] }
+  await page.route('**/api/account/notification-channels', route => {
+    if (route.request().method() === 'PUT') {
+      const body = route.request().postDataJSON()
+      calls.push(body)
+      Object.assign(channels, body)
+    }
+    if (settings.verified) channels.availableDirect = ['mention']
+    return route.fulfill({ json: channels })
+  })
   await page.route('**/api/account/mattermost', route => {
     if (route.request().method() === 'GET') return route.fulfill({ json: settings })
     const body = route.request().postDataJSON()
     calls.push(body)
     if (body.action === 'verify') Object.assign(settings, { verified: true, key: 'staff', username: '@alice' })
-    if (body.action === 'save') Object.assign(settings, body)
     return route.fulfill({ json: null })
   })
   await page.goto('/?settings=mattermost')
+  await page.getByRole('button', { name: '绑定私信' }).click()
   await page.getByRole('combobox').click()
   await page.getByRole('option', { name: 'Staff' }).click()
   await page.getByLabel('Mattermost 用户名').fill('@alice')
   await page.getByRole('button', { name: '发送测试私信' }).click()
   await page.getByLabel('私信验证码').fill('012345')
   await page.getByRole('button', { name: '验证账号' }).click()
-  await page.getByRole('checkbox', { name: '正文提及' }).waitFor()
-  assert.equal(await page.getByRole('checkbox', { name: '评论回复' }).count(), 0)
-  const enabled = page.getByRole('checkbox', { name: '同时发到 Mattermost' })
+  const enabled = page.getByRole('switch', { name: '启用私信通知' })
+  await page.getByText('Mattermost · Staff · @alice').waitFor()
   assert.equal(await enabled.isChecked(), false)
-  const forwarding = page.getByText(/已验证 · @alice/)
-  assert.match(await forwarding.innerText(), /私信转发 · 已关闭/)
+  assert.equal(await page.getByRole('checkbox', { name: '有人回复我的评论 · 私信' }).count(), 0)
+  await page.getByText('未授权', { exact: true }).waitFor()
   await enabled.check()
-  await page.getByRole('button', { name: '全部允许的类型' }).click()
-  await page.getByRole('button', { name: '保存', exact: true }).click()
-  await page.getByText('设置已保存').waitFor()
-  assert.deepEqual(calls.slice(2).map(item => item.action), ['test', 'verify', 'save'])
+  await page.getByRole('checkbox', { name: '全选本组私信' }).check()
+  const routes = page.locator('.channel-outcome')
+  await routes.getByText('站内 ＋ Mattermost 私信').waitFor()
+  await page.getByRole('checkbox', { name: '正文提及我 · 邮件' }).check()
+  await routes.getByText('站内 ＋ 邮件 ＋ Mattermost 私信').waitFor()
+  await page.getByRole('button', { name: '保存通知偏好' }).click()
+  await page.getByText('通知偏好已保存').waitFor()
+  assert.deepEqual(calls.slice(2, 4).map(item => item.action), ['test', 'verify'])
   assert.equal(calls[2].username, '@alice')
   assert.equal(calls[3].code, '012345')
-  assert.equal(calls[4].enabled, true)
-  assert.match(await forwarding.innerText(), /私信转发 · 已开启/)
-  assert.deepEqual(calls[4].kinds, ['mention'])
-  assert.equal(calls[4].key, 'staff')
+  assert.deepEqual(calls[4], { revision: 'first', directEnabled: true, mailEnabled: true, directKinds: ['mention'], mailKinds: ['mention'] })
+  await enabled.uncheck()
+  await routes.getByText('站内 ＋ 邮件', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('checkbox', { name: '正文提及我 · 私信' }).isChecked(), true)
+  await page.getByRole('switch', { name: '启用邮件通知' }).uncheck()
+  await routes.getByText('站内', { exact: true }).waitFor()
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+})
+
+test('notification preferences cover the authorized catalog and reject stale edits', async t => {
+  const { context, request } = await testWorkspace(t)
+  const path = '/api/account/notification-channels'
+  const state = await (await request.get(path)).json()
+  const page = await context.newPage()
+  page.setDefaultTimeout(7000)
+  await page.setViewportSize({ width: 320, height: 680 })
+  await page.goto('/?settings=notifications')
+  const panel = page.getByRole('region', { name: '通知偏好' })
+  await panel.locator('table').waitFor()
+  const mail = [], direct = []
+  for (const tab of await panel.locator('[data-category]').all()) {
+    await tab.click()
+    for (const [channel, values] of [['mail', mail], ['direct', direct]]) {
+      values.push(...await panel.locator('tbody input[name=' + channel + ']').evaluateAll(nodes => nodes.map(n => n.value)))
+    }
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320)
+  }
+  assert.deepEqual(mail.sort(), state.availableMail.sort())
+  assert.deepEqual(direct.sort(), state.availableDirect.sort())
+  assert.equal(direct.length, 26)
+  assert.equal(mail.length, 35)
+  assert.equal(state.directEnabled, false)
+  await panel.locator('[data-category=review]').click()
+  await panel.locator('[name=mail][value=reviewInvite]').check()
+  const save = panel.getByRole('button', { name: '保存通知偏好' })
+  await save.click()
+  await panel.getByText('通知偏好已保存').waitFor()
+  const saved = await (await request.get(path)).json()
+  assert.deepEqual(saved.mailKinds, ['reviewInvite'])
+  const changed = await request.put(path, { data: { revision: saved.revision, mailEnabled: false, mailKinds: saved.mailKinds,
+    directEnabled: false, directKinds: ['mention'] } })
+  assert.equal(changed.status(), 200)
+  await panel.locator('[name=mail][value=reviewBlocked]').check()
+  await save.click()
+  await panel.getByText(/通知偏好或授权已变化/).waitFor()
+  await panel.getByRole('button', { name: '重新加载' }).click()
+  await panel.locator('[name=direct][value=mention]:checked').waitFor()
+  assert.equal(await panel.getByRole('switch', { name: '启用邮件通知' }).isChecked(), false)
+  await panel.locator('[data-category=review]').click()
+  assert.equal(await panel.locator('[name=mail][value=reviewInvite]').isChecked(), true)
+  assert.equal(await panel.locator('[name=mail][value=reviewBlocked]').isChecked(), false)
 })

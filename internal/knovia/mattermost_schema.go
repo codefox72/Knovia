@@ -7,12 +7,15 @@ import (
 
 // Only registered inbox kinds qualify. Security notices, administrator
 // approvals, unscoped deletion reports and new event kinds stay local.
-var mattermostKinds = []string{
+var spaceDirectKinds = []string{
 	"mention", "commentReply", "commentResolved", "commentReopened",
 	"reviewRequest", "reviewInvite", "reviewBlocked", "reviewResult", "reviewComment", "draftMember",
 	"shareInvite", "pageShared", "shareResult", "shareRevoked", "pageWatch",
-	"personalQuota", "memberQuota", "spaceQuota", "spaceMember", "spaceUpdate",
+	"pageVerification", "pageTask", "pageFeedback", "shareExpiry", "pageAccessRequest", "pageAccessResult",
+	"memberQuota", "spaceQuota", "spaceMember", "spaceUpdate",
 }
+
+var mattermostKinds = append(spaceDirectKinds, "personalQuota")
 
 const mattermostSchema = `
 CREATE TABLE IF NOT EXISTS mattermost_connections(

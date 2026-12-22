@@ -17,7 +17,8 @@ func (s *Server) mailPageMentions(page Page, actor User, recipients []int64) {
 		user := User{ID: id}
 		var space int64
 		err = s.db.QueryRowContext(ctx, `SELECT u.email,u.admin,p.space_id FROM users u
-			JOIN notification_email_preferences ep ON ep.user_id=u.id AND ep.mentions=1
+			LEFT JOIN notification_channel_settings c ON c.user_id=u.id
+			JOIN notification_email_preferences ep ON ep.user_id=u.id AND coalesce(c.mail_enabled,1) AND ep.mentions=1
 			JOIN pages p ON p.id=? AND p.deleted=0
 			WHERE u.id=? AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)`, page.ID, id).
 			Scan(&user.Email, &user.Admin, &space)
@@ -43,7 +44,8 @@ func (s *Server) mailSpaceDeletion(pending spaceDeletionRequest) {
 	rows, err := s.db.QueryContext(ctx, `SELECT u.email,s.name FROM space_deletion_notifications n
 		JOIN space_deletion_requests d ON d.id=n.request_id JOIN spaces s ON s.id=d.space_id
 		JOIN users u ON u.id=n.user_id AND u.admin=1
-		JOIN notification_email_preferences ep ON ep.user_id=u.id AND ep.space_deletions=1
+		LEFT JOIN notification_channel_settings c ON c.user_id=u.id
+		JOIN notification_email_preferences ep ON ep.user_id=u.id AND coalesce(c.mail_enabled,1) AND ep.space_deletions=1
 		WHERE n.request_id=? AND NOT EXISTS(SELECT 1 FROM suspended_users WHERE user_id=u.id)`, pending.ID)
 	if err != nil {
 		return

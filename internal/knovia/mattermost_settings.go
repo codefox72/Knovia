@@ -77,7 +77,7 @@ func (s *Server) adminMattermost(w http.ResponseWriter, r *http.Request, user Us
 		return err
 	}
 	if r.Method != http.MethodPost {
-		return s.listMattermost(w, tx, user, true)
+		return s.listMattermost(w, tx, user)
 	}
 	hook := s.directHook(in.Key)
 	if hook == nil {
@@ -195,7 +195,12 @@ func (s *Server) accountMattermost(w http.ResponseWriter, r *http.Request, user 
 		return err
 	}
 	if r.Method != http.MethodPost {
-		return s.listMattermost(w, tx, user, false)
+		account, err := s.directAccount(tx, user.ID)
+		if err != nil {
+			return err
+		}
+		write(w, 200, account)
+		return nil
 	}
 	if in.Action == "unbind" {
 		if _, err = tx.Exec("DELETE FROM mattermost_checks WHERE admin=0 AND user_id=?", user.ID); err != nil {
@@ -259,22 +264,19 @@ func (s *Server) accountMattermost(w http.ResponseWriter, r *http.Request, user 
 	return nil
 }
 
-func (s *Server) listMattermost(w http.ResponseWriter, tx *sql.Tx, u User, admin bool) error {
-	query := `SELECT c.key,c.kinds FROM mattermost_connections c WHERE enabled AND tested AND c.key IN (SELECT key FROM mattermost_grants WHERE user_id=?) ORDER BY c.key`
-	if admin {
-		query = `SELECT c.key,c.kinds,c.revision,c.tested,c.enabled,c.personal,c.result,c.updated,
+func (s *Server) listMattermost(w http.ResponseWriter, tx *sql.Tx, u User) error {
+	query := `SELECT c.key,c.kinds,c.revision,c.tested,c.enabled,c.personal,c.result,c.updated,
  (SELECT json_group_array(id) FROM mattermost_members WHERE key=c.key) AS members,
  (SELECT json_group_array(id) FROM mattermost_groups WHERE key=c.key) AS groups,
  (SELECT json_group_array(id) FROM mattermost_spaces WHERE key=c.key AND id IN (SELECT id FROM active_spaces)) AS spaces,
  (SELECT count(*) FROM mattermost_outbox WHERE key=c.key AND failed=1) AS failed,
  (SELECT count(*) FROM mattermost_outbox WHERE key=c.key AND failed=0) AS pending
  FROM mattermost_connections c WHERE ?<>0 ORDER BY c.key`
-	}
 	data, err := readSettings(tx, map[string]settingsQuery{"connections": {statement: query, args: []any{u.ID}}})
 	if err != nil {
 		return err
 	}
-	result := map[string]any{"connections": data["connections"], "kinds": []string{}}
+	result := map[string]any{"connections": data["connections"], "kinds": mattermostKinds}
 	for _, c := range data["connections"] {
 		h := s.directHook(c["key"].(string))
 		if h == nil {
@@ -283,48 +285,87 @@ func (s *Server) listMattermost(w http.ResponseWriter, tx *sql.Tx, u User, admin
 		c["name"] = h.name
 		c["platform"] = h.platform
 		c["kinds"] = json.RawMessage(c["kinds"].(string))
-		if admin {
-			c["configVersion"] = h.configVersion
-			host := h.host
-			c["host"] = host[:1] + "•••" + host[len(host)-1:]
-			for _, k := range []string{"members", "groups", "spaces"} {
-				c[k] = json.RawMessage(c[k].(string))
-			}
-			for _, k := range []string{"tested", "enabled", "personal"} {
-				c[k] = c[k] == int64(1)
-			}
+		c["configVersion"] = h.configVersion
+		host := h.host
+		c["host"] = host[:1] + "•••" + host[len(host)-1:]
+		for _, k := range []string{"members", "groups", "spaces"} {
+			c[k] = json.RawMessage(c[k].(string))
 		}
-	}
-	if admin {
-		result["kinds"] = mattermostKinds
-	} else {
-		var key, username, kinds, status string
-		var verified, enabled bool
-		var until, updated int64
-		err = tx.QueryRow(`SELECT key,username,kinds,verified_until>unixepoch(),enabled,verified_until,result,updated FROM mattermost_bindings WHERE user_id=?`, u.ID).Scan(&key, &username, &kinds, &verified, &enabled, &until, &status, &updated)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return err
-		}
-		if key != "" {
-			if status != "revoked" {
-				result["key"] = key
-				if hook := s.directHook(key); hook != nil && hook.platform == "slack" {
-					result["username"] = username
-				} else {
-					result["username"] = "@" + username
-				}
-				result["kinds"] = json.RawMessage(kinds)
-			}
-			result["verified"] = verified
-			result["enabled"] = verified && enabled
-			result["expires"] = until
-			if !verified && status != "revoked" && status != "recipient" {
-				status = "expired"
-			}
-			result["result"] = status
-			result["updated"] = updated
+		for _, k := range []string{"tested", "enabled", "personal"} {
+			c[k] = c[k] == int64(1)
 		}
 	}
 	write(w, 200, result)
 	return nil
+}
+
+type directConnection struct {
+	Key      string   `json:"key"`
+	Name     string   `json:"name"`
+	Platform string   `json:"platform"`
+	Kinds    []string `json:"kinds"`
+	revision int64
+}
+type directAccount struct {
+	Connections []directConnection `json:"connections"`
+	Key         string             `json:"key,omitempty"`
+	Username    string             `json:"username,omitempty"`
+	Kinds       []string           `json:"kinds"`
+	Verified    bool               `json:"verified"`
+	Enabled     bool               `json:"enabled"`
+	Expires     int64              `json:"expires,omitempty"`
+	Result      string             `json:"result,omitempty"`
+	Updated     int64              `json:"updated,omitempty"`
+	version     string
+}
+
+func (s *Server) directAccount(tx *sql.Tx, id int64) (directAccount, error) {
+	a := directAccount{Connections: []directConnection{}, Kinds: []string{}}
+	rows, err := tx.Query(`SELECT key,kinds,revision FROM mattermost_connections WHERE enabled AND tested
+ AND key IN (SELECT key FROM mattermost_grants WHERE user_id=?) ORDER BY key`, id)
+	if err != nil {
+		return a, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var c directConnection
+		var raw string
+		if err = rows.Scan(&c.Key, &raw, &c.revision); err != nil {
+			return a, err
+		}
+		h := s.directHook(c.Key)
+		if h == nil {
+			return a, changedMattermost
+		}
+		c.Name, c.Platform = h.name, h.platform
+		if err = json.Unmarshal([]byte(raw), &c.Kinds); err != nil {
+			return a, err
+		}
+		a.Connections = append(a.Connections, c)
+	}
+	if err = rows.Err(); err != nil {
+		return a, err
+	}
+	var key, username, kinds string
+	err = tx.QueryRow(`SELECT key,username,kinds,verified_until>unixepoch(),enabled,verified_until,result,updated,version
+ FROM mattermost_bindings WHERE user_id=?`, id).Scan(&key, &username, &kinds, &a.Verified, &a.Enabled, &a.Expires, &a.Result, &a.Updated, &a.version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, nil
+	}
+	if err != nil {
+		return a, err
+	}
+	a.Enabled = a.Enabled && a.Verified
+	if a.Result == "revoked" {
+		return a, nil
+	}
+	a.Key, a.Username = key, "@"+username
+	if h := s.directHook(key); h != nil && h.platform == "slack" {
+		a.Username = username
+	}
+	if !a.Verified && a.Result != "recipient" {
+		a.Result = "expired"
+	}
+	err = json.Unmarshal([]byte(kinds), &a.Kinds)
+	return a, err
 }

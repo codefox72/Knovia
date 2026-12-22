@@ -204,9 +204,16 @@ func (s *Server) verifyMattermost(w http.ResponseWriter, r *http.Request, tx *sq
 		if _, err = tx.Exec("DELETE FROM mattermost_bindings WHERE user_id=? AND verified_until<=unixepoch()", u.ID); err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`INSERT INTO mattermost_bindings(user_id,key,username,verified_until,version) VALUES(?,?,?,unixepoch()+7776000,?)
+		if _, err = tx.Exec(`INSERT INTO mattermost_bindings(user_id,key,username,verified_until,version,kinds)
+ VALUES(?1,?2,?3,unixepoch()+7776000,?4,
+ (SELECT json_group_array(value) FROM json_each((SELECT direct_draft FROM notification_channel_settings WHERE user_id=?1))
+ WHERE value IN (SELECT value FROM json_each((SELECT kinds FROM mattermost_connections WHERE key=?2)))))
  ON CONFLICT(user_id) DO UPDATE SET verified_until=excluded.verified_until,result='',updated=unixepoch()
  WHERE username=excluded.username AND key=excluded.key`, u.ID, in.Key, username, rand.Text()); err != nil {
+			return err
+		}
+		// A preselection is consumed only once. A new recipient always starts paused.
+		if _, err = tx.Exec("UPDATE notification_channel_settings SET direct_draft='[]' WHERE user_id=?", u.ID); err != nil {
 			return err
 		}
 	}

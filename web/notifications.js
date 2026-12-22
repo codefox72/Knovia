@@ -1,5 +1,5 @@
 import { t, locale } from './i18n.js'
-import { $, api, appPath, button, dialog, element as e, form, input, userName, watchStatus } from './dom.js'
+import { $, api, appPath, button, dialog, element as e, userName, watchStatus } from './dom.js'
 import { apiFailureDetail } from './api-activity.js'
 import { icon } from './icons.js'
 import { shareInvitationDetails } from './external-shares.js'
@@ -355,50 +355,4 @@ export function showNotifications(openAlert, { filter = 'all', space, initialAle
   if (initialAlert) detail(`${initialAlert.Kind}-${initialAlert.ID}`, initialAlert)
   else void showList(filter)
   return modal
-}
-
-const emailGroups = [
-  [t('协作'), [['emailMentions', t('正文提及我')], ['emailCommentReplies', t('有人回复我的评论')]]],
-  [t('审阅'), [
-    ['emailReviewRequests', t('需要我审阅或接手草稿'), t('也会提醒你处理因成员权限变化而中断的审阅。')],
-    ['emailReviewResults', t('我的草稿被退回或已发布')],
-    ['emailPageVerification', t('文档负责人和复核提醒')],
-    ['emailPageAccessRequests', t('页面访问申请待审批')],
-    ['emailPageTask', t('任务指派、提醒和完成反馈')],
-    ['emailPageFeedback', t('内容反馈和处理结果')],
-  ]],
-  [t('分享'), [
-    ['emailShareInvites', t('收到站外分享邀请')],
-    ['emailPageShared', t('我创建的页面被他人对外分享')],
-    ['emailShareExpiry', t('我的站外分享即将到期')],
-    ['emailShareRevoked', t('我的分享链接或授权被撤销')],
-  ]],
-  [t('关注'), [['emailPageWatch', t('我关注的页面有更新'), t('每日汇总为一封邮件，无更新时不发送。')]]],
-  [t('空间'), [['emailSpaceDeletionResults', t('我的空间删除申请有处理结果')]]],
-  [t('工作区管理'), [['emailSignupApproval', t('新用户注册申请（待审批）')], ['emailSpaceDeletion', t('空间删除申请（待审批）')]]],
-]
-
-export function renderNotificationPreferences(admin) {
-  const path = '/api/account/notification-preferences'
-  const title = e('h1', { id: 'notification-preferences-title' }, t('邮件通知'))
-  const loading = e('p', { role: 'status' }, t('正在加载通知偏好…'))
-  const card = e('section', { class: 'settings-panel', 'aria-labelledby': title.id },
-    title, e('div', { class: 'settings-card email-options' }, e('p', {}, t('选择希望通过邮件收到的提醒。取消勾选不会影响站内通知和账号安全邮件。')), loading))
-  api(path).then(preferences => {
-    const keys = []
-    const groups = (admin ? emailGroups : emailGroups.slice(0, -1)).map(([group, options]) =>
-      e('fieldset', { class: 'email-group' }, e('legend', {}, group), options.map(([name, label, hint]) => {
-        keys.push(name)
-        return e('div', {}, e('label', { class: 'check-line' }, input(name, { type: 'checkbox', checked: preferences[name] }), label),
-          hint ? e('small', {}, hint) : null)
-      })))
-    const status = e('p', { class: 'workspace-settings-saved', role: 'status' })
-    loading.replaceWith(form(async values => {
-      status.textContent = ''
-      await api(path, { method: 'PUT', body: Object.fromEntries(keys.map(key => [key, Boolean(values[key])])) })
-      status.textContent = t('通知偏好已保存')
-    }, [preferences.mailConfigured === false ? e('p', { class: 'email-disabled' }, t('工作区尚未配置邮件服务。可以先保存偏好，配置后开始接收邮件。')) : null,
-      e('div', { class: 'email-groups' }, groups), status], t('保存通知偏好')))
-  }).catch(error => { loading.textContent = error.message })
-  return card
 }

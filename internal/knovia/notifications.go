@@ -481,7 +481,7 @@ func (s *Server) notificationPreferences(w http.ResponseWriter, r *http.Request,
 			enabled = false
 		}
 		prefs[key] = enabled
-		if !update {
+		if !update || !changed {
 			continue
 		}
 		for _, kind := range kinds {

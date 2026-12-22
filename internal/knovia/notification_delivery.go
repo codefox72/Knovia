@@ -219,6 +219,12 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		return lang.identityMail(base, a)
 	}
 	title := map[string]string{
+		"commentResolved": "你的评论已解决", "commentReopened": "你的评论已重新打开",
+		"reviewComment": "你收到了新的审阅意见", "draftMember": "你已加入草稿",
+		"shareResult": "分享授权有新结果", "pageAccessResult": "页面访问申请有新结果",
+		"personalQuota": "个人存储用量提醒", "memberQuota": "空间内个人存储用量提醒", "spaceQuota": "空间存储用量提醒",
+		"spaceMember": "你已加入空间", "spaceUpdate": "空间有新动态",
+		"backupFailure": "自动备份异常", "providerFailure": "身份源故障", "mattermostFailure": "私信连接已停用", "groupHookFailure": "空间群推送失败",
 		"commentReply": "有人回复了你的评论", "reviewRequest": "有草稿需要你审阅", "reviewInvite": "有草稿已转交给你",
 		"reviewResult": "你的草稿已发布", "reviewBlocked": "审阅需要处理", "pageShared": "你的页面已被他人对外分享",
 		"pageAccessRequest": "页面访问申请待审批",
@@ -257,6 +263,9 @@ func (lang language) notificationMessage(base string, items []notification) (str
 		}
 		label := fmt.Sprintf(lang.text("「%s」"), strings.Join(strings.Fields(name), " "))
 		switch item.Kind {
+		case "commentResolved", "commentReopened", "reviewComment", "draftMember", "shareResult", "pageAccessResult",
+			"personalQuota", "memberQuota", "spaceQuota", "spaceMember", "spaceUpdate", "backupFailure", "providerFailure", "mattermostFailure", "groupHookFailure":
+			label = lang.text("登录查看通知详情")
 		case "pageTask":
 			label = lang.text("登录查看页面任务")
 		case "pageAccessRequest":

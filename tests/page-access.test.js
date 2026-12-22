@@ -110,7 +110,8 @@ test('read and edit approvals expose inherited scope and every new capability in
       assert.equal((await (await reader.request.get('/api/pages/' + doc.id)).json()).writable || false, operation === edit)
     }
     await manager.goto('/?settings=email')
-    assert.equal(await manager.getByRole('checkbox', { name: pref, exact: true }).isChecked(), false)
+    await manager.locator('[data-category=tasks]').click()
+    assert.equal(await manager.locator('input[name=mail][value=pageAccessRequest]').and(manager.getByRole('checkbox', { name: pref })).isChecked(), false)
   }
 })
 

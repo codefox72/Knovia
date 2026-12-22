@@ -15,9 +15,9 @@ test('settings tables keep short labels together and fit their own container', a
   assert.equal(admin.status(), 200)
   const page = await context.newPage()
   page.setDefaultTimeout(5000)
-  for (const section of ['groups', 'members', 'storage', 'managed', 'email']) {
+  for (const section of ['groups', 'members', 'storage', 'managed', 'notifications']) {
     await page.goto('/?settings=' + section)
-    await page.locator(section === 'email' ? '.email-group legend' : 'table tbody td').first().waitFor()
+    await page.locator('table tbody td').first().waitFor()
     for (const size of sizes) {
       await resize(page, size)
       const issues = await page.evaluate(() => {

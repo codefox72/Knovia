@@ -38,7 +38,7 @@ import { editReviewPolicy, publishedReviewBanner, showPageReview } from './page-
 import { showReviewRecords } from './review-records.js'
 import { readingPosition, resumeReadingPosition } from './reading-position.js'
 import { forgetSpace, isLocalDraftKey, readLastPage, readLastSpace, readingHistory, recentSpaceIDs, saveLastSpace } from './local-storage.js'
-import { notificationButton, refreshNotifications, renderNotificationPreferences, showNotifications, watchNotifications } from './notifications.js'
+import { notificationButton, refreshNotifications, showNotifications, watchNotifications } from './notifications.js'
 import './workspace.css'
 import './document-actions.css'
 import { managePageShare, spaceShares } from './external-shares.js'
@@ -2450,7 +2450,7 @@ async function renderSettings(key, focus = false) {
   const previous = $('.settings-layout')?.dataset.active
   const sidebarTop = $('.settings-sidebar')?.scrollTop ?? 0
   prepareSettingsHistory(key)
-  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['tokens', t('API 凭证'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['email', t('邮件通知'), 'mail'], ['direct-notifications', t('私信通知'), 'bell']]]]
+  const groups = [[t('账号'), [['profile', t('个人资料'), 'person'], ['identities', t('登录方式'), 'key'], ['tokens', t('API 凭证'), 'key'], ['preferences', t('偏好设置'), 'settings'], ['notifications', t('通知偏好'), 'bell']]]]
   const application = managedApplication()
   const managedSpaces = state.spaces.filter(space => space.manageable)
   const templates = ['templates', t('模板管理'), 'file']
@@ -2463,7 +2463,7 @@ async function renderSettings(key, focus = false) {
   }
   groups.push([t('关于'), [['licenses', t('开源组件'), 'code']]])
   const options = groups.flatMap(([, entries]) => entries)
-  const sectionKey = ['group-hooks', 'integrations'].includes(key) ? 'webhooks' : key === 'mattermost' ? 'direct-notifications' : key
+  const sectionKey = ['group-hooks', 'integrations'].includes(key) ? 'webhooks' : ['email', 'mattermost', 'direct-notifications'].includes(key) ? 'notifications' : key
   const [section, label] = options.find(([entry]) => entry === sectionKey) || options[0]
   const { node, view } = settingsShell(groups, section, showSettings, returnToWorkspace, key === 'home')
   document.title = key === 'home' ? t('设置 · Knovia') : t`${label} · 设置 · Knovia`
@@ -2496,7 +2496,6 @@ async function renderSettings(key, focus = false) {
     renderPreferences(view)
     if (focus || previous) await refreshSession()
   }
-  else if (section === 'email') view.append(renderNotificationPreferences(state.user.admin))
   else if (section === 'templates') {
     const { showTemplateSettings } = await import('./template-settings.js')
     if (view.isConnected) showTemplateSettings(view, state.user, managedSpaces, state.space)
@@ -2517,7 +2516,7 @@ async function renderSettings(key, focus = false) {
     const { showAPIAccess } = await import('./api-access.js')
     if (view.isConnected) await showAPIAccess(view, section === 'api-access')
   }
-  else if (section === 'direct-notifications') {
+  else if (section === 'notifications') {
     const { showMattermost } = await import('./mattermost.js')
     if (view.isConnected) await showMattermost(view, false)
   }

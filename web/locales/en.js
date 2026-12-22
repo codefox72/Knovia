@@ -446,6 +446,7 @@ export default {
   "已恢复工作区默认": "Workspace defaults restored",
   "空间上限已保存": "Space limits saved",
   "工作区默认": "Workspace default",
+  "该设置不可用或你没有访问权限，已返回个人资料。": "This setting is unavailable or you no longer have access. Your profile is open instead.",
   "空间每日 AI 上限": "Daily AI limits per space",
   "本机跨空间提问时，每个提供资料的空间记 1 次调用，token 在这些空间之间均分。": "For local questions across spaces, each contributing space counts one call. Tokens are split evenly across those spaces.",
   "服务在回答后才返回用量，最后一次可能超过 token 上限，下一次请求会被拦截。": "Usage arrives with the answer. The last request may exceed the token limit. Further requests will be blocked.",

@@ -225,7 +225,10 @@ test('attachment index revalidates visible jobs without replacing the administra
   await confirm.waitFor({ state: 'detached' })
   assert.equal(await filename.count(), 0)
   assert.equal(await limit.count(), 0)
-  await panel.getByRole('alert').waitFor()
+  // A role change can reload the entire workspace before the index check
+  // finishes. The replacement settings view must also explain the loss.
+  const denied = tab.locator('.settings-layout[data-active=profile]').getByRole('alert').filter({ hasText: '没有访问权限' })
+  await panel.getByRole('alert').or(denied).first().waitFor()
 })
 
 test('readable JSON beyond the preview prefix links to the original line and obeys workspace exclusions', { timeout: 60000 }, async t => {

@@ -398,5 +398,9 @@ export function settingsShell({ key, admin, spaces, current, visit, back }) {
       scoped && !direct ? spacePicker(spaces, selected, changeSpace, open) : null,
       e('h1', {}, direct ? t('加入空间申请') : entry.name), e('p', {}, entry.description),
       multi ? pageTabs(entry, active, open, selected?.id) : null), view)
+  if (!home && !direct && active !== section) {
+    view.before(e('p', { role: 'alert', class: 'workspace-settings-error' },
+      t('该设置不可用或你没有访问权限，已返回个人资料。')))
+  }
   return { node, view, section: active, label: entry.name, space: scoped ? selected : null }
 }

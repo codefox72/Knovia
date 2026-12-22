@@ -654,6 +654,10 @@ export default {
   "可设为 1–20 MiB，重建后生效。此设置不影响上传配额。": "Choose 1–20 MiB. Rebuild to apply this limit. Upload quotas are unaffected.",
   "应用并重建": "Apply and rebuild",
   "尝试 {0} 次": "Attempts {0}",
+  "已索引": "Indexed",
+  "需要关注 {0} 项": "{0} need attention",
+  "已自动忽略 {0} 个不支持全文提取的附件。": "Automatically ignored {0} attachments in unsupported formats.",
+  "已按排除规则忽略 {0} 个附件。": "Exclusion rules ignored {0} attachments.",
   "提取进度": "Extraction progress",
   "仅统计当前可下载且仍被正式页面引用的附件。": "Only files you can download from current published pages are included.",
   "文字与定位信息占用 {0} 字节": "Text and locations use {0} bytes",
@@ -2962,6 +2966,9 @@ export default {
 }
 
 export const singular = {
+  "需要关注 {0} 项": "{0} needs attention",
+  "已自动忽略 {0} 个不支持全文提取的附件。": "Automatically ignored {0} attachment in an unsupported format.",
+  "已按排除规则忽略 {0} 个附件。": "Exclusion rules ignored {0} attachment.",
   "授权名单包含 {0} 位有效成员（已去重）。": "The access list includes {0} active member.",
   "停用将取消 {0} 条待发私信。重新启用后，成员需要重新验证收件账号。": "Disabling cancels {0} queued direct message. Members must verify their accounts again when you re-enable the connection.",
   "已选 {0} 项通知": "{0} notification selected",

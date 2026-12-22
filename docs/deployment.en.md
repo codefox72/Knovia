@@ -568,13 +568,15 @@ Older installations may use `wiki.db`. Knovia recognizes the existing database a
 
 ## Attachment text search
 
-Manage indexing for the workspace under **Settings → System → Attachment full-text search**. It is enabled by default. A published page must link to each file. Existing files are processed in the background without another upload. See the [settings example](images/file-settings.png) in Chinese.
+Manage indexing for the workspace under **Settings → AI and search → Attachment full-text search**. It is enabled by default. A published page must link to each file. Existing files are processed in the background without another upload. See the [settings example](images/file-settings.png) in Chinese.
 
-After an upgrade, the indexer retries files previously skipped for format or encoding and keeps existing successful extractions. Alongside dedicated PDF and DOCX readers, content detection recognizes text regardless of extension. JSON, configuration files, logs and source code may contain credentials. Spaces with AI enabled can send matching excerpts to the model.
+When upgrading from an extension-only text detector, the indexer rechecks files skipped for format or encoding and keeps existing successful extractions. Alongside dedicated PDF and DOCX readers, content detection recognizes text regardless of extension. JSON, configuration files, logs and source code may contain credentials. Spaces with AI enabled can send matching excerpts to the model.
 
 Under **Exclusion rules**, enter one filename pattern per line. The defaults are `.env`, `.env.*`, `*.key` and `*.pem`. Matching ignores case. Use `*` for zero or more characters and `?` for one character. You can save up to 64 patterns of up to 128 characters each. Saving a blank list removes all exclusions. Saving removes newly excluded text from full-text search and AI answers immediately. Filenames, aliases, downloads and access rights remain unchanged. When indexing is enabled, previously excluded files are processed in the background after you remove a rule. This cannot recall excerpts already sent to a model or remove existing backups.
 
-- Check pending, successful, skipped and failed files. Names, counts and extracted data size reflect what the current administrator can access. Database structures, search tables and logs take additional space. Retry individual failures as needed.
+- Under **Extraction progress**, select failed, skipped, pending or indexed files. Failures appear first by default. Failed and skipped files count toward the total needing attention. Only files the administrator can download that a published page still links to are counted. Database structures, search tables and logs take additional space.
+- Unsupported and excluded files appear only as separate totals outside the progress counts and lists. Exclusions take precedence when both apply. Rebuilding reuses known unsupported format results until the parser changes.
+- While indexing is enabled, retry timeouts, read errors and temporary worker failures. Damaged, encrypted, oversized, empty or undecodable files show the reason without a retry action.
 - Disabling keeps the index and limits attachment search to names and aliases. Clearing disables indexing and removes the current index entries. Originals and existing backups are unaffected. The database file may retain its size.
 - Rebuilding clears and enables indexing. Choose a per-file limit from 1 to 20 MiB, with a default of 20 MiB. Upload and preview limits stay independent. Text results may be incomplete during a rebuild.
 

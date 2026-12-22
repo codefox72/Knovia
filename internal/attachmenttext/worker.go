@@ -73,16 +73,28 @@ func watchMemory() {
 	}
 }
 
+// Pass only a fixed parser identifier, never an arbitrary filename suffix.
+func parserFor(ext string, data []byte) string {
+	if bytes.HasPrefix(data, []byte("%PDF-")) || ext == ".pdf" {
+		return ".pdf"
+	}
+	if ext == ".docx" {
+		return ".docx"
+	}
+	return "text"
+}
+
+// UnsupportedFormat recognizes definite binary signatures from the first
+// 512 bytes. Unknown types still go through the full text decoder.
+func UnsupportedFormat(ext string, prefix []byte) bool {
+	return parserFor(ext, prefix) == "text" && binaryFormat(prefix)
+}
+
 func Extract(ctx context.Context, ext string, data []byte) Result {
 	if len(data) > MaxInput {
 		return Result{Reason: "limit"}
 	}
-	// Pass only a fixed parser identifier, never an arbitrary filename suffix.
-	if bytes.HasPrefix(data, []byte("%PDF-")) {
-		ext = ".pdf"
-	} else if ext != ".pdf" && ext != ".docx" {
-		ext = "text"
-	}
+	ext = parserFor(ext, data)
 	binary, err := os.Executable()
 	if err != nil {
 		return Result{Reason: "failed"}

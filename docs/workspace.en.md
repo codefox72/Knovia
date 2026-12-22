@@ -164,7 +164,7 @@ Content detection works even without a filename extension. It recognizes UTF-8, 
 
 Indexing begins after a published page links directly to the file. Allow time for processing. References only in drafts, history, trash or archives do not qualify. You need read and download access to both the file’s owner page and at least one active referring page.
 
-If the search only finds file names, check whether you limited it to names. Scans, encrypted files, damaged or unsupported formats and files over the limit remain searchable by name and alias. A workspace administrator can [check processing and retry](deployment.en.md#attachment-text-search).
+If the search only finds file names, check whether you limited it to names. Scans, encrypted files, damaged or unsupported formats and files over the limit remain searchable by name and alias. A workspace administrator can [check extraction progress and retry temporary failures](deployment.en.md#attachment-text-search).
 
 ### Organizing space shortcuts and tags
 

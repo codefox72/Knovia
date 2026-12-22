@@ -61,7 +61,7 @@ func initAttachmentText(db *sql.DB) error {
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(`UPDATE attachment_text_jobs SET status='pending',reason='',lease=0
+		if _, err = tx.Exec(`DELETE FROM attachment_text_jobs
    WHERE parser=1 AND status='skipped' AND reason IN ('unsupported','encoding')`); err != nil {
 			return err
 		}
@@ -78,7 +78,7 @@ func initAttachmentText(db *sql.DB) error {
 // Remove both search postings and stored excerpts in the same transaction
 // as the policy. Resetting the lease also invalidates a concurrent extraction.
 func (patterns textExclusions) apply(tx *sql.Tx) error {
-	rows, err := tx.Query(`SELECT j.id,f.name,j.status,j.reason FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id`)
+	rows, err := tx.Query(`SELECT j.id,f.name,j.status,j.reason FROM attachment_text_jobs j JOIN files f ON f.id=j.file_id WHERE j.reason<>'unsupported'`)
 	if err != nil {
 		return err
 	}
@@ -108,11 +108,13 @@ func (patterns textExclusions) apply(tx *sql.Tx) error {
 				return err
 			}
 		}
-		status, reason := "pending", ""
-		if c.exclude {
-			status, reason = "skipped", "excluded"
+		if !c.exclude {
+			// Rediscover newly eligible files through the same format check.
+			_, err = tx.Exec("DELETE FROM attachment_text_jobs WHERE id=?", c.id)
+		} else {
+			_, err = tx.Exec(`UPDATE attachment_text_jobs SET status='skipped',reason='excluded',lease=0,digest='',body='',marks='',bytes=0 WHERE id=?`, c.id)
 		}
-		if _, err = tx.Exec(`UPDATE attachment_text_jobs SET status=?,reason=?,lease=0,digest='',body='',marks='',bytes=0 WHERE id=?`, status, reason, c.id); err != nil {
+		if err != nil {
 			return err
 		}
 	}

@@ -3,7 +3,7 @@ import { api, button, dialog, element as e, field, form, input, notice } from '.
 import { attachmentReason } from './attachment-matches.js'
 
 const endpoint = '/api/admin/attachment-index'
-const states = { pending: t('待处理'), success: t('成功'), skipped: t('已跳过'), failed: t('失败') }
+const states = { failed: t('提取失败'), skipped: t('已跳过'), pending: t('待处理'), success: t('已索引') }
 
 // The module is loaded once. Only the currently mounted settings panel
 // owns a refresh, even after several trips through settings history.
@@ -15,6 +15,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) rech
 
 export async function loadAttachmentIndex(section, userId) {
   let offset = 0
+  let filter = 'auto'
   let generation = 0
   let writing = false
   let timer, report, confirmation, settings, editRevision
@@ -53,6 +54,7 @@ export async function loadAttachmentIndex(section, userId) {
 
   function change(action, other = {}, revision = settings.revision) {
     if (writing || !controls.isConnected || section.hasAttribute('aria-busy')) return
+    if (action !== 'retry') filter = 'auto'
     return update(action === 'retry' ? offset : 0, { action, userId, revision, ...other })
   }
   function confirm(rebuild) {
@@ -97,9 +99,10 @@ export async function loadAttachmentIndex(section, userId) {
     offset = next
     if (body) writing = true
     section.setAttribute('aria-busy', 'true')
-    for (const button of section.querySelectorAll('button')) button.disabled = true
+    const buttons = section.querySelectorAll('button:enabled')
+    for (const button of buttons) button.disabled = true
     try {
-      const data = await api(endpoint + '?offset=' + next, body ? { method: 'POST', body } : {})
+      let data = await api(endpoint + '?offset=' + next + '&status=' + filter, body ? { method: 'POST', body } : {})
       if (!section.isConnected) return
       if (body?.action === 'rebuild' && data.userId === userId && limit.value === String(body.maxMiB)) {
         editRevision = undefined
@@ -111,13 +114,22 @@ export async function loadAttachmentIndex(section, userId) {
       }
       if (current !== generation) return
       if (data.userId !== userId) return clearPanel(t('账号已切换，请刷新页面'))
-      show(data, followup)
+      // A retry, a completed queue or a permission change can empty a page.
+      // Fetch the new details without ever replaying the mutation.
+      if (!data.jobs.length && (offset || (filter !== 'auto' && !data[filter]))) {
+        offset = 0
+        if (!data[filter]) filter = 'auto'
+        data = await api(endpoint + '?offset=0&status=' + filter)
+        if (current !== generation || !section.isConnected) return
+        if (data.userId !== userId) return clearPanel(t('账号已切换，请刷新页面'))
+      }
+      show(data, followup, body?.action)
     } catch (error) {
       if (current !== generation || !section.isConnected) return
       if (body?.action === 'exclude' && error.status === 400) {
         ruleError.textContent = error.message
         ruleError.hidden = false
-        for (const button of section.querySelectorAll('button')) button.disabled = false
+        for (const button of buttons) button.disabled = false
       } else clearPanel(error.message)
     } finally {
       if (body) writing = false
@@ -132,7 +144,7 @@ export async function loadAttachmentIndex(section, userId) {
     }
   }
 
-  function show(data, followup) {
+  function show(data, followup, action) {
     const { enabled, revision, jobs, maxMiB, exclusions = '' } = data
     settings = { enabled, revision, maxMiB, exclusions }
     if (ruleRevision === undefined && patterns.value !== exclusions) patterns.value = exclusions
@@ -141,27 +153,44 @@ export async function loadAttachmentIndex(section, userId) {
     if (editRevision === undefined && limit.value !== String(maxMiB)) limit.value = maxMiB
     if (!controls.isConnected) section.replaceChildren(controls, policy)
     report?.remove()
+    function page(next) {
+      filter = data.filter
+      return update(next)
+    }
+    const attention = data.failed + data.skipped
+    const filters = Object.entries(states).map(([key, label]) =>
+      button([e('span', {}, label), ' ', e('strong', {}, data[key].toLocaleString(locale))], () => {
+        filter = key
+        return update()
+      }, { 'aria-pressed': String(data.filter === key), disabled: !data[key] }))
     const rows = jobs.map(job => {
-      const reason = attachmentReason(job.reason)
+      const reason = attachmentReason(job.reason) || states[job.status]
       return e('li', {},
         e('div', {}, e('strong', {}, job.name),
-          e('small', {}, [states[job.status], reason, t`尝试 ${job.attempts} 次`].filter(Boolean).join(' · '))),
-        enabled && job.reason !== 'excluded' && ['failed', 'skipped'].includes(job.status)
-          ? button(t('重试'), () => change('retry', { id: job.id })) : null)
+          e('small', {}, job.attempts ? [reason, t`尝试 ${job.attempts} 次`].join(' · ') : reason)),
+        enabled && job.retryable ? button(t('重试'), () => change('retry', { id: job.id })) : null)
     })
-    report = e('section', { class: 'settings-card' },
-      e('div', { class: 'workspace-settings-toolbar' }, e('h2', {}, t('提取进度')), button(t('刷新'), () => update(offset))),
+    const summary = [
+      data.unsupported ? t`已自动忽略 ${data.unsupported} 个不支持全文提取的附件。` : '',
+      data.excluded ? t`已按排除规则忽略 ${data.excluded} 个附件。` : '',
+    ].filter(Boolean).join(' ')
+    report = e('section', { class: 'settings-card attachment-index-report' },
+      e('div', { class: 'workspace-settings-toolbar' },
+        e('h2', {}, t('提取进度')),
+        attention ? e('span', { role: 'status' }, t`需要关注 ${attention} 项`) : null,
+        button(t('刷新'), () => update(offset))),
       e('p', {}, t('仅统计当前可下载且仍被正式页面引用的附件。')),
-      e('p', { role: 'status' }, Object.entries(states).map(([key, label]) => label + ' ' + data[key]).join(' · ')),
-      e('small', {}, t`文字与定位信息占用 ${data.bytes.toLocaleString(locale)} 字节`),
-      e('ul', { class: 'attachment-index-jobs' }, rows),
+      e('div', { class: 'attachment-index-filters', role: 'group', 'aria-label': t('提取进度') }, filters),
+      rows.length ? e('ul', { class: 'attachment-index-jobs' }, rows) : !summary ? e('p', {}, t('暂无记录')) : null,
       offset || data.more ? e('div', { class: 'workspace-settings-pages' },
-        button(t('上一页'), () => update(offset - 30), { disabled: !offset }),
-        button(t('下一页'), () => update(offset + 30), { disabled: !data.more })) : null)
+        button(t('上一页'), () => page(offset - 30), { disabled: !offset }),
+        button(t('下一页'), () => page(offset + 30), { disabled: !data.more })) : null,
+      summary ? e('p', { class: 'attachment-index-ignored' }, summary) : null,
+      e('small', {}, t`文字与定位信息占用 ${data.bytes.toLocaleString(locale)} 字节`))
     section.append(report)
     // Resolving new document links also happens in the background. Recheck
     // a freshly empty queue once, without replacing an edited setting.
-    if (enabled && (data.pending || (!jobs.length && !followup))) {
+    if (enabled && (data.pending || action === 'exclude' || (!jobs.length && !followup))) {
       timer = setTimeout(() => {
         if (report?.isConnected && !section.contains(document.activeElement) && limit.value === String(data.maxMiB)) {
           update(offset, null, true)

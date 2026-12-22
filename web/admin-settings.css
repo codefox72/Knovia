@@ -310,11 +310,30 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 8px;
 }
 .attachment-index-actions { margin-bottom: var(--item-gap); }
+.attachment-index-report { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.attachment-index-report :is(h2, p, .workspace-settings-toolbar, .workspace-settings-pages) { margin: 0; }
+.attachment-index-report .workspace-settings-toolbar { flex-wrap: wrap; justify-content: flex-start; gap: 12px; }
+.attachment-index-report .workspace-settings-toolbar button { margin-left: auto; }
+.attachment-index-report [role=status] { font-size: 13px; font-weight: 600; color: var(--tone); }
+.attachment-index-report :is(p, small) { font-size: 13px; line-height: 1.6; color: var(--muted); }
+.attachment-index-filters { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.attachment-index-filters button {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 10px;
+  min-width: 0; padding: 10px 8px; border: 1px solid var(--rule); border-radius: 9px;
+  font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; white-space: normal;
+}
+.attachment-index-filters button:disabled { opacity: 1; color: var(--muted); }
+.attachment-index-filters button[aria-pressed=true] { border-color: var(--tone); background: var(--accent); color: var(--tone); font-weight: 600; }
+.attachment-index-filters strong { font-size: 16px; }
+.attachment-index-ignored { background: var(--panel); padding: 10px 12px; border-radius: 8px; }
+@media (max-width: 800px) {
+  .attachment-index-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
 .attachment-index-jobs { list-style: none; margin: 0; padding: 0; }
 .attachment-index-jobs li { border-bottom: 1px solid var(--rule); }
 .attachment-index-jobs li > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .attachment-index-jobs small { display: block; color: var(--muted); margin-top: 6px; }
-.attachment-index-actions button, .attachment-index-jobs button {
+.attachment-index-actions button, .attachment-index-jobs button, .attachment-index-report .workspace-settings-toolbar button {
   border: 1px solid var(--rule); border-radius: 6px; padding: 5px 10px; font-size: 13px;
 }
 

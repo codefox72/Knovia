@@ -89,12 +89,14 @@ func (s *Server) attachmentTextStep(ctx context.Context) (bool, error) {
 }
 
 func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision int) (bool, error) {
+	// Keep format decisions across link changes and rebuilds. Deleting the
+	// immutable upload cascades to its job, and a new parser invalidates it.
+	const obsolete = `parser<>? OR (reason<>'unsupported' AND NOT EXISTS(
+		SELECT 1 FROM current_attachment_text WHERE file_id=attachment_text_jobs.file_id))`
 	var stale int64
-	err := s.readers.QueryRowContext(ctx, `SELECT id FROM attachment_text_jobs j
-        WHERE parser<>? OR NOT EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=j.file_id) LIMIT 1`, textParserVersion).Scan(&stale)
+	err := s.readers.QueryRowContext(ctx, "SELECT id FROM attachment_text_jobs WHERE "+obsolete+" LIMIT 1", textParserVersion).Scan(&stale)
 	if err == nil {
-		_, err = s.db.ExecContext(ctx, `DELETE FROM attachment_text_jobs WHERE id=? AND (parser<>? OR
-            NOT EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=attachment_text_jobs.file_id))`, stale, textParserVersion)
+		_, err = s.db.ExecContext(ctx, "DELETE FROM attachment_text_jobs WHERE id=? AND ("+obsolete+")", stale, textParserVersion)
 		return true, err
 	}
 	if err != sql.ErrNoRows {
@@ -112,32 +114,73 @@ func (s *Server) reconcileTextJobs(ctx context.Context, enabled bool, revision i
 	if !enabled {
 		return false, nil
 	}
-	rows, err := s.readers.QueryContext(ctx, `SELECT file_id FROM current_attachment_text c WHERE
-        NOT EXISTS (SELECT 1 FROM attachment_text_jobs j WHERE j.file_id=c.file_id) LIMIT 16`)
+	rows, err := s.readers.QueryContext(ctx, `SELECT DISTINCT c.file_id,f.name FROM current_attachment_text c JOIN files f ON f.id=c.file_id
+        WHERE NOT EXISTS (SELECT 1 FROM attachment_text_jobs j WHERE j.file_id=c.file_id) LIMIT 16`)
 	if err != nil {
 		return false, err
 	}
 	defer rows.Close()
-	var batch []string
+	type candidate struct {
+		ID, Reason string
+		name       string
+	}
+	var batch []candidate
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+		var item candidate
+		if err = rows.Scan(&item.ID, &item.name); err != nil {
 			return false, err
 		}
-		batch = append(batch, id)
+		batch = append(batch, item)
 	}
 	if err = rows.Err(); err != nil || len(batch) == 0 {
 		return false, err
+	}
+	var raw string
+	if err = s.readers.QueryRowContext(ctx, "SELECT exclusions FROM attachment_text_policy").Scan(&raw); err != nil {
+		return false, err
+	}
+	rules, err := parseTextExclusions(raw)
+	if err != nil {
+		return false, err
+	}
+	// Check policy before touching the upload. No transaction is held during
+	// file I/O. The revision guard below discards a batch if policy changed.
+	for i, item := range batch {
+		if rules.excludes(item.name) {
+			batch[i].Reason = "excluded"
+		} else if s.unsupportedAttachment(item.ID, item.name) {
+			batch[i].Reason = "unsupported"
+		}
 	}
 	data, err := json.Marshal(batch)
 	if err != nil {
 		return false, err
 	}
-	_, err = s.db.ExecContext(ctx, `INSERT OR IGNORE INTO attachment_text_jobs(file_id,parser)
-        SELECT value,? FROM json_each(?)
+	_, err = s.db.ExecContext(ctx, `WITH candidates AS (
+        SELECT json_extract(value,'$.ID') AS id,json_extract(value,'$.Reason') AS reason FROM json_each(?)
+    ) INSERT OR IGNORE INTO attachment_text_jobs(file_id,parser,status,reason)
+        SELECT id,?,CASE WHEN reason='' THEN 'pending' ELSE 'skipped' END,reason FROM candidates
         WHERE (SELECT enabled AND revision=? FROM attachment_text_settings)
-        AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=value)`, textParserVersion, string(data), revision)
+        AND EXISTS(SELECT 1 FROM current_attachment_text WHERE file_id=candidates.id)`, string(data), textParserVersion, revision)
 	return true, err
+}
+
+func (s *Server) unsupportedAttachment(id, name string) bool {
+	if !documentVersion.MatchString(id) {
+		return false
+	}
+	f, err := os.Open(filepath.Join(s.uploads, id))
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	var prefix [512]byte
+	n, err := io.ReadFull(f, prefix[:])
+	// Leave unreadable files for the worker to report a retryable failure.
+	if err != nil && err != io.ErrUnexpectedEOF {
+		return false
+	}
+	return attachmenttext.UnsupportedFormat(strings.ToLower(filepath.Ext(name)), prefix[:n])
 }
 
 func (s *Server) extractAttachment(ctx context.Context, id int64, file, name string, maxMiB, revision int, excluded bool) (bool, error) {

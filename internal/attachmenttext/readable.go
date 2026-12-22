@@ -16,14 +16,8 @@ import (
 // DetectText examines a bounded prefix for preview, or the entire input in
 // the extraction worker. A prefix may end partway through a character.
 func DetectText(data []byte, partial bool) (text, charset, reason string) {
-	kind := http.DetectContentType(data)
-	if !strings.HasPrefix(kind, "text/") && kind != "application/octet-stream" {
+	if binaryFormat(data) {
 		return "", "", "unsupported"
-	}
-	for _, sig := range []string{"\x7fELF", "7z\xbc\xaf\x27\x1c", "SQLite format 3\x00", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "PK\x05\x06", "PK\x07\x08", "\x00\x00\xfe\xff", "\xff\xfe\x00\x00"} {
-		if bytes.HasPrefix(data, []byte(sig)) {
-			return "", "", "unsupported"
-		}
 	}
 	var decoder *encoding.Decoder
 	switch {
@@ -109,4 +103,17 @@ func DetectText(data []byte, partial bool) (text, charset, reason string) {
 		return "", "", "encoding"
 	}
 	return text, charset, ""
+}
+
+func binaryFormat(data []byte) bool {
+	kind := http.DetectContentType(data)
+	if !strings.HasPrefix(kind, "text/") && kind != "application/octet-stream" {
+		return true
+	}
+	for _, sig := range []string{"\x7fELF", "7z\xbc\xaf\x27\x1c", "SQLite format 3\x00", "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "PK\x05\x06", "PK\x07\x08", "\x00\x00\xfe\xff", "\xff\xfe\x00\x00"} {
+		if bytes.HasPrefix(data, []byte(sig)) {
+			return true
+		}
+	}
+	return false
 }

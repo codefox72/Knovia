@@ -134,9 +134,12 @@ const attachmentIndexEndpoint = "/api/admin/attachment-index"
 type attachmentJobInfo struct {
 	ID, Name, Reason, Status string
 	Attempts                 int
+	Retryable                bool
 }
 type textStatus struct {
-	Enabled                                            bool
+	Enabled, More                                      bool
+	Unsupported, Excluded                              int
+	Filter                                             string
 	Bytes, Revision, Pending, Skipped, Failed, Success int
 	Jobs                                               []attachmentJobInfo
 }
@@ -146,7 +149,7 @@ func awaitTextIndex(f *fixture, total int) textStatus {
 	for until := time.Now().Add(10 * time.Second); ; time.Sleep(80 * time.Millisecond) {
 		var index textStatus
 		f.request(f.admin, "GET", attachmentIndexEndpoint, 200, nil, &index)
-		if index.Success+index.Skipped+index.Failed == total && index.Pending == 0 {
+		if index.Success+index.Skipped+index.Failed+index.Unsupported+index.Excluded == total && index.Pending == 0 {
 			return index
 		}
 		if time.Now().After(until) {
@@ -158,7 +161,7 @@ func awaitTextIndex(f *fixture, total int) textStatus {
 func TestAttachmentTextAdminLifecycle(t *testing.T) {
 	f := setupFixture(t)
 	p := f.page(1, 0, "Files")
-	var html string
+	var html, ignored string
 	for _, sample := range []struct {
 		name string
 		data []byte
@@ -173,17 +176,20 @@ func TestAttachmentTextAdminLifecycle(t *testing.T) {
 	} {
 		var file map[string]string
 		f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, sample.name, sample.data), &file)
+		if sample.name == "other.bin" {
+			ignored = file["id"]
+		}
 		html += `<p><a href="` + file["url"] + `">read</a></p>`
 	}
 	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html}, &p)
 	admin := awaitTextIndex(f, 7)
-	if !admin.Enabled || admin.Bytes < 1 || admin.Success != 1 || admin.Skipped != 5 || admin.Failed != 1 {
+	if !admin.Enabled || admin.Bytes < 1 || admin.Success != 1 || admin.Unsupported != 1 || admin.Skipped != 4 || len(admin.Jobs) != 6 || admin.Failed != 1 {
 		t.Fatalf("wrong extraction summary: %+v", admin)
 	}
-	want := map[string]string{"scan.pdf": "empty", "invalid.docx": "invalid", "other.bin": "unsupported", "legacy.txt": "encoding", "locked.pdf": "encrypted", "oversize.md": "limit", "ok.txt": ""}
+	want := map[string]string{"scan.pdf": "empty", "invalid.docx": "invalid", "legacy.txt": "encoding", "locked.pdf": "encrypted", "oversize.md": "limit", "ok.txt": ""}
 	var broken string
 	for _, job := range admin.Jobs {
-		if job.Reason != want[job.Name] || job.Attempts != 1 || job.ID == "" {
+		if job.Retryable || job.Reason != want[job.Name] || job.Attempts != 1 || job.ID == "" {
 			t.Fatalf("wrong job: %+v", job)
 		}
 		delete(want, job.Name)
@@ -196,6 +202,20 @@ func TestAttachmentTextAdminLifecycle(t *testing.T) {
 	}
 	action := func(name, id string, revision, code int) {
 		f.request(f.admin, "POST", attachmentIndexEndpoint, code, map[string]any{"userId": 1, "revision": revision, "action": name, "id": id}, nil)
+	}
+	action("retry", ignored, admin.Revision, 409)
+	for _, job := range admin.Jobs {
+		action("retry", job.ID, admin.Revision, 409)
+	}
+	for _, reason := range []string{"timeout", "missing", "failed"} {
+		if _, err := f.app.db.Exec("UPDATE attachment_text_jobs SET reason=? WHERE file_id=?", reason, broken); err != nil {
+			t.Fatal(err)
+		}
+		var focused textStatus
+		f.request(f.admin, "GET", attachmentIndexEndpoint+"?status=auto", 200, nil, &focused)
+		if focused.Filter != "failed" || len(focused.Jobs) != 1 || !focused.Jobs[0].Retryable || focused.Jobs[0].Reason != reason || focused.Unsupported != 1 || focused.Skipped != 4 {
+			t.Fatalf("wrong default view: %+v", focused)
+		}
 	}
 	action("retry", broken, admin.Revision, 200)
 	action("clear", "", admin.Revision, 409)
@@ -217,6 +237,8 @@ func TestAttachmentTextAdminLifecycle(t *testing.T) {
 	if hits := search("scan.pdf", 1); hits[0].Attachment.Reason != "empty" {
 		t.Fatalf("scan reason missing: %+v", hits)
 	}
+	search("other.bin", 1)
+	f.request(f.admin, "GET", "/files/"+ignored+"?download=1", 200, nil, nil)
 	action("disable", "", admin.Revision, 200)
 	search("可搜索正文", 0)
 	search("ok.txt", 1)
@@ -244,6 +266,75 @@ func TestAttachmentTextAdminLifecycle(t *testing.T) {
 	}
 }
 
+func TestAttachmentTextIgnoredFilesAndPagination(t *testing.T) {
+	f := setupFixture(t)
+	p := f.page(1, 0, "Documents")
+	var html string
+	upload := func(name, content string) string {
+		var file map[string]string
+		f.request(f.admin, "POST", p.api()+"/files", 201, uploadBody(t, name, []byte(content)), &file)
+		html += `<p><a href="` + file["url"] + `">link</a></p>`
+		return file["id"]
+	}
+	ignored := upload("image.txt", "GIF89a"+strings.Repeat("a", 1_000_001))
+	excluded := upload(".env", "Private")
+	save := func() {
+		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html, Revision: p.Revision, Epoch: p.Epoch}, &p)
+	}
+	save()
+	first := awaitTextIndex(f, 2)
+	if first.Unsupported != 1 || first.Excluded != 1 || first.Skipped != 0 || first.Bytes != 0 || first.More || len(first.Jobs) != 0 {
+		t.Fatalf("ignored-only report: %+v", first)
+	}
+	jobID := func(file, reason string) int {
+		t.Helper()
+		var id int
+		if err := f.app.db.QueryRow("SELECT id FROM attachment_text_jobs WHERE file_id=? AND status='skipped' AND reason=? AND attempts=0", file, reason).Scan(&id); err != nil {
+			t.Fatalf("%s went through extraction: %v", reason, err)
+		}
+		return id
+	}
+	cached := jobID(ignored, "unsupported")
+	jobID(excluded, "excluded")
+	f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"userId": 1, "revision": first.Revision, "action": "rebuild"}, nil)
+	report := awaitTextIndex(f, 2)
+	for _, patterns := range []string{".env\n*.txt", ".env"} {
+		f.request(f.admin, "POST", attachmentIndexEndpoint, 200, map[string]any{"userId": 1, "revision": report.Revision, "action": "exclude", "exclusions": patterns}, nil)
+		report = awaitTextIndex(f, 2)
+		if (patterns == ".env" && report.Unsupported != 1) || (patterns != ".env" && report.Excluded != 2) || len(report.Jobs) > 0 {
+			t.Fatal(report)
+		}
+	}
+	if jobID(ignored, "unsupported") != cached {
+		t.Fatal("rebuild lost the format detection result")
+	}
+	for i := 0; i < 31; i++ {
+		upload(fmt.Sprintf("notes-%02d.bin", i), `{"note":"Readable JSON"}`)
+	}
+	upload("more.gif", "GIF89aXyz")
+	save()
+	all := awaitTextIndex(f, 34)
+	if all.Success != 31 || len(all.Jobs) != 30 || !all.More || all.Unsupported != 2 || all.Excluded != 1 {
+		t.Fatal(all)
+	}
+	var last textStatus
+	f.request(f.admin, "GET", attachmentIndexEndpoint+"?status=success&offset=30", 200, nil, &last)
+	if last.Success != 31 || last.More || len(last.Jobs) != 1 || last.Jobs[0].Status != "success" || last.Filter != "success" || last.Unsupported != 2 || last.Excluded != 1 {
+		t.Fatal(last)
+	}
+	for _, j := range all.Jobs {
+		if j.ID == last.Jobs[0].ID || j.Status != "success" {
+			t.Fatal(j)
+		}
+	}
+	var skipped textStatus
+	f.request(f.admin, "GET", attachmentIndexEndpoint+"?status=skipped", 200, nil, &skipped)
+	if skipped.Skipped != 0 || len(skipped.Jobs) != 0 || skipped.More || skipped.Success != 31 {
+		t.Fatal(skipped)
+	}
+	f.request(f.admin, "GET", attachmentIndexEndpoint+"?status=unknown", 400, nil, nil)
+}
+
 func TestAttachmentTextRequiresLiveDirectSourceAndBothDownloads(t *testing.T) {
 	f := setupFixture(t)
 	space := permissionScenarioSpace(f, "view")
@@ -264,14 +355,22 @@ func TestAttachmentTextRequiresLiveDirectSourceAndBothDownloads(t *testing.T) {
 		f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html, Revision: p.Revision, Epoch: p.Epoch}, p)
 	}
 	link := `<p><a href="` + file["url"] + `">read</a></p>`
-	save(&hidden, link)
+	privateLinks := link
+	for name, content := range map[string]string{"hide.gif": "GIF89aXyz", ".env": "Private"} {
+		var extra map[string]string
+		f.request(f.admin, "POST", owner.api()+"/files", 201, uploadBody(t, name, []byte(content)), &extra)
+		privateLinks += `<p><a href="` + extra["url"] + `">read</a></p>`
+	}
+	save(&hidden, privateLinks)
 	save(&owner, `<p>`+file["url"]+` <a href="https://elsewhere.invalid`+file["url"]+`">external</a></p>`)
-	awaitTextIndex(f, 1)
+	if report := awaitTextIndex(f, 3); report.Unsupported != 1 || report.Excluded != 1 {
+		t.Fatal(report)
+	}
 	f.request(reader.client, "GET", attachmentIndexEndpoint, 403, nil, nil)
 	f.request(reader.client, "POST", attachmentIndexEndpoint, 403, map[string]string{"action": "clear"}, nil)
 	var stats textStatus
 	f.request(outsider.client, "GET", attachmentIndexEndpoint, 200, nil, &stats)
-	if stats.Success != 0 || stats.Bytes != 0 || len(stats.Jobs) != 0 {
+	if stats.Unsupported != 0 || stats.Excluded != 0 || stats.Success != 0 || stats.Bytes != 0 || len(stats.Jobs) != 0 {
 		t.Fatalf("private job leaked to workspace admin: %+v", stats)
 	}
 	f.request(outsider.client, "POST", attachmentIndexEndpoint, 404, map[string]any{"userId": outsider.id, "revision": stats.Revision, "action": "retry", "id": file["id"]}, nil)
@@ -456,7 +555,7 @@ func TestAttachmentTextRulesAndUpgrade(t *testing.T) {
 	}
 	f.request(f.admin, "PUT", p.api(), 200, saveInput{Title: p.Title, HTML: html}, &p)
 	status := awaitTextIndex(f, 4)
-	if status.Success != 2 || status.Skipped != 2 {
+	if status.Success != 2 || status.Skipped != 0 || status.Excluded != 2 || len(status.Jobs) != 2 {
 		t.Fatal(status)
 	}
 	find := func(q string, n int) {
@@ -475,6 +574,7 @@ func TestAttachmentTextRulesAndUpgrade(t *testing.T) {
 		t.Helper()
 		f.request(f.admin, "POST", attachmentIndexEndpoint, code, map[string]any{"userId": 1, "revision": status.Revision, "action": "exclude", "exclusions": patterns}, nil)
 	}
+	f.request(f.admin, "POST", attachmentIndexEndpoint, 409, map[string]any{"userId": 1, "revision": status.Revision, "action": "retry", "id": ids[".env"]}, nil)
 	set("../*.json", 400)
 	set(".env\n*.key\n*.json", 200)
 	set("", 409)
@@ -482,7 +582,7 @@ func TestAttachmentTextRulesAndUpgrade(t *testing.T) {
 	f.request(f.admin, "GET", "/files/"+ids["project.JSON"]+"?currentText=1", 404, nil, nil)
 	f.request(f.admin, "GET", "/files/"+ids["project.JSON"]+"?download=1", 200, nil, nil)
 	status = awaitTextIndex(f, 4)
-	if status.Skipped != 3 {
+	if status.Skipped != 0 || status.Excluded != 3 || len(status.Jobs) != 1 {
 		t.Fatal(status)
 	}
 	var leaked int

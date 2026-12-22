@@ -18,6 +18,7 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
     links.push(`<a href="${(await res.json()).url}">read</a>`)
   }
   await upload('manual.txt', Buffer.from('这是一份需要逐条对照执行的仓库交接和验收流程记录说明书\n\n核对库存 <img src=x>'))
+  await upload('logo.png', Buffer.from('GIF89aXyz'))
   await upload('old.txt', Buffer.from([0xff, 0x82]))
   const chromium = process.env.KNOVIA_BROWSER !== 'webkit'
   if (chromium) {
@@ -32,8 +33,8 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
   await save('<p>库存记录</p>'.repeat(40) + '<p>' + links.join(' ') + '</p>')
   const endpoint = '/api/admin/attachment-index'
   for (let i = 0; i < 100; i++) {
-    const { success, skipped } = await (await request.get(endpoint)).json()
-    if (success + skipped === links.length) break
+    const { success, skipped, unsupported } = await (await request.get(endpoint)).json()
+    if (success + skipped === links.length - 1 && unsupported === 1) break
     await delay(100)
   }
   await tab.setViewportSize({ width: 320, height: 720 })
@@ -107,7 +108,18 @@ test('attachment text shows a located excerpt, rechecks previews and manages the
   const action = name => panel.getByRole('button', { name, exact: true })
   await panel.getByText('old.txt', { exact: true }).waitFor()
   assert.match(await panel.innerText(), /无法识别编码/)
-  await action('重试').click()
+  assert.equal(await action('重试').count(), 0)
+  assert.match(await panel.innerText(), /已自动忽略 1 个不支持全文提取的附件/)
+  assert.doesNotMatch(await panel.innerText(), /logo\.png/)
+  assert.equal(await action('已跳过 1').getAttribute('aria-pressed'), 'true')
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  if (chromium) {
+    await action('已索引 1').click()
+    await panel.getByText('guide.pdf', { exact: true }).waitFor()
+    assert.doesNotMatch(await panel.innerText(), /old\.txt|logo\.png/)
+    await action('刷新').click()
+    await panel.getByText('guide.pdf', { exact: true }).waitFor()
+  }
   await action('停用全文检索').click()
   await action('启用全文检索').waitFor()
   const limit = panel.getByLabel('单个附件上限（MiB）')
@@ -182,8 +194,8 @@ test('attachment index revalidates visible jobs without replacing the administra
   await grant('none')
   assert.equal((await (await context.request.get(endpoint)).json()).success, 0)
   await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
-  assert.doesNotMatch(await panel.innerText(), /restricted\.txt|成功 1/)
-  await panel.getByText(/成功 0/).waitFor()
+  assert.doesNotMatch(await panel.innerText(), /restricted\.txt|已索引 1/)
+  await panel.getByText(/已索引 0/).waitFor()
   await finishRead()
   assert.equal(await filename.count(), 0)
   assert.equal(await limit.inputValue(), '8')
@@ -197,11 +209,11 @@ test('attachment index revalidates visible jobs without replacing the administra
   const finishWrite = await holdResponse('停用全文检索')
   await grant('none')
   await tab.evaluate(() => window.dispatchEvent(new Event('focus')))
-  await panel.getByText(/成功 0/).waitFor()
+  await panel.getByText(/已索引 0/).waitFor()
   const refreshed = tab.waitForResponse(response => response.url().includes(endpoint) && response.request().method() === 'GET')
   await finishWrite()
   await refreshed
-  await panel.getByText(/成功 0/).waitFor()
+  await panel.getByText(/已索引 0/).waitFor()
   assert.equal(await filename.count(), 0)
   assert.equal(await limit.inputValue(), '8')
   await grant('view')
@@ -246,8 +258,8 @@ test('readable JSON beyond the preview prefix links to the original line and obe
   const endpoint = '/api/admin/attachment-index'
   async function until(reason) {
     for (let i = 0; i < 100; i++) {
-      const job = (await (await request.get(endpoint)).json()).jobs[0]
-      if (reason ? job?.reason === reason : job?.status === 'success') return
+      const { jobs, excluded } = await (await request.get(endpoint)).json()
+      if (reason ? excluded === 1 && jobs.length === 0 : jobs[0]?.status === 'success') return
       await delay(100)
     }
     assert.fail('index job not updated')
@@ -293,7 +305,7 @@ test('readable JSON beyond the preview prefix links to the original line and obe
   await panel.getByText(/排除规则最多/).waitFor()
   await editor.fill(defaults + '\n*.json')
   await save.click()
-  await panel.getByText(/文件名符合排除规则/).waitFor()
+  await panel.getByText(/已按排除规则忽略 1 个附件/).waitFor()
   await until('excluded')
   assert.equal(await panel.getByRole('button', { name: '重试' }).count(), 0)
   assert.equal((await request.get(file.url + '?preview=1&currentText=1')).status(), 404)
@@ -302,4 +314,49 @@ test('readable JSON beyond the preview prefix links to the original line and obe
   await editor.fill(defaults)
   await save.click()
   await until()
+})
+
+test('extraction shows retries only for temporary errors and keeps ignored-only results out of the list', { timeout: 60000 }, async t => {
+  const { context } = await testWorkspace(t)
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  let retries = 0
+  let visible = true
+  const failures = [
+    { name: '交付记录.pdf', reason: 'timeout', retryable: true, id: 'slow' },
+    { name: '项目档案.docx', reason: 'invalid', retryable: false, id: 'broken' },
+  ].map(job => ({ ...job, status: 'failed', attempts: 1 }))
+  await tab.route('**/api/admin/attachment-index?*', async route => {
+    const request = route.request()
+    if (request.method() === 'POST') {
+      assert.equal(request.postDataJSON().action, 'retry')
+      assert.equal(request.postDataJSON().id, 'slow')
+      retries++
+    }
+    const jobs = visible ? failures.slice(retries) : []
+    await route.fulfill({ json: {
+      enabled: true, userId: 1, revision: 1, maxMiB: 20, bytes: 0,
+      pending: 0, failed: jobs.length, skipped: 0, success: 0, excluded: 12,
+      unsupported: 500, jobs, filter: jobs.length ? 'failed' : 'auto', more: false,
+    } })
+  })
+  await tab.goto('/?settings=attachment-index')
+  const report = tab.locator('.attachment-index-report')
+  const retry = report.getByRole('button', { name: '重试' })
+  await retry.waitFor()
+  assert.equal(await retry.count(), 1)
+  assert.match(await report.innerText(), /需要关注 2 项/)
+  for (const width of [1440, 880, 768, 390, 320]) {
+    await tab.setViewportSize({ width, height: 810 })
+    assert.ok(await report.evaluate(node => node.scrollWidth <= node.clientWidth + 1))
+  }
+  await retry.click()
+  await retry.waitFor({ state: 'detached' })
+  assert.equal(retries, 1)
+  assert.equal(await report.locator('li').count(), 1)
+  visible = false
+  await report.getByRole('button', { name: '刷新' }).click()
+  await report.locator('li').waitFor({ state: 'detached' })
+  assert.match(await report.innerText(), /已自动忽略 500 个不支持全文提取的附件。 已按排除规则忽略 12 个附件。/)
+  assert.doesNotMatch(await report.innerText(), /需要关注|暂无记录/)
 })

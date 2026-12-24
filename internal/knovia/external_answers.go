@@ -12,6 +12,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -28,9 +29,11 @@ type ExternalAnswersConfig struct {
 	PrivateIP        string `json:"private_ip"`
 	URLEnv           string `json:"url_env"`
 	SecretEnv        string `json:"secret_env"`
+	ProxyEnv         string `json:"proxy_env,omitempty"`
 	Model            string `json:"model"`
 	TimeoutSeconds   int    `json:"timeout_seconds"`
 	DailyCalls       int    `json:"daily_calls"`
+	DailyTokens      int64  `json:"daily_tokens,omitempty"`
 	LegacyCostMicros int64  `json:"cost_micros,omitempty"`
 }
 
@@ -49,41 +52,63 @@ func configureExternalAnswers(options Options) (*answerModel, error) {
 	if options.LocalAnswers != nil || !secretReference.MatchString(cfg.URLEnv) || !secretReference.MatchString(cfg.SecretEnv) || cfg.URLEnv == cfg.SecretEnv {
 		return nil, invalid
 	}
-	return buildExternalAnswers(cfg, os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv))
+	var proxy *url.URL
+	if cfg.ProxyEnv != "" {
+		if !secretReference.MatchString(cfg.ProxyEnv) || cfg.ProxyEnv == cfg.URLEnv || cfg.ProxyEnv == cfg.SecretEnv {
+			return nil, invalid
+		}
+		var err error
+		proxy, err = parseAnswerProxy(os.Getenv(cfg.ProxyEnv))
+		if err != nil || proxy == nil {
+			return nil, invalid
+		}
+	}
+	return buildExternalAnswers(cfg, os.Getenv(cfg.URLEnv), os.Getenv(cfg.SecretEnv), proxy)
 }
 
 func validAnswerSecret(secret string) bool {
 	return secret != "" && len(secret) <= 4096 && !strings.ContainsFunc(secret, func(r rune) bool { return r < '!' || r > '~' })
 }
 
-func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string) (*answerModel, error) {
+func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string, proxy *url.URL) (*answerModel, error) {
 	invalid := errors.New("invalid external_answers configuration")
 	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) ||
 		strings.TrimSpace(cfg.Model) == "" || len(cfg.Model) > 256 || strings.ContainsFunc(cfg.Model, unicode.IsControl) ||
-		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || cfg.DailyCalls < 0 || cfg.DailyCalls > 1_000_000 {
+		cfg.TimeoutSeconds < 1 || cfg.TimeoutSeconds > 30 || validateWorkspaceLimits(cfg.DailyCalls, cfg.DailyTokens) != nil {
 		return nil, invalid
 	}
 	if len(address) > 2048 || !validAnswerSecret(secret) {
 		return nil, invalid
 	}
-	// Same exact-host HTTPS policy as webhook delivery. Private addresses
-	// need an explicit pin. No proxy, redirects, pooling or URL parameters.
+	// Apply the same exact-host HTTPS and private IP pin checks as webhooks
+	// before configuring any model-specific proxy.
 	h, err := newWebhook(cfg.Host, cfg.PrivateIP, address)
 	path := strings.TrimPrefix(address, "https://"+cfg.Host)
 	if err != nil || !groupPath.MatchString(path) || !strings.HasSuffix(path, "/chat/completions") {
 		return nil, invalid
 	}
-	return newExternalAnswerModel(cfg, address, secret, *h.client, h.fingerprint), nil
+	return newExternalAnswerModel(cfg, address, secret, *h.client, h.fingerprint, proxy), nil
 }
 
-func newExternalAnswerModel(cfg ExternalAnswersConfig, address, secret string, client http.Client, destination string) *answerModel {
+func newExternalAnswerModel(cfg ExternalAnswersConfig, address, secret string, client http.Client, destination string, proxy *url.URL) *answerModel {
 	client.Timeout = time.Duration(cfg.TimeoutSeconds) * time.Second
+	if proxy != nil {
+		tr := client.Transport.(*http.Transport)
+		tr.Proxy = http.ProxyURL(proxy)
+		tr.DialContext = (&net.Dialer{Timeout: 3 * time.Second}).DialContext
+		if cfg.PrivateIP != "" {
+			// The tunnel targets the pin, TLS still authenticates the named host.
+			tr.TLSClientConfig = &tls.Config{ServerName: (&url.URL{Host: cfg.Host}).Hostname()}
+		}
+		destination += "\x00" + proxy.String()
+	}
 	cfg.LegacyCostMicros = 0 // Accepted in old server configuration files only.
 	identity := cfg
-	identity.DailyCalls = 0 // A quota edit does not change who receives documents.
+	identity.DailyCalls, identity.DailyTokens = 0, 0 // Quota edits do not change who receives documents.
 	data, _ := json.Marshal(identity)
 	provider := &externalAnswers{ExternalAnswersConfig: cfg, secret: secret, plainHTTP: strings.HasPrefix(address, "http://"), fingerprint: digest(string(data) + "\x00" + destination + "\x00" + secret)}
-	return &answerModel{external: provider, endpoint: address, model: cfg.Model, client: client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}
+	return &answerModel{external: provider, endpoint: address, model: cfg.Model, client: client, dailyCalls: cfg.DailyCalls, dailyTokens: cfg.DailyTokens,
+		slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}
 }
 
 // Clear active approvals through the same audited transition as a manager
@@ -291,8 +316,6 @@ func (s *Server) updateExternalAnswers(w http.ResponseWriter, r *http.Request, u
 	return nil
 }
 
-var errAnswerBudget = errors.New("external answer call budget exhausted")
-
 // Reserve once, before I/O. A timeout may still be billable, so failed
 // attempts also consume budget. Neither a restart nor a policy edit resets it.
 func (a *externalAnswers) reserveCall(tx *sql.Tx, day string) error {
@@ -308,65 +331,64 @@ func (a *externalAnswers) reserveCall(tx *sql.Tx, day string) error {
 	return err
 }
 
-// A DNS lookup or TLS handshake can outlive an authorization. Use a fresh,
-// one-shot connection and hand it to HTTP only after a second live check.
-// No writer is held while establishing the connection or calling the model.
-func (s *Server) externalAnswerClient(r *http.Request, u User, scope answerRange, sources []answerCitation) *http.Client {
-	client := s.answers.client
-	tr := client.Transport.(*http.Transport).Clone()
-	dial := tr.DialContext
-	check := func(conn net.Conn) (net.Conn, error) {
-		current, err := s.answerSourcesCurrent(r, u, scope, sources, func(tx *sql.Tx) error {
-			// The call was already reserved. Recheck a new ban without rejecting the final permitted call.
-			var disabled bool
-			if err := tx.QueryRow("SELECT disabled FROM answer_member_meters WHERE space_id=? AND user_id=?", scope.Space, u.ID).Scan(&disabled); err != nil {
-				return err
-			}
-			if disabled {
-				return errMemberDisabled
-			}
-			return nil
-		})
-		if err != nil || !current || r.Context().Err() != nil {
-			conn.Close()
-			return nil, sql.ErrNoRows
+// Establish a single connection, including any proxy negotiation and TLS,
+// before rechecking access. Only then may the model receive the HTTP request.
+// The same deadline covers connection setup, the check and the response.
+func (a *answerModel) send(req *http.Request, check func(context.Context) error) (*http.Response, func(), error) {
+	if a.external == nil {
+		resp, err := a.client.Do(req)
+		if err != nil {
+			return nil, nil, err
 		}
-		return conn, nil
+		return resp, func() { resp.Body.Close() }, nil
 	}
-	if s.answers.external.plainHTTP {
-		tr.DialContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-			conn, err := dial(r.Context(), network, addr)
-			if err != nil {
-				return nil, err
-			}
-			return check(conn)
-		}
-	} else {
-		tr.DialTLSContext = func(_ context.Context, network, addr string) (net.Conn, error) {
-			// Transport can detach its dial context. Honor the original request's
-			// cancellation and provider deadline throughout the last check.
-			ctx := r.Context()
-			raw, err := dial(ctx, network, addr)
-			if err != nil {
-				return nil, err
-			}
-			cfg := tr.TLSClientConfig.Clone()
-			if cfg == nil {
-				cfg = &tls.Config{}
-			}
-			cfg.ServerName, _, err = net.SplitHostPort(addr)
-			if err != nil {
-				raw.Close()
-				return nil, err
-			}
-			conn := tls.Client(raw, cfg)
-			if err = conn.HandshakeContext(ctx); err != nil {
-				raw.Close()
-				return nil, err
-			}
-			return check(conn)
-		}
+	if a.external.secret != "" {
+		req.Header.Set("Authorization", "Bearer "+a.external.secret)
 	}
-	client.Transport = tr
-	return &client
+	tr := a.client.Transport.(*http.Transport)
+	host := req.URL.Hostname()
+	if tr.Proxy != nil && a.external.PrivateIP != "" {
+		host = a.external.PrivateIP
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), a.client.Timeout)
+	conn, err := tr.NewClientConn(ctx, req.URL.Scheme, net.JoinHostPort(host, req.URL.Port()))
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	if check != nil {
+		err = check(ctx)
+	}
+	var resp *http.Response
+	if err == nil {
+		resp, err = conn.RoundTrip(req.WithContext(ctx))
+	}
+	if err != nil {
+		conn.Close()
+		cancel()
+		return nil, nil, err
+	}
+	return resp, func() {
+		resp.Body.Close()
+		conn.Close()
+		cancel()
+	}, nil
+}
+
+func (s *Server) checkExternalAnswer(r *http.Request, u User, scope answerRange, sources []answerCitation) error {
+	current, err := s.answerSourcesCurrent(r, u, scope, sources, func(tx *sql.Tx) error {
+		// The call was already reserved. Recheck a new ban without rejecting the final permitted call.
+		var disabled bool
+		if err := tx.QueryRow("SELECT disabled FROM answer_member_meters WHERE space_id=? AND user_id=?", scope.Space, u.ID).Scan(&disabled); err != nil {
+			return err
+		}
+		if disabled {
+			return errMemberDisabled
+		}
+		return nil
+	})
+	if err != nil || !current || r.Context().Err() != nil {
+		return sql.ErrNoRows
+	}
+	return nil
 }

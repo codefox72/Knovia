@@ -1,9 +1,10 @@
 .ai-settings { display: grid; gap: 16px; overflow-wrap: anywhere; }
 .settings-card.ai-settings :is(h2, h3, p) { margin: 0; }
 .settings-card.ai-settings .form { width: 100%; min-width: 0; }
-.ai-fields { display: grid; gap: 14px 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); }
+.ai-fields, .ai-workspace-limits { display: grid; gap: 14px 18px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 245px), 1fr)); }
+.ai-workspace-limits { grid-column: 1 / -1; }
 .ai-fields:empty, .ai-settings > div:empty { display: none; }
-.ai-fields > :is(p, :has([name=endpoint])) { grid-column: 1 / -1; }
+.ai-fields > :is(p, :has([name=endpoint], [name=proxy])) { grid-column: 1 / -1; }
 .ai-fields input { width: 100%; min-width: 0; }
 .ai-settings .ai-note { color: var(--muted); line-height: 1.65; font-size: 13px; }
 .ai-settings :is(input, button):disabled { cursor: not-allowed; opacity: .6; }

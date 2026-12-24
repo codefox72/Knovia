@@ -176,6 +176,8 @@ func TestAnswerSettingsActionableErrors(t *testing.T) {
 		{"name", "   ", "服务名称"},
 		{"timeoutSeconds", 31, "超时"},
 		{"dailyCalls", -1, "每日调用"},
+		{"dailyTokens", -1, "每日 token"},
+		{"dailyTokens", 1 << 53, "每日 token"},
 	} {
 		old := in[tc.field]
 		in[tc.field] = tc.value

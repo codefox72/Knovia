@@ -18,14 +18,11 @@ func listAnswerModels(w http.ResponseWriter, r *http.Request, model *answerModel
 	if err != nil {
 		return failed
 	}
-	if model.external != nil && model.external.secret != "" {
-		req.Header.Set("Authorization", "Bearer "+model.external.secret)
-	}
-	resp, err := model.client.Do(req)
+	resp, finish, err := model.send(req, nil)
 	if err != nil {
 		return failed
 	}
-	defer resp.Body.Close()
+	defer finish()
 	if resp.StatusCode != http.StatusOK {
 		return failed
 	}

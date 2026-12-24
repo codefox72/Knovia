@@ -117,7 +117,11 @@ In **Settings → System → AI settings**, choose **External model**. Enter the
 
 For a LAN service without HTTPS, enter `http://192.168.1.20:11434/v1` or `http://model.lan:8000/v1` in the settings form. Leave the API key blank for a service without authentication. To remove an existing key, select the option to save without a key. Use HTTP only on a trusted network. Questions, excerpts and keys travel unencrypted. Workspace, space and individual approvals still apply.
 
-HTTP accepts both hostnames and IP addresses. The form warns about cleartext transmission without restricting HTTP to private networks. The server resolves the hostname on each connection. Check the destination before entering a key.
+HTTP accepts both hostnames and IP addresses. The form warns about cleartext transmission without restricting HTTP to private networks. Check the destination before entering a key.
+
+Leave **Proxy URL (optional)** blank for a direct connection. To use a proxy, enter an address reachable from the Knovia server, such as `socks5h://127.0.0.1:1080` or `http://127.0.0.1:7890`. Model discovery, connection tests, the sample sent on save and live questions all use this proxy. If the proxy fails, Knovia does not retry directly. Local models and other services are unaffected.
+
+The proxy resolves the model hostname. HTTP proxies must support CONNECT for HTTPS models. Knovia still verifies the model certificate. Use a trusted proxy and network. Both protocols send proxy credentials without encryption, and a proxy can read questions, excerpts and API keys sent to HTTP models. For authentication, use a URL such as `socks5h://user:password@proxy.example.org:1080` and percent-encode special characters. The form hides saved credentials and reuses them for the same proxy address. Changing the proxy requires new workspace and space approvals. For HTTP models with a saved API key, re-enter the key or choose to use no key.
 
 Use non-streaming Chat Completions with the [same answer protocol](#local-knowledge-base-answers). Check storage, forwarding, retention and deletion with the provider using separate test material first. Replace the example values with approved ones. Keep existing settings and add the top-level `external_answers` property.
 
@@ -131,13 +135,14 @@ Use non-streaming Chat Completions with the [same answer protocol](#local-knowle
     "secret_env": "KNOVIA_ANSWER_KEY",
     "model": "reader",
     "timeout_seconds": 8,
-    "daily_calls": 100
+    "daily_calls": 100,
+    "daily_tokens": 200000
   }
 }
 ```
 
-1. Set two separate environment variables for the service process. In this example `KNOVIA_ANSWER_URL` holds `https://inference.example.org/v1/chat/completions`. Put only the credential in `KNOVIA_ANSWER_KEY`. Knovia supplies the Bearer prefix. The URL must match `host`, including any port. End the path with `/chat/completions` and use letters, digits, hyphens or underscores in each segment. The client uses a direct connection and ignores redirects. Private destinations require an explicit address in `private_ip`.
-2. The optional `daily_calls` sets a workspace total of up to 1,000,000 external calls per UTC day. Omit it or use 0 for unlimited calls. Failures and timeouts count. Restarting does not reset usage. `timeout_seconds` accepts 1 to 30 seconds, defaulting to 8.
+1. Set two separate environment variables for the service process. In this example `KNOVIA_ANSWER_URL` holds `https://inference.example.org/v1/chat/completions`. Put only the credential in `KNOVIA_ANSWER_KEY`. Knovia supplies the Bearer prefix. The URL must match `host`, including any port. End the path with `/chat/completions` and use letters, digits, hyphens or underscores in each segment. The client connects directly by default and ignores redirects. To use a proxy, add `"proxy_env": "KNOVIA_ANSWER_PROXY"` to `external_answers` and set that variable to a proxy URL as described above. An empty or invalid value prevents startup. For private HTTPS destinations, set `private_ip` to the exact IP address the proxy must connect to.
+2. This example allows up to 100 calls per day. If the model reports usage during the connection test, reaching 200,000 tokens also stops subsequent calls. See [Daily AI limits](#daily-ai-limits). `timeout_seconds` accepts 1 to 30 seconds, defaulting to 8.
 3. After restarting, test the active model in **AI settings**. A workspace administrator allows external sharing first. Each space manager then [authorizes the selected space](workspace.en.md#allow-questions-to-an-external-model). The audit trail covers approvals, revocations and destination changes. The `external_answers` log reports attempts, duration and outcome. Questions and answers do not trigger inbox, email or group notifications.
 4. Test with two accounts with different permissions. Include duplicate page titles, multiple spaces, missing evidence, conflicting statements and expired material. Open each citation and check that it supports the answer. Revoke read, export and attachment download rights separately and verify that excluded content stays out of requests. Test a revocation during inference, a timeout and a depleted allowance. Stale answers should disappear and ordinary search should remain available. Stop sharing if any unauthorized data appears.
 5. Provider configuration, URL or credential changes and recovery from a backup require new approvals. **Stop workspace sharing** also revokes approvals in all spaces. Disable the service in AI settings. Data already sent is subject to the provider’s retention policy.
@@ -146,7 +151,11 @@ If model discovery works but the connection test returns HTTP 503, check the cha
 
 ### Daily AI limits
 
-Under **AI settings → Daily AI limits per space**, set the workspace default or choose an individual space. Leave a field blank or enter 0 for unlimited use of that resource. **Restore workspace defaults** removes an override. The first limit reached stops further requests. All spaces also share the external call limit. Usage resets at 00:00 UTC. Changing limits, restarting and switching models do not clear the day's space usage.
+In **AI settings**, workspace administrators can set a daily call limit shared by all spaces. **Daily workspace token limit** appears when the model reports usage during a connection test or save. Set the two limits independently. Leave a field blank or enter 0 for unlimited use of that resource. The first limit reached stops further calls. The usage summary shows today's totals alongside each limit. Editing only the limits preserves approvals.
+
+Both `local_answers` and `external_answers` accept optional `daily_calls` (up to 1,000,000) and `daily_tokens` settings. Omit a setting or use 0 for no limit. Local and external usage are tracked separately. Each request counts once for the workspace, even across multiple spaces. Failures and timeouts count. Usage resets at 00:00 UTC. Editing limits, restarting or replacing a model in the same mode does not reset today's usage.
+
+Under **AI settings → Daily AI limits per space**, set the workspace default or choose an individual space. **Restore workspace defaults** removes an override. Space and member limits remain in place when AI is off and become editable again after the model passes a connection test.
 
 Space managers can set daily member limits under **Space settings → Members and usage**. Members start with no individual limit. A blank field or 0 leaves that resource unlimited. Each space counts a member's usage separately. Member limits do not reserve any of the shared space quota. Reaching a member, space or workspace limit stops subsequent calls within its scope. Editing a limit or leaving and rejoining a space does not reset usage. Space totals from before the upgrade are preserved but cannot be attributed to individual members.
 

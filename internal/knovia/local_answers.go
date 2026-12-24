@@ -26,11 +26,15 @@ type LocalAnswersConfig struct {
 	Endpoint       string `json:"endpoint"`
 	Model          string `json:"model"`
 	TimeoutSeconds int    `json:"timeout_seconds"`
+	DailyCalls     int    `json:"daily_calls,omitempty"`
+	DailyTokens    int64  `json:"daily_tokens,omitempty"`
 }
 
 type answerModel struct {
 	external        *externalAnswers
 	endpoint, model string
+	dailyCalls      int
+	dailyTokens     int64
 	client          http.Client
 	slot            chan struct{}
 	rate            authLimits
@@ -43,6 +47,9 @@ func configureAnswers(options Options) (*answerModel, error) {
 	config := options.LocalAnswers
 	if config == nil {
 		return nil, nil
+	}
+	if err := validateWorkspaceLimits(config.DailyCalls, config.DailyTokens); err != nil {
+		return nil, err
 	}
 	invalid := errors.New("invalid local_answers: specify an HTTP loopback IP and port, a model name and a timeout of 1 to 30 seconds")
 	endpoint, err := url.Parse(config.Endpoint)
@@ -67,7 +74,8 @@ func configureAnswers(options Options) (*answerModel, error) {
 		Transport:     &http.Transport{DisableCompression: true, DisableKeepAlives: true, MaxResponseHeaderBytes: 16 << 10},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
-	return &answerModel{endpoint: endpoint.String(), model: model, client: client, slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}, nil
+	return &answerModel{endpoint: endpoint.String(), model: model, client: client, dailyCalls: config.DailyCalls, dailyTokens: config.DailyTokens,
+		slot: make(chan struct{}, 1), rate: authLimits{sources: make(map[string]bucket)}}, nil
 }
 
 type answerRequest struct {
@@ -189,10 +197,10 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 				if err := reserveSpaceCalls(tx, day, u.ID, spaces); err != nil {
 					return err
 				}
+				if err := a.reserveWorkspaceCall(tx, day); err != nil {
+					return err
+				}
 				if a.external != nil {
-					if err := a.external.reserveCall(tx, day); err != nil {
-						return err
-					}
 					return recordAuditAction(tx, u.ID, in.Space, "answers.reserve", "call")
 				}
 				return nil
@@ -211,15 +219,9 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 				return nil
 			default:
 				calls = 1
-				client := &a.client
-				ctx := r.Context()
-				if a.external != nil {
-					var cancel context.CancelFunc
-					ctx, cancel = context.WithTimeout(ctx, a.client.Timeout)
-					defer cancel()
-					client = s.externalAnswerClient(r.WithContext(ctx), u, in.answerRange, candidates)
-				}
-				choice, _ = a.choose(ctx, client, in, candidates)
+				choice, _ = a.choose(r.Context(), in, candidates, func(ctx context.Context) error {
+					return s.checkExternalAnswer(r.WithContext(ctx), u, in.answerRange, candidates)
+				})
 				if err := s.recordAnswerUsage(day, a.external != nil, u.ID, spaces, choice.usage); err != nil {
 					log.Print("answer usage counters unavailable")
 				}
@@ -271,7 +273,7 @@ type answerChoice struct {
 
 // The HTTP status is only used for the administrator's connection test.
 // Keep provider bodies and transport errors out of user-visible diagnostics.
-func (a *answerModel) choose(ctx context.Context, client *http.Client, in answerRequest, sources []answerCitation) (answerChoice, int) {
+func (a *answerModel) choose(ctx context.Context, in answerRequest, sources []answerCitation, check func(context.Context) error) (answerChoice, int) {
 	unavailable := answerChoice{Status: "unavailable"}
 	data := make([]map[string]any, 0, len(sources))
 	for i, src := range sources {
@@ -297,17 +299,14 @@ func (a *answerModel) choose(ctx context.Context, client *http.Client, in answer
 		return unavailable, 0
 	}
 	req.Header.Set("Content-Type", "application/json")
-	if a.external != nil && a.external.secret != "" {
-		req.Header.Set("Authorization", "Bearer "+a.external.secret)
-	}
-	res, err := client.Do(req)
+	res, finish, err := a.send(req, check)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return answerChoice{Status: "timeout"}, 0
 		}
 		return unavailable, 0
 	}
-	defer res.Body.Close()
+	defer finish()
 	if res.StatusCode != 200 {
 		if in.User == 0 && res.StatusCode == http.StatusServiceUnavailable {
 			unavailable.diagnostic = answerGatewayHint(res.Body)

@@ -1,7 +1,9 @@
 package knovia
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"net/http"
 )
 
@@ -45,17 +47,45 @@ func reportedUsage(raw json.RawMessage) answerUsage {
 	return out
 }
 
+var errAnswerBudget = errors.New("workspace answer budget exhausted")
+
+// Reserve once per request in the same transaction as all contributing spaces
+// and members. External calls keep their original counter, including attempts
+// made before token reporting was available. The model slot is held until the
+// response's actual token usage has been recorded.
+func (a *answerModel) reserveWorkspaceCall(tx *sql.Tx, day string) error {
+	if a.external != nil {
+		if err := a.external.reserveCall(tx, day); err != nil {
+			return err
+		}
+	}
+	result, err := tx.Exec(`INSERT INTO answer_token_usage(day,external,calls,reported,detailed,input,output,total)
+ VALUES(?1,?2,1,0,0,0,0,0) ON CONFLICT(day,external) DO UPDATE SET calls=calls+1
+ WHERE (external OR ?3=0 OR calls<?3)
+ AND (?4=0 OR total<?4 OR NOT EXISTS(SELECT 1 FROM answer_model_state WHERE supports_tokens=1))`,
+		day, a.external != nil, a.dailyCalls, a.dailyTokens)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err == nil && n == 0 {
+		return errAnswerBudget
+	}
+	return err
+}
+
 func (s *Server) recordAnswerUsage(day string, external bool, user int64, spaces []int64, usage answerUsage) error {
+	if usage.Reported == 0 {
+		return nil
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(`INSERT INTO answer_token_usage(day,external,calls,reported,detailed,input,output,total)
- VALUES(?,?,1,?,?,?,?,?) ON CONFLICT(day,external) DO UPDATE SET
- calls=calls+1,reported=reported+excluded.reported,detailed=detailed+excluded.detailed,
- input=input+excluded.input,output=output+excluded.output,total=total+excluded.total`,
-		day, external, usage.Reported, usage.Detailed, usage.Input, usage.Output, usage.Total); err != nil {
+	if _, err = tx.Exec(`UPDATE answer_token_usage SET reported=reported+1,detailed=detailed+?,
+ input=input+?,output=output+?,total=total+? WHERE day=? AND external=?`,
+		usage.Detailed, usage.Input, usage.Output, usage.Total, day, external); err != nil {
 		return err
 	}
 	// Keep the daily total exact. Assign the remainder in stable space ID order.
@@ -79,8 +109,8 @@ func (s *Server) writeAnswerSettings(w http.ResponseWriter) error {
 	view := s.answerSettingsView()
 	u := &view.Usage
 	external := s.answers != nil && s.answers.external != nil
-	if external {
-		view.DailyCalls = s.answers.external.DailyCalls
+	if s.answers != nil {
+		view.DailyCalls, view.DailyTokens = s.answers.dailyCalls, s.answers.dailyTokens
 	}
 	err := s.readers.QueryRow(`SELECT date('now'),COALESCE((SELECT tested FROM answer_model_state),0),COALESCE((SELECT supports_tokens FROM answer_model_state),0),
  CASE WHEN ?1 THEN COALESCE((SELECT calls FROM external_answer_usage WHERE day=date('now')),0) ELSE COALESCE(t.calls,0) END,

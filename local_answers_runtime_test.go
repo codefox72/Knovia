@@ -14,6 +14,7 @@ func TestLocalAnswersRuntime(t *testing.T) {
 		valid  bool
 	}{
 		{`{"local_answers":{"endpoint":"http://127.0.0.1:9100/v1/chat/completions","model":"example","timeout_seconds":5}}`, true},
+		{`{"local_answers":{"endpoint":"http://127.0.0.1:9100/v1/chat/completions","model":"example","daily_calls":100,"daily_tokens":12345678901}}`, true},
 		{`{"local_answers":{"endpoint":"http://127.0.0.1:9100","model":"example","api_key":"secret"}}`, false},
 	} {
 		if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {

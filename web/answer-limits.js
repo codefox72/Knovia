@@ -35,7 +35,7 @@ export function workspaceUsage(data) {
   const external = (data.mode === 'default' ? data.serverMode : data.mode) === 'external'
   const title = external ? t('工作区外部模型用量') : t('工作区本机模型用量')
   return e('section', { class: 'ai-summary' }, e('h3', {}, title),
-    usage({ ...data.usage, detail: data.usage, supportsTokens: data.supportsTokens, callLimit: external ? data.dailyCalls : null }),
+    usage({ ...data.usage, detail: data.usage, supportsTokens: data.supportsTokens, callLimit: data.dailyCalls, tokenLimit: data.dailyTokens }),
     note(data.tested ? data.supportsTokens ? t('已通过连接测试，支持 token 统计。') : unsupported() : t('尚未通过连接测试，请先测试或保存设置。')),
     note(t('每次发起模型请求记 1 次，失败和超时也计入。没有匹配资料、获取模型列表和连接测试不计入。') + ' ' + limitReset()))
 }

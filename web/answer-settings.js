@@ -59,6 +59,7 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
       if (active === 'external' && data.tested) void workspaceApproval(approvals)
     }
     let busy = false
+    let showTokenLimit
 
     function changeMode() {
       const selected = mode.value
@@ -69,6 +70,7 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
       approvals.hidden = selected !== data.mode
       if (limits) limits.hidden = selected !== data.mode
       fields.replaceChildren()
+      showTokenLimit = null
       if (selected === 'off' || selected === 'default') {
         if (selected === 'default') fields.append(note(t`服务器当前使用${labels[data.serverMode]}。`))
         if (['local', 'external'].includes(data.mode)) fields.append(note(t('保存将清除界面中配置的模型和密钥。')))
@@ -81,13 +83,25 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
       const warning = e('p', { class: 'ai-warning', role: 'status', hidden: true },
         t('HTTP 明文传输，问题、文档片段和密钥均未加密。'))
       fields.append(note(external
-        ? t('可填写 HTTP 或 HTTPS 地址，支持 IP 和域名。更换模型或地址后需要重新授权，每次外发前须由提问者确认。')
+        ? t('可填写 HTTP 或 HTTPS 地址，支持 IP 和域名。更换模型、地址或代理后需要重新授权，每次外发前须由提问者确认。')
         : t('使用 Knovia 服务器上的 HTTP 回环 IP 和端口。请确认服务不会转发资料。')),
         field(t('服务地址'), endpoint), warning,
         note(t('只填根地址或以 /v1 结尾的地址时，会自动补全为 /v1/chat/completions。也可填写完整接口地址。')))
       if (external) {
-        const secret = input('secret', { type: 'password', autocomplete: 'new-password', required: !draft.hasSecret, maxlength: 4096,
-          placeholder: draft.hasSecret ? t('留空保留原密钥') : '' })
+        const proxy = input('proxy', { type: 'url', autocomplete: 'off', spellcheck: 'false', maxlength: 2048,
+          value: draft.proxy || '', placeholder: 'socks5h://127.0.0.1:1080' })
+        fields.append(field(t('代理地址（选填）'), proxy),
+          note(t('留空直连。可填 socks5h://127.0.0.1:1080 或 http://127.0.0.1:7890。请使用 Knovia 服务器可访问的可信代理。')))
+        const clearAuth = input('clearProxyAuth', { type: 'checkbox' })
+        if (draft.hasProxyAuth) {
+          const clearAuthLabel = e('label', { class: 'ai-clear-key check-line' }, clearAuth, t('不使用已保存的代理账号和密码'))
+          proxy.addEventListener('input', () => {
+            clearAuthLabel.hidden = proxy.value.trim() !== draft.proxy
+            if (clearAuthLabel.hidden) clearAuth.checked = false
+          })
+          fields.append(clearAuthLabel)
+        }
+        const secret = input('secret', { type: 'password', autocomplete: 'new-password', maxlength: 4096 })
         const clear = input('clearSecret', { type: 'checkbox' })
         const clearLabel = e('label', { class: 'ai-clear-key check-line' }, clear, t('不使用 API 密钥，保存后清除旧密钥'))
         const secretHint = note('')
@@ -103,12 +117,16 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
           clearLabel.hidden = !plain || !draft.hasSecret
           secret.disabled = clear.checked
           if (clear.checked) secret.value = ''
-          secret.required = !plain && !draft.hasSecret
-          secretHint.textContent = plain
+          const reenter = plain && draft.hasSecret && (proxy.value.trim() !== (draft.proxy || '') || clearAuth.checked)
+          secret.required = !clear.checked && (reenter || (!plain && !draft.hasSecret))
+          secret.placeholder = draft.hasSecret && !reenter && !clear.checked ? t('留空保留原密钥') : ''
+          secretHint.textContent = reenter ? t('更改 HTTP 模型的代理后，请重新填写 API 密钥或选择不使用密钥。') : plain
             ? t('HTTP 服务无需认证时，可不填写 API 密钥。')
             : t('更换服务地址后请重新填写密钥。')
         }
         endpoint.addEventListener('input', updateSecurity)
+        proxy.addEventListener('input', updateSecurity)
+        clearAuth.addEventListener('change', updateSecurity)
         clear.addEventListener('change', updateSecurity)
         updateSecurity()
         fields.append(field(t('API 密钥'), secret), field(t('服务名称（选填）'), input('name', { value: draft.name || '', maxlength: 128,
@@ -118,26 +136,45 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
       const model = input('model', { required: true, value: draft.model || '', autocomplete: 'off', maxlength: 256, placeholder: t('手动填写或从列表选择') })
       const list = e('div', { class: 'ai-model-list', hidden: true })
       const discover = button(t('获取模型列表'), () => {
-        if (!endpoint.reportValidity() || !password.reportValidity() || fields.querySelector('[name=secret]')?.reportValidity() === false) return
+        if (!endpoint.reportValidity() || fields.querySelector('[name=proxy]')?.reportValidity() === false ||
+          !password.reportValidity() || fields.querySelector('[name=secret]')?.reportValidity() === false) return
         return submit('models', ids => {
           const picker = select('availableModels', [['', t('选择模型')], ...ids.map(id => [id, id])], { 'aria-label': t('可用模型') })
-          picker.addEventListener('change', () => { if (picker.value) model.value = picker.value })
+          picker.addEventListener('change', () => {
+            if (picker.value && model.value !== picker.value) {
+              model.value = picker.value
+              showTokenLimit(false)
+            }
+          })
           list.replaceChildren(field(t('可用模型'), picker))
           list.hidden = false
           picker.focus()
         })
       })
       fields.oninput = event => {
-        if (['secret', 'endpoint', 'clearSecret'].includes(event.target.name)) {
+        if (['secret', 'endpoint', 'proxy', 'clearSecret', 'clearProxyAuth'].includes(event.target.name)) {
           list.hidden = true
           list.replaceChildren()
+          showTokenLimit(false)
         }
+        if (event.target === model) showTokenLimit(false)
       }
       fields.append(e('div', { class: 'ai-model-row' }, field(t('模型名称'), model), discover), list,
         note(t('获取列表前请填写下方的当前密码。如果服务未提供列表，可直接填写模型 ID。')),
         field(t('超时秒数（1–30）'), number('timeoutSeconds', draft.timeoutSeconds || 30, 1, 30)))
-      if (external) fields.append(field(t('工作区每日调用总上限'), limitInput('dailyCalls', draft.dailyCalls, 1000000)),
-        note(t('工作区所有空间共用此上限。留空或填 0 表示不限。')))
+      const totals = e('div', { class: 'ai-workspace-limits' },
+        field(t('工作区每日调用总上限（次）'), limitInput('dailyCalls', draft.dailyCalls, 1000000)))
+      const tokenField = field(t('工作区每日 token 总上限'), limitInput('dailyTokens', draft.dailyTokens))
+      const hint = note('')
+      showTokenLimit = supported => {
+        if (supported) totals.append(tokenField)
+        else tokenField.remove()
+        hint.textContent = t('所有空间共用工作区额度。留空或填 0 表示不限。') + ' ' + (supported
+          ? t('达到次数或 token 上限后，暂停后续调用。')
+          : t('测试或保存后，模型返回用量时可设置 token 总上限。'))
+      }
+      showTokenLimit(draft.tested && draft.supportsTokens)
+      fields.append(totals, hint)
     }
 
     mode.addEventListener('change', changeMode)
@@ -151,9 +188,9 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
       if (busy) return
       const body = { ...Object.fromEntries(new FormData(settings)), revision: data.revision }
       delete body.availableModels
-      if (body.clearSecret) body.clearSecret = true
-      for (const key of ['timeoutSeconds', 'dailyCalls']) if (key in body) body[key] = Number(body[key])
-      for (const key of ['name', 'model', 'endpoint']) if (key in body) body[key] = body[key].trim()
+      for (const key of ['clearSecret', 'clearProxyAuth']) if (body[key]) body[key] = true
+      for (const key of ['timeoutSeconds', 'dailyCalls', 'dailyTokens']) if (key in body) body[key] = Number(body[key])
+      for (const key of ['name', 'model', 'endpoint', 'proxy']) if (key in body) body[key] = body[key].trim()
       busy = true
       settings.inert = true
       resetMessage()
@@ -164,6 +201,7 @@ export async function showAnswerSettings(host, onMode, memberSettings) {
           saved.textContent = ''
           displayModels(result.models)
         } else if (check) {
+          showTokenLimit?.(result.supportsTokens)
           const text = result.synthesis ? t('连接成功，支持综合回答。') : t('连接成功，模型返回了原文摘录。')
           saved.textContent = text + ' ' + (result.supportsTokens ? t('支持 token 统计。') : t('未返回 token 用量，只能限制调用次数。'))
           if (result.active) {

@@ -71,6 +71,9 @@ func validAnswerSecret(secret string) bool {
 }
 
 func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string, proxy *url.URL) (*answerModel, error) {
+	return buildRemoteModel(cfg, address, secret, proxy, "/chat/completions")
+}
+func buildRemoteModel(cfg ExternalAnswersConfig, address, secret string, proxy *url.URL, suffix string) (*answerModel, error) {
 	invalid := errors.New("invalid external_answers configuration")
 	if !providerKey.MatchString(cfg.Key) || strings.TrimSpace(cfg.Name) == "" || len(cfg.Name) > 128 || strings.ContainsFunc(cfg.Name, unicode.IsControl) ||
 		strings.TrimSpace(cfg.Model) == "" || len(cfg.Model) > 256 || strings.ContainsFunc(cfg.Model, unicode.IsControl) ||
@@ -84,7 +87,7 @@ func buildExternalAnswers(cfg ExternalAnswersConfig, address, secret string, pro
 	// before configuring any model-specific proxy.
 	h, err := newWebhook(cfg.Host, cfg.PrivateIP, address)
 	path := strings.TrimPrefix(address, "https://"+cfg.Host)
-	if err != nil || !groupPath.MatchString(path) || !strings.HasSuffix(path, "/chat/completions") {
+	if err != nil || !groupPath.MatchString(path) || !strings.HasSuffix(path, suffix) {
 		return nil, invalid
 	}
 	return newExternalAnswerModel(cfg, address, secret, *h.client, h.fingerprint, proxy), nil
@@ -145,6 +148,7 @@ func syncExternalAnswers(tx *sql.Tx, model *answerModel) error {
 }
 
 type externalAnswerPolicy struct {
+	Trusted            bool   `json:"trusted,omitempty"`
 	Mode               string `json:"mode"`
 	Tested             bool   `json:"tested"`
 	PlainHTTP          bool   `json:"plainHTTP,omitempty"`
@@ -165,12 +169,19 @@ type externalAnswerPolicy struct {
 // A preview is a comparison key, never a grant. Always recompute from the
 // active session, current scope labels, destination and both policy revisions.
 func (model *answerModel) policy(tx *sql.Tx, u User, scope answerScope) (externalAnswerPolicy, error) {
-	p := externalAnswerPolicy{Mode: "local", Name: model.model}
+	p := externalAnswerPolicy{Mode: "local", Name: model.model, Trusted: model.external == nil}
 	var workspace, space string
 	if err := tx.QueryRow("SELECT tested,revision FROM answer_model_state WHERE fingerprint=?", model.identity()).Scan(&p.Tested, &workspace); err != nil {
 		return p, err
 	}
 	p.WorkspaceAllowed = p.Tested
+	if a := model.trustedTransport; a != nil {
+		p.PlainHTTP = a.plainHTTP
+		p.Name = a.Name
+		if a.Host != a.Name {
+			p.Name += " · " + a.Host
+		}
+	}
 	if a := model.external; a != nil {
 		p.Mode, p.Key, p.Name, p.Host, p.PlainHTTP, p.CanManageWorkspace = "external", a.Key, a.Name, a.Host, a.plainHTTP, u.Admin
 		if err := tx.QueryRow("SELECT allowed,revision FROM external_answer_policy WHERE fingerprint=?", a.fingerprint).Scan(&p.WorkspaceAllowed, &workspace); err != nil {
@@ -335,20 +346,24 @@ func (a *externalAnswers) reserveCall(tx *sql.Tx, day string) error {
 // before rechecking access. Only then may the model receive the HTTP request.
 // The same deadline covers connection setup, the check and the response.
 func (a *answerModel) send(req *http.Request, check func(context.Context) error) (*http.Response, func(), error) {
-	if a.external == nil {
+	transport := a.external
+	if transport == nil {
+		transport = a.trustedTransport
+	}
+	if transport == nil {
 		resp, err := a.client.Do(req)
 		if err != nil {
 			return nil, nil, err
 		}
 		return resp, func() { resp.Body.Close() }, nil
 	}
-	if a.external.secret != "" {
-		req.Header.Set("Authorization", "Bearer "+a.external.secret)
+	if transport.secret != "" {
+		req.Header.Set("Authorization", "Bearer "+transport.secret)
 	}
 	tr := a.client.Transport.(*http.Transport)
 	host := req.URL.Hostname()
-	if tr.Proxy != nil && a.external.PrivateIP != "" {
-		host = a.external.PrivateIP
+	if tr.Proxy != nil && transport.PrivateIP != "" {
+		host = transport.PrivateIP
 	}
 	ctx, cancel := context.WithTimeout(req.Context(), a.client.Timeout)
 	conn, err := tr.NewClientConn(ctx, req.URL.Scheme, net.JoinHostPort(host, req.URL.Port()))
@@ -379,11 +394,13 @@ func (s *Server) checkExternalAnswer(r *http.Request, u User, scope answerRange,
 	current, err := s.answerSourcesCurrent(r, u, scope, sources, func(tx *sql.Tx) error {
 		// The call was already reserved. Recheck a new ban without rejecting the final permitted call.
 		var disabled bool
-		if err := tx.QueryRow("SELECT disabled FROM answer_member_meters WHERE space_id=? AND user_id=?", scope.Space, u.ID).Scan(&disabled); err != nil {
-			return err
-		}
-		if disabled {
-			return errMemberDisabled
+		for _, id := range contributingSpaces(sources) {
+			if err := tx.QueryRow("SELECT disabled FROM answer_member_meters WHERE space_id=? AND user_id=?", id, u.ID).Scan(&disabled); err != nil {
+				return err
+			}
+			if disabled {
+				return errMemberDisabled
+			}
 		}
 		return nil
 	})

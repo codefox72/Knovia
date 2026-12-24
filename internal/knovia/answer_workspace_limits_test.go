@@ -99,6 +99,14 @@ func TestAnswerWorkspaceDailyLimits(t *testing.T) {
 			if view.SupportsTokens || view.DailyTokens != 20 {
 				t.Fatal("lost paused limit", view)
 			}
+			// Saving through the unified form migrates the wire mode. A hidden
+			// limit and existing space approvals must survive that migration.
+			in["mode"] = "service"
+			in["trusted"] = mode == "local"
+			save()
+			if view.DailyTokens != 20 || view.SupportsTokens || view.Trusted != (mode == "local") {
+				t.Fatal("legacy settings changed after migration", view)
+			}
 			ask(1, "answer")
 			missing.Store(false)
 			probe(true)

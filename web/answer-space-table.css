@@ -14,6 +14,8 @@
 }
 .space-limit-list .workspace-settings-table thead th:last-child { width: 13rem; }
 .space-limit-list:lang(en) .workspace-settings-table thead th:last-child { width: 16rem; }
+.embedding-limits .space-limit-list .workspace-settings-table thead th:last-child { width: 9rem; }
+.embedding-background { display: grid; min-width: 0; gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--rule); }
 .space-limit-actions { display: flex; gap: var(--control-gap); align-items: center; flex-wrap: wrap; }
 .space-limit-actions small { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .space-limit-actions button { border-color: var(--rule); padding: 7px 10px; font-weight: 550; color: var(--tone); }

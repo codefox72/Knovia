@@ -138,7 +138,7 @@ test('local questions preserve keyword search, clear stale results and locate au
   await modal.getByText('资料存在分歧，请对照原文。').waitFor()
   assert.equal(await citation.count(), 2)
   await send('回滚失效')
-  await modal.getByText('本地模型不可用，仍可查看相关资料。').waitFor()
+  await modal.getByText('问答服务不可用，仍可查看相关资料。').waitFor()
   assert.equal(await citation.count(), 0)
   assert.equal(await modal.locator('.answer-related').count(), 2)
   await modal.getByRole('button', { name: '返回搜索', exact: true }).click()
@@ -611,4 +611,104 @@ test('knowledge answers synthesize across permitted spaces with checked sources 
   await send('星河发布')
   await ask.locator('.answer-synthesis button').first().click()
   await tab.waitForURL(url => url.searchParams.get('page') === String(first.id))
+})
+
+test('a disk format answer keeps table rows together and opens the matching cell', { timeout: 60000 }, async t => {
+  const { context, request, create, prompts } = await answerWorkspace(t, prompt => {
+    const source = prompt.sources.find(item => item.text.includes('ext4 | ') && item.text.includes('BTRFS | '))
+    return source ? { status: 'answer', points: [{ text: '支持 ext4 和 BTRFS。', ids: [source.id] }] }
+      : { status: 'unknown', points: [] }
+  })
+  const page = await create('/notes/api/pages', { title: '磁盘格式化', space: 1 })
+  const description = '支持大容量存储的文件格式。'
+  const html = '<h2>磁盘模式说明</h2><p>RAID0</p><h2>文件系统说明</h2><table>' +
+    '<tr><th><p>模式</p></th><th><p>说明</p></th></tr>' +
+    '<tr><td><p>ext4</p></td><td><p>' + description + '</p></td></tr>' +
+    '<tr><td><p>BTRFS</p></td><td><p>支持快照。</p></td></tr></table>'
+  const body = '磁盘模式说明 RAID0 文件系统说明 模式 说明 ext4 ' + description + ' BTRFS 支持快照。'
+  const saved = await request.put('/notes/api/pages/' + page.id, { data: { ...page, html, body } })
+  assert.equal(saved.status(), 200)
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6000)
+  await tab.goto('/notes/?space=1')
+  await tab.getByRole('button', { name: '知识库问答', exact: true }).click()
+  await tab.setViewportSize({ width: 375, height: 810 })
+  const ask = tab.getByRole('dialog', { name: '知识库问答' })
+  const question = ask.getByRole('searchbox')
+  await question.fill('磁盘支持哪些格式')
+  await question.press('Enter')
+  await ask.locator('.answer-synthesis').getByText(/支持 ext4 和 BTRFS/).waitFor()
+  const quote = ask.locator('.answer-citation .answer-quote')
+  const expected = '文件系统说明\n模式 | 说明\next4 | ' + description + '\nBTRFS | 支持快照。'
+  assert.equal(prompts.at(-1).sources[0].text, expected)
+  assert.equal(await quote.innerText(), expected)
+  assert.ok(await ask.evaluate(el => el.scrollWidth <= el.clientWidth))
+  await quote.click()
+  assert.equal(await tab.locator('.tiptap td .block-link-target').textContent(), description)
+})
+
+test('knowledge answers keep the question and reading area in place for long answers and follow-ups', { timeout: 75000 }, async t => {
+  const { context, request, create, prompts } = await answerWorkspace(t, () => ({
+    status: 'answer', points: Array.from({ length: 6 }, (_, index) => ({
+      text: (index + 1) + ' ' + '核对发布前的备份。'.repeat(12), ids: [1],
+    })),
+  }))
+  const doc = await create('/notes/api/pages', { title: '发布清单', space: 1 })
+  const body = '发布前请完成备份。'.repeat(25)
+  assert.ok((await request.put('/notes/api/pages/' + doc.id, { data: { ...doc, body, html: '<p>' + body + '</p>' } })).ok())
+  const tab = await context.newPage()
+  tab.setDefaultTimeout(6500)
+  await tab.goto('/notes/?space=1')
+  await tab.getByRole('button', { name: '知识库问答', exact: true }).click()
+  const screen = tab.getByRole('dialog', { name: '知识库问答' })
+  const question = screen.getByRole('searchbox')
+  const click = name => screen.getByRole('button', { name, exact: true }).click()
+  const pane = screen.locator('.document-search-viewport')
+  const answer = screen.locator('.answer-synthesis')
+  const boxes = () => screen.evaluate(el => {
+    const rect = node => {
+      const { x, y, width, height } = node.getBoundingClientRect()
+      return [x, y, width, height]
+    }
+    return [el, el.querySelector('input[type=search]'), el.querySelector('.document-search-viewport')].map(rect)
+  })
+  await screen.getByText('未开启个人问答记录。').waitFor()
+  assert.equal(await screen.locator('[name=externalConsent], .answer-consent-highlight').count(), 0)
+  await screen.getByRole('button', { name: /查找步骤/ }).click()
+  assert.equal(await question.inputValue(), '如何完成…？')
+  assert.equal(await question.evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd)), '…')
+  assert.equal(prompts.length, 0)
+  await click('新问题')
+  for (const [width, height] of [[1440, 900], [820, 620], [390, 844], [320, 500]]) {
+    await tab.setViewportSize({ width, height })
+    await screen.getByText('想了解什么？').waitFor()
+    const initial = await boxes()
+    assert.deepEqual(initial[0], [0, 0, width, height])
+    const filters = screen.locator('.answer-options')
+    const position = await filters.boundingBox()
+    await question.fill('延时发布前如何备份')
+    await question.press('Enter')
+    await screen.getByText('正在核对资料…').waitFor()
+    assert.deepEqual(await boxes(), initial)
+    await answer.waitFor()
+    assert.deepEqual(await boxes(), initial)
+    assert.ok(await pane.evaluate(el => {
+      el.scrollTop = el.scrollHeight
+      return el.scrollTop > 0 && el.scrollWidth <= el.clientWidth + 1
+    }))
+    assert.deepEqual(await boxes(), initial)
+    if (width > 800) assert.deepEqual(await filters.boundingBox(), position)
+    await click('继续追问')
+    await question.fill('还需要检查什么')
+    assert.ok(await answer.isVisible())
+    assert.deepEqual(await boxes(), initial)
+    await screen.locator('.answer-context summary').click()
+    await screen.getByText('延时发布前如何备份', { exact: true }).waitFor()
+    assert.deepEqual(await boxes(), initial)
+    await click('新问题')
+    assert.equal(await question.inputValue(), '')
+    assert.equal(await answer.count(), 0)
+    assert.deepEqual(await boxes(), initial)
+  }
+  assert.equal(prompts.length, 4)
 })

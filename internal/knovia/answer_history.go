@@ -23,6 +23,8 @@ type answerHistoryItem struct {
 }
 
 type answerDependency struct {
+	Part      string `json:"part,omitempty"`
+	Chunk     bool   `json:"chunk,omitempty"`
 	ID        int64  `json:"id"`
 	File      string `json:"file,omitempty"`
 	Reference string `json:"reference"`
@@ -68,8 +70,17 @@ func (out *answerResult) saveAnswer(u User, generation int64, in answerRequest, 
 		return nil
 	}
 	record := savedAnswer{Request: in, Choice: choice}
+	exactParts := false
+	for _, c := range candidates {
+		if c.indexed != nil || c.tableExcerpt != "" {
+			exactParts = true
+			break
+		}
+	}
 	for i, c := range candidates {
-		if i == 0 || candidates[i-1].answerSource != c.answerSource {
+		if exactParts {
+			record.Sources = append(record.Sources, answerDependency{ID: c.ID, File: c.file, Reference: c.Reference, Part: citationKey(c), Chunk: c.indexed != nil})
+		} else if i == 0 || candidates[i-1].answerSource != c.answerSource {
 			record.Sources = append(record.Sources, answerDependency{ID: c.ID, File: c.file, Reference: c.Reference})
 		}
 	}
@@ -315,9 +326,25 @@ func (s *Server) resolveAnswer(r *http.Request, u User, scope answerRange, id in
 			sources = append(sources, answerCitation{answerSource: src})
 			continue
 		}
-		passages, err := s.answerPassages(ctx, tx, src, scope, terms)
+		var passages []answerCitation
+		if dep.Chunk {
+			passages, err = s.embeddingChunks(ctx, tx, src)
+		} else {
+			passages, err = s.answerPassages(ctx, tx, src, scope, terms)
+		}
 		if err != nil {
 			return nil, false, err
+		}
+		if dep.Part != "" {
+			all := passages
+			passages = nil
+			for _, c := range all {
+				c.Reference = dep.Reference
+				if citationKey(c) == dep.Part {
+					passages = []answerCitation{c}
+					break
+				}
+			}
 		}
 		if len(passages) == 0 {
 			return nil, false, nil

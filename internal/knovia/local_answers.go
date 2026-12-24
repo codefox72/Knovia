@@ -31,13 +31,14 @@ type LocalAnswersConfig struct {
 }
 
 type answerModel struct {
-	external        *externalAnswers
-	endpoint, model string
-	dailyCalls      int
-	dailyTokens     int64
-	client          http.Client
-	slot            chan struct{}
-	rate            authLimits
+	trustedTransport *externalAnswers
+	external         *externalAnswers
+	endpoint, model  string
+	dailyCalls       int
+	dailyTokens      int64
+	client           http.Client
+	slot             chan struct{}
+	rate             authLimits
 }
 
 func configureAnswers(options Options) (*answerModel, error) {
@@ -79,6 +80,7 @@ func configureAnswers(options Options) (*answerModel, error) {
 }
 
 type answerRequest struct {
+	VectorConsent string `json:"vectorConsent,omitempty"`
 	answerRange
 	Question          string   `json:"question"`
 	Synthesize        bool     `json:"synthesize,omitempty"`
@@ -181,6 +183,14 @@ func (s *Server) askDocuments(w http.ResponseWriter, r *http.Request, u User) er
 		return err
 	}
 	candidates, err := s.answerSources(r, u, in)
+	if err == nil || budgetStatus(err) != "" {
+		hits := s.semanticAnswers(r, u, in)
+		if len(hits) > 0 {
+			err = nil
+		}
+		candidates = mergeAnswers(candidates, hits)
+	}
+	in.VectorConsent = ""
 	if status := budgetStatus(err); status != "" {
 		out.Status = status
 	} else if errors.Is(err, context.DeadlineExceeded) {
@@ -250,12 +260,12 @@ func (out *answerResult) populate(choice answerChoice, candidates []answerCitati
 	seen := map[answerSource]bool{}
 	for _, id := range choice.IDs {
 		citation := candidates[id-1]
-		out.Citations = append(out.Citations, citation)
+		out.Citations = append(out.Citations, citation.withContext())
 		seen[citation.answerSource] = true
 	}
 	for _, candidate := range candidates {
 		if !seen[candidate.answerSource] {
-			out.Related = append(out.Related, candidate)
+			out.Related = append(out.Related, candidate.withContext())
 			seen[candidate.answerSource] = true
 		}
 	}
@@ -281,7 +291,7 @@ func (a *answerModel) choose(ctx context.Context, in answerRequest, sources []an
 		if src.Attachment != nil {
 			title = src.Attachment.Name
 		}
-		data = append(data, map[string]any{"id": i + 1, "title": answerPrefix(title, 160), "text": src.Quote, "verification": src.Verification, "expired": src.Expired})
+		data = append(data, map[string]any{"id": i + 1, "title": answerPrefix(title, 160), "text": src.withContext().Quote, "verification": src.Verification, "expired": src.Expired})
 	}
 	instructions, tokens := answerInstructions, 256
 	payload := map[string]any{"question": in.Question, "sources": data}

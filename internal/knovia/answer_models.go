@@ -13,7 +13,7 @@ import (
 // Never pass provider response bodies or unrecognized metadata to the UI.
 func listAnswerModels(w http.ResponseWriter, r *http.Request, model *answerModel) error {
 	failed := problem{400, "无法获取模型列表，请检查地址和密钥，或手动填写模型名称"}
-	endpoint := strings.TrimSuffix(model.endpoint, "/chat/completions") + "/models"
+	endpoint := strings.TrimSuffix(strings.TrimSuffix(model.endpoint, "/chat/completions"), "/embeddings") + "/models"
 	req, err := http.NewRequestWithContext(r.Context(), "GET", endpoint, nil)
 	if err != nil {
 		return failed

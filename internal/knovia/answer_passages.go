@@ -59,6 +59,7 @@ func answerPrefix(text string, limit int) string {
 }
 
 type answerPassages struct {
+	chunks  bool
 	source  answerSource
 	terms   []string
 	scores  []int
@@ -68,8 +69,19 @@ type answerPassages struct {
 // A source may offer two complementary steps. Never cross a block, page,
 // paragraph or line boundary just to fill a model context window.
 func (a *answerPassages) add(text, block string, match *documentSearchMatch) {
-	text = normalizedSearchText(text)
 	if text == "" {
+		return
+	}
+	if a.chunks {
+		for len(text) > 0 {
+			part := answerPrefix(text, 320)
+			c := answerCitation{answerSource: a.source, Quote: part, Block: block, Match: match}
+			if match != nil {
+				c.Attachment = &documentSearchAttachment{ID: a.source.file, Name: a.source.name}
+			}
+			a.matches = append(a.matches, c)
+			text = text[len(part):]
+		}
 		return
 	}
 	score := answerScore(a.terms, text)
@@ -115,10 +127,19 @@ func (a *answerPassages) results() []answerCitation {
 }
 
 func answerPagePassages(src answerSource, terms []string, source string) []answerCitation {
-	a := answerPassages{source: src, terms: terms}
+	return collectPagePassages(src, terms, source, false)
+}
+
+func collectPagePassages(src answerSource, terms []string, source string, chunks bool) []answerCitation {
+	a := answerPassages{source: src, terms: terms, chunks: chunks}
+	var tables answerTables
 	p := Page{ID: src.ID, Epoch: src.blockEpoch, HTML: source}
 	_, err := visitPageBlocks(p, func(root *html.Node) {
 		for n := range root.Descendants() {
+			if n.Type == html.ElementNode && n.Data == "table" {
+				tables.nodes = append(tables.nodes, n)
+				continue
+			}
 			if n.Type != html.ElementNode || n.Data != "p" && !(len(n.Data) == 2 && n.Data[0] == 'h' && n.Data[1] >= '1' && n.Data[1] <= '6') {
 				continue
 			}
@@ -137,21 +158,31 @@ func answerPagePassages(src answerSource, terms []string, source string) []answe
 			if n.Data != "p" && searchKey(text.String()) == searchKey(src.Title) {
 				continue
 			}
-			a.add(text.String(), block, nil)
+			value := normalizedSearchText(text.String())
+			if value != "" {
+				tables.record(n, block, value)
+				a.add(value, block, nil)
+			}
 		}
 	})
 	if err != nil {
 		return nil
 	}
-	return a.results()
+	passages := a.results()
+	tables.expand(passages)
+	return passages
 }
 
 func answerFilePassages(src answerSource, terms []string, body, raw string) []answerCitation {
+	return collectFilePassages(src, terms, body, raw, false)
+}
+
+func collectFilePassages(src answerSource, terms []string, body, raw string, chunks bool) []answerCitation {
 	var marks []attachmenttext.Mark
 	if json.Unmarshal([]byte(raw), &marks) != nil {
 		return nil
 	}
-	a := answerPassages{source: src, terms: terms}
+	a := answerPassages{source: src, terms: terms, chunks: chunks}
 	runes := []rune(body)
 	for i, m := range marks {
 		end := len(runes)
@@ -161,7 +192,7 @@ func answerFilePassages(src answerSource, terms []string, body, raw string) []an
 		if m.Offset < 0 || m.Offset >= end || end > len(runes) || m.Line <= 0 && m.Page <= 0 && m.Paragraph <= 0 {
 			return nil
 		}
-		a.add(string(runes[m.Offset:end]), "", &documentSearchMatch{Source: "attachmentContent", Line: m.Line, Page: m.Page, Paragraph: m.Paragraph, Heading: m.Heading})
+		a.add(normalizedSearchText(string(runes[m.Offset:end])), "", &documentSearchMatch{Source: "attachmentContent", Line: m.Line, Page: m.Page, Paragraph: m.Paragraph, Heading: m.Heading})
 	}
 	return a.results()
 }

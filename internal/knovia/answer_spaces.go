@@ -14,6 +14,9 @@ func (a *answerModel) identity() string {
 	if a == nil {
 		return ""
 	}
+	if a.trustedTransport != nil {
+		return digest("trusted/" + a.trustedTransport.fingerprint)
+	}
 	if a.external != nil {
 		return a.external.fingerprint
 	}

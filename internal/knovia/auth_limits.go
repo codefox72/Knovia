@@ -182,7 +182,7 @@ func (s *Server) guardAuth(w http.ResponseWriter, r *http.Request, pattern strin
 		interval, burst = 3*time.Second, 5
 	case "POST /api/signup", "POST /api/account/reset/request":
 		interval = 6 * time.Minute
-	case "POST /api/login/{key}", "POST /api/admin/providers/{key}", "PUT /api/admin/connections", "PUT /api/admin/answers", "POST /api/admin/answers/test", "POST /api/admin/answers/models", "POST /api/account/identities/{key}",
+	case "POST /api/login/{key}", "POST /api/admin/providers/{key}", "PUT /api/admin/connections", "PUT /api/admin/embeddings", "POST /api/admin/embeddings/test", "POST /api/admin/embeddings/models", "PUT /api/admin/answers", "POST /api/admin/answers/test", "POST /api/admin/answers/models", "POST /api/account/identities/{key}",
 		"POST /api/signup/verify", "POST /api/account/reset", "POST /api/account/invitation", "POST /api/account/password":
 	default:
 		return nil

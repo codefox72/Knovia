@@ -3,19 +3,54 @@ import { api, button, element as e, input } from './dom.js'
 
 const path = '/api/search/ask/external'
 
-// Keep permission changes separate from submission. Loading another scope,
-// returning to the tab or changing either approval drops the old confirmation.
+// Consent lasts for this open page. The server checks a separate disclosure
+// for each scope against the current workspace and space approvals.
 export function externalDisclosure({ selection, updateSubmit, clear }) {
   const panel = e('div', { class: 'answer-external', 'aria-live': 'polite' })
-  const consent = input('externalConsent', { type: 'checkbox', onchange: updateSubmit })
-  let pending, disclosure, saving
+  const consent = input('externalConsent', { type: 'checkbox', autocomplete: 'off',
+    'aria-describedby': 'answer-consent-duration' })
+  const consentLine = e('label', { class: 'check-line' }, consent, t('同意向此服务外发'))
+  const revisions = new Map()
+  let pending, disclosure, saving, workspaceRevision
+  let prompted = false
 
-  function reset() {
+  consent.addEventListener('change', () => {
+    prompted = true
+    consentLine.classList.remove('answer-consent-highlight')
+    updateSubmit()
+  })
+
+  // Short windows can put the checkbox below the fold. Wait for the row
+  // to be visible without scrolling the form or moving keyboard focus.
+  function promptOnce(signal) {
+    if (prompted) return
+    function highlight() {
+      if (signal.aborted || prompted || !consentLine.isConnected) return
+      prompted = true
+      consentLine.classList.add('answer-consent-highlight')
+    }
+    if (typeof IntersectionObserver === 'undefined') return highlight()
+    const observer = new IntersectionObserver(entries => {
+      if (!entries.some(entry => entry.intersectionRatio >= 0.75)) return
+      observer.disconnect()
+      highlight()
+    }, { threshold: 0.75 })
+    observer.observe(consentLine)
+    signal.addEventListener('abort', () => observer.disconnect(), { once: true })
+  }
+
+  function suspend() {
     pending?.abort()
+    consentLine.classList.remove('answer-consent-highlight')
     disclosure = ''
-    consent.checked = false
     panel.replaceChildren()
     updateSubmit()
+  }
+
+  function reset() {
+    consent.checked = false
+    revisions.clear()
+    suspend()
   }
 
   async function change(space, allowed, revision) {
@@ -42,7 +77,7 @@ export function externalDisclosure({ selection, updateSubmit, clear }) {
   }
 
   async function load() {
-    reset()
+    suspend()
     if (document.hidden || saving) return
     const { space, directory, includeExpired } = selection()
     const request = pending = new AbortController()
@@ -50,9 +85,18 @@ export function externalDisclosure({ selection, updateSubmit, clear }) {
     try {
       const data = await api(path + '?' + query, { signal: request.signal })
       if (request.signal.aborted || !panel.isConnected || document.hidden) return
+      // The workspace revision binds the recipient and the signed-in user.
+      // A revoked and re-granted space must not inherit an old confirmation.
+      if (!data.workspaceAllowed || workspaceRevision !== data.workspaceRevision ||
+          revisions.has(space) && revisions.get(space) !== data.revision) {
+        consent.checked = false
+        revisions.clear()
+      }
+      workspaceRevision = data.workspaceRevision
+      if (space) revisions.set(space, data.revision)
       const address = data.plainHTTP ? 'http://' + data.host : data.host
-      panel.append(e('strong', {}, data.name === data.host ? t('外部模型') + ' · ' + address : t`外部模型 · ${data.name} · ${address}`))
-      if (data.plainHTTP) panel.append(e('strong', {}, t('HTTP 明文传输，本次问题和文档片段未加密。')))
+      panel.append(e('strong', {}, data.name === data.host ? address : data.name + ' · ' + address))
+      if (data.plainHTTP) panel.append(e('strong', {}, t('HTTP 明文传输，问题和文档片段未加密。')))
       if (!data.tested) {
         panel.append(t('默认关闭。请先由工作区管理员配置模型并通过连接测试。'))
         return
@@ -71,25 +115,24 @@ export function externalDisclosure({ selection, updateSubmit, clear }) {
         controls.append(button(data.spaceAllowed ? t('停止此空间外发') : t('允许此空间外发'),
           () => change(space, !data.spaceAllowed, data.revision)))
       }
-      if (controls.childElementCount) panel.append(controls)
       if (!data.workspaceAllowed) panel.append(t('工作区尚未允许向此模型外发资料。'))
       else if (!space || directory === null) panel.append(t('请先选择一个空间和目录范围。'))
       else if (!data.spaceAllowed) panel.append(t('此空间尚未允许向此模型外发资料。'))
       else if (data.disclosure) {
         disclosure = data.disclosure
-        panel.append(e('label', { class: 'check-line' }, consent, t('同意本次外发')))
+        panel.append(consentLine,
+          e('small', { id: 'answer-consent-duration' }, t('勾选一次即可连续提问、追问或切换范围。取消勾选或退出问答页即失效。')))
+        promptOnce(request.signal)
+        updateSubmit()
       }
+      if (controls.childElementCount) panel.append(controls)
     } catch {
       if (!request.signal.aborted) noticeChange()
     }
   }
 
   return {
-    panel, load, reset,
-    get confirmed() { return consent.checked && disclosure },
-    consume() {
-      consent.checked = false
-      return disclosure
-    },
+    panel, load, suspend, reset,
+    get disclosure() { return consent.checked ? disclosure : '' },
   }
 }

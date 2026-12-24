@@ -81,6 +81,7 @@ function content(html) {
 export async function openWorkspace(session, savedPreferences, details) {
   configurePageLinkOrigin(session.siteOrigin)
   state.user = session.user
+  state.externalEmbeddings = session.externalEmbeddings
   state.answerMode = session.externalAnswers === true ? 'external' : session.localAnswers === true ? 'local' : null
   state.recent = readingHistory(localStorage, basePath, state.user.id)
   window.addEventListener('storage', event => {
@@ -1231,6 +1232,7 @@ async function refreshSession() {
     if (!view.isConnected) return
     if (sessionScope(session) !== workspaceScope || !!session.user.admin !== !!state.user.admin) return location.reload()
     if (!session.language || session.language === locale) void refreshSpaceAccess()
+    state.externalEmbeddings = session.externalEmbeddings
     setAnswerMode(session.externalAnswers ? 'external' : session.localAnswers ? 'local' : null)
     setSpaceCreation(session.canCreateSpace ?? true)
     if (session.defaultLanguage !== state.defaultLanguage) {
@@ -2306,7 +2308,7 @@ function importDialog(spaceID) {
 
 function answerButton() {
   return button([icon('comment'), t('知识库问答')], () => showAnswers({
-    query: '', space: state.answerMode === 'local' ? 0 : state.space || state.spaces[0]?.id || null, directory: 0,
+    query: '', space: state.answerMode === 'local' ? (state.externalEmbeddings && state.space || 0) : state.space || state.spaces[0]?.id || null, directory: 0,
   }), { class: 'sidebar-item has-icon workspace-answers', 'aria-haspopup': 'dialog' })
 }
 
@@ -2324,13 +2326,14 @@ async function showAnswers(options, initialTag = '', showRecent = false) {
   if (!state.answerMode || route !== state.route || (options.modal && !options.modal.open) || $('.local-answers[open]')) return
   options.modal?.close()
   showLocalAnswers({
-    ...options, user: state.user.id, spaces: state.spaces, external: state.answerMode === 'external',
+    ...options, user: state.user.id, spaces: state.spaces, externalEmbeddings: state.externalEmbeddings, external: state.answerMode === 'external',
     async open(source) {
       if (!await visit(source.id) || state.page?.id !== source.id || !state.controller) return
       if (state.page.revision !== source.revision || state.page.archivedAt || state.page.deleted) return notice(t('内容已更新'))
       if (source.block) state.controller.blockLinks.follow(new URLSearchParams({ block: source.block }))
     },
-    back: () => showSearch(options.query, initialTag, showRecent, options.restore),
+    fromSearch: Boolean(options.modal),
+    search: () => showSearch(options.query, initialTag, showRecent, options.restore),
   })
 }
 
@@ -2514,10 +2517,14 @@ async function renderSettings(key, focus = false, initial) {
     const { showTemplateSettings } = await import('./template-settings.js')
     if (view.isConnected) showTemplateSettings(view, state.user, space, history.state?.settingsNavigation?.submission)
   }
+  else if (section === 'space-embeddings') {
+    const { showSpaceEmbeddings } = await import('./space-embeddings.js')
+    if (view.isConnected) await showSpaceEmbeddings(view, space.id)
+  }
   else if (section === 'ai') {
     const { showAnswerSettings } = await import('./answer-settings.js')
     const memberSettings = new Map(managedSpaces.map(({ id }) => [id, initial => showSettings('space-members', 0, id, initial)]))
-    if (view.isConnected) await showAnswerSettings(view, setAnswerMode, memberSettings)
+    if (view.isConnected) await showAnswerSettings(view, setAnswerMode, memberSettings, value => { state.externalEmbeddings = value })
   }
   else if (section === 'webhooks') {
     const { showWebhooks } = await import('./webhooks.js')

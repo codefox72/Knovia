@@ -1,4 +1,9 @@
 {
+  "请填写向量服务地址或以 /embeddings 结尾的接口地址": {"en":"Enter a service URL or the full endpoint ending in /embeddings","zh-TW":"請填寫向量服務網址或以 /embeddings 結尾的介面網址"},
+  "向量服务未返回有效的向量，请检查 Embeddings 接口、模型、密钥和代理": {"en":"No valid vectors returned. Check the embeddings endpoint, model, key and proxy.","zh-TW":"向量服務未回傳有效的向量，請檢查 Embeddings 介面、模型、金鑰和代理"},
+  "每批片段数应为 1 至 32": {"en":"Each batch must contain 1 to 32 chunks","zh-TW":"每批片段數應為 1 至 32"},
+  "请确认向量服务的数据处理范围": {"en":"Confirm which data the embedding service can process","zh-TW":"請確認向量服務的資料處理範圍"},
+  "请至少选择一个页面": {"en":"Select at least one page","zh-TW":"請至少選擇一個頁面"},
   "登录查看通知详情": {"en":"Sign in to view notification details","zh-TW":"登入查看通知詳情"},
   "你的评论已解决": {"en":"Your comment has been resolved","zh-TW":"你的留言已解決"},
   "你的评论已重新打开": {"en":"Your comment has been reopened","zh-TW":"你的留言已重新開啟"},

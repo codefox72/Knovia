@@ -20,6 +20,8 @@ import (
 // Only a random reference goes into SQLite. A restored workspace does not
 // inherit a model endpoint or credentials from its archive.
 type answerSettings struct {
+	Trusted        bool   `json:"trusted,omitempty"`
+	PrivateIP      string `json:"privateIP,omitempty"`
 	Mode           string `json:"mode"`
 	Endpoint       string `json:"endpoint,omitempty"`
 	Proxy          string `json:"proxy,omitempty"`
@@ -68,7 +70,27 @@ func parseAnswerProxy(raw string) (*url.URL, error) {
 // Normalize the path before comparing the destination for key reuse. Never
 // try other URLs on failure or change the scheme, host, port or path prefix.
 func (cfg *answerSettings) normalizeEndpoint() error {
-	if cfg.Mode != "local" && cfg.Mode != "external" {
+	return cfg.normalizeModelPath("/chat/completions")
+}
+
+func (cfg answerSettings) auditMode() string {
+	if cfg.Mode == "local" || cfg.Trusted {
+		return "trusted"
+	}
+	if cfg.configurable() {
+		return "confirm"
+	}
+	return cfg.Mode
+}
+
+// The unified form submits "service". Keep "external" for existing
+// connections and older clients.
+func (cfg answerSettings) configurable() bool {
+	return cfg.Mode == "service" || cfg.Mode == "external"
+}
+
+func (cfg *answerSettings) normalizeModelPath(suffix string) error {
+	if cfg.Mode != "local" && !cfg.configurable() {
 		return nil
 	}
 	raw := strings.TrimSpace(cfg.Endpoint)
@@ -79,10 +101,13 @@ func (cfg *answerSettings) normalizeEndpoint() error {
 	path := strings.TrimSuffix(u.Path, "/")
 	switch {
 	case path == "":
-		path = "/v1/chat/completions"
+		path = "/v1" + suffix
 	case strings.HasSuffix(path, "/v1"):
-		path += "/chat/completions"
-	case !strings.HasSuffix(path, "/chat/completions"):
+		path += suffix
+	case !strings.HasSuffix(path, suffix):
+		if suffix == "/embeddings" {
+			return problem{400, "请填写向量服务地址或以 /embeddings 结尾的接口地址"}
+		}
 		return invalidAnswerPath
 	}
 	u.Path = path
@@ -94,6 +119,13 @@ func (cfg *answerSettings) normalizeEndpoint() error {
 }
 
 func (cfg answerSettings) build(secret string) (*answerModel, error) {
+	return cfg.buildModel(secret, "/chat/completions")
+}
+
+func (cfg answerSettings) buildModel(secret, suffix string) (*answerModel, error) {
+	if (cfg.Trusted || cfg.PrivateIP != "") && !cfg.configurable() {
+		return nil, invalidAnswerSettings
+	}
 	if cfg.Mode == "off" && cfg == (answerSettings{Mode: "off"}) && secret == "" {
 		return nil, nil
 	}
@@ -106,24 +138,28 @@ func (cfg answerSettings) build(secret string) (*answerModel, error) {
 	if err := validateWorkspaceLimits(cfg.DailyCalls, cfg.DailyTokens); err != nil {
 		return nil, err
 	}
-	switch cfg.Mode {
-	case "local":
+	// A plain direct loopback address retains its original identity when
+	// re-saved with trust enabled. The address alone never grants trust.
+	if cfg.Mode == "local" || (cfg.Mode == "service" && cfg.Trusted && strings.HasPrefix(cfg.Endpoint, "http://") && cfg.PrivateIP == "" && secret == "" && cfg.Name == "" && cfg.Proxy == "") {
 		if secret != "" || cfg.Name != "" || cfg.Proxy != "" {
 			return nil, invalidAnswerSettings
 		}
 		m, err := configureAnswers(Options{LocalAnswers: &LocalAnswersConfig{Endpoint: cfg.Endpoint, Model: cfg.Model,
 			TimeoutSeconds: cfg.TimeoutSeconds, DailyCalls: cfg.DailyCalls, DailyTokens: cfg.DailyTokens}})
-		if err != nil {
+		if err == nil {
+			return m, nil
+		}
+		if cfg.Mode == "local" {
 			return nil, problem{400, "本机模型需要 HTTP 回环 IP 和端口，例如 http://127.0.0.1:11434/v1"}
 		}
-		return m, nil
-	case "external":
+	}
+	if cfg.configurable() {
 		proxy, err := parseAnswerProxy(cfg.Proxy)
 		if err != nil {
 			return nil, err
 		}
 		u, err := url.Parse(cfg.Endpoint)
-		if err != nil || !validSignupOrigin(u.Scheme+"://"+u.Host) || (u.Scheme != "http" && !publicEndpoint(cfg.Endpoint)) {
+		if err != nil || !validSignupOrigin(u.Scheme+"://"+u.Host) || (u.Scheme != "http" && u.Scheme != "https") || (u.Scheme == "http" && cfg.PrivateIP != "") || (u.Scheme == "https" && !publicEndpoint(cfg.Endpoint) && cfg.PrivateIP == "") {
 			return nil, problem{400, "请填写有效的 HTTP 或 HTTPS 服务地址，检查域名和端口"}
 		}
 		if cfg.Name == "" {
@@ -137,16 +173,23 @@ func (cfg answerSettings) build(secret string) (*answerModel, error) {
 		}
 		provider := ExternalAnswersConfig{Key: "workspace", Name: cfg.Name, Host: u.Host, Model: cfg.Model,
 			TimeoutSeconds: cfg.TimeoutSeconds, DailyCalls: cfg.DailyCalls, DailyTokens: cfg.DailyTokens}
+		var m *answerModel
 		if u.Scheme == "http" {
 			client := http.Client{
 				Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 3 * time.Second}).DialContext, DisableKeepAlives: true, DisableCompression: true, MaxResponseHeaderBytes: 16 << 10},
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			}
-			return newExternalAnswerModel(provider, cfg.Endpoint, secret, client, digest(cfg.Endpoint), proxy), nil
+			m = newExternalAnswerModel(provider, cfg.Endpoint, secret, client, digest(cfg.Endpoint), proxy)
+		} else {
+			provider.PrivateIP = cfg.PrivateIP
+			m, err = buildRemoteModel(provider, cfg.Endpoint, secret, proxy, suffix)
+			if err != nil {
+				return nil, invalidAnswerPath
+			}
 		}
-		m, err := buildExternalAnswers(provider, cfg.Endpoint, secret, proxy)
-		if err != nil {
-			return nil, invalidAnswerPath
+		if cfg.Trusted {
+			m.trustedTransport = m.external
+			m.external = nil
 		}
 		return m, nil
 	}
@@ -215,6 +258,10 @@ func (s *Server) answerSettingsView() answerSettingsView {
 		}
 		v.Mode = "default"
 	}
+	return connectionView(c, v)
+}
+
+func connectionView(c connectionConfig, v answerSettingsView) answerSettingsView {
 	if c.Answers != nil {
 		v.answerSettings = *c.Answers
 		if v.Proxy != "" {
@@ -231,6 +278,49 @@ func (s *Server) answerSettingsView() answerSettingsView {
 	return v
 }
 
+type modelUpdate struct {
+	answerSettings
+	TokenLimit     *int64 `json:"dailyTokens"`
+	Revision       string `json:"revision"`
+	Password       string `json:"password"`
+	Secret         string `json:"secret"`
+	LegacyCost     int64  `json:"costMicros"`
+	ClearSecret    bool   `json:"clearSecret"`
+	ClearProxyAuth bool   `json:"clearProxyAuth"`
+}
+
+func (in *modelUpdate) prepare(previous answerSettingsView, old connectionConfig) error {
+	plain := in.configurable() && strings.HasPrefix(in.Endpoint, "http://")
+	in.Proxy = strings.TrimSpace(in.Proxy)
+	if in.configurable() && in.Proxy != "" {
+		proxy, err := parseAnswerProxy(in.Proxy)
+		if err != nil {
+			return err
+		}
+		if in.ClearProxyAuth && proxy.User != nil {
+			return invalidAnswerSettings
+		}
+		in.Proxy = proxy.String()
+		if previous.HasProxyAuth && !in.ClearProxyAuth && in.Proxy == previous.Proxy {
+			in.Proxy = old.Answers.Proxy
+		}
+	}
+	if in.ClearSecret && (!plain || in.Secret != "") {
+		return invalidAnswerSettings
+	}
+	if in.configurable() && in.Secret == "" && old.Secret != "" && !in.ClearSecret {
+		if in.Endpoint == old.Answers.Endpoint && in.PrivateIP == old.Answers.PrivateIP && in.Trusted == old.Answers.Trusted {
+			// An HTTP proxy can read the model's bearer token.
+			if plain && in.Proxy != old.Answers.Proxy {
+				return problem{400, "更改 HTTP 模型的代理后，请重新填写 API 密钥或选择不使用密钥"}
+			}
+			in.Secret = old.Secret
+		} else if !plain || in.Trusted != old.Answers.Trusted {
+			return problem{400, "更改接收地址或客户端后，请重新填写密钥"}
+		}
+	}
+	return nil
+}
 func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User) error {
 	if !user.Admin {
 		return problem{403, "需要管理员权限"}
@@ -241,16 +331,7 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 		defer s.answersMu.RUnlock()
 		return s.writeAnswerSettings(w)
 	}
-	var in struct {
-		answerSettings
-		TokenLimit     *int64 `json:"dailyTokens"`
-		Revision       string `json:"revision"`
-		Password       string `json:"password"`
-		Secret         string `json:"secret"`
-		LegacyCost     int64  `json:"costMicros"`
-		ClearSecret    bool   `json:"clearSecret"`
-		ClearProxyAuth bool   `json:"clearProxyAuth"`
-	}
+	var in modelUpdate
 	if err := readMattermost(w, r, &in); err != nil {
 		return err
 	}
@@ -275,14 +356,16 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 		return changedConnection
 	}
 	// A disabled token field is omitted. Preserve a paused limit until the
-	// administrator explicitly clears it, including on older clients.
+	// administrator explicitly clears it, including when the unified form
+	// resaves a legacy local or external connection.
+	sameMode := in.Mode == previous.Mode || in.Mode == "service" && (previous.Mode == "local" || previous.Mode == "external")
 	if in.TokenLimit != nil {
 		in.DailyTokens = *in.TokenLimit
-	} else if in.Mode == previous.Mode {
+	} else if sameMode {
 		in.DailyTokens = previous.DailyTokens
 	}
 	if list {
-		if in.Mode != "local" && in.Mode != "external" {
+		if in.Mode != "local" && !in.configurable() {
 			return invalidAnswerSettings
 		}
 		// Discovery needs only the destination and credential.
@@ -292,7 +375,7 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 		in.DailyCalls, in.DailyTokens = 0, 0
 	}
 	model := s.defaultAnswers
-	if in.ClearProxyAuth && in.Mode != "external" {
+	if in.ClearProxyAuth && !in.configurable() {
 		return invalidAnswerSettings
 	}
 	if in.Mode == "default" {
@@ -303,34 +386,8 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 		if err = in.normalizeEndpoint(); err != nil {
 			return err
 		}
-		plain := in.Mode == "external" && strings.HasPrefix(in.Endpoint, "http://")
-		in.Proxy = strings.TrimSpace(in.Proxy)
-		if in.Mode == "external" && in.Proxy != "" {
-			proxy, err := parseAnswerProxy(in.Proxy)
-			if err != nil {
-				return err
-			}
-			if in.ClearProxyAuth && proxy.User != nil {
-				return invalidAnswerSettings
-			}
-			in.Proxy = proxy.String()
-			if previous.HasProxyAuth && !in.ClearProxyAuth && in.Proxy == previous.Proxy {
-				in.Proxy = old.Answers.Proxy
-			}
-		}
-		if in.ClearSecret && (!plain || in.Secret != "") {
-			return invalidAnswerSettings
-		}
-		if in.Mode == "external" && in.Secret == "" && old.Secret != "" && !in.ClearSecret {
-			if in.Endpoint == old.Answers.Endpoint {
-				// An HTTP proxy can read the model's bearer token.
-				if plain && in.Proxy != old.Answers.Proxy {
-					return problem{400, "更改 HTTP 模型的代理后，请重新填写 API 密钥或选择不使用密钥"}
-				}
-				in.Secret = old.Secret
-			} else if !plain {
-				return problem{400, "更改接收地址或客户端后，请重新填写密钥"}
-			}
+		if err = in.prepare(previous, old); err != nil {
+			return err
 		}
 		model, err = in.build(in.Secret)
 		if err != nil {
@@ -346,7 +403,7 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 		if err != nil {
 			return err
 		}
-		if !test && !result.SupportsTokens && in.DailyTokens > 0 && (in.Mode != previous.Mode || in.DailyTokens != previous.DailyTokens) {
+		if !test && !result.SupportsTokens && in.DailyTokens > 0 && (!sameMode || in.DailyTokens != previous.DailyTokens) {
 			return problem{400, "当前模型未返回 token 用量，只能限制调用次数"}
 		}
 	} else if test {
@@ -388,7 +445,7 @@ func (s *Server) manageAnswers(w http.ResponseWriter, r *http.Request, user User
 	if err = syncAnswerModel(tx, model, true, result.SupportsTokens); err != nil {
 		return err
 	}
-	if err = recordAuditAction(tx, user.ID, 0, "answers.settings", in.Mode); err != nil {
+	if err = recordAuditAction(tx, user.ID, 0, "answers.settings", in.auditMode()); err != nil {
 		return err
 	}
 	var next connectionConfig
@@ -438,7 +495,7 @@ func testAnswerModel(r *http.Request, model *answerModel, lang language) (answer
 	}
 	switch status {
 	case 0:
-		if model.external != nil && model.client.Transport.(*http.Transport).Proxy != nil {
+		if model.client.Transport.(*http.Transport).Proxy != nil {
 			return answerProbe{}, problem{400, "无法通过代理连接模型服务，请检查代理设置、服务地址和证书"}
 		}
 		return answerProbe{}, problem{400, "无法连接模型服务，请检查服务地址、网络和证书"}

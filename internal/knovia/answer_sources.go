@@ -42,12 +42,23 @@ type answerSource struct {
 }
 
 type answerCitation struct {
+	indexed *embeddingJob
+	// Reconstructed from the same published page. Keep the original cell
+	// as the stable embedding key and history identity.
+	tableExcerpt string
 	answerSource
 	Reference  string                    `json:"reference,omitempty"`
 	Quote      string                    `json:"quote"`
 	Block      string                    `json:"block,omitempty"`
 	Attachment *documentSearchAttachment `json:"attachment,omitempty"`
 	Match      *documentSearchMatch      `json:"match,omitempty"`
+}
+
+func (c answerCitation) withContext() answerCitation {
+	if c.tableExcerpt != "" {
+		c.Quote = c.tableExcerpt
+	}
+	return c
 }
 
 // This comparison key binds the caller's scope to the complete published
@@ -134,12 +145,21 @@ func readAnswerPage(tx *sql.Tx, u User, id int64, download bool) (answerPageStam
 }
 
 func readAnswerSource(tx *sql.Tx, u User, in answerRange, page int64, file string) (answerSource, error) {
-	p, err := readAnswerPage(tx, u, page, file != "")
-	src := answerSource{answerPageStamp: p, file: file}
+	src, err := readPublishedSource(tx, u, in, page, file)
 	if err != nil {
 		return src, err
 	}
+	p := src.answerPageStamp
 	if err = tx.QueryRow("SELECT revision FROM enabled_answer_spaces WHERE space_id=?", p.Space).Scan(&src.grantRevision); err != nil {
+		return src, err
+	}
+	return src, nil
+}
+
+func readPublishedSource(tx *sql.Tx, u User, in answerRange, page int64, file string) (answerSource, error) {
+	p, err := readAnswerPage(tx, u, page, file != "")
+	src := answerSource{answerPageStamp: p, file: file}
+	if err != nil {
 		return src, err
 	}
 	if in.Space != 0 && p.Space != in.Space || in.Disclosure != "" && !allowed(tx, u, page, p.Space, "export") {
@@ -244,6 +264,11 @@ func (s *Server) answerSourcesCurrent(r *http.Request, u User, in answerRange, s
 			return false, err
 		}
 		if p.Disclosure != in.Disclosure {
+			return false, nil
+		}
+	}
+	for _, c := range sources {
+		if c.indexed != nil && !c.indexed.searchable(tx) {
 			return false, nil
 		}
 	}

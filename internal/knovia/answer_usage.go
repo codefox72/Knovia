@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"time"
 )
 
 // Distinguish an unavailable usage report from an explicit zero.
@@ -49,28 +50,41 @@ func reportedUsage(raw json.RawMessage) answerUsage {
 
 var errAnswerBudget = errors.New("workspace answer budget exhausted")
 
-// Reserve once per request in the same transaction as all contributing spaces
-// and members. External calls keep their original counter, including attempts
-// made before token reporting was available. The model slot is held until the
-// response's actual token usage has been recorded.
+// Trust changes how documents are shared, never the day's remaining quota.
+// Keep legacy counters for previous installations, including requests that
+// predate token reports. Count each physical call exactly once.
+func workspaceAnswerUsage(q reader, day string) (u answerUsage, tested, reports bool, err error) {
+	err = q.QueryRow(`SELECT coalesce((SELECT tested FROM answer_model_state),0),
+ coalesce((SELECT supports_tokens FROM answer_model_state),0),
+ coalesce(sum(CASE WHEN external=0 THEN calls END),0)+coalesce((SELECT calls FROM external_answer_usage WHERE day=?1),0),
+ coalesce(sum(reported),0),coalesce(sum(detailed),0),coalesce(sum(input),0),coalesce(sum(output),0),coalesce(sum(total),0)
+ FROM answer_token_usage WHERE day=?1`, day).Scan(&tested, &reports, &u.Calls, &u.Reported, &u.Detailed, &u.Input, &u.Output, &u.Total)
+	u.Day = day
+	return
+}
+
+func (a *answerModel) workspaceBudget(tx *sql.Tx, day string) error {
+	u, _, reports, err := workspaceAnswerUsage(tx, day)
+	if err != nil {
+		return err
+	}
+	if a.dailyCalls > 0 && u.Calls >= int64(a.dailyCalls) || reports && a.dailyTokens > 0 && u.Total >= a.dailyTokens {
+		return errAnswerBudget
+	}
+	return nil
+}
+
 func (a *answerModel) reserveWorkspaceCall(tx *sql.Tx, day string) error {
+	if err := a.workspaceBudget(tx, day); err != nil {
+		return err
+	}
 	if a.external != nil {
 		if err := a.external.reserveCall(tx, day); err != nil {
 			return err
 		}
 	}
-	result, err := tx.Exec(`INSERT INTO answer_token_usage(day,external,calls,reported,detailed,input,output,total)
- VALUES(?1,?2,1,0,0,0,0,0) ON CONFLICT(day,external) DO UPDATE SET calls=calls+1
- WHERE (external OR ?3=0 OR calls<?3)
- AND (?4=0 OR total<?4 OR NOT EXISTS(SELECT 1 FROM answer_model_state WHERE supports_tokens=1))`,
-		day, a.external != nil, a.dailyCalls, a.dailyTokens)
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err == nil && n == 0 {
-		return errAnswerBudget
-	}
+	_, err := tx.Exec(`INSERT INTO answer_token_usage(day,external,calls,reported,detailed,input,output,total)
+ VALUES(?,?,1,0,0,0,0,0) ON CONFLICT(day,external) DO UPDATE SET calls=calls+1`, day, a.external != nil)
 	return err
 }
 
@@ -107,16 +121,11 @@ func (s *Server) recordAnswerUsage(day string, external bool, user int64, spaces
 
 func (s *Server) writeAnswerSettings(w http.ResponseWriter) error {
 	view := s.answerSettingsView()
-	u := &view.Usage
-	external := s.answers != nil && s.answers.external != nil
 	if s.answers != nil {
 		view.DailyCalls, view.DailyTokens = s.answers.dailyCalls, s.answers.dailyTokens
 	}
-	err := s.readers.QueryRow(`SELECT date('now'),COALESCE((SELECT tested FROM answer_model_state),0),COALESCE((SELECT supports_tokens FROM answer_model_state),0),
- CASE WHEN ?1 THEN COALESCE((SELECT calls FROM external_answer_usage WHERE day=date('now')),0) ELSE COALESCE(t.calls,0) END,
- COALESCE(t.reported,0),COALESCE(t.detailed,0),COALESCE(t.input,0),COALESCE(t.output,0),COALESCE(t.total,0)
- FROM (SELECT 1) LEFT JOIN answer_token_usage t ON t.day=date('now') AND t.external=?1`, external).
-		Scan(&u.Day, &view.Tested, &view.SupportsTokens, &u.Calls, &u.Reported, &u.Detailed, &u.Input, &u.Output, &u.Total)
+	var err error
+	view.Usage, view.Tested, view.SupportsTokens, err = workspaceAnswerUsage(s.readers, time.Now().UTC().Format(time.DateOnly))
 	if err != nil {
 		return err
 	}

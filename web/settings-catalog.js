@@ -32,7 +32,7 @@ export function settingsCatalog(admin, managesSpaces) {
       [['space-members', t('空间成员')], ['space-requests', t('申请与邀请'), t('加入空间申请 禁止加入')]], 'Token')
     space(manage, 'key', t('权限与分享'), t('设置空间简介、加入方式和站外分享规则，管理自定义权限集合。'), 'space-permissions', t('开放与分享'))
     space(content, 'file', t('页面与目录模板'), t('维护本空间的单页内容和多级目录模板，发布后供有创建权限的成员使用。'), 'space-templates', t('模板管理'))
-    space(content, 'comment', t('AI 问答'), t('决定是否允许本空间使用 AI，查看今日用量和空间上限。'), 'space-ai', 'Token')
+    space(content, 'comment', t('AI 问答'), t('决定是否允许本空间使用 AI，查看今日用量和空间上限。'), [['space-ai', t('AI 问答')], ['space-embeddings', t('文档向量化')]], 'Token Embeddings')
     space(content, 'search', t('全文检索'), t('查看本空间的附件提取进度和排除规则，重试暂时失败的提取任务。'), 'space-attachment-index', t('索引 可读文本'))
     space(content, 'bell', t('群推送'), t('选择推送的页面和频道。优先使用本空间频道，留空时依次使用工作区默认频道和 Webhook 自带频道。'), 'space-hooks', 'Slack Mattermost Rocket.Chat')
     space(t('记录'), 'clock', t('空间审计'), t('按时间、操作和对象筛选本空间的管理与页面记录。'), 'space-audit', 'CSV')
@@ -52,8 +52,8 @@ export function settingsCatalog(admin, managesSpaces) {
       [['providers', t('身份提供方'), 'OIDC OpenID Connect GitHub OAuth SSO'], ['registration', t('注册规则'), t('自行注册 邮箱域名')]])
     workspace(services, 'mail', t('邮件与 Webhook'), t('设置工作区发信服务，管理可用于私信和群推送的连接及授权范围。'),
       [['mail', t('邮件服务'), 'SMTP TLS STARTTLS'], ['webhooks', 'Webhook', 'Mattermost Slack Rocket.Chat ' + t('群推送 私信 频道')]])
-    workspace(services, 'comment', t('AI 与检索'), t('配置知识问答服务和空间配额，选择哪些附件内容可被检索。'),
-      [['ai', t('AI 服务'), 'Token ' + t('模型 每日调用上限')], ['attachment-index', t('附件全文检索'), t('索引 可读文本')]])
+    workspace(services, 'comment', t('AI 与检索'), t('管理问答与向量化服务、使用额度和附件检索范围。'),
+      [['ai', t('AI 服务'), 'Token Embeddings ' + t('文档向量化') + ' ' + t('模型 每日调用上限')], ['attachment-index', t('附件全文检索'), t('索引 可读文本')]])
     workspace(services, 'code', t('开放 API'), t('决定工作区成员能否创建个人 API 凭证。'), 'api-access', 'Token')
     workspace(data, 'table', t('存储与配额'), t('查看成员与空间占用，设置工作区默认配额和单独上限。'), 'storage', t('存储管理'))
     workspace(data, 'clock', t('快照与备份'), t('版本快照用于恢复单页历史。自动备份按计划保存整套数据，即使内容没有变化也会执行。'),

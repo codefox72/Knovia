@@ -1,6 +1,7 @@
 import { t } from './i18n.js'
 import { api, button, dialog, element as e, input, notice, sessionScope, workspaceScope, pageTitle } from './dom.js'
 import { select } from './select.js'
+import { icon } from './icons.js'
 import { attachmentListPreview } from './attachments.js'
 import { matchLocation } from './attachment-matches.js'
 import { verificationLabel } from './page-verification.js'
@@ -12,7 +13,7 @@ import './local-answers.css'
 // opened question in this tab must also wait for that write to settle.
 let historyWrite
 
-const localLabels = {
+const labels = {
   memberDisabled: t('空间管理员已禁用你在相关空间的 AI 问答。'),
   memberBudget: t('你在相关空间的今日 AI 额度已用完。'),
   spaceBudget: t('相关空间的今日 AI 额度已用完。'),
@@ -21,15 +22,8 @@ const localLabels = {
   conflict: t('资料存在分歧，请对照原文。'),
   unknown: t('现有资料无法确认。'),
   stale: t('来源或权限已变更，请重新提问。'),
-  unavailable: t('本地模型不可用，仍可查看相关资料。'),
-  timeout: t('本地模型响应超时，仍可查看相关资料。'),
-}
-
-const externalLabels = {
-  ...localLabels,
-  unavailable: t('外部模型不可用，仍可查看相关资料。'),
-  timeout: t('外部模型响应超时，仍可查看相关资料。'),
-  budget: t('今日外部问答额度已用完，仍可查看相关资料。'),
+  unavailable: t('问答服务不可用，仍可查看相关资料。'),
+  timeout: t('问答服务响应超时，仍可查看相关资料。'),
 }
 
 function directoryChoices(pages) {
@@ -45,8 +39,7 @@ function directoryChoices(pages) {
   })
 }
 
-export function showLocalAnswers({ user, spaces, space, directory: initialDirectory, query, back, open, external }) {
-  const labels = external ? externalLabels : localLabels
+export function showLocalAnswers({ user, spaces, space, directory: initialDirectory, query, fromSearch, search, open, external, externalEmbeddings }) {
   const currentSession = session => sessionScope(session) === workspaceScope && (external ? session.externalAnswers : session.localAnswers)
   if (external && !space) space = null
   const names = new Map(spaces.map(item => [item.id, item.name]))
@@ -61,45 +54,91 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
   const rangeHint = e('small', { role: 'alert', hidden: true }, t('原搜索范围包含多项，请重新选择提问范围。'))
   const directory = select('directory', [], { 'aria-label': t('限定目录') })
   const expired = input('includeExpired', { type: 'checkbox' })
-  const run = button(t('提交问题'), submit, { class: 'primary' })
-  const goBack = button(t('返回搜索'), () => { modal.close(); back() })
-  const status = e('strong', { role: 'status' })
-  const output = e('div')
-  const viewport = e('section', { class: 'document-search-viewport' }, status, output)
-  const preview = attachmentListPreview({ viewport, onUnavailable: invalidate })
-  const saving = e('small')
-  let synthesize = true
-  let previousQuestions = []
+  const run = button([e('span', {}, t('提交问题')), icon('forward')], submit,
+    { class: 'primary', 'aria-label': t('提交问题'), title: t('提交问题') })
+  const status = e('strong', { class: 'answer-status', role: 'status' })
+  const output = e('div', { class: 'answer-output' })
   const context = e('div', { class: 'answer-context', hidden: true })
+  const viewport = e('section', { class: 'document-search-viewport', 'aria-label': t('问答内容') },
+    context, status, output, welcome())
+  const preview = attachmentListPreview({ viewport, onUnavailable: invalidate })
+  const saving = e('span')
+  let synthesize = true
+  let draftingFollowUp = false
+  let previousQuestions = []
   const synthesis = button(t('综合回答'), () => setMode(true), { 'aria-pressed': 'true' })
   const excerpts = button(t('原文摘录'), () => setMode(false), { 'aria-pressed': 'false' })
   const selection = () => ({ user, space: Number(scope.value), directory: directoryID, includeExpired: expired.checked })
   const delivery = external ? externalDisclosure({ selection, updateSubmit, clear() { resetContext(); clear() } }) : null
-  const options = e('div', { class: 'answer-options' },
-    e('small', {}, external ? t('将本次和所列的先前问题、可导出的正式资料标题、片段和复核状态发送给外部模型。附件另需下载权限。') : t('仅检索已允许 AI 的空间，将问题和可访问的正式资料片段交给本机模型。'), ' ', saving),
-    e('div', { class: 'answer-scope' }, scope, directory), rangeHint,
-    e('div', { class: 'answer-settings' },
-      e('div', { class: 'answer-mode' }, synthesis, excerpts),
+  const composer = e('div', { class: 'answer-composer' },
+    e('div', { class: 'answer-actions' }, icon('ask'), question, run))
+  const options = e('aside', { class: 'answer-options', 'aria-label': t('问答设置') },
+    e('section', { class: 'answer-scope' },
+      e('h3', {}, icon('layers'), t('检索范围')), scope, directory, rangeHint,
       e('label', { class: 'check-line' }, expired, t('纳入已过期的资料'))),
-    delivery?.panel,
-    context,
-    e('div', { class: 'answer-actions' }, question, run))
-  const history = button(t('个人历史'), () => loadHistory())
-  const ask = button(t('返回提问'), () => {
+    e('section', { class: 'answer-settings' },
+      e('h3', {}, icon('settings'), t('回答方式')),
+      e('div', { class: 'answer-mode' }, synthesis, excerpts),
+      e('small', { class: 'answer-mode-hint' }, t('综合回答会整理要点并标注出处。原文摘录只显示匹配的文档片段。'))),
+    e('section', { class: 'answer-privacy' },
+      e('small', {}, icon('shield'), e('span', {}, external ? t('提问时，下方服务会收到问题、追问带入的先前问题，以及可导出的正式资料标题、匹配片段和复核状态。附件另需下载权限。') : t('仅检索已允许 AI 的空间。问题和可访问的资料片段将发送给工作区信任的问答服务。'))),
+      delivery?.panel, e('small', {}, icon('clock'), saving)))
+  const action = (glyph, label, handler) => button([icon(glyph), e('span', {}, label)], handler, { 'aria-label': label, title: label })
+  const openSearch = () => { modal.close(); search() }
+  const goBack = action('back', fromSearch ? t('返回搜索') : t('返回'), fromSearch ? openSearch : () => modal.close())
+  const history = action('clock', t('个人历史'), () => loadHistory())
+  const start = action('plus', t('新问题'), () => {
+    resetContext()
+    question.value = ''
+    clear()
+    question.focus({ preventScroll: true })
+  })
+  const ask = action('back', t('返回提问'), () => {
     changeView('ask')
     question.focus({ preventScroll: true })
     void directories()
     void refreshSaving()
   })
-  const footer = e('footer', {}, goBack, history)
-  const modal = dialog(t('知识库问答'), [options, viewport, footer])
+  const actions = [start, history]
+  if (!fromSearch) actions.push(action('search', t('搜索文档'), openSearch))
+  const navigation = e('nav', { class: 'answer-navigation' }, actions)
+  viewport.prepend(options)
+  const modal = dialog(t('知识库问答'), [composer, viewport])
   modal.classList.add('document-search-dialog', 'local-answers')
+  const header = modal.querySelector('header')
+  const title = header.querySelector('h2')
+  header.replaceChildren(goBack, title, navigation)
+  modal.dataset.view = 'ask'
   let pending, loading, checking, displayed, writeError
   let view = 'ask'
   const cursors = []
   let directoryID = initialDirectory
   const events = new AbortController()
   const { signal } = events
+
+  function welcome() {
+    const example = (glyph, label, text) => button([
+      icon(glyph), e('strong', {}, label), e('span', {}, text),
+    ], () => {
+      const slot = text.indexOf('…')
+      const topic = question.value.trim() || '…'
+      const draft = text.replace('…', () => topic)
+      if (draft.length <= question.maxLength) {
+        question.value = draft
+        question.dispatchEvent(new Event('input'))
+        if (slot >= 0) question.setSelectionRange(slot, slot + topic.length)
+      }
+      question.focus({ preventScroll: true })
+    })
+    return e('section', { class: 'answer-welcome' },
+      e('div', { class: 'answer-art', 'aria-hidden': 'true' }),
+      e('h3', {}, t('想了解什么？')),
+      e('p', {}, t('输入问题，或选择一种提问方式补充内容。')),
+      e('div', { class: 'answer-starters' },
+        example('list', t('查找步骤'), t('如何完成…？')),
+        example('table', t('对比方案'), t('…有哪些区别？')),
+        example('layers', t('总结要点'), t('请总结…的要点。'))))
+  }
 
   function resetContext() {
     previousQuestions = []
@@ -115,7 +154,6 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     excerpts.setAttribute('aria-pressed', String(!enabled))
     resetContext()
     clear()
-    void delivery?.load()
   }
 
   function thread(questions) {
@@ -127,20 +165,20 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     previousQuestions = [...previousQuestions, question.value.trim()].slice(-3)
     question.value = ''
     question.placeholder = t('继续追问')
-    clear()
+    // The previous answer remains readable and permission-checked while
+    // drafting. Submission clears it and retrieves fresh evidence.
+    draftingFollowUp = true
+    preview.close()
+    output.querySelector('.answer-follow')?.remove()
     context.hidden = false
-    context.replaceChildren(thread(previousQuestions), button(t('新问题'), () => {
-      resetContext()
-      question.value = ''
-      clear()
-      void delivery?.load()
-      question.focus()
-    }))
-    void delivery?.load()
-    question.focus()
+    context.replaceChildren(thread(previousQuestions))
+    viewport.scrollTop = 0
+    updateSubmit()
+    question.focus({ preventScroll: true })
   }
 
   function clear() {
+    draftingFollowUp = false
     pending?.abort()
     pending = null
     ask.disabled = Boolean(historyWrite)
@@ -149,13 +187,14 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     preview.close()
     output.replaceChildren()
     status.textContent = ''
+    status.classList.remove('checking')
     viewport.scrollTop = 0
     rangeHint.hidden = Boolean(scope.value) && directoryID !== null
     updateSubmit()
   }
 
   function updateSubmit() {
-    run.disabled = Boolean(pending || historyWrite || !rangeHint.hidden || !question.value.trim() || delivery && !delivery.confirmed)
+    run.disabled = Boolean(pending || historyWrite || !rangeHint.hidden || !question.value.trim() || delivery && !delivery.disclosure)
   }
 
   function invalidate(checkPolicy = true) {
@@ -171,16 +210,20 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     clear()
     checking?.abort()
     loading?.abort()
-    delivery?.reset()
+    delivery?.suspend()
     view = next
+    modal.dataset.view = view
+    header.replaceChildren(view === 'ask' ? goBack : ask, title, navigation)
     if (view === 'ask') {
-      viewport.before(options)
-      footer.replaceChildren(goBack, history)
+      viewport.before(composer)
+      viewport.prepend(options)
+      navigation.replaceChildren(...actions)
       cursors.length = 0
     } else {
       options.remove()
-      footer.replaceChildren(ask)
-      if (view === 'entry') footer.append(history)
+      composer.remove()
+      navigation.replaceChildren()
+      if (view === 'entry') navigation.append(history)
     }
   }
 
@@ -258,7 +301,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     changeView('entry')
     const request = pending = new AbortController()
     const { signal } = request
-    status.textContent = t('正在核对资料…')
+    checkingSources()
     try {
       const entry = await api(historyPath + '/' + id, { signal })
       if (!modal.open || document.hidden || signal.aborted) return
@@ -305,9 +348,12 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     const file = source.attachment
     const location = matchLocation(source.match)
     const label = [
+      e('span', { class: 'answer-source-title' },
+        number ? e('span', { class: 'answer-number' }, number) : icon(file ? 'clip' : 'file'),
+        e('strong', {}, file?.name || pageTitle(source.title)), icon('chevronRight')),
       e('span', { class: 'answer-quote' }, source.quote),
       e('span', { class: 'answer-reference' },
-        number ? `[${number}] ` : '', [names.get(source.space), pageTitle(source.title), t`版本 ${source.revision}`, file?.name, location].filter(Boolean).join(' · ')),
+        [names.get(source.space), file && pageTitle(source.title), t`版本 ${source.revision}`, location].filter(Boolean).join(' · ')),
       source.expired ? e('strong', {}, t('复核已过期，请谨慎使用。'))
         : source.verification !== 'off' ? e('small', {}, verificationLabel({ status: source.verification })) : null,
     ]
@@ -334,7 +380,13 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     return e('li', {}, file ? preview.fileButton(file, { label, attrs, textMatch, openPage }) : button(label, openPage, attrs))
   }
 
+  function checkingSources() {
+    status.classList.add('checking')
+    status.textContent = t('正在核对资料…')
+  }
+
   function render(result, range) {
+    status.classList.remove('checking')
     status.textContent = labels[result.status]
     const generated = result.points?.length > 0
     const rows = result.citations.map((source, index) => sourceRow(source, true, range, generated ? index + 1 : null))
@@ -352,7 +404,7 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       output.append(answer, e('small', { class: 'answer-caution' }, t('AI 生成的内容可能有误，请对照原文。')))
     }
     if (view === 'ask' && synthesize && rows.length) {
-      output.append(button(t('继续追问'), followUp, { class: 'answer-follow' }))
+      output.append(button([icon('comment'), t('继续追问')], followUp, { class: 'answer-follow' }))
     }
     if (generated) output.append(e('h3', {}, t('原文出处')))
     if (rows.length) output.append(e('ol', { class: 'document-search-results' }, rows))
@@ -361,19 +413,51 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
     displayed.schedule()
   }
 
+  function confirmQuery(service, signal) {
+    return new Promise(resolve => {
+      const address = (service.plainHTTP ? 'http://' : 'https://') + service.host
+      const popup = dialog(t('确认问题接收方'), e('section', { class: 'answer-external' },
+        e('strong', {}, service.name === service.host ? address : service.name + ' · ' + address),
+        e('p', {}, t('为查找相关资料，可将本次问题及带入的先前问题发送给上述服务。此步骤不发送文档。')),
+        service.plainHTTP ? e('strong', {}, t('HTTP 明文传输，问题未加密。')) : null,
+        external ? t('已确认的问答服务仍会在找到资料后收到问题和匹配片段。') : null,
+        e('div', { class: 'answer-permissions' },
+          button(t('允许本次发送'), () => { resolve(true); popup.close() }, { class: 'primary' }),
+          button(t('跳过此服务并继续提问'), () => { resolve(false); popup.close() }))))
+      const cancel = () => popup.close()
+      signal.addEventListener('abort', cancel, { once: true })
+      popup.addEventListener('close', () => {
+        signal.removeEventListener('abort', cancel)
+        resolve(null)
+      })
+    })
+  }
+
   async function submit() {
-    if (view !== 'ask' || pending || historyWrite || delivery && !delivery.confirmed || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
+    if (view !== 'ask' || pending || historyWrite || delivery && !delivery.disclosure || !modal.open || !scope.value || directoryID === null || !question.value.trim() || document.hidden) return
     clear()
     const request = pending = new AbortController()
     run.disabled = true
-    status.textContent = t('正在核对资料…')
+    checkingSources()
     const range = selection()
-    if (delivery) range.disclosure = delivery.consume()
+    if (delivery) range.disclosure = delivery.disclosure
     const body = { ...range, question: question.value.trim() }
     if (synthesize) body.synthesize = true
     if (previousQuestions.length) body.previousQuestions = previousQuestions
     const active = () => modal.open && !document.hidden && !request.signal.aborted
     try {
+      if (externalEmbeddings && body.space) {
+        const preview = await api('/api/search/ask/embeddings', { method: 'POST', body, signal: request.signal }).catch(() => null)
+        if (!active()) return
+        if (preview?.consent) {
+          const allowed = await confirmQuery(preview, request.signal)
+          if (!active() || allowed === null) {
+            if (active()) status.textContent = ''
+            return
+          }
+          if (allowed) body.vectorConsent = preview.consent
+        }
+      }
       const result = await api('/api/search/ask', { method: 'POST', body, signal: request.signal })
       if (!active()) return
       // An intervening login can replace the cookie while inference runs.
@@ -389,13 +473,14 @@ export function showLocalAnswers({ user, spaces, space, directory: initialDirect
       status.textContent = error.status === 429 ? t('请求过于频繁，请稍后重试') : labels.unavailable
     } finally {
       if (pending === request) {
+        status.classList.remove('checking')
         pending = null
         updateSubmit()
       }
     }
   }
 
-  question.addEventListener('input', clear)
+  question.addEventListener('input', () => draftingFollowUp ? updateSubmit() : clear())
   scope.addEventListener('change', () => {
     resetContext()
     directoryID = Number(scope.value) && initialDirectory === null ? null : 0

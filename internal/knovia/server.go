@@ -40,6 +40,11 @@ var shareUnavailablePage []byte
 const maxConcurrentSearches = 2
 
 type Server struct {
+	embeddingMu         sync.Mutex
+	embeddings          atomic.Pointer[embeddingService]
+	embeddingGate       chan struct{}
+	embeddingWake       chan struct{}
+	embeddingDone       chan struct{}
 	answersMu           sync.RWMutex
 	answers             *answerModel
 	defaultAnswers      *answerModel
@@ -327,6 +332,11 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 		db.Close()
 		return nil, fmt.Errorf("initialize link index: %w", err)
 	}
+	if err = s.loadEmbeddings(); err != nil {
+		s.readers.Close()
+		db.Close()
+		return nil, err
+	}
 	s.routes(assets)
 	ctx, cancel := context.WithCancel(context.Background())
 	s.stopHistory = cancel
@@ -344,6 +354,10 @@ func OpenWithOptions(path string, assets fs.FS, options Options) (*Server, error
 	go s.runLinkChecks(ctx)
 	s.attachmentTextDone = make(chan struct{})
 	go s.runAttachmentText(ctx)
+	s.embeddingGate = make(chan struct{}, 1)
+	s.embeddingWake = make(chan struct{}, 1)
+	s.embeddingDone = make(chan struct{})
+	go s.runEmbeddings(ctx)
 	s.trashDone = make(chan struct{})
 	go s.runTrashCleanup(ctx)
 	s.verificationDone = make(chan struct{})
@@ -388,6 +402,7 @@ func (s *Server) Close() error {
 		<-s.linkIndexDone
 		<-s.attachmentIndexDone
 		<-s.attachmentTextDone
+		<-s.embeddingDone
 		err = errors.Join(s.readers.Close(), s.db.Close(), s.dataLock.Close())
 	})
 	return err
@@ -528,6 +543,9 @@ func (s *Server) matchesWorkspace(r *http.Request, pattern string, user User) bo
 	}
 	if s.restoreGeneration == "" {
 		return true
+	}
+	if strings.Contains(pattern, "/embeddings") {
+		return false
 	}
 	switch pattern {
 	case "PUT /api/spaces/{id}/answers/members", "GET /api/account/answers/limits",
@@ -859,6 +877,15 @@ func (s *Server) routes(assets fs.FS) {
 	s.route("PUT /api/spaces/{id}/answers/members", true, s.setAnswerMemberLimit)
 	s.route("GET /api/account/answers/limits", true, s.myAnswerLimits)
 	s.route("PUT /api/spaces/{id}/answers", true, s.spaceAnswers)
+	s.route("PUT /api/admin/embeddings/limits", true, s.embeddingLimit)
+	s.route("GET /api/admin/embeddings", true, s.manageEmbeddings)
+	s.route("PUT /api/admin/embeddings", true, s.manageEmbeddings)
+	s.route("POST /api/admin/embeddings/models", true, s.manageEmbeddings)
+	s.route("POST /api/admin/embeddings/test", true, s.manageEmbeddings)
+	s.route("GET /api/spaces/{id}/embeddings", true, s.spaceEmbeddings)
+	s.route("PUT /api/spaces/{id}/embeddings", true, s.spaceEmbeddings)
+	s.route("POST /api/spaces/{id}/embeddings/preview", true, s.spaceEmbeddings)
+	s.answerRoute("POST /api/search/ask/embeddings", s.previewQueryEmbedding)
 	s.route("GET /api/admin/answers", true, s.manageAnswers)
 	s.route("PUT /api/admin/answers", true, s.manageAnswers)
 	s.route("POST /api/admin/answers/test", true, s.manageAnswers)
@@ -964,6 +991,9 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	if u.ID != 0 {
 		session["pageSaveGzip"] = true
+		if v := s.embeddings.Load(); v != nil && v.model.external != nil {
+			session["externalEmbeddings"] = true
+		}
 		s.answersMu.RLock()
 		if s.answers != nil {
 			if s.answers.external != nil {
